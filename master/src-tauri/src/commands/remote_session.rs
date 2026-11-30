@@ -16,6 +16,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use smartlink_app::Core;
 use smartlink_core::remote::input::RdpInputEvent;
+use smartlink_core::remote::rdp_registry::RdpStreamKind;
 use smartlink_core::remote::{REMOTE_LOG_TARGET, RemoteProtocol, RemoteSessionId, SessionState};
 use tauri::State;
 use tokio::net::TcpStream;
@@ -377,17 +378,30 @@ pub async fn remote_rdp_attach(
 
     // 会话刚建立、帧泵还没起来时 slot 可能已在，但订阅失败说明会话正在退出，
     // 直接报错让前端重试，避免静默挂一个永远收不到帧的通道。
+    let Some(mut cancel) = state.remote_rdp.begin_stream_attach(session_id, RdpStreamKind::Frame)
+    else {
+        return Err(format!("NOT_FOUND: RDP 会话 {session_id} 的画面通道不可用"));
+    };
     let Some(mut receiver) = state.remote_rdp.subscribe(session_id, FRAME_CHANNEL_CAPACITY) else {
         return Err(format!("NOT_FOUND: RDP 会话 {session_id} 的画面通道不可用"));
     };
 
     tauri::async_runtime::spawn(async move {
-        while let Some(update) = receiver.recv().await {
-            let mut wire = Vec::with_capacity(update.wire_len());
-            update.to_wire(&mut wire);
-            if on_frame.send(tauri::ipc::InvokeResponseBody::Raw(wire)).is_err() {
-                // 前端窗口已销毁：及时退出，别在后台留一个空转任务。
-                break;
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.changed() => break,
+                next = receiver.recv() => {
+                    let Some(update) = next else {
+                        break;
+                    };
+                    let mut wire = Vec::with_capacity(update.wire_len());
+                    update.to_wire(&mut wire);
+                    if on_frame.send(tauri::ipc::InvokeResponseBody::Raw(wire)).is_err() {
+                        // 前端窗口已销毁：及时退出，别在后台留一个空转任务。
+                        break;
+                    }
+                }
             }
         }
     });
@@ -469,21 +483,33 @@ pub async fn remote_rdp_clipboard_attach(
         return Err(invalid_args("该会话不是 RDP，剪贴板通道只服务图形桌面"));
     }
 
+    let Some(mut cancel) =
+        state.remote_rdp.begin_stream_attach(session_id, RdpStreamKind::Clipboard)
+    else {
+        return Err(format!("NOT_FOUND: RDP 会话 {session_id} 的剪贴板通道不可用"));
+    };
+
     // State 的生命周期只有本次调用，后台任务要自己持一份 Arc。
     let core = Arc::clone(state.inner());
     tauri::async_runtime::spawn(async move {
         let wait = Duration::from_millis(CLIPBOARD_WAIT_MS);
         loop {
-            match core.remote_rdp.next_clipboard(session_id, wait).await {
-                Ok(Some(text)) => {
-                    if on_text.send(text).is_err() {
-                        // 前端窗口已销毁：及时退出，别在后台留一个空转任务。
-                        break;
+            tokio::select! {
+                biased;
+                _ = cancel.changed() => break,
+                next = core.remote_rdp.next_clipboard(session_id, wait) => {
+                    match next {
+                        Ok(Some(text)) => {
+                            if on_text.send(text).is_err() {
+                                // 前端窗口已销毁：及时退出，别在后台留一个空转任务。
+                                break;
+                            }
+                        }
+                        // 这段时间没有新内容：继续等，不是错误。
+                        Ok(None) => {}
+                        Err(_) => break,
                     }
                 }
-                // 这段时间没有新内容：继续等，不是错误。
-                Ok(None) => {}
-                Err(_) => break,
             }
         }
     });
@@ -531,21 +557,32 @@ pub async fn remote_rdp_audio_attach(
         return Err(invalid_args("该会话不是 RDP，声音通道只服务图形桌面"));
     }
 
+    let Some(mut cancel) = state.remote_rdp.begin_stream_attach(session_id, RdpStreamKind::Audio)
+    else {
+        return Err(format!("NOT_FOUND: RDP 会话 {session_id} 的声音通道不可用"));
+    };
+
     // State 的生命周期只有本次调用，后台任务要自己持一份 Arc。
     let core = Arc::clone(state.inner());
     tauri::async_runtime::spawn(async move {
         let wait = Duration::from_millis(AUDIO_WAIT_MS);
         loop {
-            match core.remote_rdp.next_audio(session_id, wait).await {
-                Ok(Some(block)) => {
-                    if on_audio.send(tauri::ipc::InvokeResponseBody::Raw(block)).is_err() {
-                        // 前端窗口已销毁：及时退出，别在后台留一个空转任务。
-                        break;
+            tokio::select! {
+                biased;
+                _ = cancel.changed() => break,
+                next = core.remote_rdp.next_audio(session_id, wait) => {
+                    match next {
+                        Ok(Some(block)) => {
+                            if on_audio.send(tauri::ipc::InvokeResponseBody::Raw(block)).is_err() {
+                                // 前端窗口已销毁：及时退出，别在后台留一个空转任务。
+                                break;
+                            }
+                        }
+                        // 这段时间没有新数据：继续等，不是错误。
+                        Ok(None) => {}
+                        Err(_) => break,
                     }
                 }
-                // 这段时间没有新数据：继续等，不是错误。
-                Ok(None) => {}
-                Err(_) => break,
             }
         }
     });

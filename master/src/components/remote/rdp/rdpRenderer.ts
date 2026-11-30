@@ -121,6 +121,7 @@ class GlFrameSink implements RdpFrameSink {
   private texHeight = 0;
   private lost = false;
   private warnedFormat = false;
+  private disposed = false;
 
   constructor(canvas: HTMLCanvasElement, gl: WebGL2RenderingContext) {
     this.canvas = canvas;
@@ -179,6 +180,7 @@ class GlFrameSink implements RdpFrameSink {
   }
 
   resize(cssWidth: number, cssHeight: number): void {
+    if (this.disposed) return;
     const dpr = window.devicePixelRatio || FALLBACK_DEVICE_PIXEL_RATIO;
     const pixelWidth = Math.max(1, Math.round(cssWidth * dpr));
     const pixelHeight = Math.max(1, Math.round(cssHeight * dpr));
@@ -193,7 +195,7 @@ class GlFrameSink implements RdpFrameSink {
   }
 
   draw(update: FrameUpdate): void {
-    if (this.lost || update.rects.length === 0) return;
+    if (this.disposed || this.lost || update.rects.length === 0) return;
     if (this.texture === null || this.texWidth !== update.width || this.texHeight !== update.height) {
       this.createTexture(update.width, update.height);
     }
@@ -264,6 +266,8 @@ class GlFrameSink implements RdpFrameSink {
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     const gl = this.gl;
     if (this.texture !== null) gl.deleteTexture(this.texture);
     if (this.buffer !== null) gl.deleteBuffer(this.buffer);
@@ -282,6 +286,7 @@ class FlatFrameSink implements RdpFrameSink {
   private readonly context: CanvasRenderingContext2D | null;
   private readonly buffer: HTMLCanvasElement;
   private warnedFormat = false;
+  private disposed = false;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -290,6 +295,7 @@ class FlatFrameSink implements RdpFrameSink {
   }
 
   resize(cssWidth: number, cssHeight: number): void {
+    if (this.disposed) return;
     const dpr = window.devicePixelRatio || FALLBACK_DEVICE_PIXEL_RATIO;
     const pixelWidth = Math.max(1, Math.round(cssWidth * dpr));
     const pixelHeight = Math.max(1, Math.round(cssHeight * dpr));
@@ -303,7 +309,7 @@ class FlatFrameSink implements RdpFrameSink {
   }
 
   draw(update: FrameUpdate): void {
-    if (update.rects.length === 0) return;
+    if (this.disposed || update.rects.length === 0) return;
     if (this.buffer.width !== update.width || this.buffer.height !== update.height) {
       this.buffer.width = update.width;
       this.buffer.height = update.height;
@@ -318,6 +324,7 @@ class FlatFrameSink implements RdpFrameSink {
         }
         continue;
       }
+      if (rect.w === 0 || rect.h === 0) continue;
       if (rect.payload.byteLength !== rect.w * rect.h * BYTES_PER_PIXEL) continue;
       // 2D 路径必须按行拷进 ImageData，WebGL 的零拷贝视图在这里用不上。
       const pixels = new Uint8ClampedArray(rect.payload);
@@ -328,14 +335,14 @@ class FlatFrameSink implements RdpFrameSink {
 
   private present(): void {
     const context = this.context;
-    if (context === null) return;
+    if (this.disposed || context === null) return;
     context.clearRect(0, 0, this.canvas.width, this.canvas.height);
     if (this.buffer.width === 0 || this.buffer.height === 0) return;
     context.drawImage(this.buffer, 0, 0, this.canvas.width, this.canvas.height);
   }
 
   dispose(): void {
-    // 2D 路径没有需要显式释放的资源，画布随 React 卸载回收。
+    this.disposed = true;
   }
 }
 

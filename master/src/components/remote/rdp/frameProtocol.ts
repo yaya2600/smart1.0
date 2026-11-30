@@ -59,6 +59,8 @@ export function parseFrameUpdate(buffer: ArrayBuffer): FrameUpdate | null {
   const rectCount = view.getUint16(2, true);
   const width = view.getUint16(4, true);
   const height = view.getUint16(6, true);
+  // 零宽高帧会导致 layoutCanvas 除零与 WebGL/2D 渲染抛异常，直接拒收。
+  if (width === 0 || height === 0) return null;
   // 序号是 u64，实际远小于 2^53，转 Number 不丢精度；改 BigInt 只会让热路径更慢。
   const sequence = Number(view.getBigUint64(8, true));
   const damage: DirtyArea = {
@@ -80,6 +82,8 @@ export function parseFrameUpdate(buffer: ArrayBuffer): FrameUpdate | null {
     const payloadLen = view.getUint32(offset + 10, true);
     const payloadStart = offset + RECT_HEADER_LEN;
     if (payloadStart + payloadLen > buffer.byteLength) return null;
+    // 零宽高或越界矩形会让 2D ImageData 抛 IndexSizeError 卡死 Tauri Channel，整帧拒收。
+    if (w === 0 || h === 0 || x + w > width || y + h > height) return null;
     rects.push({
       x,
       y,

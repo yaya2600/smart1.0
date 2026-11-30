@@ -88,9 +88,21 @@ fn pcm_format() -> AudioFormat {
     }
 }
 
-/// 是否 PCM16；远端只会在这类格式里选，别的格式本层解不了。
+/// WebAudio 支持的合法采样率下限（Hz）：低于此值前端 `createBuffer` 会抛 `NotSupportedError`。
+const MIN_AUDIO_SAMPLE_RATE_HZ: u32 = 8_000;
+/// WebAudio 支持的合法采样率上限（Hz）：超出常规声卡上限的异常 offer 一律拒收。
+const MAX_AUDIO_SAMPLE_RATE_HZ: u32 = 192_000;
+/// 允许协商的最小声道数（单声道）。
+const MIN_AUDIO_CHANNELS: u16 = 1;
+/// 允许协商的最大声道数（7.1 环绕）；阻断 0 声道或 65535 声道畸形报文撑爆前端缓冲。
+const MAX_AUDIO_CHANNELS: u16 = 8;
+
+/// 是否合法的 PCM16 格式；拒收 0 声道、超多声道或越界采样率，防止前端 WebAudio 抛未捕获异常。
 fn is_pcm16(format: &AudioFormat) -> bool {
-    format.format == WaveFormat::PCM && format.bits_per_sample == AUDIO_BITS_PER_SAMPLE
+    format.format == WaveFormat::PCM
+        && format.bits_per_sample == AUDIO_BITS_PER_SAMPLE
+        && (MIN_AUDIO_CHANNELS..=MAX_AUDIO_CHANNELS).contains(&format.n_channels)
+        && (MIN_AUDIO_SAMPLE_RATE_HZ..=MAX_AUDIO_SAMPLE_RATE_HZ).contains(&format.n_samples_per_sec)
 }
 
 /// 前端首选的 48 kHz / 立体声 / 16 bit 组合。
@@ -421,5 +433,21 @@ mod tests {
         let chosen = backend.choose_formats(&[server_48k_stereo()]);
         backend.wave(&chosen[0], 0, Cow::Borrowed(&[]));
         assert!(rx.try_recv().is_err(), "空数据块不应占用通道容量");
+    }
+
+    #[test]
+    fn choose_formats_rejects_out_of_range_rate_and_channels() {
+        let (backend, _rx) = backend();
+        let mut zero_ch = server_48k_stereo();
+        zero_ch.n_channels = 0;
+        let mut too_many_ch = server_48k_stereo();
+        too_many_ch.n_channels = MAX_AUDIO_CHANNELS + 1;
+        let mut too_low_rate = server_48k_stereo();
+        too_low_rate.n_samples_per_sec = MIN_AUDIO_SAMPLE_RATE_HZ - 1;
+        let mut too_high_rate = server_48k_stereo();
+        too_high_rate.n_samples_per_sec = MAX_AUDIO_SAMPLE_RATE_HZ + 1;
+
+        let chosen = backend.choose_formats(&[zero_ch, too_many_ch, too_low_rate, too_high_rate]);
+        assert!(chosen.is_empty(), "越界声道或采样率必须全部拒收，防止前端 WebAudio 抛异常");
     }
 }

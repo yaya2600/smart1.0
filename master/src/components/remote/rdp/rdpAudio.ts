@@ -38,14 +38,40 @@ function resolveAudioContext(): typeof AudioContext | null {
   return legacy ?? null;
 }
 
+/** 允许回放的最小采样率（Hz）：低于此值 WebAudio `createBuffer` 会抛 `NotSupportedError`。 */
+export const MIN_AUDIO_SAMPLE_RATE_HZ = 8_000;
+/** 允许回放的最大采样率（Hz）：与后端 `audio.rs` 对齐，拦截畸形高频头。 */
+export const MAX_AUDIO_SAMPLE_RATE_HZ = 192_000;
+/** 允许回放的最小声道数。 */
+export const MIN_AUDIO_CHANNELS = 1;
+/** 允许回放的最大声道数：防止 65535 声道畸形头撑爆 `pendingSamples`。 */
+export const MAX_AUDIO_CHANNELS = 8;
+
 /** 块头解析结果。 */
-interface WaveHeader {
+export interface WaveHeader {
   /** 采样率（Hz），后端按服务端真实码流填写。 */
   rate: number;
   /** 声道数；1 单声道，2 立体声，>2 取前两路。 */
   channels: number;
   /** 位深（bit）。 */
   bits: number;
+}
+
+/**
+ * 解析并校验 8 字节音频块头；长度不足、采样率越界或声道数非法时返回 `null`。
+ *
+ * 拆成导出纯函数便于单测直接覆盖畸形头，防止坏包冲进 `AudioContext.createBuffer` 抛异常
+ * 卡死 Tauri Channel。
+ */
+export function parseWaveHeader(bytes: Uint8Array): WaveHeader | null {
+  if (bytes.byteLength < WAVE_HEADER_LEN) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, WAVE_HEADER_LEN);
+  const rate = view.getUint32(0, true);
+  const channels = view.getUint16(4, true);
+  const bits = view.getUint16(6, true);
+  if (rate < MIN_AUDIO_SAMPLE_RATE_HZ || rate > MAX_AUDIO_SAMPLE_RATE_HZ) return null;
+  if (channels < MIN_AUDIO_CHANNELS || channels > MAX_AUDIO_CHANNELS) return null;
+  return { rate, channels, bits };
 }
 
 /**
@@ -132,7 +158,16 @@ export function createRdpAudioPlayer(): RdpAudioPlayer | null {
     }
     if (frameCount === 0) return;
 
-    const buffer = context.createBuffer(OUTPUT_CHANNELS, frameCount, rate);
+    let buffer: AudioBuffer;
+    try {
+      buffer = context.createBuffer(OUTPUT_CHANNELS, frameCount, rate);
+    } catch (error: unknown) {
+      if (!warnedUnsupported) {
+        warnedUnsupported = true;
+        console.warn(`[rdp-audio] 创建音频缓冲失败（rate=${rate}）：`, error);
+      }
+      return;
+    }
     const left = buffer.getChannelData(0);
     const right = buffer.getChannelData(1);
     for (let frame = 0; frame < frameCount; frame += 1) {
@@ -158,16 +193,8 @@ export function createRdpAudioPlayer(): RdpAudioPlayer | null {
     nextPlayTime += buffer.duration;
   };
 
-  /** 读块头；长度不足或字段非法时返回 null。 */
-  const readHeader = (bytes: Uint8Array): WaveHeader | null => {
-    if (bytes.byteLength < WAVE_HEADER_LEN) return null;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, WAVE_HEADER_LEN);
-    const rate = view.getUint32(0, true);
-    const channels = view.getUint16(4, true);
-    const bits = view.getUint16(6, true);
-    if (rate === 0 || channels === 0) return null;
-    return { rate, channels, bits };
-  };
+  /** 读块头；委托给可单测的纯函数 `parseWaveHeader`。 */
+  const readHeader = (bytes: Uint8Array): WaveHeader | null => parseWaveHeader(bytes);
 
   return {
     push(data: ArrayBuffer | Uint8Array): void {

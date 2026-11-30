@@ -27,6 +27,8 @@ export interface ClipboardBridgeHandlers {
   readSystemText(): Promise<string>;
   /** 写操作系统剪贴板纯文本；其他本地程序随后可以直接粘贴。 */
   writeSystemText(text: string): Promise<void>;
+  /** 粘贴中途取消/失败/卸载时的收尾回调：释放已吞掉的修饰键，避免 Ctrl 永久粘滞。 */
+  onPasteCancel?: () => void;
 }
 
 /** 剪贴板桥句柄。 */
@@ -55,7 +57,18 @@ export function installClipboardBridge(handlers: ClipboardBridgeHandlers): Clipb
   let lastPushed: string | null = null;
   let echoTimer: number | null = null;
   let pasteTimer: number | null = null;
+  let pastePending = false;
   let disposed = false;
+
+  const cancelPendingPaste = () => {
+    if (!pastePending) return;
+    pastePending = false;
+    if (pasteTimer !== null) {
+      window.clearTimeout(pasteTimer);
+      pasteTimer = null;
+    }
+    handlers.onPasteCancel?.();
+  };
 
   const clearEcho = () => {
     lastPushed = null;
@@ -91,29 +104,51 @@ export function installClipboardBridge(handlers: ClipboardBridgeHandlers): Clipb
     if (pasteTimer !== null) window.clearTimeout(pasteTimer);
     pasteTimer = window.setTimeout(() => {
       pasteTimer = null;
-      if (!disposed && handlers.isActive()) handlers.pasteKeys();
+      pastePending = false;
+      if (!disposed && handlers.isActive()) {
+        handlers.pasteKeys();
+      } else {
+        handlers.onPasteCancel?.();
+      }
     }, REMOTE_PASTE_GRACE_MS);
   };
 
   return {
     async requestLocalPaste(): Promise<void> {
-      if (!handlers.isActive()) return;
+      if (disposed || !handlers.isActive()) {
+        handlers.onPasteCancel?.();
+        return;
+      }
+      pastePending = true;
       let raw = "";
       try {
         raw = await handlers.readSystemText();
       } catch (error: unknown) {
         console.warn("RDP 读取系统剪贴板失败：", error);
       }
+      if (disposed || !handlers.isActive()) {
+        cancelPendingPaste();
+        return;
+      }
       // 系统剪贴板没有文本时仍然补按键：远端可能自己就有可粘贴内容。
       const pushed = await pushLocal(raw);
+      if (disposed || !handlers.isActive()) {
+        cancelPendingPaste();
+        return;
+      }
       if (!pushed) {
-        if (normalizeText(raw).length === 0) schedulePasteKeys();
+        if (normalizeText(raw).length === 0) {
+          schedulePasteKeys();
+        } else {
+          // 文本超长或推送失败：必须通知调用方清掉 pastePendingRef 并释放已吞修饰键。
+          cancelPendingPaste();
+        }
         return;
       }
       schedulePasteKeys();
     },
     acceptRemoteText(raw: string): void {
-      if (disposed) return;
+      if (disposed || !handlers.isActive()) return;
       const text = normalizeText(raw);
       if (text.length === 0) return;
       if (lastPushed !== null && text === lastPushed) {
@@ -130,10 +165,7 @@ export function installClipboardBridge(handlers: ClipboardBridgeHandlers): Clipb
         window.clearTimeout(echoTimer);
         echoTimer = null;
       }
-      if (pasteTimer !== null) {
-        window.clearTimeout(pasteTimer);
-        pasteTimer = null;
-      }
+      cancelPendingPaste();
       lastPushed = null;
     },
   };

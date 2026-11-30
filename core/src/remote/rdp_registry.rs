@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 
@@ -73,6 +74,17 @@ const CHANGED_RATIO_THRESHOLD: f32 = 0.001;
 /// 调用方看到这个码应当继续等，而不是把步骤判死。
 pub const RDP_FRAME_PENDING: &str = "RDP_FRAME_PENDING";
 
+/// RDP 会话对外推送的三类单活流通道，用于新附着替换旧任务及会话关闭时统一取消。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RdpStreamKind {
+    /// 脏矩形画面推送流（`remote_rdp_attach`）。
+    Frame,
+    /// 远端 PCM 音频回流（`remote_rdp_audio_attach`）。
+    Audio,
+    /// 远端剪贴板文本回流（`remote_rdp_clipboard_attach`）。
+    Clipboard,
+}
+
 /// 一个画面窗口的订阅句柄。
 struct FrameSub {
     /// 推送通道；容量满说明渲染追不上，按「丢帧 + 下次整屏」处理。
@@ -122,6 +134,12 @@ struct RdpSlot {
     /// 与 `latest` 并存：`latest` 给 AI / 轮询读整屏，订阅者拿增量矩形自己合成；
     /// 两者都是同一帧序号，前端按序号去重即可。
     subs: Mutex<Vec<FrameSub>>,
+    /// 画面附着代次：新附着或关闭会话时递增，立刻通知旧任务退出。
+    frame_gen: watch::Sender<u64>,
+    /// 音频附着代次：防止切页签残留僵尸任务抢占单消费者音频队列。
+    audio_gen: watch::Sender<u64>,
+    /// 剪贴板附着代次：防止僵尸任务抢走远端文本并滞留 `Arc<RdpConnection>`。
+    clipboard_gen: watch::Sender<u64>,
 }
 
 /// 一次画面判定的结果。
@@ -175,6 +193,9 @@ impl RdpRegistry {
             probe_baseline: Mutex::new(None),
             pointer: Mutex::new(None),
             subs: Mutex::new(Vec::new()),
+            frame_gen: watch::channel(0).0,
+            audio_gen: watch::channel(0).0,
+            clipboard_gen: watch::channel(0).0,
         });
 
         // 先把帧泵句柄装进槽，再把槽插入表：反过来的话 `close` 可能抢在
@@ -291,6 +312,25 @@ impl RdpRegistry {
             .unwrap_or_else(|poison| poison.into_inner())
             .push(FrameSub { tx, needs_full: !seeded });
         Some(rx)
+    }
+
+    /// 为指定通道开启新一轮单活附着，立即取消同一会话该通道上先前残留的后台任务。
+    ///
+    /// 返回的 `watch::Receiver<u64>` 已对齐到当前代次；一旦有更新的附着覆盖或会话关闭，
+    /// `changed().await` 立刻就绪，调用方在 `select!` 中退出即可释放通道与连接引用。
+    pub fn begin_stream_attach(
+        &self,
+        id: u64,
+        kind: RdpStreamKind,
+    ) -> Option<watch::Receiver<u64>> {
+        let slot = self.slot(id)?;
+        let tx = match kind {
+            RdpStreamKind::Frame => &slot.frame_gen,
+            RdpStreamKind::Audio => &slot.audio_gen,
+            RdpStreamKind::Clipboard => &slot.clipboard_gen,
+        };
+        tx.send_modify(|generation| *generation = generation.wrapping_add(1));
+        Some(tx.subscribe())
     }
 
     /// 只读最新帧，不改 `last_delivered`：给画面判定和只读观察用。
@@ -436,8 +476,12 @@ impl RdpRegistry {
             return Ok(());
         };
 
-        // 先把存活标记落下再等帧泵：帧泵每轮开头都会检查它，最多晚一个等帧窗口退出。
+        // 先把存活标记落下并取消全部流附着任务，再等帧泵退出：
+        // 这样音频/剪贴板附着任务立刻从 select! 退出并放下 Arc<RdpConnection>，
+        // 后续 Arc::try_unwrap 才能走优雅关闭路径。
         mark_dead(&slot);
+        cancel_stream_attachments(&slot);
+        tokio::task::yield_now().await;
         let pump = slot.pump.lock().unwrap_or_else(|poison| poison.into_inner()).take();
         // 用 let 链合并两层判断：pump 为空（帧泵早已退出）与超时都只是「不需要再等」。
         if let Some(mut handle) = pump
@@ -581,9 +625,17 @@ fn now_unix_millis() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
+/// 递增三类流附着代次，通知全部挂在该槽位上的 Tauri Channel 转发任务立即退出。
+fn cancel_stream_attachments(slot: &RdpSlot) {
+    slot.frame_gen.send_modify(|generation| *generation = generation.wrapping_add(1));
+    slot.audio_gen.send_modify(|generation| *generation = generation.wrapping_add(1));
+    slot.clipboard_gen.send_modify(|generation| *generation = generation.wrapping_add(1));
+}
+
 /// 停掉一个槽位的帧泵并标记失效；不关闭连接（连接随 `RdpConnection` 的 Drop 释放）。
 fn retire_slot(slot: &RdpSlot) {
     mark_dead(slot);
+    cancel_stream_attachments(slot);
     // 关掉所有订阅端：前端画面窗口据此立刻停止等待，不必等下一个超时窗口。
     slot.subs.lock().unwrap_or_else(|poison| poison.into_inner()).clear();
     let handle = slot.pump.lock().unwrap_or_else(|poison| poison.into_inner()).take();
@@ -800,6 +852,9 @@ impl RdpSlot {
             probe_baseline: Mutex::new(None),
             pointer: Mutex::new(None),
             subs: Mutex::new(Vec::new()),
+            frame_gen: watch::channel(0).0,
+            audio_gen: watch::channel(0).0,
+            clipboard_gen: watch::channel(0).0,
         }
     }
 }
@@ -1004,5 +1059,33 @@ mod tests {
         registry.insert_for_test(32, Arc::new(RdpSlot::for_test()));
         let mut receiver = registry.subscribe(32, 2).expect("会话存在应能订阅");
         assert!(receiver.try_recv().is_err(), "还没有帧时不应凭空造一张");
+    }
+
+    #[tokio::test]
+    async fn begin_stream_attach_cancels_previous_and_close_cancels_all() {
+        let registry = RdpRegistry::new();
+        registry.insert_for_test(40, Arc::new(RdpSlot::for_test()));
+
+        let frame1 =
+            registry.begin_stream_attach(40, RdpStreamKind::Frame).expect("首次画面附着应成功");
+        let mut audio1 =
+            registry.begin_stream_attach(40, RdpStreamKind::Audio).expect("首次音频附着应成功");
+        let mut clip1 = registry
+            .begin_stream_attach(40, RdpStreamKind::Clipboard)
+            .expect("首次剪贴板附着应成功");
+
+        // 同类通道再次附着：旧画面附着立刻收到取消信号，音频与剪贴板不受影响。
+        let mut frame2 =
+            registry.begin_stream_attach(40, RdpStreamKind::Frame).expect("二次画面附着应成功");
+        assert!(frame1.has_changed().unwrap_or(false), "旧画面附着必须被新附着立即取消");
+        assert!(!frame2.has_changed().unwrap_or(true), "新画面附着初始不应触发取消");
+        assert!(!audio1.has_changed().unwrap_or(true), "音频附着不应受画面重挂影响");
+        assert!(!clip1.has_changed().unwrap_or(true), "剪贴板附着不应受画面重挂影响");
+
+        // 关闭会话：全部仍存活的附着任务立即收到取消通知。
+        registry.close(40).await.expect("关闭测试槽应成功");
+        assert!(frame2.changed().await.is_ok() || frame2.has_changed().is_err());
+        assert!(audio1.changed().await.is_ok() || audio1.has_changed().is_err());
+        assert!(clip1.changed().await.is_ok() || clip1.has_changed().is_err());
     }
 }

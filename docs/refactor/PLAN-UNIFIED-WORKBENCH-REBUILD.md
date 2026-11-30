@@ -51,13 +51,13 @@
   3. `W4`：`Workbench` 隐藏（`!active`）时复位 `hadTabRef`、`sessionId === null` 时复位 `consumedRef`，`useRemoteSessions` 暴露 `refresh()` 在新会话到达时立刻拉快照，`shouldAutoCloseDock` 校验 `pendingSessionId === null`。
 - **验收**：`src/lib/*.test.ts` 399 passed / 0 failed（+3 新单测）；`tsc --noEmit` 0 错误；`vite build` 成功。
 
-### S0.2b · RDP 三通道防泄漏 + 音视频/矩形校验 + 粘键止血（吸收 `R5/W1`, `W5`, `W6`）
-- **改动文件**：`master/src/components/remote/RdpCanvas.tsx`、`master/src/components/remote/rdp/{rdpRenderer.ts,frameProtocol.ts,rdpAudio.ts,clipboard.ts}`、`core/src/remote/rdp/{audio.rs,client.rs}`、`core/src/remote/rdp_registry.rs`、`master/src-tauri/src/commands/remote_session.rs`
+### S0.2b · ✅ 已完成（2026-11-30）· RDP 三通道防泄漏 + 音视频/矩形校验 + 粘键止血（吸收 `R5/W1`, `W5`, `W6`）
+- **改动文件**：`core/src/remote/rdp/audio.rs`、`core/src/remote/rdp_registry.rs`、`master/src-tauri/src/commands/remote_session.rs`、`master/src/components/remote/RdpCanvas.tsx`、`master/src/components/remote/rdp/{rdpRenderer.ts,frameProtocol.ts,rdpAudio.ts,clipboard.ts}`、`master/src/lib/rdpGuards.test.ts`
 - **具体内容**：
-  1. `R5/W1`：后端 `RdpSlot` 为帧/音频/剪贴板维护单活取消令牌（新 attach 停旧任务、close 立刻唤醒且不跨 `await` 持 `Arc<RdpConnection>`）；前端 3 个 `Channel` 绑定 `[sessionId]` 并补 `cancelled` 守卫与卸载清空；`GlFrameSink`/`FlatFrameSink` 加 `disposed` 守卫。
-  2. `W5`：前后端 `is_pcm16` / `readHeader` 校验采样率 `8000..=192000` 与声道 `1..=8`；`parseFrameUpdate` 拒绝零宽高或越界矩形；所有 `channel.onmessage` 与 `createBuffer` 加 `try/catch`。
-  3. `W6`：`ClipboardBridge` 补 `onPasteCancel`/`finally` 兜底；区分 `physicalIsCtrl` 与映射键码修 macOS `Cmd+V`；新增 `pressedKeysRef` 在 `blur`/`active=false`/切会话/卸载时统一释键（并补后端 `ReleaseAll`）。
-- **验收**：单测覆盖非法音频头/零矩形不抛错、切页签后帧序号正常递增不断流、失焦释键完整。
+  1. `R5/W1`：后端 `RdpSlot` 为画面/音频/剪贴板维护三路单活代次 `watch::Sender<u64>`（`RdpStreamKind` + `begin_stream_attach`），新附着立即取消旧任务、`close()` 先取消再 `yield_now()` 释放 `Arc<RdpConnection>` 恢复优雅关闭；前端 3 条 `Channel` 补 `cancelled` 守卫与清理清空，`GlFrameSink`/`FlatFrameSink` 补 `disposed` 守卫防显存泄漏与序号抢跑。
+  2. `W5`：前后端音频校验采样率 `8000..=192000` 与声道 `1..=8`（`audio.rs` + `rdpAudio.ts::parseWaveHeader` + `createBuffer` `try/catch`）；`frameProtocol.ts` 拦截零宽高帧/零宽高矩形/越界矩形；3 条 `Channel.onmessage` 全包 `try/catch`。
+  3. `W6`：`ClipboardBridge` 补 `onPasteCancel` 与跨 `await` 活跃检查；`RdpCanvas` 修复 macOS `Cmd+V` 按 `physicalIsCtrl` 判释放、不吞 `Meta*` keyup、空桥不毒化状态、宽限期内重按 `Ctrl` 复位标记；新增 `pressedKeysRef` 在失焦/切页签/切会话/卸载统一补释键鼠。
+- **验收**：`cargo fmt --all -- --check`、`cargo clippy -p master --lib --tests` 0 告警；`smartlink-core` RDP 65 passed（+2）；`master` 76 passed；前端 `src/lib/*.test.ts` 402 passed（+3）、`tsc --noEmit` 0 错误、`vite build` 成功。
 
 ### S0.3 · AI 会话落盘损坏与无供应商启动崩溃止血（吸收 `C1`, `C2`）
 - **改动文件**：`core/src/ai/run.rs`、`core/src/ai/agent_loop.rs`

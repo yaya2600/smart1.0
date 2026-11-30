@@ -259,6 +259,11 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
   const cursorCssRef = useRef<string | null>(null);
   /** 仍处于按下状态、尚未补发抬起的鼠标键。 */
   const pressedButtonsRef = useRef<Set<MouseButton>>(new Set());
+  /** 仍处于按下状态、尚未补发抬起的键盘键 code（含 Alt/Ctrl/Shift/Meta/字母键）。 */
+  const pressedKeysRef = useRef<Set<string>>(new Set());
+  /** 当前标签是否处于前台激活态；供异步剪贴板回调读取最新可见性。 */
+  const activeRef = useRef(active);
+  activeRef.current = active;
   /** 最近一次指针所在的远端坐标；补发抬起时没有新事件，只能沿用它。 */
   const lastPointRef = useRef<RemotePoint | null>(null);
   /** 首帧未到时按下的键：先记本地坐标，拿到画面尺寸后再补发按下。 */
@@ -283,12 +288,12 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
   /** 每秒刷新一次的帧率；null 表示还没统计过。 */
   const [fpsBadge, setFpsBadge] = useState<number | null>(null);
 
-  // 组件卸载后不再排帧，避免把定时器与队列留到 React 树之外。
+  // 组件卸载后不再排帧，避免把定时器留到 React 树之外；queueRef 由下方 releaseAllButtons 统一排空，
+  // 防止卸载清理顺序把待发按下提前清空导致补抬起丢失。
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
-      queueRef.current = [];
       if (flushRafRef.current !== null) {
         window.cancelAnimationFrame(flushRafRef.current);
         flushRafRef.current = null;
@@ -297,32 +302,54 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
   }, []);
 
   /**
-   * 把仍按着的鼠标键逐个补发抬起。
+   * 把仍按着的鼠标键与键盘键逐个补发抬起，并重置粘贴状态。
    *
-   * ironrdp-input 按「当前按键状态」去重：丢一次抬起，该键就永久停在按下，
-   * 之后所有点击都会被当成重复事件吞掉，表现为「画面在动、鼠标点不动」。
-   * 所以卸载、切会话、失焦、指针取消都必须主动补齐；这里绕开 `send` 的
+   * ironrdp-input 按「当前按键状态」去重：丢一次抬起，该键就永久停在按下
+   * （例如 Alt+Tab 失焦后 AltLeft 永久卡死、或鼠标点不动）。
+   * 所以卸载、切会话、切标签、失焦、指针取消都必须主动补齐；这里绕开 `send` 的
    * active 门，直接按会话 id 发，避免切标签后补发被丢弃。
    */
   const releaseAllButtons = useCallback(() => {
     pendingDownRef.current = null;
-    if (pressedButtonsRef.current.size === 0) return;
+    pastePendingRef.current = false;
+    pasteModifierReleasedRef.current = false;
+    pasteSuppressVUpRef.current = false;
+    heldModifiersRef.current.clear();
+    modifierHeldRef.current = false;
+
     const buttons = Array.from(pressedButtonsRef.current);
     pressedButtonsRef.current.clear();
-    // 坐标依次回退：最后指针位置 → 画面中心。两者都没有说明远端桌面还没建立，
-    // 这时不存在已发出的按下，直接结束；不再因为拿不到坐标就把抬起吞掉。
-    const point = lastPointRef.current ?? frameCenterPoint(frameSizeRef.current);
-    if (point === null) return;
-    // 队列里可能还压着同一批按下：必须先发旧事件，再补抬起，否则顺序颠倒会再次卡住。
+    const keys = Array.from(pressedKeysRef.current);
+    pressedKeysRef.current.clear();
+
+    if (buttons.length === 0 && keys.length === 0) {
+      queueRef.current = [];
+      return;
+    }
+
     const pending = queueRef.current;
     queueRef.current = [];
-    const releases: RdpInputEvent[] = buttons.map((button) => ({
-      kind: "mouseButton",
-      button,
-      pressed: false,
-      x: point.x,
-      y: point.y,
-    }));
+    const releases: RdpInputEvent[] = [];
+
+    if (buttons.length > 0) {
+      // 坐标依次回退：最后指针位置 → 画面中心。两者都没有说明远端桌面还没建立。
+      const point = lastPointRef.current ?? frameCenterPoint(frameSizeRef.current);
+      if (point !== null) {
+        for (const button of buttons) {
+          releases.push({
+            kind: "mouseButton",
+            button,
+            pressed: false,
+            x: point.x,
+            y: point.y,
+          });
+        }
+      }
+    }
+    for (const code of keys) {
+      releases.push({ kind: "key", code, pressed: false });
+    }
+    if (pending.length === 0 && releases.length === 0) return;
     void remoteApi.rdpInput(sessionId, [...pending, ...releases]).catch(() => {
       // 会话已结束时补发必然失败，不再刷控制台。
     });
@@ -337,14 +364,10 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     releaseAllButtons();
   }, [active, releaseAllButtons]);
 
-  // 窗口失焦：用户可能拖出窗口后松手，keyup/pointerup 收不到，只能主动补。
+  // 窗口失焦：用户可能 Alt+Tab 或拖出窗口后松手，keyup/pointerup 收不到，主动补齐全部键鼠。
   useEffect(() => {
     const handleBlur = () => {
       releaseAllButtons();
-      // 失焦后收不到物理 keyup：粘贴宽限期作废，避免下一次 V 的抬起被误吞。
-      pastePendingRef.current = false;
-      pasteSuppressVUpRef.current = false;
-      heldModifiersRef.current.clear();
     };
     window.addEventListener("blur", handleBlur);
     return () => window.removeEventListener("blur", handleBlur);
@@ -362,6 +385,12 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     pendingDownRef.current = null;
     lastPointRef.current = null;
     pressedButtonsRef.current.clear();
+    pressedKeysRef.current.clear();
+    pastePendingRef.current = false;
+    pasteModifierReleasedRef.current = false;
+    pasteSuppressVUpRef.current = false;
+    heldModifiersRef.current.clear();
+    modifierHeldRef.current = false;
     // 换会话就把系统光标恢复默认并丢掉位图缓存：旧会话可能停在「隐藏」或旧位图，带过去会错位。
     cursorKeyRef.current = null;
     cursorCssRef.current = null;
@@ -545,21 +574,45 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
    */
   const sendPasteKeys = useCallback(() => {
     const physicalCode = pasteModifierCodeRef.current;
-    // macOS 的 Cmd 在远端 Windows 里不是粘贴键，统一换成左 Ctrl。
+    // 用物理键判断（不是映射后的 modifierCode）：macOS Cmd 映射到 ControlLeft 后，
+    // 物理松开 Cmd 不会发 ControlLeft 抬起，所以 Cmd+V 必须恒定补一记 ControlLeft 抬起。
+    const physicalIsCtrl = physicalCode === "ControlLeft" || physicalCode === "ControlRight";
     const modifierCode =
       physicalCode === "MetaLeft" || physicalCode === "MetaRight" ? "ControlLeft" : physicalCode;
-    const modifierIsCtrl = modifierCode === "ControlLeft" || modifierCode === "ControlRight";
     const releaseModifier =
-      !modifierIsCtrl || pasteModifierReleasedRef.current || !document.hasFocus();
+      !physicalIsCtrl || pasteModifierReleasedRef.current || !document.hasFocus();
     const events: RdpInputEvent[] = [
       { kind: "key", code: modifierCode, pressed: true },
       { kind: "key", code: "KeyV", pressed: true },
       { kind: "key", code: "KeyV", pressed: false },
     ];
-    if (releaseModifier) events.push({ kind: "key", code: modifierCode, pressed: false });
+    if (releaseModifier) {
+      events.push({ kind: "key", code: modifierCode, pressed: false });
+      pressedKeysRef.current.delete(modifierCode);
+    } else {
+      pressedKeysRef.current.add(modifierCode);
+    }
     sendCritical(events);
     pastePendingRef.current = false;
     pasteModifierReleasedRef.current = false;
+  }, [sendCritical]);
+
+  /** 粘贴中途超限/失败/切页签取消时的兜底：归零粘贴状态并释放已被吞掉的物理 Ctrl。 */
+  const cancelPaste = useCallback(() => {
+    const wasPending = pastePendingRef.current;
+    const physicalCode = pasteModifierCodeRef.current;
+    const wasReleased = pasteModifierReleasedRef.current;
+    pastePendingRef.current = false;
+    pasteModifierReleasedRef.current = false;
+    pasteSuppressVUpRef.current = false;
+    if (
+      wasPending &&
+      wasReleased &&
+      (physicalCode === "ControlLeft" || physicalCode === "ControlRight")
+    ) {
+      pressedKeysRef.current.delete(physicalCode);
+      sendCritical([{ kind: "key", code: physicalCode, pressed: false }]);
+    }
   }, [sendCritical]);
 
   /**
@@ -588,57 +641,66 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     const canvas = canvasRef.current;
     if (canvas === null) return;
 
+    let cancelled = false;
     const sink = createRdpFrameSink(canvas);
     sinkRef.current = sink;
     sequenceRef.current = 0;
 
     const channel = new Channel<ArrayBuffer>();
     channel.onmessage = (buffer) => {
-      const update = parseFrameUpdate(buffer);
-      // 坏消息或旧序号直接丢：通道只保证整条到达，不保证先后。
-      if (update === null || update.sequence <= sequenceRef.current) return;
-      sequenceRef.current = update.sequence;
+      if (cancelled) return;
+      try {
+        const update = parseFrameUpdate(buffer);
+        // 坏消息或旧序号直接丢：通道只保证整条到达，不保证先后。
+        if (update === null || update.sequence <= sequenceRef.current) return;
+        sequenceRef.current = update.sequence;
 
-      const size = frameSizeRef.current;
-      if (size === null || size.width !== update.width || size.height !== update.height) {
-        // 首帧与分辨率变化都要重排：画布 CSS 尺寸依赖远端桌面宽高比。
-        frameSizeRef.current = { width: update.width, height: update.height };
-        layoutCanvas();
-        // 首帧前按下的键一直没发出去（拿不到远端坐标），这里补发；
-        // 否则这次点击永远到不了远端，而前端却以为已经按下了。
-        const pending = pendingDownRef.current;
-        if (pending !== null) {
-          pendingDownRef.current = null;
-          const point = toRemotePoint(pending.clientX, pending.clientY);
-          if (point !== null) {
-            lastPointRef.current = point;
-            pressedButtonsRef.current.add(pending.button);
-            queueRef.current.push({
-              kind: "mouseButton",
-              button: pending.button,
-              pressed: true,
-              x: point.x,
-              y: point.y,
-            });
-            scheduleFlush();
+        const size = frameSizeRef.current;
+        if (size === null || size.width !== update.width || size.height !== update.height) {
+          // 首帧与分辨率变化都要重排：画布 CSS 尺寸依赖远端桌面宽高比。
+          frameSizeRef.current = { width: update.width, height: update.height };
+          layoutCanvas();
+          // 首帧前按下的键一直没发出去（拿不到远端坐标），这里补发；
+          // 否则这次点击永远到不了远端，而前端却以为已经按下了。
+          const pending = pendingDownRef.current;
+          if (pending !== null) {
+            pendingDownRef.current = null;
+            const point = toRemotePoint(pending.clientX, pending.clientY);
+            if (point !== null) {
+              lastPointRef.current = point;
+              pressedButtonsRef.current.add(pending.button);
+              queueRef.current.push({
+                kind: "mouseButton",
+                button: pending.button,
+                pressed: true,
+                x: point.x,
+                y: point.y,
+              });
+              scheduleFlush();
+            }
           }
         }
+        sink.draw(update);
+        frameCountRef.current += 1;
+        setHasFrame(true);
+      } catch (error: unknown) {
+        // 绝不让异常逃出 Channel.onmessage，否则 Tauri 内部序号停转会永久冻住画面通道。
+        console.warn("RDP 画面帧处理异常，已跳过本帧：", error);
       }
-      sink.draw(update);
-      frameCountRef.current += 1;
-      setHasFrame(true);
     };
 
     void invoke<void>(CMD.remoteRdpAttach, { sessionId, onFrame: channel }).catch(
       (error: unknown) => {
         // 只告警一次：订阅失败通常意味着会话正在退出，重试交给切标签/重连。
-        if (sinkWarnedRef.current) return;
+        if (cancelled || sinkWarnedRef.current) return;
         sinkWarnedRef.current = true;
         console.warn("RDP 画面通道订阅失败：", error);
       },
     );
 
     return () => {
+      cancelled = true;
+      channel.onmessage = () => {};
       sink.dispose();
       sinkRef.current = null;
     };
@@ -650,19 +712,29 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     if (!active) return;
     const player = createRdpAudioPlayer();
     if (player === null) return;
+    let cancelled = false;
     player.setMuted(isAudioMuted());
 
     const unsubscribe = subscribeAudioMuted(() => player.setMuted(isAudioMuted()));
     const channel = new Channel<ArrayBuffer>();
-    channel.onmessage = (buffer) => player.push(buffer);
+    channel.onmessage = (buffer) => {
+      if (cancelled) return;
+      try {
+        player.push(buffer);
+      } catch (error: unknown) {
+        console.warn("RDP 声音块处理异常，已跳过：", error);
+      }
+    };
     void invoke<void>(CMD.remoteRdpAudioAttach, { sessionId, onAudio: channel }).catch(
       (error: unknown) => {
         // 会话可能正在退出；重试交给切标签/重连，不弹窗。
-        console.warn("RDP 声音通道订阅失败：", error);
+        if (!cancelled) console.warn("RDP 声音通道订阅失败：", error);
       },
     );
 
     return () => {
+      cancelled = true;
+      channel.onmessage = () => {};
       unsubscribe();
       player.dispose();
     };
@@ -672,30 +744,41 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
   // 只在标签前台时接管，切走的标签不动系统剪贴板。
   useEffect(() => {
     if (!active) return;
+    let cancelled = false;
 
     const bridge = installClipboardBridge({
       pushText: (text) => invoke<void>(CMD.remoteRdpClipboardSet, { sessionId, text }),
       pasteKeys: sendPasteKeys,
-      isActive: () => aliveRef.current,
+      onPasteCancel: cancelPaste,
+      isActive: () => aliveRef.current && activeRef.current,
       readSystemText: () => invoke<string>(CMD.systemClipboardReadText),
       writeSystemText: (text) => invoke<void>(CMD.systemClipboardWriteText, { text }),
     });
     bridgeRef.current = bridge;
 
     const channel = new Channel<string>();
-    channel.onmessage = (text) => bridge.acceptRemoteText(text);
+    channel.onmessage = (text) => {
+      if (cancelled) return;
+      try {
+        bridge.acceptRemoteText(text);
+      } catch (error: unknown) {
+        console.warn("RDP 剪贴板回流处理异常：", error);
+      }
+    };
     void invoke<void>(CMD.remoteRdpClipboardAttach, { sessionId, onText: channel }).catch(
       (error: unknown) => {
         // 会话可能正在退出；重试交给切标签/重连，不弹窗。
-        console.warn("RDP 剪贴板通道订阅失败：", error);
+        if (!cancelled) console.warn("RDP 剪贴板通道订阅失败：", error);
       },
     );
 
     return () => {
+      cancelled = true;
+      channel.onmessage = () => {};
       if (bridgeRef.current === bridge) bridgeRef.current = null;
       bridge.dispose();
     };
-  }, [sessionId, active, sendPasteKeys]);
+  }, [sessionId, active, sendPasteKeys, cancelPaste]);
 
   // 光标状态单独低频轮询：与画面通道解耦，静止桌面也能更新光标形状。
   useEffect(() => {
@@ -830,6 +913,9 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     // Ctrl+V：本地系统剪贴板 → 远端剪贴板 → 补按键；V 本身不发给远端。
     if (isLocalPasteShortcut(event, code)) {
       event.preventDefault();
+      const bridge = bridgeRef.current;
+      // 桥未挂载时绝不置 pastePendingRef，否则后续 Ctrl keyup 会被永久吞掉。
+      if (bridge === null) return;
       modifierHeldRef.current = true;
       pastePendingRef.current = true;
       pasteModifierReleasedRef.current = false;
@@ -842,14 +928,19 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
         : heldModifiersRef.current.has("MetaRight")
           ? "MetaRight"
           : "MetaLeft";
-      void bridgeRef.current?.requestLocalPaste();
+      void bridge.requestLocalPaste();
       return;
     }
     // 抢占浏览器默认行为：Tab、方向键、Ctrl+R 等都要发到远端而不是操作本页。
     event.preventDefault();
     if (isCtrlOrMetaCode(code)) heldModifiersRef.current.add(code);
+    // 宽限期内用户再次按下同一个 Ctrl：取消“已松开”标记，避免补发序列误释放刚按下的 Ctrl。
+    if (pastePendingRef.current && code === pasteModifierCodeRef.current) {
+      pasteModifierReleasedRef.current = false;
+    }
     // 同步修饰键状态：Ctrl/Alt/Meta 组合是快捷键，输入法上屏时不能再补 text。
     modifierHeldRef.current = event.ctrlKey || event.altKey || event.metaKey;
+    pressedKeysRef.current.add(code);
     send([{ kind: "key", code, pressed: true }]);
   };
 
@@ -867,8 +958,12 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
       modifierHeldRef.current = event.ctrlKey || event.altKey || event.metaKey;
       return;
     }
-    // 宽限期内松开物理修饰键：不能先于补发的 Ctrl+V 送到远端，否则粘贴被拆成孤立 V。
-    if (pastePendingRef.current && code === pasteModifierCodeRef.current) {
+    // 宽限期内只吞物理 Ctrl 抬起（不吞 macOS Meta*，否则 MetaLeft/Win 键会永远卡在远端按下态）。
+    if (
+      pastePendingRef.current &&
+      (code === "ControlLeft" || code === "ControlRight") &&
+      code === pasteModifierCodeRef.current
+    ) {
       event.preventDefault();
       heldModifiersRef.current.delete(code);
       pasteModifierReleasedRef.current = true;
@@ -877,6 +972,7 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     }
     event.preventDefault();
     if (isCtrlOrMetaCode(code)) heldModifiersRef.current.delete(code);
+    pressedKeysRef.current.delete(code);
     // keyup 上的修饰键标志反映松开后的状态，单独松开 Control 时会归零。
     modifierHeldRef.current = event.ctrlKey || event.altKey || event.metaKey;
     sendCritical([{ kind: "key", code, pressed: false }]);
