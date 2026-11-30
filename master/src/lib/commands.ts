@@ -149,12 +149,12 @@ export const CMD = {
   remoteClose: "remote_close",
   /** 取全部会话状态快照（UI 每秒轮询）。 */
   remoteStatus: "remote_status",
-  /** 写 SSH 终端输入（base64）。 */
-  remoteSshWrite: "remote_ssh_write",
+  /** 写 SSH 终端输入（UTF-8 原文，不经过 Base64）。 */
+  remoteSshWriteUtf8: "remote_ssh_write_utf8",
+  /** 订阅 SSH PTY 原始字节推送流（Tauri Channel 二进制流）。 */
+  remoteSshAttach: "remote_ssh_attach",
   /** 改 SSH PTY 尺寸。 */
   remoteSshResize: "remote_ssh_resize",
-  /** 按游标拉 SSH 增量输出（base64）。 */
-  remoteSshRead: "remote_ssh_read",
   /** RDP 键鼠事件（人工与 AI 共用同一条通道）。 */
   remoteRdpInput: "remote_rdp_input",
   /** 取一次远端光标状态；null 表示这一轮没有新状态。 */

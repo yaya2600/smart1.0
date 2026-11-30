@@ -62,3 +62,46 @@ fn dead_session_expired_checks_retention_boundary() {
         DEAD_SESSION_RETENTION
     ));
 }
+
+/// 历史积压全量分块读取：超 64 KiB 时按上限切块并推进到精确 `end` 游标。
+#[test]
+fn read_all_from_chunks_backlog_up_to_end() {
+    let mut buffer = OutputBuffer::new();
+    let payload = vec![b'A'; READ_CHUNK_MAX_BYTES + 123];
+    let end = buffer.append(&payload);
+    assert_eq!(end, payload.len() as u64);
+
+    let (chunks, next_cursor) = buffer.read_all_from(0);
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(chunks[0].len(), READ_CHUNK_MAX_BYTES);
+    assert_eq!(chunks[1].len(), 123);
+    assert_eq!(next_cursor, end);
+
+    let (empty, same_cursor) = buffer.read_all_from(next_cursor);
+    assert!(empty.is_empty());
+    assert_eq!(same_cursor, end);
+}
+
+/// `slice_unseen_chunk`：已发送过整块返回 None，部分重叠只截未发尾部，全新块整段返回。
+#[test]
+fn slice_unseen_chunk_deduplicates_exact_and_partial_overlap() {
+    assert_eq!(slice_unseen_chunk(b"hello", 5, 5), None);
+    assert_eq!(slice_unseen_chunk(b"hello", 5, 10), None);
+    assert_eq!(slice_unseen_chunk(b"hello", 10, 7), Some(&b"llo"[..]));
+    assert_eq!(slice_unseen_chunk(b"hello", 10, 5), Some(&b"hello"[..]));
+    assert_eq!(slice_unseen_chunk(b"", 10, 0), None);
+}
+
+/// T1 回归：建连/认证/开壳单步超时辅助遇到挂死 future 必须在预算内返回 `SSH_TIMEOUT`。
+#[tokio::test]
+async fn await_open_step_times_out_with_ssh_timeout_code() {
+    let err = await_open_step::<(), _>(
+        Duration::from_millis(15),
+        "连接超时测试",
+        std::future::pending::<()>(),
+    )
+    .await
+    .expect_err("挂死 future 必须超时失败");
+    assert_eq!(err.code(), SSH_TIMEOUT);
+    assert!(err.to_string().contains("连接超时测试"));
+}

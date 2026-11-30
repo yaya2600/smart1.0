@@ -12,9 +12,11 @@ use serde::Serialize;
 use smartlink_app::Core;
 use smartlink_core::remote::input::RdpInputEvent;
 use smartlink_core::remote::rdp_registry::RdpStreamKind;
+use smartlink_core::remote::ssh_pty::{PtyStreamEvent, slice_unseen_chunk};
 use smartlink_core::remote::{REMOTE_LOG_TARGET, RemoteProtocol, RemoteSessionId, SessionState};
 use tauri::State;
-use tracing::warn;
+use tokio::sync::broadcast::error::RecvError;
+use tracing::{info, warn};
 
 /// RDP 桌面单边像素上限；超出按畸形值拒收，避免把异常尺寸送进协议层。
 const MAX_RDP_DIMENSION: u16 = 4096;
@@ -183,6 +185,120 @@ pub async fn remote_ssh_write(
         .decode(data_base64.as_bytes())
         .map_err(|error| invalid_args(&format!("终端输入不是合法 base64：{error}")))?;
     state.remote_pty.write(session_id, &bytes).await.map_err(|error| error.to_string())
+}
+
+/// 写 SSH 终端输入；直接接受 UTF-8 原文，省去 Base64 编解码开销。
+#[tauri::command]
+pub async fn remote_ssh_write_utf8(
+    state: State<'_, Arc<Core>>,
+    session_id: u64,
+    data: String,
+) -> Result<(), String> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    state.remote_pty.write(session_id, data.as_bytes()).await.map_err(|error| error.to_string())
+}
+
+/// 订阅 SSH PTY 原始字节推送流（Tauri Channel 二进制流）。
+///
+/// 先把 `from_cursor` 之后已在内存窗口里的历史分块按序发出，再持续转发实时广播；
+/// 同会话重复订阅会经代次信号自动结束旧推送任务，前端卸载通道或远端关闭时自然退出。
+#[tauri::command]
+pub async fn remote_ssh_attach(
+    state: State<'_, Arc<Core>>,
+    session_id: u64,
+    from_cursor: Option<u64>,
+    on_output: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+) -> Result<(), String> {
+    let info = state
+        .remote
+        .get(RemoteSessionId(session_id))
+        .ok_or_else(|| format!("NOT_FOUND: 远程会话 {session_id} 不存在"))?;
+    if !matches!(info.protocol, RemoteProtocol::Ssh) {
+        return Err(invalid_args("该会话不是 SSH，终端推送通道只服务 SSH PTY"));
+    }
+
+    let start_cursor = from_cursor.unwrap_or(0);
+    let subscription =
+        state.remote_pty.subscribe(session_id, start_cursor).map_err(|error| error.to_string())?;
+    info!(
+        target: REMOTE_LOG_TARGET,
+        session_id,
+        start_cursor,
+        backlog_chunks = subscription.backlog.len(),
+        closed = subscription.closed,
+        "SSH PTY 输出推送通道已挂接"
+    );
+
+    let core = Arc::clone(state.inner());
+    tauri::async_runtime::spawn(async move {
+        let mut sent_cursor = subscription.cursor;
+        let mut cancel = subscription.cancel;
+        let mut receiver = subscription.receiver;
+
+        // 先把订阅瞬间窗口内已有历史按序送给前端，确保 MOTD 与提示符不丢。
+        for chunk in subscription.backlog {
+            if cancel.has_changed().unwrap_or(true) {
+                return;
+            }
+            if on_output.send(tauri::ipc::InvokeResponseBody::Raw(chunk)).is_err() {
+                return;
+            }
+        }
+        if subscription.closed {
+            return;
+        }
+
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.changed() => break,
+                event = receiver.recv() => {
+                    match event {
+                        Ok(PtyStreamEvent::Data(chunk)) => {
+                            let Some(unseen) = slice_unseen_chunk(
+                                &chunk.bytes,
+                                chunk.end_cursor,
+                                sent_cursor,
+                            ) else {
+                                continue;
+                            };
+                            sent_cursor = chunk.end_cursor;
+                            if on_output.send(tauri::ipc::InvokeResponseBody::Raw(unseen.to_vec())).is_err() {
+                                break;
+                            }
+                        }
+                        Ok(PtyStreamEvent::Closed) | Err(RecvError::Closed) => break,
+                        Err(RecvError::Lagged(skipped)) => {
+                            warn!(
+                                target: REMOTE_LOG_TARGET,
+                                session_id,
+                                skipped,
+                                sent_cursor,
+                                "SSH PTY 推送消费者落后，按滚动窗口回补"
+                            );
+                            match core.remote_pty.catch_up(session_id, sent_cursor) {
+                                Ok((chunks, next_cursor)) => {
+                                    sent_cursor = next_cursor;
+                                    for chunk in chunks {
+                                        if on_output
+                                            .send(tauri::ipc::InvokeResponseBody::Raw(chunk))
+                                            .is_err()
+                                        {
+                                            return;
+                                        }
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+    Ok(())
 }
 
 /// 改 PTY 尺寸；参数顺序是 rows 在前、cols 在后（与前端 `sshResize` 一致）。

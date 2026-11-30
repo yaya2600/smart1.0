@@ -1,16 +1,15 @@
-// SSH 终端：xterm 负责渲染，50ms 游标轮询负责增量输出，PTY 尺寸随容器回传。
-// 页面铁律：只经 remoteApi 的 Tauri command 与后端通信，不出现 fetch / XHR / WebSocket。
+// SSH 终端：xterm 负责渲染，Tauri Channel 实时推送原始字节流，输入直传 UTF-8，PTY 尺寸随容器回传。
+// 页面铁律：只经 Tauri command / Channel 与后端通信，不出现 fetch / XHR / WebSocket。
 import { useEffect, useRef } from "react";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
+import { CMD } from "../../lib/commands";
 import { remoteApi } from "../../lib/remoteApi";
+import { canMeasureTerminalHost, TerminalSizeTracker } from "./sshTerminalSize";
 import "./terminal.css";
 
-/** 轮询间隔（毫秒）：50ms 兼顾回显延迟与 IPC 压力；后端按游标返回增量，空结果很便宜。 */
-const POLL_INTERVAL_MS = 50;
-/** 单次 btoa 的字节上限：String.fromCharCode 展开参数过多会爆栈，超过就分块拼接。 */
-const BASE64_CHUNK_BYTES = 8192;
 /** 终端字号（像素）：fit 插件按它算字符格，rows/cols 与之一一对应，改字号必须同步回传尺寸。 */
 const FONT_SIZE_PX = 13;
 /** 回滚缓冲行数：够看清最近输出，又不至于让内存随长会话无限增长。 */
@@ -33,46 +32,25 @@ function readTheme(style: CSSStyleDeclaration): ITheme {
   };
 }
 
-/** UTF-8 文本转标准 base64；分块避免大段粘贴时 fromCharCode 参数过多爆栈。 */
-function base64FromUtf8(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let binary = "";
-  for (let start = 0; start < bytes.length; start += BASE64_CHUNK_BYTES) {
-    const chunk = bytes.subarray(start, start + BASE64_CHUNK_BYTES);
-    binary += String.fromCharCode(...chunk);
-  }
-  return btoa(binary);
-}
-
-/** base64 转字节：交给 xterm 按 UTF-8 解码，中文与宽字符都不会被按 Latin-1 撕开。 */
-function base64ToBytes(data: string): Uint8Array {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
 /**
  * SSH 终端视图。
- * @param sessionId 后端会话 id；变化时重建终端并从游标 0 重新拉取
- * @param active 所在标签是否可见；false 只停轮询，不销毁终端，切回来能接上原上下文
+ * @param sessionId 后端会话 id；变化时重建终端并重新挂接推送通道
+ * @param active 所在标签是否可见；切回可见时自动聚焦并补做一次尺寸适配，后台仍持续接收推送不丢缓冲
  */
 export function SshTerminal({ sessionId, active = true }: { sessionId: number; active?: boolean }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
-  const cursorRef = useRef(0);
-  const readWarnedRef = useRef(false);
+  const fitAndReportRef = useRef<(() => void) | null>(null);
+  const attachWarnedRef = useRef(false);
   const writeWarnedRef = useRef(false);
 
-  // 终端生命周期只跟 sessionId 走：切标签不重建，避免丢失滚动缓冲与光标位置。
+  // 终端与推送通道生命周期只跟 sessionId 走：切标签不重建、不断流，切回来即可看到最新输出与光标。
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
 
-    cursorRef.current = 0;
-    readWarnedRef.current = false;
+    let disposed = false;
+    attachWarnedRef.current = false;
     writeWarnedRef.current = false;
 
     const style = getComputedStyle(host);
@@ -91,28 +69,31 @@ export function SshTerminal({ sessionId, active = true }: { sessionId: number; a
     term.open(host);
     termRef.current = term;
 
-    // 只在行列真的变了才打 RPC，ResizeObserver 抖动时不至于把命令队列塞满。
-    let sentRows = -1;
-    let sentCols = -1;
+    const sizeTracker = new TerminalSizeTracker();
     const reportSize = () => {
-      // 容器还没布局（如隐藏标签首次挂载）时可能是 0 行，等下一次观察再报。
-      if (term.rows <= 0 || term.cols <= 0) return;
-      if (term.rows === sentRows && term.cols === sentCols) return;
-      sentRows = term.rows;
-      sentCols = term.cols;
-      void remoteApi.sshResize(sessionId, term.rows, term.cols).catch(() => {
-        // 会话可能已关闭；尺寸丢失不影响后续输入输出，下次变化会再报。
+      if (disposed) return;
+      const rows = term.rows;
+      const cols = term.cols;
+      if (!sizeTracker.beginReport(rows, cols)) return;
+      void remoteApi.sshResize(sessionId, rows, cols).catch(() => {
+        // 失败时回滚去重槽位（W15），确保会话就绪或下次缩放时自动重报。
+        sizeTracker.rollbackFailure(rows, cols);
       });
     };
 
     const fitAndReport = () => {
+      if (disposed) return;
+      // 隐藏标签首次挂载时容器是 0×0，绝不把 xterm 默认 24×80 假尺寸发给 sshd（W15）。
+      if (!canMeasureTerminalHost(host.clientWidth, host.clientHeight)) return;
       try {
         fit.fit();
       } catch {
-        // 容器尺寸为 0 时 fit 会抛错；吞掉等下一次观察，不能因此拆掉终端。
+        // 极端布局瞬间 fit 可能抛错；吞掉等下一次观察，不能因此拆掉终端。
+        return;
       }
       reportSize();
     };
+    fitAndReportRef.current = fitAndReport;
 
     fitAndReport();
 
@@ -120,7 +101,8 @@ export function SshTerminal({ sessionId, active = true }: { sessionId: number; a
     observer.observe(host);
 
     const inputSub = term.onData((data) => {
-      void remoteApi.sshWrite(sessionId, base64FromUtf8(data)).catch((error: unknown) => {
+      if (disposed || data.length === 0) return;
+      void remoteApi.sshWriteUtf8(sessionId, data).catch((error: unknown) => {
         if (!writeWarnedRef.current) {
           writeWarnedRef.current = true;
           console.warn("SSH 写入失败，本节会话后续失败将静默：", error);
@@ -128,7 +110,35 @@ export function SshTerminal({ sessionId, active = true }: { sessionId: number; a
       });
     });
 
+    // 原始字节推送通道：后端先重放内存滚动窗口内的历史分块，再实时广播新增字节。
+    const channel = new Channel<ArrayBuffer>();
+    channel.onmessage = (buffer) => {
+      if (disposed) return;
+      try {
+        const bytes = new Uint8Array(buffer);
+        if (bytes.byteLength > 0) {
+          term.write(bytes);
+        }
+      } catch (error: unknown) {
+        // 绝不让异常逃出 Channel.onmessage，避免冻住 Tauri 通道序号。
+        console.warn("SSH 输出块写入 xterm 失败，已跳过：", error);
+      }
+    };
+
+    void invoke<void>(CMD.remoteSshAttach, {
+      sessionId,
+      fromCursor: 0,
+      onOutput: channel,
+    }).catch((error: unknown) => {
+      if (disposed || attachWarnedRef.current) return;
+      attachWarnedRef.current = true;
+      console.warn("SSH 输出推送通道订阅失败：", error);
+    });
+
     return () => {
+      disposed = true;
+      channel.onmessage = () => {};
+      fitAndReportRef.current = null;
       inputSub.dispose();
       observer.disconnect();
       termRef.current = null;
@@ -136,54 +146,13 @@ export function SshTerminal({ sessionId, active = true }: { sessionId: number; a
     };
   }, [sessionId]);
 
-  // 会话建好或切回标签时把焦点交给 xterm：连上就能直接打字，不用先点一下终端。
-  // 隐藏标签（display:none）里 focus 会被浏览器忽略，等 active 变 true 再试。
+  // 会话建好或切回标签时补一次尺寸适配并把焦点交给 xterm：连上就能直接打字，不用先点一下终端。
+  // 隐藏标签（display:none）里 focus 与排版都会被浏览器延迟，等 active 变 true 再试。
   useEffect(() => {
     if (!active) return;
+    fitAndReportRef.current?.();
     termRef.current?.focus();
   }, [active, sessionId]);
-
-  // 轮询单独成 effect：active 切换只起停计时器，终端与游标都保留，切回来还能续读。
-  useEffect(() => {
-    if (!active) return;
-
-    let stopped = false;
-    let inFlight = false;
-
-    const tick = async () => {
-      const term = termRef.current;
-      // 同一时刻只放一个 sshRead 在飞，避免 50ms 定时器在慢 IPC 上堆叠。
-      if (!term || inFlight || stopped) return;
-      inFlight = true;
-      try {
-        const chunk = await remoteApi.sshRead(sessionId, cursorRef.current);
-        if (stopped) return;
-        cursorRef.current = chunk.cursor;
-        if (chunk.data) {
-          term.write(base64ToBytes(chunk.data));
-        }
-        // 成功一次就重新武装告警，长会话里偶发故障各报一次，而不是一直哑掉。
-        readWarnedRef.current = false;
-      } catch (error: unknown) {
-        if (!readWarnedRef.current) {
-          readWarnedRef.current = true;
-          console.warn("SSH 增量读取失败，继续轮询：", error);
-        }
-      } finally {
-        inFlight = false;
-      }
-    };
-
-    const timer = window.setInterval(() => {
-      void tick();
-    }, POLL_INTERVAL_MS);
-    void tick();
-
-    return () => {
-      stopped = true;
-      window.clearInterval(timer);
-    };
-  }, [sessionId, active]);
 
   return <div ref={hostRef} className="ssh-terminal-host" />;
 }

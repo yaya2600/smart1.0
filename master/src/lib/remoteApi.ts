@@ -76,14 +76,11 @@ export const remoteApi = {
   /** 取全部会话快照；UI 每秒轮询一次，不要更高频。 */
   status: (): Promise<RemoteSessionInfo[]> => call<RemoteSessionInfo[]>(CMD.remoteStatus),
 
-  // ---- SSH 终端（M3） ----
+  // ---- SSH 终端（M3 / WP-1.1：输出改走 Tauri Channel 原始字节推送，输入直传 UTF-8） ----
 
-  /** 按游标拉增量输出；data 是 base64，cursor 单调递增。 */
-  sshRead: (sessionId: number, cursor: number): Promise<SshReadChunk> =>
-    call<SshReadChunk>(CMD.remoteSshRead, { sessionId, cursor }),
-  /** 写终端输入；data 是 base64（前端 btoa(term.onData 回调值) 后传入）。 */
-  sshWrite: (sessionId: number, dataBase64: string): Promise<void> =>
-    call<void>(CMD.remoteSshWrite, { sessionId, dataBase64 }),
+  /** 写终端输入；直接发送 UTF-8 原文，不经过 Base64 编解码。 */
+  sshWriteUtf8: (sessionId: number, data: string): Promise<void> =>
+    call<void>(CMD.remoteSshWriteUtf8, { sessionId, data }),
   /** 改 PTY 尺寸；行列由 xterm fit 插件按字符格算好。 */
   sshResize: (sessionId: number, rows: number, cols: number): Promise<void> =>
     call<void>(CMD.remoteSshResize, { sessionId, rows, cols }),
@@ -161,14 +158,6 @@ export interface PointerView {
   hotspotY: number | null;
   /** 行优先 RGBA 原始字节的 base64；仅 bitmap 有值。 */
   rgbaBase64: string | null;
-}
-
-/** 一次 SSH 增量读取的结果。 */
-export interface SshReadChunk {
-  /** base64 编码的增量字节。 */
-  data: string;
-  /** 下次读取要带回来的游标。 */
-  cursor: number;
 }
 
 /**

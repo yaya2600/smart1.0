@@ -389,6 +389,8 @@ pub fn run() {
             commands::remote_session::remote_close,
             commands::remote_session::remote_ssh_read,
             commands::remote_session::remote_ssh_write,
+            commands::remote_session::remote_ssh_write_utf8,
+            commands::remote_session::remote_ssh_attach,
             commands::remote_session::remote_ssh_resize,
             commands::remote_session::remote_rdp_attach,
             commands::remote_session::remote_rdp_input,

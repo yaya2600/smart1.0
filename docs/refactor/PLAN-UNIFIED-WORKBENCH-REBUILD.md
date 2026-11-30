@@ -94,8 +94,10 @@
 
 ## 阶段 2：WP-1 实时推送底座（4 刀 · 全面干掉高频轮询）
 
-1. **WP-1.1 · SSH PTY 原始字节推流 + 建连超时**（吸收 `T1`, `W15`）
-   - `core/src/remote/ssh_pty.rs` 加 `broadcast` 推流与 `subscribe()` + 全链路 `tokio_timeout`；L5 新增 `remote_ssh_attach` / `remote_ssh_write_utf8`；前端 `SshTerminal.tsx` 删 50ms 轮询与 Base64，修隐藏挂载发假 `24×80` 与 resize 失败不重试。
+1. **WP-1.1 · ✅ 已完成（2026-11-30）· SSH PTY 原始字节推流 + 建连超时**（吸收 `T1`, `W15`）
+   - `core/src/remote/ssh_pty.rs` 已加 `broadcast` 实时推送、`watch` 代次取消、`subscribe()` 锁内零缺口历史重放与 `catch_up()` Lagged 回补，并为建连/认证/开通道/PTY/shell 补齐全链路 `tokio_timeout`（`T1`）；
+   - L5 已新增 `remote_ssh_attach`（Tauri `Channel` 二进制流）与 `remote_ssh_write_utf8`（直传 UTF-8）；
+   - 前端 `SshTerminal.tsx` 已删除 50ms 轮询与 Base64 编解码，引入 `sshTerminalSize.ts` 护栏根除隐藏挂载发送假 `24×80` 与 resize 失败不重试（`W15`）。
 2. **WP-1.2 · 远程会话 `remote:sessions` 事件推送**（吸收 `W11`, `W13`, `P2-7(seenIdsRef)`）
    - `RemoteManager` 加 `watch::Sender<u64>`；`events.rs` 推 `remote:sessions`；前端删 1s 轮询、`hadTabRef`、`seenIdsRef`，根除关闭竞态与开第 2 会话不切页签问题。
 3. **WP-1.3 · C2 终端改 `agent:event` 事件驱动**
