@@ -249,6 +249,7 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
         {/* 会话坞：首次连接前不占位；display 切换而不是卸载，避免终端重连丢上下文 */}
         <div className="overview-dock" style={{ display: dock.open ? "flex" : "none" }}>
           <Workbench
+            active={dock.open}
             sessionId={dock.sessionId}
             onConsumed={dock.consumePreferred}
             connecting={remoteActions.connectingId !== null}
@@ -259,6 +260,7 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
             agentTab={dock.agentTab}
             agentSub={dock.agentSub}
             onSelectAgentTab={dock.selectAgentTab}
+            onSelectSessionTab={dock.selectSessionTab}
             onCloseAgentTab={dock.closeAgent}
             onAgentSubTabChange={dock.selectAgentSub}
             screenUdpEndpoint={screenUdpEndpoint}

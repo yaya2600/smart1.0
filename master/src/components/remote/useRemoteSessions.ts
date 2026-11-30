@@ -14,6 +14,8 @@ export interface RemoteSessionsApi {
   synced: boolean;
   /** 关闭一个会话：成功后本地立即移除，失败抛出原始错误由调用方提示。 */
   close: (sessionId: number) => Promise<void>;
+  /** 主动拉一次最新会话快照（新建会话后不等 1 秒轮询，立刻把页签亮出来）。 */
+  refresh: () => Promise<void>;
 }
 
 /**
@@ -58,5 +60,5 @@ export function useRemoteSessions(): RemoteSessionsApi {
     setSessions((current) => current.filter((session) => session.sessionId !== sessionId));
   }, []);
 
-  return { sessions, synced, close };
+  return { sessions, synced, close, refresh };
 }

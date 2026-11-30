@@ -43,13 +43,13 @@
   6. `P2-3`：移除 `session.rs` X224 双解码探针与正常断开误报。
 - **验收**：`cargo fmt --all -- --check`、`cargo check`、`cargo clippy -p smartlink-core --lib`、`cargo clippy -p master --lib --tests` 全部 0 错 0 告警；`smartlink-core` 2414 passed（+3）、`master` 76 passed（+1）。
 
-### S0.2a · 工作台切页签、关闭与隐藏态止血（吸收 `W2`, `W3`, `W4`）
-- **改动文件**：`master/src/components/workbench/Workbench.tsx`、`master/src/pages/ai/overview/{useDockController.ts,index.tsx}`
+### S0.2a · ✅ 已完成（2026-11-30）· 工作台切页签、关闭与隐藏态止血（吸收 `W2`, `W3`, `W4`）
+- **改动文件**：`master/src/lib/{workbenchTabs.ts,workbenchTabs.test.ts}`、`master/src/components/remote/useRemoteSessions.ts`、`master/src/components/workbench/Workbench.tsx`、`master/src/pages/ai/overview/{useDockController.ts,index.tsx}`
 - **具体内容**：
-  1. `W2`：`WorkbenchProps` 加 `onSelectSessionTab`（调 `setAgentTab(null)`），点 `s-<sessionId>` 时立即清掉 Agent 选中态。
-  2. `W3`：`closeAgent` 移除误关会话坞的 `setOpen(false)`，统一由 `Workbench` 按真实 `tabs.length === 0` 收口；`overview/index.tsx` 向 `Workbench` 传 `active={dock.open}`，透传至 `SessionPane` / `AgentPane`。
-  3. `W4`：关闭会话坞时重置 `hadTabRef.current = false`，`Workbench.tsx:152` 补 `sessionId === null` 门禁，收到新 `sessionId` 立刻触发一次 `refresh()`。
-- **验收**：TS 单测覆盖 Agent ↔ SSH/RDP 互切、关最后 Agent 不关存活 RDP、关空后再开新远程会话不自动收起。
+  1. `W2`：`useDockController` 新增 `selectSessionTab`（清 `agentTab`），`Workbench` 新增 `onSelectSessionTab` 与 `parseWorkbenchTabKey`，点击 SSH/RDP 页签立即切回。
+  2. `W3`：`closeAgent` 改用 `resolveAgentTabAfterClose` 不再误关会话坞，交由 `Workbench` 统一按真实零标签收起；`overview/index.tsx` 向 `Workbench` 透传 `active={dock.open}` 并向下门控 `SessionPane` / `AgentPane`。
+  3. `W4`：`Workbench` 隐藏（`!active`）时复位 `hadTabRef`、`sessionId === null` 时复位 `consumedRef`，`useRemoteSessions` 暴露 `refresh()` 在新会话到达时立刻拉快照，`shouldAutoCloseDock` 校验 `pendingSessionId === null`。
+- **验收**：`src/lib/*.test.ts` 399 passed / 0 failed（+3 新单测）；`tsc --noEmit` 0 错误；`vite build` 成功。
 
 ### S0.2b · RDP 三通道防泄漏 + 音视频/矩形校验 + 粘键止血（吸收 `R5/W1`, `W5`, `W6`）
 - **改动文件**：`master/src/components/remote/RdpCanvas.tsx`、`master/src/components/remote/rdp/{rdpRenderer.ts,frameProtocol.ts,rdpAudio.ts,clipboard.ts}`、`core/src/remote/rdp/{audio.rs,client.rs}`、`core/src/remote/rdp_registry.rs`、`master/src-tauri/src/commands/remote_session.rs`

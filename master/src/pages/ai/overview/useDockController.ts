@@ -2,7 +2,11 @@
 // 全部收在这里，让首页只保留列表编排；Ctrl+Shift+F 也在这里注册。
 import { useCallback, useEffect, useState } from "react";
 import type { RemoteTarget } from "../../../lib/remoteApi";
-import type { AgentTab, SubTabId } from "../../../lib/workbenchTabs";
+import {
+  resolveAgentTabAfterClose,
+  type AgentTab,
+  type SubTabId,
+} from "../../../lib/workbenchTabs";
 
 /** 会话坞的初始落点：终端或 SFTP。 */
 export type DockTab = "terminal" | "sftp";
@@ -69,20 +73,12 @@ export function useDockController({ connect }: Options) {
     (id: string) => {
       const remaining = agentTabs.filter((item) => item.id !== id);
       setAgentTabs(remaining);
-      if (agentTab !== id) return;
-      // 回落顺序：还有会话就回会话，否则回最后一条 Agent，都没有就关坞
-      if (sessionId !== null) {
-        setAgentTab(null);
-        return;
-      }
-      if (remaining.length > 0) {
-        setAgentTab(remaining[remaining.length - 1].id);
-        return;
-      }
-      setAgentTab(null);
-      setOpen(false);
+      // 不在这里直接 setOpen(false)：若此时还有存活的 SSH/RDP 会话，清掉 agentTab 后
+      // 工作台会无缝露出它们；真的所有标签都空了时由 Workbench 的 auto-close 统一收起坞。
+      const nextAgent = resolveAgentTabAfterClose(agentTabs, agentTab, id);
+      if (nextAgent !== agentTab) setAgentTab(nextAgent);
     },
-    [agentTab, agentTabs, sessionId],
+    [agentTab, agentTabs],
   );
 
   /** 点 Agent 标签：切到它并清掉会话选中态。 */
@@ -90,6 +86,11 @@ export function useDockController({ connect }: Options) {
     setAgentTab(id);
     setSessionId(null);
     setOpen(true);
+  }, []);
+
+  /** 点 SSH/RDP 会话标签：清掉 Agent 选中态，让 SessionPane 接管舞台。 */
+  const selectSessionTab = useCallback(() => {
+    setAgentTab(null);
   }, []);
 
   /** 关整个会话坞：清空选中态，下次打开不会又落回上次的标签。 */
@@ -150,6 +151,7 @@ export function useDockController({ connect }: Options) {
     openAgent,
     closeAgent,
     selectAgentTab,
+    selectSessionTab,
     closeDock,
   };
 }

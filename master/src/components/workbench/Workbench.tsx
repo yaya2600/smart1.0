@@ -7,7 +7,18 @@ import { SessionPane } from "../remote/SessionPane";
 import { useRemoteSessions } from "../remote/useRemoteSessions";
 import { useToast } from "../ui/toast";
 import { remoteErrorText } from "../../pages/remote/useRemoteTargets";
-import { SESSION_STATE_TEXT, clampSubTab, sessionLabel, subTabsFor, type AgentTab, type SubTabId } from "../../lib/workbenchTabs";
+import {
+  AGENT_KEY_PREFIX,
+  SESSION_KEY_PREFIX,
+  SESSION_STATE_TEXT,
+  clampSubTab,
+  parseWorkbenchTabKey,
+  sessionLabel,
+  shouldAutoCloseDock,
+  subTabsFor,
+  type AgentTab,
+  type SubTabId,
+} from "../../lib/workbenchTabs";
 import type { ScreenUdpEndpoint } from "../../lib/screenStreamCommand";
 import { AgentPane } from "./AgentPane";
 import { SessionShell } from "./SessionShell";
@@ -15,6 +26,8 @@ import type { WorkbenchTab } from "./SessionToolbar";
 import type { WorkbenchStatus } from "./SessionStatusBar";
 
 export interface WorkbenchProps {
+  /** 会话坞当前是否打开可见；false 时透传给子舞台停推流/停音频/停剪贴板，避免隐藏空转 */
+  active: boolean;
   /** 刚建立的会话 id；消费后回调清空，避免重挂载时重复选中 */
   sessionId: number | null;
   /** 消费待选会话 id */
@@ -35,6 +48,8 @@ export interface WorkbenchProps {
   agentSub: SubTabId;
   /** 点 Agent 一级标签 */
   onSelectAgentTab: (id: string) => void;
+  /** 点 SSH/RDP 远程会话一级标签（清空父级 agentTab 选中态） */
+  onSelectSessionTab: () => void;
   /** 关 Agent 一级标签（只收视图，不下发停机） */
   onCloseAgentTab: (id: string) => void;
   /** 切 Agent 二级标签 */
@@ -45,24 +60,9 @@ export interface WorkbenchProps {
   onCloseDock: () => void;
 }
 
-/** 一级标签键前缀：会话 `s-<sessionId>`，Agent `a-<agentId>`。 */
-const SESSION_KEY_PREFIX = "s-";
-const AGENT_KEY_PREFIX = "a-";
-
-/** 把标签键还原成会话 id；键不属于会话时返回 null。 */
-function sessionIdFromKey(key: string): number | null {
-  if (!key.startsWith(SESSION_KEY_PREFIX)) return null;
-  const parsed = Number.parseInt(key.slice(SESSION_KEY_PREFIX.length), 10);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-/** 把标签键还原成 Agent id；键不属于 Agent 时返回 null。 */
-function agentIdFromKey(key: string): string | null {
-  return key.startsWith(AGENT_KEY_PREFIX) ? key.slice(AGENT_KEY_PREFIX.length) : null;
-}
-
 /** 渲染统一工作台。 */
 export function Workbench({
+  active,
   sessionId,
   onConsumed,
   connecting,
@@ -73,12 +73,13 @@ export function Workbench({
   agentTab,
   agentSub,
   onSelectAgentTab,
+  onSelectSessionTab,
   onCloseAgentTab,
   onAgentSubTabChange,
   screenUdpEndpoint,
   onCloseDock,
 }: WorkbenchProps) {
-  const { sessions, synced, close } = useRemoteSessions();
+  const { sessions, synced, close, refresh } = useRemoteSessions();
   const showToast = useToast();
   const [selectedId, setSelectedId] = useState<number | null>(null);
   // 用户最近选的二级标签：切到别的会话再切回来时按协议夹取，能恢复同协议下的原视图。
@@ -87,13 +88,20 @@ export function Workbench({
   const consumedRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (sessionId === null || consumedRef.current === sessionId) return;
+    if (sessionId === null) {
+      // 清空已消费记录：同一台 RDP 主机复用相同 sessionId 再次打开时仍能触发选中与刷新。
+      consumedRef.current = null;
+      return;
+    }
+    if (consumedRef.current === sessionId) return;
     consumedRef.current = sessionId;
     setSelectedId(sessionId);
     // 右键「文件管理」建 SSH 会话时直接落文件页；RDP 没有二级标签，clamp 会兜底成 null。
     setSubChoice(initialTab === "sftp" ? "files" : "terminal");
+    // 立刻拉一份最新快照，不等 1 秒轮询，避免重开会话时先看到空列表。
+    void refresh();
     onConsumed();
-  }, [sessionId, initialTab, onConsumed]);
+  }, [sessionId, initialTab, onConsumed, refresh]);
 
   // 会话被关掉或首份快照回来时，选中态落到第一条；否则所有视图都 display:none 会空出一帧。
   useEffect(() => {
@@ -139,18 +147,32 @@ export function Workbench({
     [agentTabs, sessions],
   );
 
-  // 只有「曾经出现过标签」之后，空快照才允许收起会话坞。
-  // 首连时 remote_open 已经把 dock 打开，但会话列表是 1 秒轮询，此刻快照仍是空数组；
-  // 若直接按 tabs.length === 0 关闭，就会把刚打开的舞台立刻收走，表现为「第一次点不弹 tab」。
+  // 只有「本次打开周期内曾经出现过标签」之后，空快照才允许收起会话坞；
+  // 会话坞隐藏（!active）时必须复位，否则全关后再开新远程会话会在首轮快照返回前被立刻关掉。
   const hadTabRef = useRef(false);
   useEffect(() => {
+    if (!active) {
+      hadTabRef.current = false;
+      return;
+    }
     if (tabs.length > 0) hadTabRef.current = true;
-  }, [tabs.length]);
+  }, [active, tabs.length]);
 
   // 标签全部关掉且不在连接中：收起会话坞，不留一块空舞台
   useEffect(() => {
-    if (hadTabRef.current && !connecting && synced && tabs.length === 0) onCloseDock();
-  }, [connecting, synced, tabs.length, onCloseDock]);
+    if (
+      shouldAutoCloseDock({
+        active,
+        hadTab: hadTabRef.current,
+        connecting,
+        synced,
+        tabCount: tabs.length,
+        pendingSessionId: sessionId,
+      })
+    ) {
+      onCloseDock();
+    }
+  }, [active, connecting, synced, tabs.length, sessionId, onCloseDock]);
 
   // 状态条只放当前选中事实与固定快捷键提示；地址用 host，和列表口径一致。
   const status = useMemo<WorkbenchStatus>(
@@ -172,25 +194,26 @@ export function Workbench({
   );
 
   const handleSelect = (key: string) => {
-    const agentId = agentIdFromKey(key);
-    if (agentId !== null) {
-      onSelectAgentTab(agentId);
+    const parsed = parseWorkbenchTabKey(key);
+    if (parsed === null) return;
+    if (parsed.kind === "agent") {
+      onSelectAgentTab(parsed.id);
       return;
     }
-    const target = sessionIdFromKey(key);
-    if (target !== null) setSelectedId(target);
+    setSelectedId(parsed.sessionId);
+    // 必须同时清空父级 agentTab，否则 Agent 层优先级更高，点远程页签毫无反应。
+    onSelectSessionTab();
   };
 
   const handleClose = (key: string) => {
-    const agentId = agentIdFromKey(key);
-    if (agentId !== null) {
+    const parsed = parseWorkbenchTabKey(key);
+    if (parsed === null) return;
+    if (parsed.kind === "agent") {
       // 关 Agent 标签只摘视图，绝不向 Agent 下发停机命令
-      onCloseAgentTab(agentId);
+      onCloseAgentTab(parsed.id);
       return;
     }
-    const target = sessionIdFromKey(key);
-    if (target === null) return;
-    void close(target).catch((cause: unknown) => {
+    void close(parsed.sessionId).catch((cause: unknown) => {
       showToast(`关闭会话失败：${remoteErrorText(cause)}`, "error");
     });
   };
@@ -228,7 +251,7 @@ export function Workbench({
             subTab={subTab}
             synced={synced}
             connecting={connecting}
-            active={agentTab === null}
+            active={active && agentTab === null}
           />
         </div>
         {agentTabs.map((item) => (
@@ -237,7 +260,7 @@ export function Workbench({
             agent={item}
             subTab={agentTab === item.id ? subTab : null}
             screenUdpEndpoint={screenUdpEndpoint}
-            active={agentTab === item.id}
+            active={active && agentTab === item.id}
           />
         ))}
       </div>

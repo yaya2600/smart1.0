@@ -3,7 +3,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { clampSubTab, protocolLabel, sessionLabel, subTabsFor, type SubTabId } from "./workbenchTabs.ts";
+import {
+  clampSubTab,
+  parseWorkbenchTabKey,
+  protocolLabel,
+  resolveAgentTabAfterClose,
+  sessionLabel,
+  shouldAutoCloseDock,
+  subTabsFor,
+  type SubTabId,
+} from "./workbenchTabs.ts";
 import type { RemoteSessionInfo } from "./remoteApi.ts";
 
 /** 造一条最小会话快照，字段只填断言会读到的部分。 */
@@ -63,4 +72,47 @@ test("协议角标固定三种写法", () => {
 test("sessionLabel：标签只显示主机地址，不带端口与标题", () => {
   assert.equal(sessionLabel(session({ title: "生产库" })), "10.0.0.8");
   assert.equal(sessionLabel(session({ title: "   ", port: 3389 })), "10.0.0.8");
+});
+
+test("parseWorkbenchTabKey：正确区分 Agent 与 SSH/RDP 会话键", () => {
+  assert.deepEqual(parseWorkbenchTabKey("a-deadbeef"), { kind: "agent", id: "deadbeef" });
+  assert.deepEqual(parseWorkbenchTabKey("s-42"), { kind: "session", sessionId: 42 });
+  assert.equal(parseWorkbenchTabKey("a-"), null);
+  assert.equal(parseWorkbenchTabKey("s-abc"), null);
+  assert.equal(parseWorkbenchTabKey("other"), null);
+});
+
+test("resolveAgentTabAfterClose：关最后一个 Agent 只返 null，留给工作台切回存活远程会话", () => {
+  const two = [
+    { id: "a1", host: "WIN-1" },
+    { id: "a2", host: "WIN-2" },
+  ];
+  // 关非当前项：保持原选中态不动
+  assert.equal(resolveAgentTabAfterClose(two, "a1", "a2"), "a1");
+  // 关当前项且还有别的 Agent：回落到最后一个剩余 Agent
+  assert.equal(resolveAgentTabAfterClose(two, "a2", "a2"), "a1");
+  // 关最后一个 Agent：返 null（不直接关坞，由 Workbench 判断是否还有存活 SSH/RDP）
+  assert.equal(resolveAgentTabAfterClose([{ id: "a1", host: "WIN-1" }], "a1", "a1"), null);
+});
+
+test("shouldAutoCloseDock：仅在活跃、见过标签、非建连、无待选且零标签时收起", () => {
+  const base = {
+    active: true,
+    hadTab: true,
+    connecting: false,
+    synced: true,
+    tabCount: 0,
+    pendingSessionId: null,
+  };
+  assert.equal(shouldAutoCloseDock(base), true);
+  // 还有存活远程会话时绝不收起
+  assert.equal(shouldAutoCloseDock({ ...base, tabCount: 1 }), false);
+  // 隐藏态重开时 hadTab 已复位为 false，绝不误关新会话
+  assert.equal(shouldAutoCloseDock({ ...base, hadTab: false }), false);
+  // 新建会话 id 尚未消费时不收起
+  assert.equal(shouldAutoCloseDock({ ...base, pendingSessionId: 7 }), false);
+  // 隐藏态不重复触发
+  assert.equal(shouldAutoCloseDock({ ...base, active: false }), false);
+  // 连接中不收起
+  assert.equal(shouldAutoCloseDock({ ...base, connecting: true }), false);
 });

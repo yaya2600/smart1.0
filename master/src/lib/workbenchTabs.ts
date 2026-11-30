@@ -98,3 +98,70 @@ export const SESSION_STATE_TEXT: Record<RemoteSessionState, string> = {
 export function sessionLabel(session: RemoteSessionInfo): string {
   return session.host;
 }
+
+/** 一级标签键前缀：会话 `s-<sessionId>`，Agent `a-<agentId>`。 */
+export const SESSION_KEY_PREFIX = "s-";
+export const AGENT_KEY_PREFIX = "a-";
+
+/** 点击工作台一级标签解析结果：明确区分 Agent 与远程会话，避免点击远程会话时漏清 Agent 选中态。 */
+export type WorkbenchTabTarget =
+  | { kind: "agent"; id: string }
+  | { kind: "session"; sessionId: number };
+
+/** 解析一级标签键；未知格式返回 null。 */
+export function parseWorkbenchTabKey(key: string): WorkbenchTabTarget | null {
+  if (key.startsWith(AGENT_KEY_PREFIX)) {
+    const id = key.slice(AGENT_KEY_PREFIX.length);
+    return id.length > 0 ? { kind: "agent", id } : null;
+  }
+  if (key.startsWith(SESSION_KEY_PREFIX)) {
+    const parsed = Number.parseInt(key.slice(SESSION_KEY_PREFIX.length), 10);
+    return Number.isFinite(parsed) ? { kind: "session", sessionId: parsed } : null;
+  }
+  return null;
+}
+
+/**
+ * 关闭一个 Agent 一级标签后，计算下一个应选中的 `agentTab`。
+ *
+ * 关键口径：最后一个 Agent 关闭时只返回 `null`、绝不直接关会话坞——
+ * 若还有存活的 SSH/RDP 会话，工作台会自动切过去显示；真的零标签时再由
+ * `shouldAutoCloseDock` 统一收起会话坞。
+ */
+export function resolveAgentTabAfterClose(
+  agentTabs: readonly AgentTab[],
+  currentAgentTab: string | null,
+  closingId: string,
+): string | null {
+  if (currentAgentTab !== closingId) return currentAgentTab;
+  const remaining = agentTabs.filter((item) => item.id !== closingId);
+  return remaining.length > 0 ? remaining[remaining.length - 1].id : null;
+}
+
+/** 判断会话坞是否应自动收起的输入快照。 */
+export interface AutoCloseDockInput {
+  /** 会话坞当前是否打开可见；隐藏态不应重复触发收起 */
+  active: boolean;
+  /** 本次打开周期内是否曾经展示过至少一个标签 */
+  hadTab: boolean;
+  /** 是否正在建立新连接 */
+  connecting: boolean;
+  /** 远程会话首份快照是否已同步回来 */
+  synced: boolean;
+  /** 当前一级标签总数（Agent + 远程会话） */
+  tabCount: number;
+  /** 是否有尚未消费的新建远程会话 id */
+  pendingSessionId: number | null;
+}
+
+/** 仅当本次打开周期见过标签、现在已无任何标签且不在建连/待选状态时自动收起会话坞。 */
+export function shouldAutoCloseDock(input: AutoCloseDockInput): boolean {
+  return (
+    input.active &&
+    input.hadTab &&
+    !input.connecting &&
+    input.synced &&
+    input.tabCount === 0 &&
+    input.pendingSessionId === null
+  );
+}
