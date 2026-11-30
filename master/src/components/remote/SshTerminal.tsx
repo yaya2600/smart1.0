@@ -5,13 +5,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { Terminal, type ILink, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { ChevronDown, ChevronUp, X } from "lucide-react";
+import { ChevronDown, ChevronUp, RotateCw, X } from "lucide-react";
 import "@xterm/xterm/css/xterm.css";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { useToast } from "../ui/toast";
 import { CMD } from "../../lib/commands";
-import { remoteApi } from "../../lib/remoteApi";
+import { remoteApi, type RemoteSessionState } from "../../lib/remoteApi";
+import {
+  buildReconnectCarryover,
+  sshReconnectKey,
+  stashSshScrollback,
+  takeSshScrollback,
+} from "../../lib/sshReconnect";
 import {
   DEFAULT_SSH_FONT_SIZE,
   findTerminalMatches,
@@ -83,12 +89,35 @@ function collectBufferLines(term: Terminal): string[] {
   return lines;
 }
 
+export interface SshTerminalProps {
+  /** 后端会话 id；变化时重建终端并重新挂接推送通道 */
+  sessionId: number;
+  /** 所在标签是否可见；切回可见时自动聚焦并补做一次尺寸适配，后台仍持续接收推送不丢缓冲 */
+  active?: boolean;
+  /** 后端会话状态；failed/closed 时同步展示断线横幅 */
+  sessionState?: RemoteSessionState;
+  /** 目标主机（用于重连回滚暂存与恢复） */
+  host?: string;
+  /** 目标端口（用于重连回滚暂存与恢复） */
+  port?: number;
+  /** 是否正在发起重连 */
+  reconnecting?: boolean;
+  /** 点击「重新连接」时的回调 */
+  onReconnect?: () => void;
+}
+
 /**
  * SSH 终端视图。
- * @param sessionId 后端会话 id；变化时重建终端并重新挂接推送通道
- * @param active 所在标签是否可见；切回可见时自动聚焦并补做一次尺寸适配，后台仍持续接收推送不丢缓冲
  */
-export function SshTerminal({ sessionId, active = true }: { sessionId: number; active?: boolean }) {
+export function SshTerminal({
+  sessionId,
+  active = true,
+  sessionState,
+  host,
+  port,
+  reconnecting = false,
+  onReconnect,
+}: SshTerminalProps) {
   const showToast = useToast();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -98,13 +127,16 @@ export function SshTerminal({ sessionId, active = true }: { sessionId: number; a
   const writeWarnedRef = useRef(false);
   const toastRef = useRef(showToast);
   toastRef.current = showToast;
+  const endpointKey = host && port ? sshReconnectKey(host, port) : "";
 
   const [fontSize, setFontSize] = useState(DEFAULT_SSH_FONT_SIZE);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [matchCursor, setMatchCursor] = useState(-1);
   const [matchTotal, setMatchTotal] = useState(0);
+  const [streamEnded, setStreamEnded] = useState(false);
   const matchesRef = useRef<TerminalMatch[]>([]);
+  const disconnected = streamEnded || sessionState === "failed" || sessionState === "closed";
 
   const applyFontSize = useCallback((delta: number) => {
     setFontSize((prev) => stepSshFontSize(prev, delta));
@@ -170,6 +202,7 @@ export function SshTerminal({ sessionId, active = true }: { sessionId: number; a
     let disposed = false;
     attachWarnedRef.current = false;
     writeWarnedRef.current = false;
+    setStreamEnded(false);
 
     const style = getComputedStyle(host);
     const fontFamily = style.getPropertyValue("--mono").trim() || FALLBACK_FONT_FAMILY;
@@ -186,6 +219,14 @@ export function SshTerminal({ sessionId, active = true }: { sessionId: number; a
     term.loadAddon(fit);
     term.open(host);
     termRef.current = term;
+
+    // 重连平滑接管（WP-3.2）：若存在上一条同主机断线终端暂存的回滚，先回放再挂新推流。
+    if (endpointKey) {
+      const carryover = takeSshScrollback(endpointKey);
+      if (carryover) {
+        term.write(carryover);
+      }
+    }
 
     const sizeTracker = new TerminalSizeTracker();
     const reportSize = () => {
@@ -332,14 +373,17 @@ export function SshTerminal({ sessionId, active = true }: { sessionId: number; a
     });
 
     // 原始字节推送通道：后端先重放内存滚动窗口内的历史分块，再实时广播新增字节。
+    // 收到 0 字节 Raw 帧表示远端 PTY 已退出/断线（WP-3.2 EOF 哨兵），立即浮出重连横幅。
     const channel = new Channel<ArrayBuffer>();
     channel.onmessage = (buffer) => {
       if (disposed) return;
       try {
         const bytes = new Uint8Array(buffer);
-        if (bytes.byteLength > 0) {
-          term.write(bytes);
+        if (bytes.byteLength === 0) {
+          setStreamEnded(true);
+          return;
         }
+        term.write(bytes);
       } catch (error: unknown) {
         // 绝不让异常逃出 Channel.onmessage，避免冻住 Tauri 通道序号。
         console.warn("SSH 输出块写入 xterm 失败，已跳过：", error);
@@ -353,6 +397,7 @@ export function SshTerminal({ sessionId, active = true }: { sessionId: number; a
     }).catch((error: unknown) => {
       if (disposed || attachWarnedRef.current) return;
       attachWarnedRef.current = true;
+      setStreamEnded(true);
       console.warn("SSH 输出推送通道订阅失败：", error);
     });
 
@@ -368,7 +413,16 @@ export function SshTerminal({ sessionId, active = true }: { sessionId: number; a
       termRef.current = null;
       term.dispose();
     };
-  }, [applyFontSize, sessionId]);
+  }, [applyFontSize, endpointKey, sessionId]);
+
+  const handleReconnectClick = useCallback(() => {
+    if (!onReconnect || reconnecting) return;
+    if (endpointKey && termRef.current) {
+      const carryover = buildReconnectCarryover(collectBufferLines(termRef.current));
+      if (carryover) stashSshScrollback(endpointKey, carryover);
+    }
+    onReconnect();
+  }, [endpointKey, onReconnect, reconnecting]);
 
   // 会话建好或切回标签时补一次尺寸适配并把焦点交给 xterm：连上就能直接打字，不用先点一下终端。
   // 隐藏标签（display:none）里 focus 与排版都会被浏览器延迟，等 active 变 true 再试。
@@ -384,6 +438,27 @@ export function SshTerminal({ sessionId, active = true }: { sessionId: number; a
 
   return (
     <div className="ssh-terminal-wrap">
+      {disconnected && (
+        <div className="ssh-disconnect-banner" role="status">
+          <span className="ssh-disconnect-banner-text">
+            <span className="ssh-disconnect-dot" aria-hidden="true" />
+            连接已断开（历史输出保留可查阅与复制）
+          </span>
+          {onReconnect && (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              className="h-6 gap-1 px-2.5 text-xs"
+              disabled={reconnecting}
+              onClick={handleReconnectClick}
+            >
+              <RotateCw className={reconnecting ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
+              {reconnecting ? "正在重连…" : "重新连接"}
+            </Button>
+          )}
+        </div>
+      )}
       {searchOpen && (
         <div className="ssh-terminal-search" role="search" aria-label="终端输出搜索">
           <Input

@@ -128,8 +128,9 @@
 1. **WP-3.1 · ✅ 已完成（2026-11-30）· SSH 终端顺手交互 + 全屏快捷键修复**（吸收 `W16`）
    - 新增 `sshTerminalInteraction.ts` + `.test.ts`，在 `SshTerminal.tsx` 落地选中即复制 / 右键复制粘贴（走 `system_clipboard` 命令兜底浏览器 API）、`Ctrl+Shift+C/V/F` 终端内搜索浮条、`Ctrl+=/−/0` 字号缩放（同步重报 PTY 尺寸）与 URL 链接识别点击复制；
    - `useDockController.ts` 已修 `closeDock` 复位 `full=false`、`Ctrl+Shift+F` 坞未打开时忽略、命中时 `stopPropagation()` 不穿透 RDP 且放行 `.xterm-helper-textarea`（`W16`）。
-2. **WP-3.2 · SSH 断线检测与一键重连**
-   - 推流结束顶栏浮出「连接已断开 · 重新连接」，复用 `targetId` 平滑接管标签并保留历史回滚。
+2. **WP-3.2 · ✅ 已完成（2026-11-30）· SSH 断线检测与一键重连**
+   - `remote_ssh_attach` 在 PTY 推流自然结束时同步标记会话 `Failed` 并下发 0 字节 EOF 哨兵帧；
+   - 新增 `sshReconnect.ts` + `.test.ts`（目标反查 + 回滚暂存），`SshTerminal.tsx` 顶栏浮出「连接已断开 · 重新连接」，复用 `targetId` 平滑接管标签、自动清理旧断线标签并保留历史回滚。
 3. **WP-3.3 · 统一文件浏览组件（先接 SFTP）+ SFTP 凭据与兼容修复**（吸收 `T2`, `P2-6`）
    - 抽 `RemoteFileExplorer.tsx` + `FileTransportAdapter`；修 `sftp.rs` `close()` 同步清 `pending` 防密码泄漏、`open()` 失败可重试并防并发冲突、`file.sync_all()` 忽略 `OpUnsupported`。
 

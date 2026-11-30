@@ -21,6 +21,10 @@ export interface SessionPaneProps {
   connecting: boolean;
   /** 会话舞台是否可见：Agent 标签接管时传 false，隐藏的终端与画面停止后台轮询 */
   active?: boolean;
+  /** 正在执行一键重连的旧会话 id */
+  reconnectingSessionId?: number | null;
+  /** SSH 会话断线后触发一键重连（WP-3.2） */
+  onReconnectSession?: (session: RemoteSessionInfo) => void;
 }
 
 /** 会话内容舞台。 */
@@ -31,6 +35,8 @@ export function SessionPane({
   synced,
   connecting,
   active = true,
+  reconnectingSessionId = null,
+  onReconnectSession,
 }: SessionPaneProps) {
   if (sessions.length === 0) {
     // 连接进行中且快照还没回来：给骨架占位，避免右栏空白让用户以为点了没反应。
@@ -71,7 +77,13 @@ export function SessionPane({
             }}
           >
             {session.protocol === "ssh" ? (
-              <SshSessionView sessionId={session.sessionId} active={isActive} sub={sshSub} />
+              <SshSessionView
+                session={session}
+                active={isActive}
+                sub={sshSub}
+                reconnecting={reconnectingSessionId === session.sessionId}
+                onReconnect={onReconnectSession ? () => onReconnectSession(session) : undefined}
+              />
             ) : (
               <RdpCanvas sessionId={session.sessionId} active={isActive} />
             )}
@@ -88,13 +100,17 @@ export function SessionPane({
  * 二级标签条已经上移到 SessionShell，这里不再自带按钮。
  */
 function SshSessionView({
-  sessionId,
+  session,
   active,
   sub,
+  reconnecting,
+  onReconnect,
 }: {
-  sessionId: number;
+  session: RemoteSessionInfo;
   active: boolean;
   sub: "terminal" | "files";
+  reconnecting: boolean;
+  onReconnect?: () => void;
 }) {
   const terminalActive = active && sub === "terminal";
   const sftpActive = active && sub === "files";
@@ -109,7 +125,15 @@ function SshSessionView({
           overflow: "hidden",
         }}
       >
-        <SshTerminal sessionId={sessionId} active={terminalActive} />
+        <SshTerminal
+          sessionId={session.sessionId}
+          active={terminalActive}
+          sessionState={session.state}
+          host={session.host}
+          port={session.port}
+          reconnecting={reconnecting}
+          onReconnect={onReconnect}
+        />
       </div>
       <div
         style={{
@@ -120,7 +144,7 @@ function SshSessionView({
           overflow: "hidden",
         }}
       >
-        <SftpPane sessionId={sessionId} active={sftpActive} />
+        <SftpPane sessionId={session.sessionId} active={sftpActive} />
       </div>
     </>
   );

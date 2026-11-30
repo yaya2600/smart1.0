@@ -24,6 +24,8 @@ import {
   consumePendingWorkbenchJump,
   type ToolJumpTarget,
 } from "../../lib/toolJumpTarget";
+import type { RemoteSessionInfo } from "../../lib/remoteApi";
+import { findReconnectTarget } from "../../lib/sshReconnect";
 import { useRemoteTargets } from "../remote/useRemoteTargets";
 import { useDockController } from "./useDockController";
 import { useOverviewData } from "./useOverviewData";
@@ -71,6 +73,30 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
 
   // 会话坞状态（打开 / 全屏 / 落点页签 / 已连接目标）统一收口到 hook。
   const dock = useDockController({ connect: remoteActions.handleConnect });
+  const [reconnectingSessionId, setReconnectingSessionId] = useState<number | null>(null);
+
+  // SSH 断线一键重连（WP-3.2）：复用对应 targetId 重建会话并交由工作台平滑接管旧标签。
+  const handleReconnectSession = useCallback(
+    async (session: RemoteSessionInfo): Promise<number | null> => {
+      const target = findReconnectTarget(session, remote.targets);
+      if (!target) {
+        showToast("未找到对应的远程目标配置，请在主机列表中重新连接", "warn");
+        return null;
+      }
+      setReconnectingSessionId(session.sessionId);
+      let createdId: number | null = null;
+      try {
+        await remoteActions.handleConnect(target, (nextSessionId) => {
+          createdId = nextSessionId;
+          dock.focusRemoteSession(nextSessionId);
+        });
+      } finally {
+        setReconnectingSessionId(null);
+      }
+      return createdId;
+    },
+    [dock, remote.targets, remoteActions, showToast],
+  );
 
   // 响应 AI ToolTrail「切到会话」跳转请求（支持跨路由暂存消费，WP-2.2）。
   const applyWorkbenchJump = useCallback(
@@ -297,6 +323,8 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
             onAgentSubTabChange={dock.selectAgentSub}
             screenUdpEndpoint={screenUdpEndpoint}
             onCloseDock={dock.closeDock}
+            reconnectingSessionId={reconnectingSessionId}
+            onReconnectSession={handleReconnectSession}
           />
         </div>
       </div>

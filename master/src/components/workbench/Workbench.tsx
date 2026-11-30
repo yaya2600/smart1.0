@@ -20,6 +20,7 @@ import {
   type AgentTab,
   type SubTabId,
 } from "../../lib/workbenchTabs";
+import type { RemoteSessionInfo } from "../../lib/remoteApi";
 import type { ScreenUdpEndpoint } from "../../lib/screenStreamCommand";
 import { setWorkbenchFocus } from "../../lib/workbenchFocusStore";
 import { AgentPane } from "./AgentPane";
@@ -60,6 +61,10 @@ export interface WorkbenchProps {
   screenUdpEndpoint?: ScreenUdpEndpoint;
   /** 所有标签都关掉时收起会话坞 */
   onCloseDock: () => void;
+  /** 正在执行一键重连的旧会话 id */
+  reconnectingSessionId?: number | null;
+  /** SSH 断线后发起一键重连（成功后由 Workbench 顺手关掉旧的断线会话） */
+  onReconnectSession?: (session: RemoteSessionInfo) => Promise<number | null>;
 }
 
 /** 渲染统一工作台。 */
@@ -80,6 +85,8 @@ export function Workbench({
   onAgentSubTabChange,
   screenUdpEndpoint,
   onCloseDock,
+  reconnectingSessionId = null,
+  onReconnectSession,
 }: WorkbenchProps) {
   const { sessions, synced, close, refresh } = useRemoteSessions();
   const showToast = useToast();
@@ -283,6 +290,19 @@ export function Workbench({
             synced={synced}
             connecting={connecting}
             active={active && agentTab === null}
+            reconnectingSessionId={reconnectingSessionId}
+            onReconnectSession={
+              onReconnectSession
+                ? (session) => {
+                    void onReconnectSession(session).then((nextId) => {
+                      if (nextId !== null && nextId !== session.sessionId) {
+                        // 新会话建立成功后清理旧断线标签，平滑接管不留僵尸页签。
+                        void close(session.sessionId).catch(() => {});
+                      }
+                    });
+                  }
+                : undefined
+            }
           />
         </div>
         {agentTabs.map((item) => (

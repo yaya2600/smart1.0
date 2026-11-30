@@ -57,3 +57,32 @@
   z-index: 10;
   font-variant-numeric: tabular-nums;
 }
+
+/* WP-3.2 断线横幅：顶栏浮出，保留下方全部回滚缓冲可读、可复制、可搜索。 */
+.ssh-disconnect-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.ssh-disconnect-banner-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+}
+
+.ssh-disconnect-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--warn);
+  flex-shrink: 0;
+}

@@ -247,6 +247,7 @@ pub async fn remote_ssh_attach(
             }
         }
         if subscription.closed {
+            notify_ssh_eof(&core, session_id, &on_output);
             return;
         }
 
@@ -269,7 +270,10 @@ pub async fn remote_ssh_attach(
                                 break;
                             }
                         }
-                        Ok(PtyStreamEvent::Closed) | Err(RecvError::Closed) => break,
+                        Ok(PtyStreamEvent::Closed) | Err(RecvError::Closed) => {
+                            notify_ssh_eof(&core, session_id, &on_output);
+                            break;
+                        }
                         Err(RecvError::Lagged(skipped)) => {
                             warn!(
                                 target: REMOTE_LOG_TARGET,
@@ -290,7 +294,10 @@ pub async fn remote_ssh_attach(
                                         }
                                     }
                                 }
-                                Err(_) => break,
+                                Err(_) => {
+                                    notify_ssh_eof(&core, session_id, &on_output);
+                                    break;
+                                }
                             }
                         }
                     }
@@ -299,6 +306,24 @@ pub async fn remote_ssh_attach(
         }
     });
     Ok(())
+}
+
+/// SSH PTY 推流自然结束时同步会话表状态并下发 0 字节 EOF 哨兵帧（WP-3.2）。
+///
+/// 正常数据分块在 `ssh_pty.rs` 已过滤空片，因此 0 字节 `Raw` 帧与数据流零歧义，
+/// 前端收到后立即浮出「连接已断开 · 重新连接」横幅并保持回滚可读。
+fn notify_ssh_eof(
+    core: &Core,
+    session_id: u64,
+    on_output: &tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+) {
+    let id = RemoteSessionId(session_id);
+    if let Some(info) = core.remote.get(id)
+        && !info.state.is_terminal()
+    {
+        core.remote.set_state(id, SessionState::Failed);
+    }
+    let _ = on_output.send(tauri::ipc::InvokeResponseBody::Raw(Vec::new()));
 }
 
 /// 改 PTY 尺寸；参数顺序是 rows 在前、cols 在后（与前端 `sshResize` 一致）。
