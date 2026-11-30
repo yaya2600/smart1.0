@@ -1,4 +1,15 @@
 /* SSH 终端宿主：只做布局与留白，配色全部由 SshTerminal 从 index.css 的 token 读进 xterm 主题。 */
+.ssh-terminal-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  background: var(--surface);
+  overflow: hidden;
+}
+
 .ssh-terminal-host {
   flex: 1 1 auto;
   min-height: 0;
@@ -12,4 +23,37 @@
 /* xterm 默认按父级尺寸排版；显式撑满，fit 插件量出来的行列才与可见区域一致。 */
 .ssh-terminal-host .xterm {
   height: 100%;
+}
+
+/* 浮动终端搜索栏：右上角轻量悬浮，不挤压终端行列高度。 */
+.ssh-terminal-search {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+}
+
+.ssh-terminal-search-count {
+  min-width: 34px;
+  text-align: center;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+/* 字号缩放提示胶囊：非默认字号时浮现，点击一键复位。 */
+.ssh-terminal-zoom-badge {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 10;
+  font-variant-numeric: tabular-nums;
 }

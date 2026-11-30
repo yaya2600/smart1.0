@@ -125,8 +125,9 @@
 
 ## 阶段 4：WP-3 打穿 SSH（3 刀）
 
-1. **WP-3.1 · SSH 终端顺手交互 + 全屏快捷键修复**（吸收 `W16`）
-   - 接入 `@xterm/addon-search` / `@xterm/addon-web-links`、选中复制/右键粘贴、`Ctrl+Shift+C/V/F`、`Ctrl+=/−/0` 缩放；修 `closeDock` 复位 `full=false`、`Ctrl+Shift+F` 不穿透 RDP 且放行 `.xterm-helper-textarea`。
+1. **WP-3.1 · ✅ 已完成（2026-11-30）· SSH 终端顺手交互 + 全屏快捷键修复**（吸收 `W16`）
+   - 新增 `sshTerminalInteraction.ts` + `.test.ts`，在 `SshTerminal.tsx` 落地选中即复制 / 右键复制粘贴（走 `system_clipboard` 命令兜底浏览器 API）、`Ctrl+Shift+C/V/F` 终端内搜索浮条、`Ctrl+=/−/0` 字号缩放（同步重报 PTY 尺寸）与 URL 链接识别点击复制；
+   - `useDockController.ts` 已修 `closeDock` 复位 `full=false`、`Ctrl+Shift+F` 坞未打开时忽略、命中时 `stopPropagation()` 不穿透 RDP 且放行 `.xterm-helper-textarea`（`W16`）。
 2. **WP-3.2 · SSH 断线检测与一键重连**
    - 推流结束顶栏浮出「连接已断开 · 重新连接」，复用 `targetId` 平滑接管标签并保留历史回滚。
 3. **WP-3.3 · 统一文件浏览组件（先接 SFTP）+ SFTP 凭据与兼容修复**（吸收 `T2`, `P2-6`）

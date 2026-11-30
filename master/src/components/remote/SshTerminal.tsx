@@ -1,21 +1,62 @@
 // SSH 终端：xterm 负责渲染，Tauri Channel 实时推送原始字节流，输入直传 UTF-8，PTY 尺寸随容器回传。
+// WP-3.1：支持选中复制 / 右键粘贴、Ctrl+Shift+C/V/F 终端搜索、Ctrl+=/−/0 字号缩放与 URL 链接点击复制。
 // 页面铁律：只经 Tauri command / Channel 与后端通信，不出现 fetch / XHR / WebSocket。
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { Terminal, type ITheme } from "@xterm/xterm";
+import { Terminal, type ILink, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { ChevronDown, ChevronUp, X } from "lucide-react";
 import "@xterm/xterm/css/xterm.css";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { useToast } from "../ui/toast";
 import { CMD } from "../../lib/commands";
 import { remoteApi } from "../../lib/remoteApi";
+import {
+  DEFAULT_SSH_FONT_SIZE,
+  findTerminalMatches,
+  findWebLinksInLine,
+  stepMatchIndex,
+  stepSshFontSize,
+  type TerminalMatch,
+} from "../../lib/sshTerminalInteraction";
 import { canMeasureTerminalHost, TerminalSizeTracker } from "./sshTerminalSize";
 import "./terminal.css";
 
-/** 终端字号（像素）：fit 插件按它算字符格，rows/cols 与之一一对应，改字号必须同步回传尺寸。 */
-const FONT_SIZE_PX = 13;
 /** 回滚缓冲行数：够看清最近输出，又不至于让内存随长会话无限增长。 */
 const SCROLLBACK_LINES = 5000;
 /** 取不到 --mono 时的兜底字体：只是为了 xterm 的 canvas 字体解析不失败，不引入新色板。 */
 const FALLBACK_FONT_FAMILY = "monospace";
+
+/** 读取系统剪贴板文本：优先走原生 Tauri 命令避免 WebView 权限弹窗，失败再回落浏览器 API。 */
+async function readClipboardText(): Promise<string> {
+  try {
+    const text = await invoke<string | null>(CMD.systemClipboardReadText);
+    return typeof text === "string" ? text : "";
+  } catch {
+    try {
+      return await navigator.clipboard.readText();
+    } catch {
+      return "";
+    }
+  }
+}
+
+/** 写入系统剪贴板文本：优先走原生 Tauri 命令，失败再回落浏览器 API。 */
+async function writeClipboardText(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    await invoke<void>(CMD.systemClipboardWriteText, { text });
+    return true;
+  } catch {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
 
 /**
  * 从容器上读设计 token 组装 xterm 主题。
@@ -32,17 +73,94 @@ function readTheme(style: CSSStyleDeclaration): ITheme {
   };
 }
 
+/** 读取 xterm 当前活动缓冲区全部文本行，供终端内搜索使用。 */
+function collectBufferLines(term: Terminal): string[] {
+  const buf = term.buffer.active;
+  const lines: string[] = [];
+  for (let i = 0; i < buf.length; i += 1) {
+    lines.push(buf.getLine(i)?.translateToString(true) ?? "");
+  }
+  return lines;
+}
+
 /**
  * SSH 终端视图。
  * @param sessionId 后端会话 id；变化时重建终端并重新挂接推送通道
  * @param active 所在标签是否可见；切回可见时自动聚焦并补做一次尺寸适配，后台仍持续接收推送不丢缓冲
  */
 export function SshTerminal({ sessionId, active = true }: { sessionId: number; active?: boolean }) {
+  const showToast = useToast();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitAndReportRef = useRef<(() => void) | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const attachWarnedRef = useRef(false);
   const writeWarnedRef = useRef(false);
+  const toastRef = useRef(showToast);
+  toastRef.current = showToast;
+
+  const [fontSize, setFontSize] = useState(DEFAULT_SSH_FONT_SIZE);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [matchCursor, setMatchCursor] = useState(-1);
+  const [matchTotal, setMatchTotal] = useState(0);
+  const matchesRef = useRef<TerminalMatch[]>([]);
+
+  const applyFontSize = useCallback((delta: number) => {
+    setFontSize((prev) => stepSshFontSize(prev, delta));
+  }, []);
+
+  const focusMatch = useCallback((matches: TerminalMatch[], index: number) => {
+    const term = termRef.current;
+    if (!term || index < 0 || index >= matches.length) return;
+    const hit = matches[index];
+    term.scrollToLine(Math.max(0, hit.row - 2));
+    term.select(hit.col, hit.row, hit.length);
+  }, []);
+
+  const runSearch = useCallback(
+    (query: string, direction: "next" | "prev" | "reset") => {
+      const term = termRef.current;
+      if (!term) return;
+      const hits = findTerminalMatches(collectBufferLines(term), query);
+      matchesRef.current = hits;
+      setMatchTotal(hits.length);
+      if (hits.length === 0) {
+        setMatchCursor(-1);
+        return;
+      }
+      const nextIdx =
+        direction === "reset" ? 0 : stepMatchIndex(hits.length, matchCursor, direction);
+      setMatchCursor(nextIdx);
+      focusMatch(hits, nextIdx);
+    },
+    [focusMatch, matchCursor],
+  );
+
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    termRef.current?.focus();
+  }, []);
+
+  // 字号变化时同步到 xterm 并立即重算 PTY 行列，保证远端排版不错位。
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    if (term.options.fontSize !== fontSize) {
+      term.options.fontSize = fontSize;
+      fitAndReportRef.current?.();
+    }
+  }, [fontSize]);
+
+  // 搜索栏打开时自动聚焦输入框并选中旧关键词。
+  useEffect(() => {
+    if (!searchOpen) return;
+    const input = searchInputRef.current;
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }, [searchOpen]);
 
   // 终端与推送通道生命周期只跟 sessionId 走：切标签不重建、不断流，切回来即可看到最新输出与光标。
   useEffect(() => {
@@ -56,7 +174,7 @@ export function SshTerminal({ sessionId, active = true }: { sessionId: number; a
     const style = getComputedStyle(host);
     const fontFamily = style.getPropertyValue("--mono").trim() || FALLBACK_FONT_FAMILY;
     const term = new Terminal({
-      fontSize: FONT_SIZE_PX,
+      fontSize: DEFAULT_SSH_FONT_SIZE,
       fontFamily,
       scrollback: SCROLLBACK_LINES,
       cursorBlink: true,
@@ -94,6 +212,109 @@ export function SshTerminal({ sessionId, active = true }: { sessionId: number; a
       reportSize();
     };
     fitAndReportRef.current = fitAndReport;
+
+    const pasteClipboard = () => {
+      void readClipboardText().then((text) => {
+        if (disposed || text.length === 0) return;
+        void remoteApi.sshWriteUtf8(sessionId, text).catch(() => {});
+      });
+    };
+
+    const copySelection = () => {
+      const selected = term.getSelection();
+      if (!selected) return false;
+      void writeClipboardText(selected);
+      return true;
+    };
+
+    // URL 链接识别：悬停高亮，点击复制链接到剪贴板，不隐式弹外部浏览器。
+    const linkProvider = term.registerLinkProvider({
+      provideLinks(bufferLineNumber, callback) {
+        const line = term.buffer.active.getLine(bufferLineNumber - 1)?.translateToString(true);
+        if (!line) {
+          callback(undefined);
+          return;
+        }
+        const found = findWebLinksInLine(line);
+        if (found.length === 0) {
+          callback(undefined);
+          return;
+        }
+        const links: ILink[] = found.map((item) => ({
+          text: item.text,
+          range: {
+            start: { x: item.startCol, y: bufferLineNumber },
+            end: { x: item.endCol, y: bufferLineNumber },
+          },
+          activate: () => {
+            void writeClipboardText(item.text).then((ok) => {
+              if (ok) toastRef.current("已复制链接到剪贴板", "info");
+            });
+          },
+        }));
+        callback(links);
+      },
+    });
+
+    // 快捷键拦截：Ctrl+Shift+C/V/F 与 Ctrl+=/−/0 留给终端本地交互，不透传成控制字符。
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== "keydown") return true;
+      const key = event.key.toLowerCase();
+      if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey) {
+        if (key === "c") {
+          event.preventDefault();
+          copySelection();
+          return false;
+        }
+        if (key === "v") {
+          event.preventDefault();
+          pasteClipboard();
+          return false;
+        }
+        if (key === "f") {
+          event.preventDefault();
+          event.stopPropagation();
+          setSearchOpen(true);
+          return false;
+        }
+      }
+      if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey) {
+        if (key === "=" || key === "+") {
+          event.preventDefault();
+          applyFontSize(1);
+          return false;
+        }
+        if (key === "-") {
+          event.preventDefault();
+          applyFontSize(-1);
+          return false;
+        }
+        if (key === "0") {
+          event.preventDefault();
+          applyFontSize(0);
+          return false;
+        }
+      }
+      return true;
+    });
+
+    // 选中即复制（鼠标松开且有选区）与右键行为（有选区复制并清除，无选区直接粘贴）。
+    const onMouseUp = () => {
+      if (term.hasSelection()) {
+        copySelection();
+      }
+    };
+    const onContextMenu = (event: MouseEvent) => {
+      event.preventDefault();
+      if (term.hasSelection()) {
+        copySelection();
+        term.clearSelection();
+      } else {
+        pasteClipboard();
+      }
+    };
+    host.addEventListener("mouseup", onMouseUp);
+    host.addEventListener("contextmenu", onContextMenu);
 
     fitAndReport();
 
@@ -139,20 +360,102 @@ export function SshTerminal({ sessionId, active = true }: { sessionId: number; a
       disposed = true;
       channel.onmessage = () => {};
       fitAndReportRef.current = null;
+      host.removeEventListener("mouseup", onMouseUp);
+      host.removeEventListener("contextmenu", onContextMenu);
+      linkProvider.dispose();
       inputSub.dispose();
       observer.disconnect();
       termRef.current = null;
       term.dispose();
     };
-  }, [sessionId]);
+  }, [applyFontSize, sessionId]);
 
   // 会话建好或切回标签时补一次尺寸适配并把焦点交给 xterm：连上就能直接打字，不用先点一下终端。
   // 隐藏标签（display:none）里 focus 与排版都会被浏览器延迟，等 active 变 true 再试。
   useEffect(() => {
     if (!active) return;
     fitAndReportRef.current?.();
-    termRef.current?.focus();
-  }, [active, sessionId]);
+    if (!searchOpen) {
+      termRef.current?.focus();
+    }
+  }, [active, searchOpen, sessionId]);
 
-  return <div ref={hostRef} className="ssh-terminal-host" />;
+  const zoomPercent = Math.round((fontSize / DEFAULT_SSH_FONT_SIZE) * 100);
+
+  return (
+    <div className="ssh-terminal-wrap">
+      {searchOpen && (
+        <div className="ssh-terminal-search" role="search" aria-label="终端输出搜索">
+          <Input
+            ref={searchInputRef}
+            value={searchQuery}
+            onChange={(event) => {
+              const next = event.target.value;
+              setSearchQuery(next);
+              runSearch(next, "reset");
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                closeSearch();
+              } else if (event.key === "Enter") {
+                event.preventDefault();
+                runSearch(searchQuery, event.shiftKey ? "prev" : "next");
+              }
+            }}
+            placeholder="搜索终端输出…"
+            className="h-7 w-44 text-xs"
+          />
+          <span className="ssh-terminal-search-count">
+            {matchTotal > 0 ? `${matchCursor + 1}/${matchTotal}` : "0/0"}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 w-7 p-0"
+            title="上一处 (Shift+Enter)"
+            disabled={matchTotal === 0}
+            onClick={() => runSearch(searchQuery, "prev")}
+          >
+            <ChevronUp className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 w-7 p-0"
+            title="下一处 (Enter)"
+            disabled={matchTotal === 0}
+            onClick={() => runSearch(searchQuery, "next")}
+          >
+            <ChevronDown className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 w-7 p-0"
+            title="关闭搜索 (Esc)"
+            onClick={closeSearch}
+          >
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      )}
+      {!searchOpen && fontSize !== DEFAULT_SSH_FONT_SIZE && (
+        <Button
+          type="button"
+          variant="soft"
+          size="sm"
+          className="ssh-terminal-zoom-badge h-6 px-2 text-xs"
+          title="点击恢复默认字号 (Ctrl+0)"
+          onClick={() => applyFontSize(0)}
+        >
+          {zoomPercent}%
+        </Button>
+      )}
+      <div ref={hostRef} className="ssh-terminal-host" />
+    </div>
+  );
 }

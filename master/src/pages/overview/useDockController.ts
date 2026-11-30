@@ -7,6 +7,7 @@ import {
   type AgentTab,
   type SubTabId,
 } from "../../lib/workbenchTabs";
+import { shouldHandleDockFullscreenShortcut } from "../../lib/sshTerminalInteraction";
 
 /** 会话坞的初始落点：终端或 SFTP。 */
 export type DockTab = "terminal" | "sftp";
@@ -100,9 +101,10 @@ export function useDockController({ connect }: Options) {
     setOpen(true);
   }, []);
 
-  /** 关整个会话坞：清空选中态，下次打开不会又落回上次的标签。 */
+  /** 关整个会话坞：清空选中态并复位全屏（W16），下次打开不会落入全屏陷阱或旧标签。 */
   const closeDock = useCallback(() => {
     setOpen(false);
+    setFull(false);
     setAgentTab(null);
     setSessionId(null);
   }, []);
@@ -112,27 +114,31 @@ export function useDockController({ connect }: Options) {
 
   const toggleFull = useCallback(() => setFull((prev) => !prev), []);
 
-  // Ctrl+Shift+F 切换全屏：输入框内不抢快捷键，避免打断中文输入
+  // Ctrl+Shift+F 切换全屏（W16）：
+  // 仅在会话坞已打开时生效；放行普通输入框与 SSH `.xterm-helper-textarea`（留给终端搜索）；
+  // 命中时 stopPropagation 阻断穿透到 RDP 画布。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!event.ctrlKey || !event.shiftKey || event.key.toLowerCase() !== "f") return;
       const el = event.target as HTMLElement | null;
-      if (
-        el !== null &&
-        (el.tagName === "INPUT" ||
-          el.tagName === "TEXTAREA" ||
-          el.tagName === "SELECT" ||
-          el.isContentEditable)
-      ) {
-        return;
-      }
+      const matched = shouldHandleDockFullscreenShortcut({
+        ctrlKey: event.ctrlKey,
+        shiftKey: event.shiftKey,
+        altKey: event.altKey,
+        metaKey: event.metaKey,
+        key: event.key,
+        dockOpen: open,
+        targetTagName: el?.tagName ?? null,
+        targetIsContentEditable: Boolean(el?.isContentEditable),
+        targetIsXtermTextarea: Boolean(el?.classList?.contains("xterm-helper-textarea")),
+      });
+      if (!matched) return;
       event.preventDefault();
-      setOpen(true);
+      event.stopPropagation();
       setFull((prev) => !prev);
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, []);
+  }, [open]);
 
   const splitClass = open
     ? full
