@@ -49,13 +49,60 @@ pub fn screen_frame(state: State<'_, Arc<Core>>, agent_id: String) -> Result<Res
 /// 重置编码器；本命令不做网络等待，因此永远立即返回。
 ///
 /// 前端在参考链断开（`screenRenderGate` 进入 frozen）时调用它，
-/// 之后继续按节拍拉帧即可恢复画面。
+/// 之后等待推送通道送达新关键帧即可恢复画面。
 #[tauri::command]
 pub fn screen_keyframe(state: State<'_, Arc<Core>>, agent_id: String) -> Result<Value, String> {
     let id = parse_agent_id(&agent_id)?;
     state.screen.request_keyframe(id);
     // `requested: true` 只表示「请求已登记」，不表示 agent 已经出帧。
     Ok(json!({ "requested": true }))
+}
+
+/// 订阅指定 agent 的 C2 屏幕流推送（Tauri Channel 原始二进制流，替代 33ms 轮询）。
+///
+/// 后端通过 `FrameSink::subscribe` 挂上单槽 `watch`，每当 2590 回调或 UDP 中继
+/// 写入新完整帧即刻推送 `[1 字节 flags][H.264 Annex-B 负载]`；消费端慢时自然跳帧
+/// 只拿最新帧，同 agent 重复挂接自动取消旧任务，前端关闭通道时自然退出。
+#[tauri::command]
+pub async fn screen_stream_attach(
+    state: State<'_, Arc<Core>>,
+    agent_id: String,
+    on_frame: tauri::ipc::Channel<tauri::ipc::InvokeResponseBody>,
+) -> Result<(), String> {
+    let id = parse_agent_id(&agent_id)?;
+    let mut sub = state.screen.subscribe(id);
+    tracing::info!(agent_id = %agent_id, "C2 屏幕流推送通道已挂接");
+
+    tauri::async_runtime::spawn(async move {
+        // 若挂接瞬间槽内已有最新帧，立即补发一帧缩短首帧等待。
+        let initial = sub.frames.borrow_and_update().clone();
+        if let Some(frame) = initial {
+            let wire = encode_wire_frame(frame.flags.bits(), &frame.payload);
+            if on_frame.send(tauri::ipc::InvokeResponseBody::Raw(wire)).is_err() {
+                return;
+            }
+        }
+
+        loop {
+            tokio::select! {
+                biased;
+                _ = sub.cancel.changed() => break,
+                changed = sub.frames.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    let next = sub.frames.borrow_and_update().clone();
+                    if let Some(frame) = next {
+                        let wire = encode_wire_frame(frame.flags.bits(), &frame.payload);
+                        if on_frame.send(tauri::ipc::InvokeResponseBody::Raw(wire)).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    });
+    Ok(())
 }
 
 /// 把 flags 字节与 Annex-B 负载拼成线上帧。

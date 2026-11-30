@@ -384,6 +384,9 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
             Err(error) => warn!(%error, "screen udp server bound but local_addr unavailable"),
         }
 
+        // 记录致命退出错误，确保错误分支同样走到尾部的 worker drain 逻辑（P2-4）。
+        let mut exit_error: Option<io::Error> = None;
+
         loop {
             // 停机优先：避免关闭过程里还去处理新包。
             if shutdown.is_shutting_down() {
@@ -413,13 +416,14 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
                 let outgoing = entry.channel.poll_outgoing();
                 send_datagrams(&socket, entry.peer, agent_id, outgoing).await;
 
-                // KCP lane：先抽干入站处理攒下的回包（ACK / 窗口通告），再
-                // 推进一个 tick 产出重传与新段，两批合起来一次发出去。
+                // KCP lane：先在队列有空位时继续抽干此前受背压暂存的消息，再把
+                // 入站回包与 tick 产出合起来发出去。
                 if entry.kcp.is_some() {
                     let kcp_now = now_ms(now_us);
                     let mut kcp_outgoing = std::mem::take(&mut entry.kcp_outbox);
                     let mut dead_link = false;
                     if let Some(session) = entry.kcp.as_mut() {
+                        drain_kcp_to_queue(agent_id, session, kcp_tx.as_ref());
                         kcp_outgoing.extend(session.tick(kcp_now));
                         dead_link = session.is_dead_link(kcp_now);
                     }
@@ -477,15 +481,18 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
                         Err(error) if is_recoverable_recv_error(&error) => {
                             debug!(%error, "screen udp recv transient error; continuing");
                         }
-                        Err(error) => return Err(error),
+                        Err(error) => {
+                            exit_error = Some(error);
+                            break;
+                        }
                     }
                 }
                 () = tokio::time::sleep(Duration::from_micros(wait_us)) => {}
             }
         }
 
-        // 停机时先关队列入口，再给 worker 一点时间把残余消息派发完；
-        // 超时就放弃残留：进程正在收尾，回执靠 agent 重传。
+        // 无论正常停机还是致命错误退出，都先关队列入口，再给 worker 一点时间把残余消息派发完；
+        // 超时就放弃残留：进程正在收尾，回执靠 agent 重传（P2-4）。
         drop(kcp_tx);
         if let Some(mut worker) = kcp_worker
             && tokio::time::timeout(KCP_DISPATCH_SHUTDOWN_DRAIN, &mut worker).await.is_err()
@@ -493,7 +500,10 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
             warn!("kcp dispatch worker did not drain before shutdown timeout; aborting");
             worker.abort();
         }
-        Ok(())
+        match exit_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
@@ -682,32 +692,51 @@ async fn handle_kcp_datagram<S: ScreenSessionKeySource>(
         // KCP 包同样算该 agent 活着：否则纯文件传输期间屏幕通道 60 秒没包就
         // 会被当作空闲会话回收，下一次传输又要重新等保活把条目注册回来。
         entry.last_seen_us = now_us;
-        // 先喂段、再抽干完整消息：`recv` 只能 `&mut session`，抽完立即
-        // 归还借用，之后逐条 await 派发才不会把可变借用带进 await。
-        let mut messages: Vec<Vec<u8>> = Vec::new();
+        // 先喂段；仅在派发队列有空位时才调 `session.recv()`（C3）：
+        // 队列满时把消息留在 KCP 接收缓冲里，让 KCP 接收窗口自然收紧施加背压，
+        // 绝不先抽干再 `try_send` 静默丢弃已 ACK 的下载块。
         if let Some(session) = entry.kcp.as_mut() {
             let replies = session.on_datagram(packet, now_ms(now_us));
             entry.kcp_outbox.extend(replies);
-            while let Some(message) = session.recv() {
-                messages.push(message);
-            }
+            drain_kcp_to_queue(agent_id, session, kcp_tx);
         }
-        // 派发挪到单写者 worker：主循环只做重组与入队，慢盘 / 落库不再堵住
-        // 其它 agent 的画面。队列满丢新消息，日志里能看到。
-        let Some(sender) = kcp_tx else {
-            warn!(%agent_id, count = messages.len(), "kcp dispatch queue unavailable; messages dropped");
-            return;
+    }
+}
+
+/// 在派发队列有空位时把 KCP 已重组好的完整消息送入单写者 worker 队列（C3）。
+///
+/// - 队列满（`capacity() == 0`）时立即停手，消息保留在 `KcpSession` 接收队列中，
+///   由 KCP 窗口通告向对端施加自然背压，待 worker 消费释放空位后在下一拍继续抽出；
+/// - 未配置数据面（`kcp_tx` 为 `None`）时仅在实际有消息被丢弃时记一条告警，避免空告警刷屏。
+fn drain_kcp_to_queue(
+    agent_id: u32,
+    session: &mut KcpSession,
+    kcp_tx: Option<&mpsc::Sender<KcpDispatchItem>>,
+) {
+    let Some(sender) = kcp_tx else {
+        let mut dropped = 0usize;
+        while session.recv().is_some() {
+            dropped += 1;
+        }
+        if dropped > 0 {
+            warn!(%agent_id, count = dropped, "kcp dispatch queue unavailable; messages dropped");
+        }
+        return;
+    };
+    while sender.capacity() > 0 {
+        let Some(message) = session.recv() else {
+            break;
         };
-        for message in messages {
-            match sender.try_send((agent_id, message)) {
-                Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full((agent_id, message))) => {
+        if let Err(error) = sender.try_send((agent_id, message)) {
+            match error {
+                mpsc::error::TrySendError::Full((agent_id, message)) => {
                     warn!(%agent_id, bytes = message.len(), "kcp dispatch queue full; message dropped");
                 }
-                Err(mpsc::error::TrySendError::Closed((agent_id, message))) => {
+                mpsc::error::TrySendError::Closed((agent_id, message)) => {
                     warn!(%agent_id, bytes = message.len(), "kcp dispatch queue closed; message dropped");
                 }
             }
+            break;
         }
     }
 }
@@ -1470,5 +1499,37 @@ mod tests {
                 "派发应保持入队顺序，第 {expected} 条实际: {message:?}"
             );
         }
+    }
+
+    /// C3 回归：派发队列满（capacity == 0）时 `drain_kcp_to_queue` 必须停手，
+    /// 把完整消息留在 KCP 接收缓冲里而不是抽干丢弃；等队列腾出空位后再抽出零丢失。
+    #[tokio::test]
+    async fn kcp_backpressure_keeps_messages_until_queue_has_capacity() {
+        let key = [0x42u8; SCREEN_KEY_LEN];
+        let mut client = KcpSession::from_session_id(&key);
+        let mut server = KcpSession::from_session_id(&key);
+
+        assert_eq!(client.send(b"chunk-one", 0), 9);
+        assert_eq!(client.send(b"chunk-two", 0), 9);
+        let datagrams = client.tick(10);
+        assert!(!datagrams.is_empty(), "tick 必须产出 KCP 数据报");
+        for packet in &datagrams {
+            let _ = server.on_datagram(packet, 30);
+        }
+
+        // 容量为 1 的队列：第一拍只取走第一条，第二条留在 KCP 内不丢失。
+        let (tx, mut rx) = mpsc::channel(1);
+        drain_kcp_to_queue(AGENT_ID, &mut server, Some(&tx));
+        assert_eq!(tx.capacity(), 0, "队列应恰好填满 1 槽");
+
+        let (id1, msg1) = rx.recv().await.expect("第一条应入队");
+        assert_eq!(id1, AGENT_ID);
+        assert_eq!(msg1, b"chunk-one");
+
+        // 释放空位后再抽一次：第二条完整吐出，零静默丢包。
+        drain_kcp_to_queue(AGENT_ID, &mut server, Some(&tx));
+        let (id2, msg2) = rx.recv().await.expect("第二条应在空位恢复后送出");
+        assert_eq!(id2, AGENT_ID);
+        assert_eq!(msg2, b"chunk-two");
     }
 }

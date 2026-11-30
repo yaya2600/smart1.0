@@ -1,19 +1,11 @@
-//! 屏幕流 hook：拉取式帧搬运 + WebCodecs 解码。
-//!
-//! 为什么不让浏览器直连服务端：
-//! 1. 服务端没有 CORS 响应头，浏览器 fetch 会被预检拦截；
-//! 2. 服务端用自签证书，浏览器无法通过证书校验。
-//! 因此由 master（Rust）里的 `screen_frame` 命令代为取帧，前端只处理字节。
-//!
-//! 传输模型（P4 起）：**拉取**，不是推流。前端每 33ms 调一次
-//! `screen_frame`，Rust 侧返回「快照槽里的最新一帧」；没有帧时返回空数组。
-//! 好处是消费端慢只会看到旧帧，不会积压延迟；没人看的时候链路完全静默。
+//! 屏幕流 hook：Tauri Channel 实时帧推送 + WebCodecs 解码（WP-1.4 去除 33ms 轮询）。
 //!
 //! 帧格式：`[1 字节 flags][H.264 Annex-B 负载]`，flags 的 bit0 = 关键帧。
-//! 单机部署下帧头长度与标志位固定，不再向服务端拉 meta 参数。
+//! 后端 `FrameSink` 使用单槽 `watch` 实时推送最新帧：消费端慢时自然只拿最新一帧、
+//! 不积压延迟；无订阅者时零推送开销。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { tauriInvoke } from "./apiClient";
-import { screenKeyframe } from "./commands";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { CMD, screenKeyframe } from "./commands";
 import { ScreenDecoder } from "./screenDecoder";
 import type { DecodeAcceleration, KeyframeRequestReason } from "./screenDecoder";
 import { ScreenRenderGate } from "./screenRenderGate";
@@ -24,7 +16,7 @@ export type ScreenStreamStatus =
   | "connecting" // 等待第一帧
   | "streaming" // 已解出至少一帧
   | "error" // 失败，error 字段是原因
-  | "closed"; // 流已结束（拉取模型下不再出现，保留给既有调用方）
+  | "closed"; // 流已结束（保留给既有调用方）
 
 /** 帧首字节里表示关键帧的位（与 Rust 侧 screen 模块的线上帧格式一致）。 */
 const KEYFRAME_FLAG_MASK = 0x01;
@@ -37,18 +29,6 @@ const FIRST_FRAME_TIMEOUT_MS = 20000;
 
 /** 统计窗口，单位毫秒。每秒汇总一次，避免每帧都触发 React 重渲染。 */
 const STATS_WINDOW_MS = 1000;
-
-/** 稳态拉取间隔，单位毫秒。33ms ≈ 30 帧/秒，与采集端帧率对齐。 */
-const POLL_INTERVAL_MS = 33;
-
-/** 连续空帧后的降频间隔，单位毫秒。空闲时把无谓请求降到约 7 次/秒。 */
-const POLL_INTERVAL_IDLE_MS = 150;
-
-/** 拉帧报错后的退避间隔，单位毫秒。不把单次网络抖动判成整条流失败。 */
-const POLL_INTERVAL_ERROR_MS = 1000;
-
-/** 连续多少次空帧后进入降频。10 次 ≈ 330ms，足够覆盖一次正常出帧间隔。 */
-const IDLE_BACKOFF_AFTER = 10;
 
 /** 屏幕流实时统计。 */
 export interface ScreenStats {
@@ -166,10 +146,8 @@ export function useScreenStream(
       return;
     }
 
-    // disposed 在 cleanup 里置位：所有异步回调先查它，防止旧轮询污染新状态
+    // disposed 在 cleanup 里置位：所有异步回调先查它，防止旧推送污染新状态
     let disposed = false;
-    /** 当前这一轮轮询的定时器句柄；串行 setTimeout 保证慢帧不会堆叠。 */
-    let pollTimer: ReturnType<typeof setTimeout> | undefined;
     let firstFrameTimer: ReturnType<typeof setTimeout> | undefined;
     // 渲染门控：一次订阅一个实例，重连时连同统计一起重建。
     const gate = new ScreenRenderGate();
@@ -345,62 +323,40 @@ export function useScreenStream(
       publishStats();
     };
 
-    /** 安排下一次拉取。用 setTimeout 串联而不是 setInterval：慢帧不会堆叠。 */
-    const schedule = (delayMs: number, next: () => void) => {
-      if (disposed) return;
-      pollTimer = setTimeout(next, delayMs);
-    };
-
     // 首帧计时：从零开始，收到任何一帧（含无法解码的）都不算首帧。
     firstFrameTimer = setTimeout(() => {
       if (disposed || firstFrameMs !== null) return;
       const detail = lastFetchError
-        ? `最近一次拉取失败：${lastFetchError}`
+        ? `推送通道订阅失败：${lastFetchError}`
         : "会话可能处于休眠，或目标编码器尚未启动";
       fail(`20 秒内没有收到任何屏幕帧：${detail}`);
     }, FIRST_FRAME_TIMEOUT_MS);
 
-    void (async () => {
-      // 先请求关键帧；失败不致命，拉帧循环照跑。
-      sendKeyframeRequest("idr");
-
-      let emptyStreak = 0;
-
-      const tick = async () => {
-        if (disposed) return;
-
-        let bytes: Uint8Array | null = null;
-        try {
-          bytes = toBytes(await tauriInvoke<unknown>("screen_frame", { agentId }));
-          lastFetchError = null;
-        } catch (reason) {
-          if (disposed) return;
-          // 单次拉取失败按退避重试；首帧超时会带上这条原因一次性说明。
-          lastFetchError = describeReason(reason);
-          schedule(POLL_INTERVAL_ERROR_MS, () => void tick());
-          return;
+    // 先请求关键帧，再挂接 Tauri Channel 实时推送通道（零 33ms 轮询）。
+    sendKeyframeRequest("idr");
+    const channel = new Channel<ArrayBuffer>();
+    channel.onmessage = (raw) => {
+      if (disposed) return;
+      try {
+        const bytes = toBytes(raw);
+        if (bytes && bytes.byteLength > 0) {
+          handleFrame(bytes);
         }
-        if (disposed) return;
+      } catch (reason: unknown) {
+        // 绝不让异常逃出 Channel.onmessage，避免卡死通道序号。
+        console.warn("C2 屏幕帧处理异常，已跳过本帧：", reason);
+      }
+    };
 
-        // 空字节 = 快照槽里还没有完整帧。
-        if (!bytes || bytes.byteLength === 0) {
-          emptyStreak += 1;
-          const interval = emptyStreak >= IDLE_BACKOFF_AFTER ? POLL_INTERVAL_IDLE_MS : POLL_INTERVAL_MS;
-          schedule(interval, () => void tick());
-          return;
-        }
-
-        emptyStreak = 0;
-        handleFrame(bytes);
-        schedule(POLL_INTERVAL_MS, () => void tick());
-      };
-
-      void tick();
-    })();
+    void invoke<void>(CMD.screenStreamAttach, { agentId, onFrame: channel }).catch((reason: unknown) => {
+      if (disposed) return;
+      lastFetchError = describeReason(reason);
+      fail(`屏幕流推送通道订阅失败：${lastFetchError}`);
+    });
 
     return () => {
       disposed = true;
-      if (pollTimer !== undefined) clearTimeout(pollTimer);
+      channel.onmessage = () => {};
       if (firstFrameTimer !== undefined) clearTimeout(firstFrameTimer);
       decoder.close();
       pendingTickets.length = 0;

@@ -355,8 +355,9 @@ pub fn run() {
             commands::server::server_paths,
             // 系统信息页：用系统文件管理器打开数据目录。
             commands::server::server_reveal_data,
-            // 3b-4：屏幕帧改走 FrameSink 直读（拉取式，无 WebSocket）。
+            // 3b-4 / WP-1.4：屏幕帧走 FrameSink（支持 Channel 实时推流与快照拉取）。
             commands::screen::screen_frame,
+            commands::screen::screen_stream_attach,
             commands::screen::screen_keyframe,
             // 3b-5：AI run 改走 AiRuntime 直调，流式 token 走 ai:token 事件。
             commands::ai::ai_run,

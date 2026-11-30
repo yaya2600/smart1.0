@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use red_cell_common::demon::{ScreenFrame, ScreenFrameReassembler, ScreenReassemblyOutcome};
+use tokio::sync::watch;
 use tracing::{debug, info};
 
 /// 统计日志的最小间隔。
@@ -40,6 +41,14 @@ pub struct FrameSinkStats {
     pub malformed_frames: u64,
 }
 
+/// 单个 agent 的屏幕帧订阅句柄：零积压单槽推送 + 重复挂接代次取消。
+pub struct FrameSubscription {
+    /// 最新完整帧的 watch 接收端；无帧或 reset 时为 `None`。
+    pub frames: watch::Receiver<Option<Arc<ScreenFrame>>>,
+    /// 同 agent 重复挂接推送通道时的取消信号；`changed()` 触发即退出旧推送任务。
+    pub cancel: watch::Receiver<u64>,
+}
+
 /// 单个 agent 的屏幕帧状态。
 #[derive(Debug)]
 struct AgentChannel {
@@ -48,6 +57,10 @@ struct AgentChannel {
     /// 用 `Arc` 保存，消费方取走的是同一份负载的引用，不会重复拷贝几十 KB
     /// 的 H.264 数据。
     latest: Option<Arc<ScreenFrame>>,
+    /// 单槽最新帧通知通道：无订阅者时仅做原子写，有订阅者时即时唤醒推送任务。
+    frame_tx: watch::Sender<Option<Arc<ScreenFrame>>>,
+    /// 推送订阅代次：重新 attach 时递增，令旧推送任务自动退出不泄漏。
+    attach_gen: watch::Sender<u64>,
     /// 分片重组器，只服务这一个 agent。
     reassembler: ScreenFrameReassembler,
     /// 累计收到的帧数。
@@ -65,8 +78,12 @@ struct AgentChannel {
 impl AgentChannel {
     /// 新建一个空状态。
     fn new() -> Self {
+        let (frame_tx, _) = watch::channel(None);
+        let (attach_gen, _) = watch::channel(0u64);
         Self {
             latest: None,
+            frame_tx,
+            attach_gen,
             reassembler: ScreenFrameReassembler::new(),
             received_frames: 0,
             stored_frames: 0,
@@ -76,12 +93,14 @@ impl AgentChannel {
         }
     }
 
-    /// 用新完整帧覆盖快照槽。
+    /// 用新完整帧覆盖快照槽并唤醒实时推送订阅者。
     ///
     /// 旧帧直接释放：实时桌面只关心最新画面，保留历史既占内存又增加延迟。
     fn store(&mut self, frame: ScreenFrame) {
-        self.latest = Some(Arc::new(frame));
+        let shared = Arc::new(frame);
+        self.latest = Some(Arc::clone(&shared));
         self.stored_frames += 1;
+        let _ = self.frame_tx.send(Some(shared));
     }
 
     /// 每 [`STATS_LOG_INTERVAL`] 打印一次汇总，避免逐帧刷日志。
@@ -212,6 +231,21 @@ impl FrameSink {
         channels.get(&agent_id).and_then(|channel| channel.latest.clone())
     }
 
+    /// 订阅指定 agent 的最新屏幕帧推送（单槽 `watch`，零积压）。
+    ///
+    /// 若该 agent 尚未推过帧会先建占位槽，保证前端在发 `2590 start` 前就能挂好通道；
+    /// 同 agent 重复订阅会自动递增代次取消旧推送任务。
+    #[must_use]
+    pub fn subscribe(&self, agent_id: u32) -> FrameSubscription {
+        let mut channels = self.lock_channels();
+        let channel = channels.entry(agent_id).or_insert_with(AgentChannel::new);
+        channel.attach_gen.send_modify(|generation| *generation = generation.wrapping_add(1));
+        FrameSubscription {
+            frames: channel.frame_tx.subscribe(),
+            cancel: channel.attach_gen.subscribe(),
+        }
+    }
+
     /// 读取指定 agent 的累计统计；从未收到帧时返回全零。
     #[must_use]
     pub fn stats(&self, agent_id: u32) -> FrameSinkStats {
@@ -238,6 +272,7 @@ impl FrameSink {
         if let Some(channel) = channels.get_mut(&agent_id) {
             channel.reassembler.reset();
             channel.latest = None;
+            let _ = channel.frame_tx.send(None);
             debug!(%agent_id, "screen frame sink reset for new stream session");
         }
     }
@@ -499,5 +534,33 @@ mod tests {
         hub.request_keyframe(agent_id);
         hub.reset(agent_id);
         assert!(hub.take_keyframe_request(agent_id), "reset 只复位流会话状态，不丢待处理请求");
+    }
+
+    /// WP-1.4：订阅者应在 ingest 写入完整帧时即刻收到 watch 通知，重复订阅取消旧代次。
+    #[test]
+    fn subscribe_notifies_on_ingest_and_cancels_previous_generation() {
+        let hub = FrameSink::new();
+        let agent_id = 0xABCD_0001;
+
+        let mut first = hub.subscribe(agent_id);
+        assert!(first.frames.borrow().is_none());
+
+        let frame = ScreenFrame {
+            frame_seq: 1,
+            capture_ts_us: 0,
+            flags: red_cell_common::demon::ScreenFrameFlags::keyframe(),
+            fragment_index: 0,
+            fragment_total: 1,
+            payload: vec![0x00, 0x00, 0x00, 0x01, 0x67],
+        };
+        hub.ingest(agent_id, frame);
+        assert!(first.frames.has_changed().expect("watch open"));
+        let received = first.frames.borrow_and_update().clone().expect("应收到完整帧");
+        assert_eq!(received.frame_seq, 1);
+
+        // 同 agent 第二次订阅必须触发第一次订阅的 cancel 信号，防止残留旧推送任务。
+        let second = hub.subscribe(agent_id);
+        assert!(first.cancel.has_changed().expect("cancel watch open"));
+        assert!(second.frames.borrow().is_some());
     }
 }

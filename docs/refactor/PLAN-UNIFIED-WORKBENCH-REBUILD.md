@@ -103,8 +103,9 @@
    - 前端 `events.ts` / `useRemoteSessions.ts` / `Workbench.tsx` / `workbenchTabs.ts` 已删除 1s 轮询、`hadTabRef`、`seenIdsRef`，改用事件驱动 + 乐观关闭防闪回（`W13`）+ `pendingSelectId` 锁定新建会话选中态（`W11`）。
 3. **WP-1.3 · ✅ 已完成（2026-11-30）· C2 终端改 `agent:event` 事件驱动**
    - `useTerminal.ts` 已订阅 `agent:event`（配合 `terminalEventMatch.ts` 按 `demon_id` 精确匹配 + 80ms 防抖 + 在途补拉标记），删除 1500ms 高频轮询，只留 15s 低频对账（后台自动暂停）。
-4. **WP-1.4 · C2 屏幕流 `Channel` 推流 + KCP 队列背压**（吸收 `C3`, `P2-4`）
-   - `FrameSink` 加 `watch` 订阅，L5 新增 `screen_stream_attach`，前端删 33ms 轮询；`screen_udp.rs` 仅在 `sender.capacity() > 0` 时 `session.recv()` 施加 KCP 自然背压，并确保 `recv_from` 错误分支执行 KCP worker drain。
+4. **WP-1.4 · ✅ 已完成（2026-11-30 · 达成里程碑 M2）· C2 屏幕流 `Channel` 推流 + KCP 队列背压**（吸收 `C3`, `P2-4`）
+   - `FrameSink` 已加单槽 `watch` 订阅与重复挂接代次取消；L5 新增 `screen_stream_attach`；前端 `useScreenStream.ts` 删除 33ms/150ms 轮询切用 Tauri `Channel` 推流；
+   - `screen_udp.rs` 新增 `drain_kcp_to_queue` 仅在 `sender.capacity() > 0` 时 `session.recv()` 施加 KCP 自然背压（`C3`），且致命 `recv_from` 错误分支改为 `break` 以确保执行尾部 KCP worker drain（`P2-4`）。
 
 ---
 

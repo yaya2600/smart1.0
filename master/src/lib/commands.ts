@@ -73,6 +73,8 @@ export const CMD = {
   payloadList: "payload_list",
   /** 取一帧屏幕画面（FrameSink 按需取帧）。 */
   screenFrame: "screen_frame",
+  /** 订阅指定 agent 的 C2 屏幕流推送（Tauri Channel 原始二进制流）。 */
+  screenStreamAttach: "screen_stream_attach",
   /** 请求该 agent 立刻出关键帧（参考链断裂后恢复用）。 */
   screenKeyframe: "screen_keyframe",
   /** loot 分页列表（截图 / 文件等抓取结果）。 */
