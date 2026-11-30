@@ -1,6 +1,6 @@
 // 首页概览的纯函数：面板脚文案、表头 aria-sort、错误摘要。
 // 不依赖 React，便于单测，也避免这些细节挤在主组件里。
-import type { FilterState, SortKey } from "../../../lib/sessionFilter";
+import type { FilterState, SortKey } from "../../lib/sessionFilter";
 
 /** 面板脚汇总文案：「显示 N 项 · 共 M 项」。 */
 // 数字直接拼中文，不做千分位：会话量级最多几千，分隔符反而干扰扫读。

@@ -1,13 +1,9 @@
-//! 交互终端页：向选中 agent 下发命令并展示输出流。
+//! 交互终端视图（工作台 Agent 二级页签）：向当前 agent 下发命令并展示输出流。
 //!
-//! 结构对齐首页 panel 语言：panel-head（标题 + agent 选择 + 操作） +
+//! 结构对齐首页 panel 语言：panel-head（标题 + 快捷命令 + 操作）+
 //! term-body（输出滚动区）+ term-foot（输入行 + 状态）。
 //! 数据流：useTerminal() 负责下发与游标轮询，本组件只做状态与装配。
-//! 常量、行着色、错误解析抽在 ./terminal/terminalText，头部与输入行各占一个文件，
-//! 这样独立页与工作台内嵌的 Agent 标签共用同一套行为，不出现两处漂移。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import type { SessionRecord } from "../lib/sessionTypes";
 import { useSessions } from "../lib/useSessions";
 import { useTerminal } from "../lib/useTerminal";
 import { useToast } from "../components/ui/toast";
@@ -21,26 +17,18 @@ import {
   renderEntry,
 } from "./terminal/terminalText";
 
-/** 终端页入参。 */
+/** 终端视图入参。 */
 export interface TerminalProps {
-  /** 是否内嵌在工作台：隐藏「返回会话」，其余行为不变 */
-  embedded?: boolean;
-  /** 固定目标：内嵌工作台时由一级标签决定，不再自动挑人或跟随会话列表 */
-  fixedAgentId?: string;
-  /** 从会话抽屉带入的目标 agent id；为空时自动选第一个会话 */
-  initialAgentId?: string;
+  /** 目标 agent id（由工作台一级标签固定） */
+  agentId: string;
   /** 工作台内是否当前可见：隐藏时停止轮询，避免后台空转 */
   active?: boolean;
 }
 
-/** 交互终端页组件。 */
-export function Terminal({ embedded = false, fixedAgentId, initialAgentId, active = true }: TerminalProps) {
-  const navigate = useNavigate();
+/** 交互终端视图组件。 */
+export function Terminal({ agentId, active = true }: TerminalProps) {
   const toast = useToast();
-  const { sessions, error: sessionsError } = useSessions();
-  // 目标 agent：固定目标优先，其次外部带入值；用户手动改过之后以本地选择为准
-  const [agentId, setAgentId] = useState<string>(fixedAgentId ?? initialAgentId ?? "");
-  const [agentTouched, setAgentTouched] = useState(false);
+  const { error: sessionsError } = useSessions();
   const [input, setInput] = useState("");
   const [history, setHistory] = useState<string[]>([]);
   const [historyCursor, setHistoryCursor] = useState<number | null>(null);
@@ -60,32 +48,6 @@ export function Terminal({ embedded = false, fixedAgentId, initialAgentId, activ
   useEffect(() => {
     setErrorDismissed(false);
   }, [error]);
-
-  // agent 候选项：直接从会话列表取 id + 主机名，未选时默认第一个。
-  // 固定目标时只保留它自己，避免下拉把用户带到别的会话。
-  const options = useMemo(() => {
-    if (fixedAgentId) {
-      const row = sessions.find((item: SessionRecord) => item.id === fixedAgentId);
-      return [{ id: fixedAgentId, label: row?.host ?? fixedAgentId }];
-    }
-    return sessions.map((row: SessionRecord) => ({ id: row.id, label: row.host }));
-  }, [fixedAgentId, sessions]);
-
-  useEffect(() => {
-    // 固定目标由工作台一级标签决定，页面不得再改选
-    if (fixedAgentId) return;
-    // 用户手动选过就不再自动改，避免覆盖选择
-    if (agentTouched) return;
-    if (initialAgentId) {
-      if (agentId !== initialAgentId) setAgentId(initialAgentId);
-      return;
-    }
-    // 必须等真实会话列表到位再自动选人。
-    if (options.length === 0) return;
-    // 当前选择不在真实列表里时，落到第一个真实会话。
-    if (agentId && options.some((option) => option.id === agentId)) return;
-    setAgentId(options[0].id);
-  }, [agentId, agentTouched, fixedAgentId, initialAgentId, options]);
 
   // 新输出到达时保持贴底（仅当用户本来就停在底部，不打断向上翻看）。
   useEffect(() => {
@@ -157,23 +119,12 @@ export function Terminal({ embedded = false, fixedAgentId, initialAgentId, activ
     }
   }, [entries, toast]);
 
-  const selectAgent = useCallback((id: string) => {
-    setAgentTouched(true);
-    setAgentId(id);
-  }, []);
-
   return (
-    <section className={embedded ? "panel term-panel is-embedded" : "panel term-panel"} aria-label="交互终端">
+    <section className="panel term-panel is-embedded" aria-label="交互终端">
       <TerminalHeader
-        agentId={agentId}
-        options={options}
         sessionsError={sessionsError}
         canTask={canTask}
         pending={pending}
-        embedded={embedded}
-        fixed={Boolean(fixedAgentId)}
-        onSelectAgent={selectAgent}
-        onBack={() => navigate("/")}
         onQuickCommand={(command) => void run(command)}
         onCopy={() => void onCopy()}
         onClear={clear}
@@ -184,11 +135,7 @@ export function Terminal({ embedded = false, fixedAgentId, initialAgentId, activ
           {entries.length === 0 ? (
             <div className="empty">
               <h3>暂无输出</h3>
-              <p>
-                {fixedAgentId
-                  ? "在下方输入命令，或点击上方快捷按钮"
-                  : "选择会话并输入命令，或点击上方快捷按钮"}
-              </p>
+              <p>在下方输入命令，或点击上方快捷按钮</p>
             </div>
           ) : (
             entries.map((entry) => {

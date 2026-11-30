@@ -2,10 +2,10 @@
 // 只渲染父级指定的一行（Agent 会话或远程目标），不读全局状态、不发请求；
 // 字段全部取自 sessionTypes.ts 与 remoteApi.ts 的既有契约，不新增也不臆造字段。
 import { useRef, type PointerEvent as ReactPointerEvent } from "react";
-import { Button } from "../../../components/ui/button";
-import { IconClose } from "../../../components/icons";
-import type { SessionRecord } from "../../../lib/sessionTypes";
-import type { RemoteTarget } from "../../../lib/remoteApi";
+import { Button } from "../../components/ui/button";
+import { IconClose } from "../../components/icons";
+import type { SessionRecord } from "../../lib/sessionTypes";
+import type { RemoteTarget } from "../../lib/remoteApi";
 
 /** 活动窗口最小高度（像素）：再矮就放不下一行字段，拖到此处即停。 */
 const MIN_HEIGHT = 160;

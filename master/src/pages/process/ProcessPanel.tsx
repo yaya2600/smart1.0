@@ -30,12 +30,10 @@ export interface ProcessPanelProps {
   agentId: string;
   /** 主机名，用于标题副文案 */
   host: string;
-  /** 是否内嵌在工作台：自带标题与刷新按钮 */
-  embedded?: boolean;
 }
 
 /** 进程面板。挂载即下发任务，卸载后不再写状态。 */
-export function ProcessPanel({ agentId, host, embedded = false }: ProcessPanelProps) {
+export function ProcessPanel({ agentId, host }: ProcessPanelProps) {
   // 当前解析出的进程行；null 表示尚未成功返回
   const [rows, setRows] = useState<ProcessRow[] | null>(null);
   // 请求错误文案；超时、HTTP 错误都统一翻译成中文
@@ -73,27 +71,22 @@ export function ProcessPanel({ agentId, host, embedded = false }: ProcessPanelPr
   const reload = () => setReloadToken((value) => value + 1);
 
   return (
-    <section
-      className={embedded ? "process-panel is-embedded" : "process-panel is-dialog"}
-      aria-busy={loading}
-    >
-      {embedded ? (
-        <div className="panel-head">
-          <div className="panel-title-group">
-            <span className="panel-title">
-              <IconList className="i-14" /> 进程管理
-            </span>
-            <span className="process-target" title={`${agentId} · ${host}`}>
-              <span className="mono">{agentId}</span> · {host}
-            </span>
-          </div>
-          <div className="panel-actions">
-            <Button variant="ghost" type="button" disabled={loading} onClick={reload}>
-              刷新
-            </Button>
-          </div>
+    <section className="process-panel is-embedded" aria-busy={loading}>
+      <div className="panel-head">
+        <div className="panel-title-group">
+          <span className="panel-title">
+            <IconList className="i-14" /> 进程管理
+          </span>
+          <span className="process-target" title={`${agentId} · ${host}`}>
+            <span className="mono">{agentId}</span> · {host}
+          </span>
         </div>
-      ) : null}
+        <div className="panel-actions">
+          <Button variant="ghost" type="button" disabled={loading} onClick={reload}>
+            刷新
+          </Button>
+        </div>
+      </div>
 
       <div className="process-body">
         {loading ? (

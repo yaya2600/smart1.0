@@ -55,18 +55,13 @@ export function AgentPane({ agent, subTab, screenUdpEndpoint, active }: AgentPan
             style={{ display: visible ? "flex" : "none", ...STAGE_STYLE }}
           >
             {sub === "terminal" ? (
-              <Terminal embedded fixedAgentId={agent.id} active={visible} />
+              <Terminal agentId={agent.id} active={visible} />
             ) : sub === "screen" ? (
-              <Screen
-                embedded
-                fixedAgentId={agent.id}
-                screenUdpEndpoint={screenUdpEndpoint}
-                active={visible}
-              />
+              <Screen agentId={agent.id} screenUdpEndpoint={screenUdpEndpoint} active={visible} />
             ) : sub === "files" ? (
-              <FileBrowser embedded fixedAgentId={agent.id} />
+              <FileBrowser agentId={agent.id} />
             ) : (
-              <ProcessPanel agentId={agent.id} host={agent.host} embedded />
+              <ProcessPanel agentId={agent.id} host={agent.host} />
             )}
           </div>
         );

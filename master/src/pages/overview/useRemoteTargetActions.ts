@@ -2,10 +2,10 @@
 // 从 index.tsx 抽出来，一是页面只做编排，二是三类写操作共用同一套 Toast 与错误分色口径。
 // 只调 remoteApi / useRemoteTargets 暴露的方法，不出现 fetch / XHR / WebSocket。
 import { useRef, useState } from "react";
-import type { RemoteTarget } from "../../../lib/remoteApi";
-import { remoteApi } from "../../../lib/remoteApi";
-import type { TargetFormSubmit } from "../../remote/TargetForm";
-import { remoteErrorText, type RemoteTargetsApi } from "../../remote/useRemoteTargets";
+import type { RemoteTarget } from "../../lib/remoteApi";
+import { remoteApi } from "../../lib/remoteApi";
+import type { TargetFormSubmit } from "../remote/TargetForm";
+import { remoteErrorText, type RemoteTargetsApi } from "../remote/useRemoteTargets";
 import type { RemoteFormState } from "./OverviewRemoteDialogs";
 
 /** 后端 RDP 错误码统一前缀（如 RDP_CONNECT_FAILED）；命中时按「告警」而不是「故障」上色。 */

@@ -4,10 +4,10 @@
 // Dispatch<SetStateAction<T>> 与 useState 的 setter 完全同签名，页面可直接透传。
 import type { Dispatch, SetStateAction } from "react";
 import { Plus } from "lucide-react";
-import { Button } from "../../../components/ui/button";
-import { Input } from "../../../components/ui/input";
-import type { FilterState, OverviewTab } from "../../../lib/sessionFilter";
-import { IconSearch } from "../../../components/icons";
+import { Button } from "../../components/ui/button";
+import { Input } from "../../components/ui/input";
+import type { FilterState, OverviewTab } from "../../lib/sessionFilter";
+import { IconSearch } from "../../components/icons";
 
 /** 面板头入参。 */
 export interface OverviewHeaderProps {

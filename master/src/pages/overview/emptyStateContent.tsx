@@ -3,10 +3,10 @@
 // 这里只生成纯数据与按钮节点，不引入任何状态或请求。
 import type { Dispatch, SetStateAction } from "react";
 import { Link } from "react-router-dom";
-import { Button } from "../../../components/ui/button";
-import type { FilterState } from "../../../lib/sessionFilter";
-import { INITIAL_FILTER } from "../../../lib/sessionFilter";
-import { IconInbox, IconPlus, IconSliders, IconWarning } from "../../../components/icons";
+import { Button } from "../../components/ui/button";
+import type { FilterState } from "../../lib/sessionFilter";
+import { INITIAL_FILTER } from "../../lib/sessionFilter";
+import { IconInbox, IconPlus, IconSliders, IconWarning } from "../../components/icons";
 import type { EmptyStateView } from "./EmptyState";
 import { summarizeError } from "./helpers";
 

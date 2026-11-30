@@ -7,10 +7,10 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "../../../components/ui/dialog";
-import { Button } from "../../../components/ui/button";
-import { targetDisplayTitle, type RemoteProtocol, type RemoteTarget } from "../../../lib/remoteApi";
-import { TargetForm, type TargetFormSubmit } from "../../remote/TargetForm";
+} from "../../components/ui/dialog";
+import { Button } from "../../components/ui/button";
+import { targetDisplayTitle, type RemoteProtocol, type RemoteTarget } from "../../lib/remoteApi";
+import { TargetForm, type TargetFormSubmit } from "../remote/TargetForm";
 
 /** 表单状态：新建带默认协议，编辑带原目标，关闭为 null。 */
 export type RemoteFormState =

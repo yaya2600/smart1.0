@@ -8,14 +8,12 @@
 //! 输入链路：useScreenInput() 把画布上的鼠标与整页键盘编码成 2600 批次下发。
 //! 截图链路：useScreenSnapshot() 下发 2510 并轮询 loot 取回单张原图。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import type { SessionRecord } from "../lib/sessionTypes";
 import { useSessions } from "../lib/useSessions";
 import { useScreenStream } from "../lib/useScreenStream";
 import { startScreenStream } from "../lib/screenStreamCommand";
 import type { ScreenUdpEndpoint } from "../lib/screenStreamCommand";
 import { screenStreamStopGuard } from "../lib/screenStreamStopGuard";
-import { pickScreenTarget } from "../lib/screenTarget";
 import {
   screenStreamUnavailableReason,
   supportsClipboard,
@@ -33,32 +31,23 @@ import { ScreenFooter } from "./screen/ScreenFooter";
 import { STATUS_LABEL } from "./screen/screenStatus";
 
 /**
- * 屏幕监控页。
+ * 屏幕监控视图（工作台 Agent 二级页签）。
  *
- * @param initialAgentId 从会话抽屉带入的目标 agent id；为空时自动选第一个会话
+ * @param agentId 目标 agent id（由工作台一级标签固定）
  * @param screenUdpEndpoint 健康检查通告的屏幕流 UDP 端点（screen_udp_port / screen_udp_host）；缺失时 agent 回落旧行为
  */
 export function Screen({
-  embedded = false,
-  fixedAgentId,
-  initialAgentId,
+  agentId,
   screenUdpEndpoint,
   active = true,
 }: {
-  /** 是否内嵌在工作台：隐藏「返回会话」与目标下拉 */
-  embedded?: boolean;
-  /** 固定目标：内嵌工作台时由一级标签决定，不再自动挑人 */
-  fixedAgentId?: string;
-  initialAgentId?: string;
+  /** 固定目标 agent id */
+  agentId: string;
   screenUdpEndpoint?: ScreenUdpEndpoint;
   /** 工作台内是否当前可见：隐藏时停流并退出键鼠接管，避免后台空烧 GPU */
   active?: boolean;
 }) {
-  const navigate = useNavigate();
   const { sessions, error: sessionsError } = useSessions();
-  // 目标 agent：优先用外部带入值；用户手动改过之后以本地选择为准
-  const [agentId, setAgentId] = useState<string>(fixedAgentId ?? initialAgentId ?? "");
-  const [agentTouched, setAgentTouched] = useState(false);
   // 2600 控制态：开启后画布鼠标与整页键盘都转发给目标机。
   const [controlling, setControlling] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -182,18 +171,6 @@ export function Screen({
     };
   }, [agentId, active, targetKnown, targetOffline, targetUnsupported, screenUdpEndpoint, toast]);
 
-  useEffect(() => {
-    // 固定目标由工作台一级标签决定，页面不得再改选
-    if (fixedAgentId) return;
-    // 规则细节见 screenTarget.ts；抽成纯函数便于单测覆盖轮询时序。
-    const next = pickScreenTarget(options, {
-      currentId: agentId,
-      initialAgentId,
-      touched: agentTouched,
-    });
-    if (next !== null) setAgentId(next);
-  }, [agentId, agentTouched, fixedAgentId, initialAgentId, options]);
-
   // 切换目标或目标转离线时清空画布：旧帧不能留着冒充实时画面。
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -255,15 +232,9 @@ export function Screen({
   }, [controlling, targetCanControl, resetSnapshot, toast]);
 
   return (
-    <section
-      className={embedded ? "panel screen-panel is-embedded" : "panel screen-panel"}
-      aria-label="屏幕监控"
-    >
+    <section className="panel screen-panel is-embedded" aria-label="屏幕监控">
       <ScreenHeader
-        embedded={embedded}
-        fixed={Boolean(fixedAgentId)}
         agentId={agentId}
-        options={options}
         tone={tone}
         controlling={controlling}
         sessionsError={sessionsError}
@@ -278,11 +249,6 @@ export function Screen({
         onOpenClipboard={() => clipboard.setOpen(true)}
         targetBlocked={targetBlocked}
         status={status}
-        onSelectAgent={(id) => {
-          setAgentTouched(true);
-          setAgentId(id);
-        }}
-        onBack={() => navigate("/")}
         onCapture={() => void captureSnapshot()}
         onSave={() => {
           if (snapshot) void saveSnapshot(snapshot);

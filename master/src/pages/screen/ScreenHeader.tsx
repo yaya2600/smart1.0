@@ -1,35 +1,16 @@
-//! 屏幕页头部：标题、目标选择、状态角标与全部动作按钮。
+//! 屏幕页头部：标题、状态角标与全部动作按钮。
 //!
 //! 只做展示：所有可用性判断（在线、能推流、能注入、正在抓图）都由页面
 //! 算好后以布尔值传入，这里不重复推导，避免两处规则漂移。
 
 import type { ScreenStreamStatus } from "../../lib/useScreenStream";
 import { Button } from "../../components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { IconMonitor } from "../../components/icons";
-
-/** 下拉框候选项：页面从会话列表映射而来。 */
-export interface ScreenHeaderOption {
-  /** agent 短 id（8 位十六进制）。 */
-  id: string;
-  /** 展示名，通常是主机名。 */
-  label: string;
-  /** 心跳是否正常；离线项仍展示但会标注。 */
-  active: boolean;
-  /** 是否支持 2590 实时推流；false 时标注「仅单张截图」。 */
-  streamable: boolean;
-  /** 是否支持 2600 键鼠注入；false 时不显示「可控制」。 */
-  controllable: boolean;
-  /** 是否支持 2610 剪切板；false 时不显示「可剪切板」。 */
-  clipboard: boolean;
-}
 
 /** 头部入参；动作全部以回调形式注入。 */
 export interface ScreenHeaderProps {
   /** 当前选中的 agent id；空串表示尚未选择。 */
   agentId: string;
-  /** 可选目标列表。 */
-  options: readonly ScreenHeaderOption[];
   /** 状态角标文案与语义色类名。 */
   tone: { text: string; tone: string };
   /** 是否处于键鼠接管态；true 时显示「键鼠接管中」角标。 */
@@ -54,10 +35,6 @@ export interface ScreenHeaderProps {
   targetBlocked: boolean;
   /** 屏幕流状态，用于禁用「请求关键帧」。 */
   status: ScreenStreamStatus;
-  /** 用户手动改选目标。 */
-  onSelectAgent: (id: string) => void;
-  /** 返回会话列表。 */
-  onBack: () => void;
   /** 下发 2510 抓图。 */
   onCapture: () => void;
   /** 保存当前预览原图。 */
@@ -72,10 +49,6 @@ export interface ScreenHeaderProps {
   onKeyframe: () => void;
   /** 重建屏幕流。 */
   onRestart: () => void;
-  /** 是否内嵌在工作台：隐藏「返回会话」按钮。 */
-  embedded?: boolean;
-  /** 目标是否由工作台一级标签固定：true 时隐藏目标下拉。 */
-  fixed?: boolean;
 }
 
 /**
@@ -86,7 +59,6 @@ export interface ScreenHeaderProps {
  */
 export function ScreenHeader({
   agentId,
-  options,
   tone,
   controlling,
   sessionsError,
@@ -99,8 +71,6 @@ export function ScreenHeader({
   clipboardBusy,
   targetBlocked,
   status,
-  onSelectAgent,
-  onBack,
   onCapture,
   onSave,
   onToggleControl,
@@ -108,8 +78,6 @@ export function ScreenHeader({
   onOpenClipboard,
   onKeyframe,
   onRestart,
-  embedded = false,
-  fixed = false,
 }: ScreenHeaderProps) {
   return (
     <div className="panel-head">
@@ -117,29 +85,6 @@ export function ScreenHeader({
         <span className="panel-title">
           <IconMonitor className="i-14" /> 屏幕监控 / 截图
         </span>
-        {fixed ? null : (
-          <label className="term-agent-picker">
-            <span className="term-agent-label">目标</span>
-            <Select value={agentId} onValueChange={onSelectAgent} disabled={options.length === 0}>
-              <SelectTrigger
-                className="h-7 max-w-[260px] border-0 bg-transparent px-1 text-[12px]"
-                aria-label="选择目标会话"
-              >
-                <SelectValue placeholder={options.length === 0 ? "无可用会话" : "请选择目标"} />
-              </SelectTrigger>
-              <SelectContent>
-                {options.map((option) => (
-                  <SelectItem key={option.id} value={option.id}>
-                    {option.label} ({option.id}){option.active ? "" : " · 离线"}
-                    {option.streamable ? "" : " · 仅单张截图"}
-                    {option.controllable ? " · 可控制" : ""}
-                    {option.clipboard ? " · 可剪切板" : ""}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </label>
-        )}
         <span className={`screen-status ${tone.tone}`}>{tone.text}</span>
         {controlling ? (
           <span className="term-badge is-warn" title="按 ESC 可随时释放键鼠">
@@ -153,11 +98,6 @@ export function ScreenHeader({
         ) : null}
       </div>
       <div className="panel-actions">
-        {embedded ? null : (
-          <Button variant="ghost" type="button" onClick={onBack}>
-            ← 返回会话
-          </Button>
-        )}
         <Button
           variant="ghost"
           type="button"

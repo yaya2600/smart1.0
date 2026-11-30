@@ -80,8 +80,10 @@
 - 已整组删除 7 个无入口 Socket Relay 前端文件（`SocketRelayDialog.tsx`、`RportfwdPanel.tsx`、`SocksRelayPanel.tsx`、`RelayListShell.tsx`、`useRelayController.ts`、`socketRelayForm.ts`、`socketsApi.ts`）与对应单测 `socketsApi.test.ts`，同步清理 `commands.ts` 中 8 个已无前端调用方的 `socks*/rportfwd*` 封装；
 - 已删除 6 个僵尸 Tauri 命令（`payload_import`、`payload_build_script`、`payload_save_build_script`、`remote_ssh_exec`、`remote_test_connection` [同步消除 L5 `TcpStream` 越层]、`remote_frame`）并同步移除 `lib.rs` 注册与 `CMD.remoteFrame` / `remoteApi.frame`。
 
-### WP-0.2b · 双轨路由清理、目录归位与 `index.css` 冻结
-- 收敛 `App.tsx` 独立 `/terminal|/files|/screen|/remote` 双轨路由及 `embedded` 冗余分支；`pages/ai/overview/` 迁回 `pages/overview/`；`pages/events/` 并入 `pages/logs/`；`index.css` 顶立「只删不增」规约并删死样式块。
+### WP-0.2b · ✅ 已完成（2026-11-30）· 双轨路由清理、目录归位与 `index.css` 冻结
+- 已移除 `App.tsx` 中 `/remote`、`/terminal`、`/files`、`/screen` 独立双轨路由（补齐 `* → /` 兜底重定向），删除已失活的 `pages/Files.tsx` 与 `lib/screenTarget{,.test}.ts`，并清除 `Terminal` / `TerminalHeader` / `Screen` / `ScreenHeader` / `FileBrowser` / `ProcessPanel` 的 `embedded` 与独立选人分支；
+- 已将 `pages/ai/overview/` 19 个总览文件迁回 `pages/overview/`、`AiOverviewPanel.tsx` 归位至 `pages/ai/AiOverviewPanel.tsx`，将 `pages/events/{EventTable.tsx,eventView.ts}` 并入 `pages/logs/`；
+- 已在 `master/src/index.css` 顶部确立「只删不增」冻结规约，清除 `.term-agent-picker` 与 Socket Relay 死样式块（净减 96 行）。
 
 ### WP-0.3 · 拔除运行期失活的 `core/src/ai/kb/` 整树与 `distill/`（净卸 ~4,960 行）
 - **实证纠偏执行**：整删 `core/src/ai/kb/`（9 文件 3,893 行）+ `core/src/ai/tools/knowledge.rs`（436 行）+ `run.rs:1326-1335` 启动白开阻塞线程建 `knowledge.db` 与 `LoopConfig/ToolContext` 死字段；

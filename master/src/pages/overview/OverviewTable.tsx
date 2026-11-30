@@ -2,17 +2,17 @@
 // 一张表同时渲染两类行：Agent 会话按页分页，远程目标固定排在会话之后、不参与分页。
 // 表格只负责把筛选结果排成 DOM，不读全局状态也不发请求。
 import type { MouseEvent as ReactMouseEvent } from "react";
-import type { SessionRecord } from "../../../lib/sessionTypes";
-import type { RemoteTarget } from "../../../lib/remoteApi";
-import type { FilterState, SortKey } from "../../../lib/sessionFilter";
-import type { BatchSelection } from "../../../lib/useBatchSelection";
-import { IconSortArrow } from "../../../components/icons";
-import { SessionRow } from "../../../components/SessionPanel";
+import type { SessionRecord } from "../../lib/sessionTypes";
+import type { RemoteTarget } from "../../lib/remoteApi";
+import type { FilterState, SortKey } from "../../lib/sessionFilter";
+import type { BatchSelection } from "../../lib/useBatchSelection";
+import { IconSortArrow } from "../../components/icons";
+import { SessionRow } from "../../components/SessionPanel";
 import { HEADER_COLUMNS } from "./constants";
 import { RemoteTargetRow } from "./RemoteTargetRow";
 import { ariaSort } from "./helpers";
 import { EmptyStateBlock, type EmptyStateView } from "./EmptyState";
-import { Table, TableHeader, TableBody, TableRow, TableHead } from "../../../components/ui/table";
+import { Table, TableHeader, TableBody, TableRow, TableHead } from "../../components/ui/table";
 
 // 入参把排序、选择、分页和空态全部显式传入，便于独立测试。
 /** 表格组件入参。 */

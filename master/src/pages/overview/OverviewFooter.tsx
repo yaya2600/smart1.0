@@ -1,6 +1,6 @@
 // 首页面板脚：汇总数 + 状态图例 + 分页条。
 // 独立成文件后，表格与页脚各自只关心自己的入参，避免主组件继续膨胀。
-import { Pager } from "../../../components/Pager";
+import { Pager } from "../../components/Pager";
 import { footText } from "./helpers";
 
 /** 页脚组件入参。 */

@@ -3,9 +3,9 @@
 // 可见性不落盘：每次启动都从关闭态开始，避免用户还没操作就先弹出一块空面板；
 // 只有高度落 localStorage，重开应用保持上次拖出来的高度。
 import { useCallback, useEffect, useState } from "react";
-import type { SessionRecord } from "../../../lib/sessionTypes";
-import type { RemoteTarget } from "../../../lib/remoteApi";
-import { canUninstallSession } from "../../../lib/uninstallAgent";
+import type { SessionRecord } from "../../lib/sessionTypes";
+import type { RemoteTarget } from "../../lib/remoteApi";
+import { canUninstallSession } from "../../lib/uninstallAgent";
 import { ActivityPanel, type ActivityAction, type ActivityView } from "./ActivityPanel";
 
 /** localStorage 键：只持久化高度。 */

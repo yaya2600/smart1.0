@@ -1,7 +1,7 @@
 // 会话表格行右键菜单：用视口坐标定位，挂到 body 上，避免被表格滚动容器（.table-wrap）裁剪。
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { RowMenuActionId, RowMenuItem } from "../../../lib/rowMenuItems";
+import type { RowMenuActionId, RowMenuItem } from "../../lib/rowMenuItems";
 
 /** 菜单与视口边缘的最小间距（px）：贴边时留出空隙，避免菜单紧贴窗口边框难以点中。 */
 const MENU_EDGE_GAP = 8;

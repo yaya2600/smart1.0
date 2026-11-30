@@ -5,8 +5,8 @@
 //! 这些不属于 AI 面板职责，避免把设置页能力搬进来。
 
 import { useSyncExternalStore } from "react";
-import { getAiChatSnapshot, subscribeAiChat } from "../../../lib/aiChatStore";
-import { resolveModel, resolveProvider, statusLabel } from "../../../lib/aiRun";
+import { getAiChatSnapshot, subscribeAiChat } from "../../lib/aiChatStore";
+import { resolveModel, resolveProvider, statusLabel } from "../../lib/aiRun";
 
 /** 概览页。 */
 export function AiOverviewPanel() {

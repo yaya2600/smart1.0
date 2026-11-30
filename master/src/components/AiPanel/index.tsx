@@ -25,7 +25,7 @@ import { ActivityStrip } from "./ActivityStrip.tsx";
 import { isAiContextKind, type AiContextKind, type AttachedContextItem } from "./context.ts";
 import { Dock, type PanelTab } from "./Dock.tsx";
 import AiChatEmbedded from "../../pages/ai/chat/index.tsx";
-import { AiOverviewPanel } from "../../pages/ai/overview/AiOverviewPanel.tsx";
+import { AiOverviewPanel } from "../../pages/ai/AiOverviewPanel.tsx";
 import { DistillTab } from "../../pages/ai/distill/DistillTab.tsx";
 import MemoryPage from "../../pages/ai/memory/index.tsx";
 

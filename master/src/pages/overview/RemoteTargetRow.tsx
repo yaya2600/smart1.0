@@ -2,12 +2,12 @@
 // 单击只改选区（Ctrl 切换 / Shift 连选），双击或回车才连接，避免多选时误连。
 // 目标没有进程 / 权限 / 睡眠这类 agent 字段，对应格留「—」；权限列改显示凭据状态。
 import type { MouseEvent as ReactMouseEvent } from "react";
-import { TableCell, TableRow } from "../../../components/ui/table";
+import { TableCell, TableRow } from "../../components/ui/table";
 import {
   formatLastUsedLabel,
   targetDisplayTitle,
   type RemoteTarget,
-} from "../../../lib/remoteApi";
+} from "../../lib/remoteApi";
 
 /** 协议徽章与文案：只认契约里的 ssh / rdp 两种。 */
 function protocolLabel(protocol: RemoteTarget["protocol"]): string {

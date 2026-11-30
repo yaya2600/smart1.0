@@ -1,13 +1,13 @@
 // 首页批量操作的状态机：批量结束会话、批量卸载 agent 两条流程。
 // 收敛到独立 hook 后，页面只负责渲染弹窗与工具条，不再携带分步进度逻辑。
 import { useState } from "react";
-import type { SessionRecord } from "../../../lib/sessionTypes";
+import type { SessionRecord } from "../../lib/sessionTypes";
 import {
   batchDeleteAgents,
   batchResultMessage,
   summarizeBatchResults,
   type BatchDeleteMode,
-} from "../../../lib/batchAgentActions";
+} from "../../lib/batchAgentActions";
 import {
   DEFAULT_UNINSTALL_DELAY_SECONDS,
   batchUninstallAgents,
@@ -16,8 +16,8 @@ import {
   summarizeBatchUninstallResults,
   type UninstallMode,
   type UninstallTarget,
-} from "../../../lib/uninstallAgent";
-import type { ToastTone } from "../../../components/ui/toast";
+} from "../../lib/uninstallAgent";
+import type { ToastTone } from "../../components/ui/toast";
 import { summarizeError } from "./helpers";
 
 /** 批量进度：done 为已完成条数，total 为本次总数。 */

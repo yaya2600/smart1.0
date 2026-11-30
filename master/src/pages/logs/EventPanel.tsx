@@ -13,7 +13,7 @@ import { IconSearch, IconWarning } from "../../components/icons";
 import { useToast } from "../../components/ui/toast";
 import { onAgentEvent, type Unlisten } from "../../lib/events";
 import { MAX_EVENT_ROWS, describeEvent, trimEvents, type EventRow } from "../../lib/eventFeed";
-import { EventTable } from "../events/EventTable";
+import { EventTable } from "./EventTable";
 import {
   FAMILY_LABELS,
   FAMILY_TABS,
@@ -22,7 +22,7 @@ import {
   filterEvents,
   visibleEvents,
   type FamilyFilter,
-} from "../events/eventView";
+} from "./eventView";
 
 /** 暂停期间刷新「待补条数」的间隔（毫秒）：只更新页脚计数，不碰表格。 */
 const PAUSED_COUNT_SYNC_MS = 1000;

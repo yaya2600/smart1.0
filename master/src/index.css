@@ -1,6 +1,14 @@
 @import "tailwindcss";
 
 /* ============================================================
+ * 【WP-0.2b 冻结规约 · 只删不增】
+ * 本文件仅承载全局设计 token（:root / @theme inline）与历史兼容样式：
+ * - 禁止往本文件追加新的页面或组件样式规则；
+ * - 新增或重构样式一律使用 Tailwind 工具类（或组件私有 CSS）；
+ * - 随重构逐步删除不再引用的历史样式块，使本文件单调变薄。
+ * ============================================================ */
+
+/* ============================================================
  * Tailwind 主题映射（shadcn/ui 依赖这一层）
  * Tailwind v4 的 @theme inline 把下面的语义变量登记成工具类：
  * bg-surface / text-text-2 / border-line / ring-ring 等。
@@ -2210,24 +2218,6 @@ svg {
   height: 30px;
   padding: 0 10px;
   font-size: 12px;
-}
-
-/* 目标 agent 选择器：浅底胶囊，和首页筛选控件同一视觉层级 */
-.term-agent-picker {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 30px;
-  padding: 0 8px 0 10px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-}
-.term-agent-label {
-  font-size: var(--fs-2xs);
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  color: var(--text-3);
 }
 
 /* 会话同步失败角标：黄色（warn 语义），不新增颜色 */
@@ -4910,93 +4900,6 @@ svg {
     padding: 12px;
   }
 }
-/* ===== 中继弹窗（SOCKS5 / 反向端口转发） =====
-/* 页签与下方表单之间留一点呼吸，其余沿用 .segmented / .seg */
-.relay-tabs {
-  margin-bottom: 2px;
-}
-/* 命令整体错误文案 */
-.relay-error {
-  margin-top: 10px;
-}
-/* 列表区：标题行 + 三态正文 */
-.relay-list {
-  margin-top: 14px;
-}
-.relay-list-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 8px;
-}
-.relay-list-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-2);
-}
-/* 加载中 / 空态 / 加载失败共用一块占位 */
-.relay-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 26px 16px;
-  border: 1px dashed var(--line-strong);
-  border-radius: var(--r-sm);
-  background: var(--surface-2);
-  font-size: 12px;
-  color: var(--text-3);
-  text-align: center;
-  overflow-wrap: anywhere;
-}
-.relay-empty.is-error {
-  color: var(--red);
-  border-color: var(--danger-ring-2);
-  background: var(--red-soft-2);
-}
-/* 中继表比任务表更紧凑：40vh 压到 30vh，行高 44 → 36 */
-.relay-table-wrap {
-  max-height: 30vh;
-}
-.relay-table {
-  font-size: 12px;
-}
-.relay-table th {
-  height: 34px;
-  padding: 0 12px;
-}
-.relay-table td {
-  height: 36px;
-  padding: 0 12px;
-}
-.col-relay-main {
-  width: 34%;
-}
-.col-relay-action {
-  width: 108px;
-  text-align: right;
-}
-.relay-table th.col-relay-action {
-  text-align: right;
-}
-/* 行内操作按钮比常规 .btn 小一号，避免撑高表格行 */
-.relay-row-btn {
-  height: 28px;
-  padding: 0 10px;
-  font-size: 12px;
-}
-/* 抽屉里第五个入口独占一行，2 列网格不会留空格 */
-.action-btn-wide {
-  grid-column: 1 / -1;
-}
-
-@media (max-width: 760px) {
-  .relay-table-wrap {
-    max-height: 26vh;
-  }
-}
 /* ===== 运行日志页（logs_list / logs_tail 增量跟随） =====
    组件：pages/Logs.tsx（薄壳，切「运行日志 / 事件流」）+ pages/logs/LogPanel.tsx + pages/logs/LogStream.tsx
    面板本体沿用 .panel / .panel-head / .panel-foot；这里只补流视图、空态与选择控件。 */
@@ -5154,7 +5057,7 @@ svg {
   }
 }
 /* ===== 事件流视图（agent:event 实时订阅） =====
-   组件：pages/logs/EventPanel.tsx + pages/events/EventTable.tsx，由运行日志页签切进来；
+   组件：pages/logs/EventPanel.tsx + pages/logs/EventTable.tsx，由运行日志页签切进来；
    外层面板 .panel 由 pages/Logs.tsx 提供，这里补事件表列宽、族与级别徽章、展开详情和「跳到最新」浮层。 */
 /* 面板头：与运行日志同一节奏，页签优先，搜索与按钮靠右 */
 .events-panel .panel-head {

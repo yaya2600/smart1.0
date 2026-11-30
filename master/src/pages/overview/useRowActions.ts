@@ -1,19 +1,19 @@
 // 会话表格右键菜单 + 「结束会话 / 卸载」两个确认弹窗的状态机。
 // 页面只声明「某个菜单项被点了要做什么」，定位、补选行、分发、弹窗与请求状态都在这里。
 import { useCallback, useState, type MouseEvent as ReactMouseEvent } from "react";
-import type { SessionRecord } from "../../../lib/sessionTypes";
-import type { RemoteTarget } from "../../../lib/remoteApi";
-import { describeAgentTaskError, killAgent } from "../../../lib/sessionActions";
+import type { SessionRecord } from "../../lib/sessionTypes";
+import type { RemoteTarget } from "../../lib/remoteApi";
+import { describeAgentTaskError, killAgent } from "../../lib/sessionActions";
 import {
   canUninstallSession,
   uninstallSession,
   uninstallUnavailableReason,
   type UninstallMode,
-} from "../../../lib/uninstallAgent";
-import { rowMenuItems, type RowMenuActionId, type RowMenuItem } from "../../../lib/rowMenuItems";
-import type { BatchSelection } from "../../../lib/useBatchSelection";
+} from "../../lib/uninstallAgent";
+import { rowMenuItems, type RowMenuActionId, type RowMenuItem } from "../../lib/rowMenuItems";
+import type { BatchSelection } from "../../lib/useBatchSelection";
 import type { ShowToast } from "./useRemoteTargetActions";
-import type { SubTabId } from "../../../lib/workbenchTabs";
+import type { SubTabId } from "../../lib/workbenchTabs";
 
 /** 右键菜单的上下文：坐标 + 命中的那一行（Agent 或远程目标二选一）。 */
 export interface RowMenuState {

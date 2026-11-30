@@ -1,6 +1,6 @@
 // 首页概览的静态配置：页签与表头。
 // 全部提成常量，避免 index.tsx 里散落字符串字面量，也方便其他页面复用文案。
-import type { OverviewTab, SortKey } from "../../../lib/sessionFilter";
+import type { OverviewTab, SortKey } from "../../lib/sessionFilter";
 
 /**
  * 概览页签定义：前三个是会话系统页签，后两个是远程目标页签。

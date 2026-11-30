@@ -1,16 +1,16 @@
 // 概览页的派生数据：页签计数、统一行集、空态内容。
 // index.tsx 只做状态编排；这一层不读库、不发请求，全部由入参现算。
 import { useMemo, type Dispatch, type SetStateAction } from "react";
-import type { SessionRecord } from "../../../lib/sessionTypes";
-import type { RemoteTarget } from "../../../lib/remoteApi";
+import type { SessionRecord } from "../../lib/sessionTypes";
+import type { RemoteTarget } from "../../lib/remoteApi";
 import {
   onlineScope,
   tabCounts,
   type FilterState,
   type OsTab,
   type OverviewTab,
-} from "../../../lib/sessionFilter";
-import { buildOverviewRows } from "../../../lib/overviewRows";
+} from "../../lib/sessionFilter";
+import { buildOverviewRows } from "../../lib/overviewRows";
 import { OVERVIEW_TABS } from "./constants";
 import { buildEmptyState } from "./emptyStateContent";
 

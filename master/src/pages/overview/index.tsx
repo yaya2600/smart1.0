@@ -7,25 +7,25 @@
 // 数据：会话来自 useSessions，远程目标来自 useRemoteTargets；本文件只做状态编排。
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { useSessions } from "../../../lib/useSessions";
-import { INITIAL_FILTER, type FilterState, type OverviewTab, type SortKey } from "../../../lib/sessionFilter";
-import { useBatchSelection } from "../../../lib/useBatchSelection";
-import { useClientPager } from "../../../lib/useClientPager";
-import { useToast } from "../../../components/ui/toast";
-import { BatchSessionBar } from "../../../components/BatchSessionBar";
-import { KillSessionDialog } from "../../../components/KillSessionDialog";
-import { UninstallSessionDialog } from "../../../components/UninstallSessionDialog";
-import { canUninstallSession } from "../../../lib/uninstallAgent";
-import type { BatchDeleteMode } from "../../../lib/batchAgentActions";
-import type { RemoteProtocol } from "../../../lib/remoteApi";
-import type { ScreenUdpEndpoint } from "../../../lib/screenStreamCommand";
-import { useRemoteTargets } from "../../remote/useRemoteTargets";
+import { useSessions } from "../../lib/useSessions";
+import { INITIAL_FILTER, type FilterState, type OverviewTab, type SortKey } from "../../lib/sessionFilter";
+import { useBatchSelection } from "../../lib/useBatchSelection";
+import { useClientPager } from "../../lib/useClientPager";
+import { useToast } from "../../components/ui/toast";
+import { BatchSessionBar } from "../../components/BatchSessionBar";
+import { KillSessionDialog } from "../../components/KillSessionDialog";
+import { UninstallSessionDialog } from "../../components/UninstallSessionDialog";
+import { canUninstallSession } from "../../lib/uninstallAgent";
+import type { BatchDeleteMode } from "../../lib/batchAgentActions";
+import type { RemoteProtocol } from "../../lib/remoteApi";
+import type { ScreenUdpEndpoint } from "../../lib/screenStreamCommand";
+import { useRemoteTargets } from "../remote/useRemoteTargets";
 import { useDockController } from "./useDockController";
 import { useOverviewData } from "./useOverviewData";
 import { OverviewHeader } from "./OverviewHeader";
 import { OverviewTable } from "./OverviewTable";
 import { OverviewFooter } from "./OverviewFooter";
-import { Workbench } from "../../../components/workbench/Workbench";
+import { Workbench } from "../../components/workbench/Workbench";
 import { OverviewActivity } from "./OverviewActivity";
 import { OverviewDialogs } from "./OverviewDialogs";
 import { RowContextMenu } from "./RowContextMenu";
@@ -33,7 +33,7 @@ import { useRemoteTargetActions } from "./useRemoteTargetActions";
 import { useRowActions } from "./useRowActions";
 import { useBatchRuns } from "./useBatchRuns";
 // 远程目标行、会话坞、远程弹窗共用远程页样式（协议徽章 / 凭据点 / 终端舞台）
-import "../../remote/remote.css";
+import "../remote/remote.css";
 
 export interface OverviewProps {
   /** 屏幕流 UDP 地址：内嵌桌面页需要它才知道往哪里订阅画面 */

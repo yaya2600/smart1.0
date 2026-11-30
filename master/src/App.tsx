@@ -10,9 +10,6 @@ import { SvgBrandDefs } from "./components/icons";
 import { Sidebar } from "./components/Sidebar";
 import AiPanel from "./components/AiPanel";
 import { Overview } from "./pages/Overview";
-import { Terminal } from "./pages/Terminal";
-import { Files } from "./pages/Files";
-import { Screen } from "./pages/Screen";
 import { Listeners } from "./pages/Listeners";
 import { Payloads } from "./pages/Payloads";
 import { Logs } from "./pages/Logs";
@@ -139,8 +136,6 @@ function AppShell() {
   const [aiOpen, setAiOpen] = useState(() => loadAiPanelState().open);
   // 窄屏（≤820px）侧栏浮层是否打开
   const [mobileOpen, setMobileOpen] = useState(false);
-  // 深链页（/terminal /files /screen）保留路由但不再从列表携带目标：
-  // 选中主机后的详情与操作全部在首页活动窗口完成，不再开详情抽屉。
   // 核心服务实时状态：健康检查 + 监听器，8 秒一轮
   const status = useServerStatus();
   // 屏幕流 UDP 端点：从健康检查的 screen_udp_port / screen_udp_host 归一化。
@@ -263,15 +258,6 @@ function AppShell() {
           <div className="content">
             <Routes>
               <Route path="/" element={<Overview screenUdpEndpoint={screenUdpEndpoint} />} />
-              {/* 旧远程深链：SSH/RDP 已并入会话总览，旧链接重定向回统一列表 */}
-              <Route path="/remote" element={<Navigate to="/" replace />} />
-              {/* 深链页保留：侧栏无入口，首页工作台承担日常操作 */}
-              <Route path="/terminal" element={<Terminal initialAgentId="" />} />
-              <Route path="/files" element={<Files initialAgentId="" />} />
-              <Route
-                path="/screen"
-                element={<Screen initialAgentId="" screenUdpEndpoint={screenUdpEndpoint} />}
-              />
               {/* 监听管理：真实列表 */}
               <Route path="/listeners" element={<Listeners />} />
               <Route path="/payloads" element={<Payloads />} />
@@ -281,6 +267,8 @@ function AppShell() {
               <Route path="/loot" element={<Loot />} />
               {/* 系统设置：模型服务 / 技能工具 / MCP / 界面 / 关于诊断五个页签 */}
               <Route path="/settings" element={<SettingsPage />} />
+              {/* 未知或旧深链统一落回会话总览 */}
+              <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </div>
         </main>

@@ -1,12 +1,9 @@
-//! 文件浏览主视图：目标会话选择 + 本地/远端双栏 + 传输条 + 历史。
+//! 文件浏览主视图（工作台 Agent 二级页签）：本地/远端双栏 + 传输条 + 历史。
 //!
 //! 这一层只做装配：两侧目录状态来自各自的 hook，传输编排来自
 //! `useFileTransfer`；组件本身不直接调用任何命令，便于单测替换数据源。
 
-import { useEffect, useMemo, useState } from "react";
-import { Button } from "../../components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useMemo } from "react";
 
 import { IconFolder } from "../../components/icons.tsx";
 import { useSessions } from "../../lib/useSessions.ts";
@@ -20,41 +17,14 @@ import { useRemotePane } from "./useRemotePane.ts";
 
 /** 主视图入参。 */
 export interface FileBrowserProps {
-  /** 是否内嵌在工作台：隐藏「返回会话」与目标下拉。 */
-  embedded?: boolean;
-  /** 固定目标：内嵌工作台时由一级标签决定，不再自动挑人。 */
-  fixedAgentId?: string;
-  /** 从会话抽屉带入的目标 agent；为空时自动选第一个会话。 */
-  initialAgentId?: string;
+  /** 目标 agent id（由工作台一级标签固定）。 */
+  agentId: string;
 }
 
 /** 文件浏览主视图。 */
-export function FileBrowser({ embedded = false, fixedAgentId, initialAgentId }: FileBrowserProps) {
-  const navigate = useNavigate();
+export function FileBrowser({ agentId }: FileBrowserProps) {
   const { sessions, error: sessionsError } = useSessions();
-
-  // ── 目标 agent 选择：与交互终端同一套自动补齐规则 ──────────────
-  const [agentId, setAgentId] = useState(fixedAgentId ?? initialAgentId ?? "");
-  const [agentTouched, setAgentTouched] = useState(false);
-  const options = useMemo(
-    () => sessions.map((row) => ({ id: row.id, label: row.host, os: row.os })),
-    [sessions],
-  );
   const remoteOs = useMemo(() => sessions.find((row) => row.id === agentId)?.os ?? "", [agentId, sessions]);
-
-  // 用户手动选过会话后不再自动纠正，避免下拉框被同步事件弹回去。
-  useEffect(() => {
-    // 固定目标由工作台一级标签决定，页面不得再改选
-    if (fixedAgentId) return;
-    if (agentTouched) return;
-    if (initialAgentId) {
-      if (agentId !== initialAgentId) setAgentId(initialAgentId);
-      return;
-    }
-    if (options.length === 0) return;
-    if (agentId && options.some((option) => option.id === agentId)) return;
-    setAgentId(options[0].id);
-  }, [agentId, agentTouched, fixedAgentId, initialAgentId, options]);
 
   const localPane = useLocalPane();
   const remotePane = useRemotePane({ agentId, remoteOs });
@@ -105,55 +75,18 @@ export function FileBrowser({ embedded = false, fixedAgentId, initialAgentId }: 
   });
 
   return (
-    <section
-      className={embedded ? "panel files-panel is-embedded" : "panel files-panel"}
-      aria-label="文件传输"
-    >
+    <section className="panel files-panel is-embedded" aria-label="文件传输">
       <div className="panel-head">
         <div className="panel-title-group">
           <span className="panel-title">
             <IconFolder className="i-14" /> 文件传输
           </span>
-          {fixedAgentId ? null : (
-            <label className="term-agent-picker">
-              <span className="term-agent-label">目标</span>
-              <Select
-                value={agentId || undefined}
-                onValueChange={(value) => {
-                  setAgentTouched(true);
-                  setAgentId(value);
-                }}
-                disabled={options.length === 0 || transfer.busy !== null}
-              >
-                <SelectTrigger
-                  className="h-7 max-w-[240px] border-0 bg-transparent px-1 text-[12px]"
-                  aria-label="选择目标会话"
-                >
-                  <SelectValue placeholder="无可用会话" />
-                </SelectTrigger>
-                <SelectContent>
-                  {options.map((option) => (
-                    <SelectItem key={option.id} value={option.id}>
-                      {option.label} ({option.id})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </label>
-          )}
           {sessionsError ? (
             <span className="term-badge is-warn" title={sessionsError}>
               会话同步失败
             </span>
           ) : null}
         </div>
-        {embedded ? null : (
-          <div className="panel-actions">
-            <Button variant="soft" type="button" onClick={() => navigate("/")}>
-              ← 返回会话
-            </Button>
-          </div>
-        )}
       </div>
 
       <div className="files-split">

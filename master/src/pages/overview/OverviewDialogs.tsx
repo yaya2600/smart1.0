@@ -1,9 +1,9 @@
 // 概览页浮层集合：批量结束 / 批量卸载 / 远程目标新建·编辑·删除。
 // 从 index.tsx 抽出来只为控制单文件行数；入参全部由页面透传，指令与文案仍归各弹窗组件。
-import type { SessionRecord } from "../../../lib/sessionTypes";
-import type { BatchDeleteMode } from "../../../lib/batchAgentActions";
-import { BatchSessionDialog } from "../../../components/BatchSessionDialog";
-import { BatchUninstallDialog } from "../../../components/BatchUninstallDialog";
+import type { SessionRecord } from "../../lib/sessionTypes";
+import type { BatchDeleteMode } from "../../lib/batchAgentActions";
+import { BatchSessionDialog } from "../../components/BatchSessionDialog";
+import { BatchUninstallDialog } from "../../components/BatchUninstallDialog";
 import { OverviewRemoteDialogs } from "./OverviewRemoteDialogs";
 import type { useBatchRuns } from "./useBatchRuns";
 import type { RemoteTargetActions } from "./useRemoteTargetActions";

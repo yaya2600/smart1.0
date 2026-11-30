@@ -1,12 +1,12 @@
 // 会话坞状态机：打开 / 全屏 / 落点页签 / 最近连接目标 / 工作台里的 Agent 标签，
 // 全部收在这里，让首页只保留列表编排；Ctrl+Shift+F 也在这里注册。
 import { useCallback, useEffect, useState } from "react";
-import type { RemoteTarget } from "../../../lib/remoteApi";
+import type { RemoteTarget } from "../../lib/remoteApi";
 import {
   resolveAgentTabAfterClose,
   type AgentTab,
   type SubTabId,
-} from "../../../lib/workbenchTabs";
+} from "../../lib/workbenchTabs";
 
 /** 会话坞的初始落点：终端或 SFTP。 */
 export type DockTab = "terminal" | "sftp";
