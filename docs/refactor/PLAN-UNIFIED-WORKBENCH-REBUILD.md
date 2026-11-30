@@ -59,12 +59,12 @@
   3. `W6`：`ClipboardBridge` 补 `onPasteCancel` 与跨 `await` 活跃检查；`RdpCanvas` 修复 macOS `Cmd+V` 按 `physicalIsCtrl` 判释放、不吞 `Meta*` keyup、空桥不毒化状态、宽限期内重按 `Ctrl` 复位标记；新增 `pressedKeysRef` 在失焦/切页签/切会话/卸载统一补释键鼠。
 - **验收**：`cargo fmt --all -- --check`、`cargo clippy -p master --lib --tests` 0 告警；`smartlink-core` RDP 65 passed（+2）；`master` 76 passed；前端 `src/lib/*.test.ts` 402 passed（+3）、`tsc --noEmit` 0 错误、`vite build` 成功。
 
-### S0.3 · AI 会话落盘损坏与无供应商启动崩溃止血（吸收 `C1`, `C2`）
-- **改动文件**：`core/src/ai/run.rs`、`core/src/ai/agent_loop.rs`
+### S0.3 · ✅ 已完成（2026-11-30）· AI 会话落盘损坏与无供应商启动崩溃止血（吸收 `C1`, `C2`）
+- **改动文件**：`core/src/ai/run.rs`
 - **具体内容**：
-  1. `C1`：`remember_session`（`run.rs:2779`）改用 `context_bridge::back_off_to_tool_boundary`；`drive()` 落盘前剥离末尾未配对的 `Assistant(ToolUse)` 及半截 `ToolResult`。
-  2. `C2`：`run.rs:1389` 仅当 `!config.base_url.trim().is_empty()` 才走旧版单供应商合成，否则返回禁用态 `AiRuntime`。
-- **验收**：新增 3 条单测（截断落在 `ToolResult`、取消时带未闭合 `ToolUse`、空供应商 + `RC_AI_API_KEY` 正常启动不崩）。
+  1. `C1`：新增 `strip_trailing_unpaired_tools`（剥离取消/超时/上限中断留下的末尾未闭合 `Assistant(ToolUse)` 及半截 `ToolResult`）与 `trim_session_messages`（统一走 `context_bridge::back_off_to_tool_boundary` 裁剪，不再裸切出孤儿 `ToolResult`），由 `remember_session` 统一调用。
+  2. `C2`：`AiRuntime::from_profile_with_base_dir` 仅当 `!config.base_url.trim().is_empty()` 才合成旧版 `"default"` 单供应商；空供应商且空 `base_url` 时返回禁用态（`disabled_reason = Some("尚未配置 AI 供应商")`），避免存在 `RC_AI_API_KEY` 环境变量时崩溃启动。
+- **验收**：`cargo fmt --all -- --check`、`cargo clippy -p smartlink-core --lib`、`cargo check` 零告警通过；`smartlink-core` `ai::` 350 passed / 0 failed（+3 新单测）。**至此阶段 0（全部 12 条 P0）达成里程碑 M0。**
 
 ---
 

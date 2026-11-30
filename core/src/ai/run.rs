@@ -1386,24 +1386,31 @@ impl AiRuntime {
         }
 
         // 统一成“供应商规格”列表：旧版单块视为一个 ID 为 default 的供应商。
+        // 只有旧版单供应商确实填了 `base_url` 时才合成 default；若新版设置页仅保存预算
+        // 或清空了所有供应商（`providers` 与 `base_url` 均为空），不能合成空 `base_url`
+        // 的幽灵供应商，否则环境里有 `RC_AI_API_KEY` 时会在 `ProviderClient::new` 直接崩启动。
         let specs: Vec<AiProviderConfig> = if config.providers.is_empty() {
-            vec![AiProviderConfig {
-                id: "default".to_owned(),
-                label: "默认".to_owned(),
-                kind: config.provider.clone(),
-                base_url: config.base_url.clone(),
-                api_key_env: config.api_key_env.clone(),
-                api_key_file: config.api_key_file.clone(),
-                models: vec![config.model.clone()],
-                default_model: config.model.clone(),
-                max_tokens: config.max_tokens,
-                // 旧版单供应商配置没有这些新字段，统一按“未配置”处理。
-                context_window_tokens: None,
-                output_reserve_tokens: None,
-                input_price_per_million: None,
-                output_price_per_million: None,
-                cached_input_price_per_million: None,
-            }]
+            if config.base_url.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![AiProviderConfig {
+                    id: "default".to_owned(),
+                    label: "默认".to_owned(),
+                    kind: config.provider.clone(),
+                    base_url: config.base_url.clone(),
+                    api_key_env: config.api_key_env.clone(),
+                    api_key_file: config.api_key_file.clone(),
+                    models: vec![config.model.clone()],
+                    default_model: config.model.clone(),
+                    max_tokens: config.max_tokens,
+                    // 旧版单供应商配置没有这些新字段，统一按“未配置”处理。
+                    context_window_tokens: None,
+                    output_reserve_tokens: None,
+                    input_price_per_million: None,
+                    output_price_per_million: None,
+                    cached_input_price_per_million: None,
+                }]
+            }
         } else {
             config.providers.clone()
         };
@@ -1494,11 +1501,12 @@ impl AiRuntime {
         };
 
         let disabled_reason = (!any_available).then(|| {
-            providers
+            let joined = providers
                 .iter()
                 .filter_map(|provider| provider.unavailable_reason.clone())
                 .collect::<Vec<_>>()
-                .join("；")
+                .join("；");
+            if joined.is_empty() { "尚未配置 AI 供应商".to_owned() } else { joined }
         });
 
         Ok(Self {
@@ -2768,6 +2776,72 @@ fn error_code(status: RunStatus) -> &'static str {
     }
 }
 
+/// 剥离末尾未闭合的工具调用批次（取消/超时/上限中断留下的孤儿 `ToolUse` 或半截 `ToolResult`）。
+///
+/// OpenAI 与 Anthropic 都要求每条 `Assistant(ToolUse)` 紧跟全部对应的 `ToolResult`；
+/// 落盘前不清理的话，该 `session_id` 后续每轮都会被上游拒收（HTTP 400）。
+fn strip_trailing_unpaired_tools(messages: &mut Vec<ChatMessage>) {
+    loop {
+        let mut results_start = messages.len();
+        let mut answered: std::collections::HashSet<String> = std::collections::HashSet::new();
+        while results_start > 0
+            && matches!(
+                messages[results_start - 1].blocks.first(),
+                Some(MessageBlock::ToolResult { .. })
+            )
+        {
+            results_start -= 1;
+            for block in &messages[results_start].blocks {
+                if let MessageBlock::ToolResult { tool_use_id, .. } = block {
+                    answered.insert(tool_use_id.clone());
+                }
+            }
+        }
+
+        if results_start == 0 {
+            if !messages.is_empty() && results_start < messages.len() {
+                messages.clear();
+            }
+            break;
+        }
+
+        let tool_use_ids: Vec<&str> = messages[results_start - 1]
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                MessageBlock::ToolUse { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+
+        if tool_use_ids.is_empty() {
+            // 前一条并非 ToolUse，却紧跟 ToolResult：清理尾部孤儿结果后继续检查。
+            if results_start < messages.len() {
+                messages.truncate(results_start);
+                continue;
+            }
+            break;
+        }
+
+        if tool_use_ids.iter().all(|id| answered.contains(*id)) {
+            break;
+        }
+        // 仍有未回填的 ToolUse：连同这条 Assistant(ToolUse) 与其后的半截结果一并裁掉。
+        messages.truncate(results_start - 1);
+    }
+}
+
+/// 准备待保存的会话历史：先剥离末尾未闭合工具调用，再按工具配对边界裁剪到 `max_messages`。
+fn trim_session_messages(mut messages: Vec<ChatMessage>, max_messages: usize) -> Vec<ChatMessage> {
+    strip_trailing_unpaired_tools(&mut messages);
+    if messages.is_empty() {
+        return messages;
+    }
+    let raw_start = messages.len().saturating_sub(max_messages);
+    let start = context_bridge::back_off_to_tool_boundary(&messages, raw_start);
+    messages.into_iter().skip(start).collect()
+}
+
 /// 保存会话历史：先写内存缓存，再落盘；落盘失败只告警，不影响 run 结果。
 async fn remember_session(
     sessions: &Arc<RwLock<HashMap<(String, String), Vec<ChatMessage>>>>,
@@ -2776,8 +2850,10 @@ async fn remember_session(
     session_id: String,
     messages: Vec<ChatMessage>,
 ) {
-    let start = messages.len().saturating_sub(MAX_SESSION_MESSAGES);
-    let trimmed: Vec<ChatMessage> = messages.into_iter().skip(start).collect();
+    let trimmed = trim_session_messages(messages, MAX_SESSION_MESSAGES);
+    if trimmed.is_empty() {
+        return;
+    }
 
     if let Some(store) = chat_store
         && let Err(error) = store.save(operator, &session_id, &trimmed).await
@@ -3482,5 +3558,95 @@ mod tests {
             serde_json::from_str(&rows.last().expect("至少一条事件").body_json)
                 .expect("事件正文应为合法 JSON");
         assert!(matches!(last, RunEventBody::Status { .. }), "最后一条应为状态事件");
+    }
+
+    /// 裁剪上限正好落在 ToolResult 上时，必须向前回退到对应的 Assistant(ToolUse)，不能切出孤儿结果。
+    #[test]
+    fn trim_session_messages_backs_off_to_tool_use_boundary() {
+        let messages = vec![
+            ChatMessage::user_text("检查主机"),
+            ChatMessage {
+                role: ChatRole::Assistant,
+                blocks: vec![MessageBlock::ToolUse {
+                    id: "call-1".to_owned(),
+                    name: "remote_list".to_owned(),
+                    input: json!({}),
+                }],
+            },
+            ChatMessage::tool_result("call-1", "ok", false),
+            ChatMessage::assistant_text("已完成"),
+        ];
+        // max_messages=2 会让裸切点落到索引 2（ToolResult），必须回退到索引 1（ToolUse）。
+        let trimmed = trim_session_messages(messages, 2);
+        assert_eq!(trimmed.len(), 3);
+        assert!(
+            matches!(trimmed[0].blocks.first(), Some(MessageBlock::ToolUse { .. })),
+            "裁剪后首条绝不能是孤立 ToolResult"
+        );
+    }
+
+    /// 取消或超时导致末尾留下未应答或只应答一半的 ToolUse 批次时，必须整批剥离，避免后续会话永久 400。
+    #[test]
+    fn strip_trailing_unpaired_tools_removes_incomplete_batches_and_keeps_complete_ones() {
+        let two_calls = ChatMessage {
+            role: ChatRole::Assistant,
+            blocks: vec![
+                MessageBlock::ToolUse {
+                    id: "c1".to_owned(),
+                    name: "agent_exec".to_owned(),
+                    input: json!({}),
+                },
+                MessageBlock::ToolUse {
+                    id: "c2".to_owned(),
+                    name: "agent_exec".to_owned(),
+                    input: json!({}),
+                },
+            ],
+        };
+
+        // 情况 1：一个结果都没回来就取消。
+        let no_results =
+            trim_session_messages(vec![ChatMessage::user_text("q"), two_calls.clone()], 10);
+        assert_eq!(no_results.len(), 1);
+        assert_eq!(no_results[0].role, ChatRole::User);
+
+        // 情况 2：只回填了 c1、c2 未完成就中断。
+        let partial_results = trim_session_messages(
+            vec![
+                ChatMessage::user_text("q"),
+                two_calls.clone(),
+                ChatMessage::tool_result("c1", "r1", false),
+            ],
+            10,
+        );
+        assert_eq!(partial_results.len(), 1);
+
+        // 情况 3：c1 与 c2 均已回填，完整配对必须保留。
+        let complete = trim_session_messages(
+            vec![
+                ChatMessage::user_text("q"),
+                two_calls,
+                ChatMessage::tool_result("c1", "r1", false),
+                ChatMessage::tool_result("c2", "r2", false),
+            ],
+            10,
+        );
+        assert_eq!(complete.len(), 4);
+    }
+
+    /// 仅保存预算而无供应商时，即使环境变量存在 RC_AI_API_KEY 也不得合成空 base_url 供应商导致启动崩溃。
+    #[test]
+    fn empty_providers_with_api_key_env_starts_in_disabled_state() {
+        let mut profile = Profile::default();
+        profile.ai = Some(AiConfig::from_providers(Vec::new(), String::new()));
+
+        temp_env::with_var("RC_AI_API_KEY", Some("sk-dummy-key-for-test"), || {
+            let runtime = AiRuntime::from_profile(&profile)
+                .expect("空供应商配置不应因 RC_AI_API_KEY 触发空 base_url 启动失败");
+            let status = runtime.status_view();
+            assert!(!status.available, "无供应商时 AI 应处于未启用态");
+            assert!(status.providers.is_empty(), "不应合成幽灵 default 供应商");
+            assert!(runtime.disabled_reason.is_some(), "未启用态应给出可读提示");
+        });
     }
 }
