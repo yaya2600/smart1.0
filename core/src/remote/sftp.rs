@@ -17,7 +17,7 @@ use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::time::timeout as tokio_timeout;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// 单次分块读/写上限 256 KiB：与 SFTP 默认报文上限一致，再大对端会拒包。
 pub const SFTP_CHUNK_MAX_BYTES: u32 = 256 * 1024;
@@ -112,13 +112,28 @@ struct ConnSpec {
 
 /// SFTP 会话管理器；挂在 Core 上时字段名为 `remote_sftp`。
 pub struct SftpManager {
-    conns: Mutex<HashMap<u64, Arc<SftpConn>>>, // 已建连的会话
-    pending: Mutex<HashMap<u64, ConnSpec>>,    // 已登记、尚未 open 的参数
+    /// 已建连的会话。
+    conns: Mutex<HashMap<u64, Arc<SftpConn>>>,
+    /// 已登记、尚未完成 `open` 的建连参数（用 `Arc` 避免克隆明文凭据；`open` 成功后立即移除，
+    /// `close` 时无条件清除防内存泄漏，T2）。
+    pending: Mutex<HashMap<u64, Arc<ConnSpec>>>,
+    /// 按 session_id 串行化 `open`：并发调用不互相抢空 `pending` 报假 `NotOpen`（T2）。
+    open_locks: Mutex<HashMap<u64, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl SftpManager {
     pub fn new() -> Self {
-        Self { conns: Mutex::new(HashMap::new()), pending: Mutex::new(HashMap::new()) }
+        Self {
+            conns: Mutex::new(HashMap::new()),
+            pending: Mutex::new(HashMap::new()),
+            open_locks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// 取得某个 session 专属的建连串行锁。
+    fn open_lock(&self, session_id: u64) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = lock(&self.open_locks);
+        Arc::clone(locks.entry(session_id).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))))
     }
 
     /// 为既有 SSH 会话登记建连参数；`ssh_pty` 不暴露 handle，故必须先登记再 `open`。
@@ -131,19 +146,29 @@ impl SftpManager {
         auth: SshAuth,
     ) {
         info!(target: crate::remote::REMOTE_LOG_TARGET, session = session.get(), host = %host, port, username = %username, auth = auth_kind(&auth), "SFTP 已登记连接参数");
-        lock(&self.pending).insert(session.get(), ConnSpec { host, port, username, auth });
+        lock(&self.pending)
+            .insert(session.get(), Arc::new(ConnSpec { host, port, username, auth }));
     }
 
-    /// 建立 SFTP 会话；同一 session 重复调用幂等返回成功。
+    /// 建立 SFTP 会话；同一 session 重复或并发调用幂等串行返回，建连失败保留参数供重试（T2）。
     pub async fn open(&self, session: RemoteSessionId) -> Result<(), SftpError> {
         if lock(&self.conns).contains_key(&session.get()) {
             return Ok(());
         }
-        let spec = lock(&self.pending).remove(&session.get()).ok_or(SftpError::NotOpen(session))?;
+        let gate = self.open_lock(session.get());
+        let _guard = gate.lock().await;
+        if lock(&self.conns).contains_key(&session.get()) {
+            return Ok(());
+        }
+        // 只借用 Arc 建连，失败时不移除 pending，避免一次网络抖动后永久 NotOpen（T2）。
+        let spec =
+            lock(&self.pending).get(&session.get()).cloned().ok_or(SftpError::NotOpen(session))?;
         let (conn, fingerprint) = Self::dial(&spec).await?;
         if lock(&self.conns).insert(session.get(), Arc::new(conn)).is_some() {
             warn!(target: crate::remote::REMOTE_LOG_TARGET, session = session.get(), "SFTP 该会话已有连接，旧连接被丢弃");
         }
+        // 建连成功后再消费 pending，令其中 Zeroizing 凭据随 Arc 释放立即清零。
+        lock(&self.pending).remove(&session.get());
         info!(target: crate::remote::REMOTE_LOG_TARGET, session = session.get(), host = %spec.host, port = spec.port, username = %spec.username, auth = auth_kind(&spec.auth), fingerprint = %fingerprint.as_deref().unwrap_or(FINGERPRINT_MISSING), "SFTP 会话已建立");
         Ok(())
     }
@@ -246,7 +271,9 @@ impl SftpManager {
         };
         with_io(file.seek(std::io::SeekFrom::Start(offset)), "定位写入位置").await?;
         with_io(file.write_all(data), "写入文件").await?;
-        with_lib(file.sync_all(), "刷新文件").await?;
+        // P2-6：部分 OpenSSH / Windows SFTP 服务端不实现 fsync@openssh.com 扩展，
+        // 返回 OpUnsupported 时视为兼容忽略，仅对真实 I/O 或协议错误报错。
+        ignore_sync_unsupported(with_lib(file.sync_all(), "刷新文件").await, session, path)?;
         with_io(file.close(), "关闭文件").await?;
         Ok(())
     }
@@ -284,9 +311,13 @@ impl SftpManager {
         with_lib(self.conn(session)?.session.rename(from, to), "重命名").await
     }
 
-    /// 关闭 SFTP 会话；未打开时幂等返回成功。
+    /// 关闭 SFTP 会话；同时清理未消费的 `pending` 凭据与串行锁，未打开时幂等返回成功（T2）。
     pub async fn close(&self, session: RemoteSessionId) -> Result<(), SftpError> {
-        let Some(conn) = lock(&self.conns).remove(&session.get()) else {
+        let key = session.get();
+        // 无论是否曾 open 过，关闭会话时必须立即清掉 pending 中的明文凭据。
+        lock(&self.pending).remove(&key);
+        lock(&self.open_locks).remove(&key);
+        let Some(conn) = lock(&self.conns).remove(&key) else {
             return Ok(());
         };
         Self::shutdown(session, &conn).await;
@@ -488,6 +519,28 @@ async fn with_io<T, F: Future<Output = std::io::Result<T>>>(
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => Err(SftpError::Io(format!("{what}: {error}"))),
         Err(_) => Err(SftpError::Io(format!("{what}超时"))),
+    }
+}
+
+/// `file.sync_all()` 遇到服务端不支持 `fsync@openssh.com`（`OpUnsupported`）时降级忽略（P2-6）。
+pub(crate) fn ignore_sync_unsupported(
+    result: Result<(), SftpError>,
+    session: RemoteSessionId,
+    path: &str,
+) -> Result<(), SftpError> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(SftpError::Unsupported(reason)) => {
+            debug!(
+                target: crate::remote::REMOTE_LOG_TARGET,
+                session = session.get(),
+                %path,
+                %reason,
+                "对端 SFTP 不支持 sync_all 扩展，已忽略"
+            );
+            Ok(())
+        }
+        Err(other) => Err(other),
     }
 }
 

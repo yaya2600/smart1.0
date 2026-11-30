@@ -63,3 +63,66 @@ fn too_large_message_is_chinese_and_quantified() {
     assert!(message.contains("300"), "{message}");
     assert!(message.contains("256"), "{message}");
 }
+
+/// T2：只使用 SSH 终端从未 open 过 SFTP 时，close 也必须清掉 pending 里的凭据。
+#[tokio::test]
+async fn close_clears_pending_credentials_even_without_open() {
+    let manager = SftpManager::new();
+    let id = RemoteSessionId(42);
+    manager.register_connection(
+        id,
+        "127.0.0.1".to_owned(),
+        22,
+        "root".to_owned(),
+        SshAuth::Password(Zeroizing::new("top-secret".to_owned())),
+    );
+    assert!(lock(&manager.pending).contains_key(&id.get()));
+
+    manager.close(id).await.expect("未打开会话的 close 应幂等成功");
+    assert!(!lock(&manager.pending).contains_key(&id.get()), "close 必须清掉 pending 凭据");
+    assert!(matches!(manager.open(id).await, Err(SftpError::NotOpen(_))));
+}
+
+/// T2：open 建连失败后 pending 凭据必须保留，允许后续重试而不是永久返回 NotOpen。
+#[tokio::test]
+async fn failed_open_preserves_pending_for_retry() {
+    let manager = SftpManager::new();
+    let id = RemoteSessionId(99);
+    // 端口 1 在本机拒绝连接，会快速触发 SftpError::Connect 而非 NotOpen。
+    manager.register_connection(
+        id,
+        "127.0.0.1".to_owned(),
+        1,
+        "root".to_owned(),
+        SshAuth::Password(Zeroizing::new("retry-secret".to_owned())),
+    );
+
+    let first = manager.open(id).await;
+    assert!(matches!(first, Err(SftpError::Connect(_))), "首次应报连接错误而非 NotOpen：{first:?}");
+    assert!(lock(&manager.pending).contains_key(&id.get()), "失败后应保留 pending 以允许重试");
+
+    let second = manager.open(id).await;
+    assert!(
+        matches!(second, Err(SftpError::Connect(_))),
+        "二次重试仍应进入建连而非 NotOpen：{second:?}"
+    );
+}
+
+/// P2-6：sync_all 返回 OpUnsupported 应静默忽略，真实 I/O 错误必须继续上抛。
+#[test]
+fn ignore_sync_unsupported_swallows_only_unsupported() {
+    let id = RemoteSessionId(7);
+    assert!(ignore_sync_unsupported(Ok(()), id, "/tmp/a").is_ok());
+    assert!(
+        ignore_sync_unsupported(
+            Err(SftpError::Unsupported("op unsupported".to_owned())),
+            id,
+            "/tmp/a"
+        )
+        .is_ok()
+    );
+    assert!(matches!(
+        ignore_sync_unsupported(Err(SftpError::Io("broken pipe".to_owned())), id, "/tmp/a"),
+        Err(SftpError::Io(_))
+    ));
+}

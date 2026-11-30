@@ -131,8 +131,9 @@
 2. **WP-3.2 · ✅ 已完成（2026-11-30）· SSH 断线检测与一键重连**
    - `remote_ssh_attach` 在 PTY 推流自然结束时同步标记会话 `Failed` 并下发 0 字节 EOF 哨兵帧；
    - 新增 `sshReconnect.ts` + `.test.ts`（目标反查 + 回滚暂存），`SshTerminal.tsx` 顶栏浮出「连接已断开 · 重新连接」，复用 `targetId` 平滑接管标签、自动清理旧断线标签并保留历史回滚。
-3. **WP-3.3 · 统一文件浏览组件（先接 SFTP）+ SFTP 凭据与兼容修复**（吸收 `T2`, `P2-6`）
-   - 抽 `RemoteFileExplorer.tsx` + `FileTransportAdapter`；修 `sftp.rs` `close()` 同步清 `pending` 防密码泄漏、`open()` 失败可重试并防并发冲突、`file.sync_all()` 忽略 `OpUnsupported`。
+3. **WP-3.3 · ✅ 已完成（2026-11-30 · 达成里程碑 M4）· 统一文件浏览组件（先接 SFTP）+ SFTP 凭据与兼容修复**（吸收 `T2`, `P2-6`）
+   - 新增 `RemoteFileExplorer.tsx` + `remoteFileExplorer.ts` + `.test.ts`（支持 POSIX/Windows 面包屑、目录优先列排序、即时文件名过滤、进度条），已将 `SftpBrowser.tsx` 迁入统一组件；
+   - `core/src/remote/sftp.rs` 已修 `close()` 无条件清除 `pending` 凭据防内存泄漏、`open()` 建连成功后再消费 `pending` 并按 `session_id` 串行（失败可重试、并发不误报 `NotOpen`，`T2`），`write_chunk` 的 `file.sync_all()` 忽略 `OpUnsupported`（`P2-6`），并补齐 3 条单测。
 
 ---
 
