@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
 use ironrdp_pdu::rdp::capability_sets::InputFlags;
@@ -107,6 +107,8 @@ pub struct RdpConnection {
     sequence: Arc<AtomicU64>,
     /// 与会话任务共享的存活标记；对端关闭、协议终止或主动 `close` 都会置 `false`。
     alive: Arc<AtomicBool>,
+    /// 关闭取消信号发送端：置 `true` 后立刻打断会话主循环与 `reactivate_stage` 的等待。
+    close_tx: watch::Sender<bool>,
     /// 服务端是否通告了 FastPath 输入能力；没有就只能丢弃输入（慢速通道留 D-9）。
     input_fastpath: bool,
     /// 发给会话任务的命令队列。
@@ -213,6 +215,7 @@ impl RdpConnection {
         let (frame_tx, frame_rx) = mpsc::channel(FRAME_CHANNEL_CAPACITY);
         let sequence = Arc::new(AtomicU64::new(0));
         let alive = Arc::new(AtomicBool::new(true));
+        let (close_tx, close_rx) = watch::channel(false);
         // 宽高与指针状态都要和会话任务共享：重建激活后会话会改写尺寸、推送新光标。
         let width = Arc::new(AtomicU16::new(desktop.width));
         let height = Arc::new(AtomicU16::new(desktop.height));
@@ -237,6 +240,7 @@ impl RdpConnection {
                     input_fastpath,
                     sequence: session_sequence,
                     alive: session_alive,
+                    close_rx,
                     width: session_width,
                     height: session_height,
                     pointer_tx: session_pointer_tx,
@@ -259,6 +263,7 @@ impl RdpConnection {
             height,
             sequence,
             alive,
+            close_tx,
             input_fastpath,
             cmd_tx,
             frame_rx: AsyncMutex::new(frame_rx),
@@ -271,9 +276,8 @@ impl RdpConnection {
 
     /// 等一帧新画面；返回 `None` 表示这段时间没有新帧（不是错误）。
     ///
-    /// 通道容量是 2，会话任务满了丢的是新帧、队首旧帧保留（见
-    /// `session::dispatch_outputs` 的 `try_send` 分支），写端因此永不被阻塞。
-    /// 慢消费时这里可能拿到稍旧的一帧，下一帧再来就会覆盖它。
+    /// 通道容量为 [`FRAME_CHANNEL_CAPACITY`]（4），会话任务满了丢的是新帧并触发
+    /// 下一帧整屏补齐，写端因此永不被阻塞。
     pub async fn next_frame(&self, timeout: Duration) -> Result<Option<FrameUpdate>, RdpError> {
         if !self.alive.load(Ordering::SeqCst) {
             return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
@@ -310,6 +314,39 @@ impl RdpConnection {
         }
     }
 
+    /// 等待下一条远端光标状态（无超时空睡，供帧泵在 `select!` 中与 `next_frame` 并行等待）。
+    pub async fn wait_pointer(&self) -> Result<RdpPointer, RdpError> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
+        }
+        let mut receiver = self.pointer_rx.lock().await;
+        match receiver.recv().await {
+            Some(pointer) => Ok(pointer),
+            None => {
+                self.alive.store(false, Ordering::SeqCst);
+                Err(RdpError::new(RDP_CLOSED, "连接已关闭"))
+            }
+        }
+    }
+
+    /// 非阻塞排空一条已入队的远端光标状态；队列为空立刻返回 `Ok(None)`，不产生任何定时器睡眠。
+    pub fn try_next_pointer(&self) -> Result<Option<RdpPointer>, RdpError> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
+        }
+        let Ok(mut receiver) = self.pointer_rx.try_lock() else {
+            return Ok(None);
+        };
+        match receiver.try_recv() {
+            Ok(pointer) => Ok(Some(pointer)),
+            Err(mpsc::error::TryRecvError::Empty) => Ok(None),
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                self.alive.store(false, Ordering::SeqCst);
+                Err(RdpError::new(RDP_CLOSED, "连接已关闭"))
+            }
+        }
+    }
+
     /// 取一次远端剪贴板文本；返回 `None` 表示这段时间远端没复制新内容。
     ///
     /// 与 `next_pointer` 同一套存活判定：发送端消失说明会话任务已退出。
@@ -328,7 +365,8 @@ impl RdpConnection {
         }
     }
 
-    /// 取一块远端播放声音（16 bit / 48 kHz / 立体声 PCM）；返回 `None` 表示这段时间没有新数据。
+    /// 取一块远端播放声音（8 字节格式头 + 协商出的 PCM16 数据，支持 8–192 kHz / 1–8 声道）；
+    /// 返回 `None` 表示这段时间没有新数据。
     ///
     /// 与 `next_clipboard` 同一套存活判定：发送端消失说明会话任务已退出。
     /// 这里只管取块，解码与排队回放都在前端 `AudioContext`，本层不碰声卡。
@@ -468,27 +506,21 @@ impl RdpConnection {
 
     /// 请求远端桌面改成指定尺寸。
     ///
-    /// 本地视口立即更新（输入坐标立刻按新尺寸换算）；随后把 `SessionCommand::Resize`
-    /// 交给会话任务，由它经 DisplayControl 动态通道下发缩放。能力包没到、或服务端
-    /// 还没接管桌面时，请求会先排队并按固定间隔补发，远端尺寸在重建激活后才真正变化。
+    /// 不提前改写本地视口宽高：若远端不支持 DisplayControl 或尚未确认新尺寸，
+    /// 提前收窄 `self.width`/`self.height` 会导致鼠标坐标被钳死而点不到右/下区域。
+    /// 真正的宽高仅在服务端完成重建激活（`session::handshake::reactivate_stage`）后回写。
     pub async fn resize(&self, width: u16, height: u16) -> Result<(), RdpError> {
         if !self.alive.load(Ordering::SeqCst) {
             return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
         }
         let (width, height) = clamp_desktop_size(width, height);
-        self.width.store(width, Ordering::SeqCst);
-        self.height.store(height, Ordering::SeqCst);
-        {
-            let mut encoder = self.encoder.lock().unwrap_or_else(|poison| poison.into_inner());
-            encoder.set_viewport(width, height);
-        }
         info!(
             target: REMOTE_LOG_TARGET,
             session_id = self.session_id,
             host = %self.host,
             width,
             height,
-            "RDP 桌面尺寸已更新"
+            "RDP 已提交远端桌面缩放请求"
         );
         let command = SessionCommand::Resize { width, height };
         tokio::time::timeout(RDP_CMD_SEND_TIMEOUT, self.cmd_tx.send(command))
@@ -503,8 +535,9 @@ impl RdpConnection {
     /// 消费 `self`：关闭之后句柄不该再被使用，交给类型系统保证。
     pub async fn close(self) -> Result<(), RdpError> {
         self.alive.store(false, Ordering::SeqCst);
+        let _ = self.close_tx.send(true);
         // 用 try_send：关闭命令不能等通道腾位置，否则会话线程卡死时这里会把
-        // 关闭路径一起挂住。投不进去就靠下面的 join/abort 兜底。
+        // 关闭路径一起挂住。投不进去就靠 `close_tx` 与下面的 join 兜底。
         if self.cmd_tx.try_send(SessionCommand::Close).is_err() {
             debug!(
                 target: REMOTE_LOG_TARGET,
@@ -527,13 +560,14 @@ impl RdpConnection {
         self.sequence.load(Ordering::SeqCst)
     }
 
-    /// 不等待地请求关闭：投递关闭命令后 detach 会话线程。
+    /// 不等待地请求关闭：投递关闭命令与取消信号后 detach 会话线程。
     ///
     /// 给注册表的 `close` 用：`Arc` 还有别的持有者时没法调消费型的
     /// [`RdpConnection::close`]，但也不能把会话线程留在后台继续读 socket。
-    /// 线程不能 abort，这里只置死标记 + detach，由线程自己在下一次循环看到标记后退出。
+    /// 线程不能 abort，这里置死标记 + 取消信号 + detach，由线程立刻中止等待并退出。
     pub(crate) fn request_close(&self) {
         self.alive.store(false, Ordering::SeqCst);
+        let _ = self.close_tx.send(true);
         let _ = self.cmd_tx.try_send(SessionCommand::Close);
         // 取走句柄后直接丢弃即 detach；不能在这里 join，会占住调用方的异步工作线程。
         drop(self.session.lock().unwrap_or_else(|poison| poison.into_inner()).take());
@@ -567,9 +601,10 @@ impl Drop for RdpConnection {
     /// 句柄被丢弃时兜底请求关闭：注册表 `retire_slot` 已先停掉帧泵，
     /// 但如果调用方直接丢掉 `RdpConnection`，这里必须让会话线程自己退出。
     ///
-    /// 线程不可 abort，只能置死 + detach；`Drop` 里不能阻塞，否则会卡住异步运行时。
+    /// 线程不可 abort，只能置死 + 取消信号 + detach；`Drop` 里不能阻塞，否则会卡住异步运行时。
     fn drop(&mut self) {
         self.alive.store(false, Ordering::SeqCst);
+        let _ = self.close_tx.send(true);
         let _ = self.cmd_tx.try_send(SessionCommand::Close);
         drop(self.session.lock().unwrap_or_else(|poison| poison.into_inner()).take());
     }
@@ -598,6 +633,7 @@ impl RdpConnection {
         // 声音发送端同样立即丢弃：覆盖「会话已退出」时 `next_audio` 的判定。
         let (audio_tx, audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
         drop(audio_tx);
+        let (close_tx, _close_rx) = watch::channel(false);
 
         Self {
             session_id: 0,
@@ -608,6 +644,7 @@ impl RdpConnection {
             height: Arc::new(AtomicU16::new(height)),
             sequence: Arc::new(AtomicU64::new(0)),
             alive: Arc::new(AtomicBool::new(alive)),
+            close_tx,
             input_fastpath: true,
             cmd_tx,
             frame_rx: AsyncMutex::new(frame_rx),
@@ -766,5 +803,52 @@ mod tests {
         assert_eq!(mixed.text_chars, 7);
         let debug_repr = format!("{mixed:?}");
         assert!(!debug_repr.contains("s3cr3t!"), "输入摘要绝不能包含明文文本");
+    }
+
+    #[tokio::test]
+    async fn resize_does_not_mutate_local_viewport_before_server_reactivation() {
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(SESSION_COMMAND_CAPACITY);
+        let (frame_tx, frame_rx) = mpsc::channel(FRAME_CHANNEL_CAPACITY);
+        drop(frame_tx);
+        let (pointer_tx, pointer_rx) = mpsc::channel(POINTER_CHANNEL_CAPACITY);
+        drop(pointer_tx);
+        let (clipboard_tx, clipboard_rx) = mpsc::channel(CLIPBOARD_CHANNEL_CAPACITY);
+        drop(clipboard_tx);
+        let (audio_tx, audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
+        drop(audio_tx);
+        let (close_tx, _close_rx) = watch::channel(false);
+
+        let mut encoder = RdpInputEncoder::new();
+        encoder.set_viewport(1920, 1080);
+        let connection = RdpConnection {
+            session_id: 1,
+            host: "127.0.0.1".to_owned(),
+            port: 3389,
+            encoder: Mutex::new(encoder),
+            width: Arc::new(AtomicU16::new(1920)),
+            height: Arc::new(AtomicU16::new(1080)),
+            sequence: Arc::new(AtomicU64::new(0)),
+            alive: Arc::new(AtomicBool::new(true)),
+            close_tx,
+            input_fastpath: true,
+            cmd_tx,
+            frame_rx: AsyncMutex::new(frame_rx),
+            pointer_rx: AsyncMutex::new(pointer_rx),
+            clipboard_rx: AsyncMutex::new(clipboard_rx),
+            audio_rx: AsyncMutex::new(audio_rx),
+            session: Mutex::new(None),
+        };
+
+        connection.resize(800, 600).await.expect("缩放请求应入队成功");
+        assert_eq!(connection.width.load(Ordering::SeqCst), 1920, "服务端重建激活前不得提前收窄宽");
+        assert_eq!(
+            connection.height.load(Ordering::SeqCst),
+            1080,
+            "服务端重建激活前不得提前收窄高"
+        );
+        match cmd_rx.try_recv().expect("命令队列应收到 Resize") {
+            SessionCommand::Resize { width, height } => assert_eq!((width, height), (800, 600)),
+            _ => panic!("预期收到 SessionCommand::Resize"),
+        }
     }
 }

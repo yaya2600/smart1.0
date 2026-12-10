@@ -25,9 +25,9 @@ use crate::remote::REMOTE_LOG_TARGET;
 /// 回调里只记录服务端能力、不主动改尺寸：缩放由用户在界面上拖动触发
 /// `SessionCommand::Resize` 统一下发，回调里再抢着设尺寸会和服务端布局打架。
 /// 两条音频 DVC 必须共享同一个 `RdpsndDvcState`：格式在 `AUDIO_PLAYBACK_DVC`
-/// 上协商，Windows 随后把 AAC 码流发到 `AUDIO_PLAYBACK_LOSSY_DVC`，后者按前者的
-/// 格式索引。旧实现只挂 `RdpsndDvc::new(...)`（等于 `state.channel()`，state 私有
-/// 且没有 lossy 通道），服务端开 lossy 通道时无人应答，声音就断在这里。
+/// 上协商，服务端也可能打开 `AUDIO_PLAYBACK_LOSSY_DVC` 复用同一份格式表；
+/// 两者共用状态可避免服务端创建 lossy 通道时回 `NO_LISTENER`，而音频桥接层只转发
+/// 协商出的 PCM16 负载（非 PCM16 码流在协商阶段跳过）。
 pub(super) fn build_drdynvc(audio: RdpsndDvcState) -> DrdynvcClient {
     // 为什么这里用工厂注册而不是 `with_dynamic_channel`：
     // 后者内部注册的是 `OnceListener`，它的 `create()` 一进来就 `self.inner.take()`，

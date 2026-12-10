@@ -171,10 +171,12 @@ impl FrameUpdate {
 
     /// 序列化后的总字节数；用于一次性预留缓冲，避免拼包时反复扩容。
     pub fn wire_len(&self) -> usize {
+        let count = usize::from(u16::try_from(self.rects.len()).unwrap_or(u16::MAX));
         Self::HEADER_LEN
             + self
                 .rects
                 .iter()
+                .take(count)
                 .map(|rect| RectPayload::HEADER_LEN + rect.payload.len())
                 .sum::<usize>()
     }
@@ -185,7 +187,7 @@ impl FrameUpdate {
     /// 前端 `frameProtocol.ts` 按同样的顺序解析。
     pub fn to_wire(&self, out: &mut Vec<u8>) {
         let rect_count = u16::try_from(self.rects.len()).unwrap_or(u16::MAX);
-        out.reserve(Self::HEADER_LEN + self.rects.len() * RectPayload::HEADER_LEN);
+        out.reserve(self.wire_len());
         out.push(MSG_TYPE_FRAME);
         out.push(0);
         out.extend_from_slice(&rect_count.to_le_bytes());
@@ -196,7 +198,7 @@ impl FrameUpdate {
         out.extend_from_slice(&self.damage.y.to_le_bytes());
         out.extend_from_slice(&self.damage.w.to_le_bytes());
         out.extend_from_slice(&self.damage.h.to_le_bytes());
-        for rect in &self.rects {
+        for rect in self.rects.iter().take(usize::from(rect_count)) {
             out.extend_from_slice(&rect.x.to_le_bytes());
             out.extend_from_slice(&rect.y.to_le_bytes());
             out.extend_from_slice(&rect.w.to_le_bytes());
@@ -297,5 +299,27 @@ mod tests {
         };
         assert!(!update.is_full_frame());
         assert!(DirtyArea::EMPTY.is_empty());
+    }
+
+    #[test]
+    fn to_wire_matches_wire_len_and_preallocates_pixels() {
+        let update = FrameUpdate {
+            width: 8,
+            height: 8,
+            sequence: 11,
+            damage: DirtyArea { x: 0, y: 0, w: 4, h: 4 },
+            rects: vec![RectPayload {
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 4,
+                format: RectFormat::Rgba,
+                payload: vec![42u8; 64],
+            }],
+        };
+        let mut wire = Vec::new();
+        update.to_wire(&mut wire);
+        assert_eq!(wire.len(), update.wire_len());
+        assert!(wire.capacity() >= update.wire_len());
     }
 }

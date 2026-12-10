@@ -156,8 +156,9 @@
 1. **WP-5.1 · ✅ 已完成（2026-11-30）· 拆瘦 `RdpCanvas.tsx`（1,015 行 → 94 行）+ 前端 RDP P1 全清**（吸收 `W7`–`W10`, `W12`, `W14`, `P2-7`）
    - 拆分为 `rdpKeyMap.ts`、`useRdpStreams.ts`、`useRdpInput.ts`、`useRdpResize.ts`、`useRdpPointer.ts` 五个独立模块；音视频与剪贴板默认开启、单路故障静默降级；
    - 已修 `AudioContext` `suspended` 丢块与积压丢新块防爆音回音（`W10`）、`GlFrameSink` 先建资源后绑监听与失败清理（`W12`）、IME `Process`/composing 放行与导航/功能键补全（`W8`）、光标轮询 `inFlight` + 32 槽 LRU、DPR 监听、resize 报错不串写新会话与 `CMD.remoteRdpResize` 收口（`W14`/`P2-7`）、卸载先补松键再撤 rAF。
-2. **WP-5.2 · 拆分 `core/src/remote/rdp/session.rs`（1,477 行）+ RDP 后端 P1 全清**（吸收 `R6`–`R13`, `P2-7`）
-   - 拆 `handshake.rs` / `loop_drive.rs` / `channels.rs`；修丢脏矩形 `force_full_frame`、帧泵去每帧 8MB 克隆与 1ms 睡、`interval` 替 `sleep` 防饿死 `drive_timeouts`、`CLIPRDR` `ready` 门控与 `VecDeque`、`resize()` 不抢改本地视口、重复主机按 `port`+忽略大小写、`Wheel` 浮点、`apply_rect` 裁切步长、`WRITER_DRAIN_TIMEOUT <= 300ms`。
+2. **WP-5.2 · ✅ 已完成（2026-12-10）· 拆分 `core/src/remote/rdp/session.rs`（1,595 行 → 156 行）+ RDP 后端 P1 全清**（吸收 `R6`–`R13`, `P2-7`）
+   - 拆分为 `session/{handshake,channels,loop_drive}.rs` 三子模块；
+   - 已修丢脏矩形置位 `force_full_frame` 与帧泵按需整屏快照 + `select!` 指针排空去 1ms 空睡/每帧 8MB 克隆（`R6`）、循环外 `interval` 替 `sleep` 防饿死 `drive_timeouts`（`R7`）、`CLIPRDR` `need_announce && ready` 门控 + `VecDeque` 应答队列 + `Full`/`Closed` 日志区分（`R8`）、`resize()` 不提前改本地视口（`R9`）、同目标去重按 `port`+忽略大小写与复用校用户名（`R10`/`P2-7`）、`Wheel::delta_y` 浮点四舍五入钳位反序列化（`R11`）、`apply_rect` 按源宽步长裁切与 `to_wire` 截断/全量预留（`R12`）、`WRITER_DRAIN_TIMEOUT=250ms` 与 `reactivate_stage` `close_rx` 取消（`R13`）及过时注释修正（`P2-7`）。
 3. **WP-5.3 · 拆分 `core/src/ai/run.rs`（3,486 行）+ AI 后端 P1 全清**（吸收 `C5`–`C7`, `P2-5`）
    - 拆 `prompt_assembly.rs` / `event_sink.rs` / `run_handle.rs` / `run.rs`；修硬裁/字节裁残留 `ToolResult` 与 Anthropic 首条 Assistant 400、事件回放缺口与 `Done` 终态保护、`RunHandle::cancelled()` 多等待者唤醒、Token 校准与 Anthropic 流式缓存计数、`schema_repair` 索引表存在检查。
 4. **WP-5.4 · RDP 六项真机回归门禁验收 & Release 交付**

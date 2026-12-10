@@ -55,13 +55,6 @@ pub const FRAME_PUMP_MAX_ERRORS: u32 = 150;
 /// 窗口并看到 `alive = false`。超时说明任务卡在别处，直接 abort。
 const PUMP_JOIN_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// 帧泵内顺带取光标状态的等待上限。
-///
-/// 指针事件只在服务器光标形状/可见性变化时出现，属于低频附加信息；
-/// 1 ms 只是给通道一次「有没有货」的检查机会，没有就继续原有节奏，
-/// 不额外拖慢等帧循环。
-const POINTER_POLL_TIMEOUT: Duration = Duration::from_millis(1);
-
 /// 判定「画面变了」的变化像素占比阈值：千分之一。
 ///
 /// 再低会把抗锯齿、光标闪烁这类单像素抖动当成真变化；再高会漏掉小按钮的
@@ -93,24 +86,92 @@ struct FrameSub {
     needs_full: bool,
 }
 
+/// 整屏合成缓冲与按需共享快照缓存。
+///
+/// 帧泵每帧只就地叠加脏矩形，不再每帧克隆整张 8 MB 画面；只有 `frame` / `peek_frame` /
+/// `probe` / `subscribe` 或掉队订阅者真正需要整屏时才按需生成一次 `Arc<RdpFrame>` 并缓存，
+/// 同一帧序号的连续读取仍共享同一份 `Arc` 缓冲。
+struct CompositeSurface {
+    /// 当前桌面宽度（像素）。
+    width: u16,
+    /// 当前桌面高度（像素）。
+    height: u16,
+    /// 当前整屏对应的帧序号。
+    sequence: u64,
+    /// 紧密排列的 RGBA8888 整屏缓冲。
+    rgba: Vec<u8>,
+    /// 针对当前 `sequence` 的整屏共享快照缓存；写入新脏矩形时清空。
+    cached: Option<Arc<RdpFrame>>,
+}
+
+impl CompositeSurface {
+    /// 用首帧尺寸初始化整屏缓冲并应用首批矩形。
+    fn new(width: u16, height: u16, sequence: u64, rects: &[RectPayload]) -> Self {
+        let stride = usize::from(width) * BYTES_PER_PIXEL;
+        let mut surface = Self {
+            width,
+            height,
+            sequence,
+            rgba: vec![0u8; stride * usize::from(height)],
+            cached: None,
+        };
+        for rect in rects {
+            apply_rect(&mut surface.rgba, stride, width, height, rect);
+        }
+        surface
+    }
+
+    /// 把一批增量脏矩形叠加到整屏缓冲；返回分辨率是否发生变化。
+    fn apply_update(
+        &mut self,
+        width: u16,
+        height: u16,
+        sequence: u64,
+        rects: &[RectPayload],
+    ) -> bool {
+        let stride = usize::from(width) * BYTES_PER_PIXEL;
+        let resized = self.width != width || self.height != height;
+        if resized {
+            self.width = width;
+            self.height = height;
+            self.rgba = vec![0u8; stride * usize::from(height)];
+        }
+        for rect in rects {
+            apply_rect(&mut self.rgba, stride, width, height, rect);
+        }
+        self.sequence = sequence;
+        self.cached = None;
+        resized
+    }
+
+    /// 按需生成或复用当前整屏的共享 `Arc<RdpFrame>` 快照。
+    fn snapshot(&mut self) -> Arc<RdpFrame> {
+        Arc::clone(self.cached.get_or_insert_with(|| {
+            Arc::new(RdpFrame {
+                width: self.width,
+                height: self.height,
+                rgba: self.rgba.clone(),
+                sequence: self.sequence,
+            })
+        }))
+    }
+}
+
 /// 一条 RDP 会话在连接表里的全部状态。
 ///
 /// `conn` 用 `Option` 是因为关闭时要把 `Arc` 取出来尝试独占（`Arc::try_unwrap`），
 /// 之后不会再放回去。
 struct RdpSlot {
-    /// 目标主机（已去首尾空白），只用于同主机去重与日志。
-    ///
-    /// RDP 服务端对同一台机器按登录会话接管：两条连接同时连一台机器，后连的
-    /// 会把先连的挤下线，先连的那条既不推帧也不响应输入。`open` 靠这个字段
-    /// 找出同主机的旧槽位并关掉，避免前端停在一条「能看不能点」的死连接上。
+    /// 目标主机（已去首尾空白），与 `port` 联合用于同主机去重（忽略 ASCII 大小写）与日志。
     host: String,
+    /// 目标端口：同主机不同端口映射允许并存，去重必须按 `(host, port)` 匹配。
+    port: u16,
+    /// 登录用户名（已去首尾空白），用于同目标复用会话时校验账号一致。
+    username: String,
     /// 连接句柄。std 锁只保护「取/换这个 `Arc`」，真正的读写发生在会话任务里。
     conn: Mutex<Option<Arc<RdpConnection>>>,
-    /// 帧泵写入的最新一帧；命令层只读这里，不去碰连接。
-    ///
-    /// 存 `Arc` 而不是裸帧：1080p 一帧约 8 MB，前端轮询、AI 取帧、画面判定读的
-    /// 都是同一份缓冲；锁内只复制引用计数，就不会因为取一次帧而整帧拷贝 8 MB。
-    latest: Mutex<Option<Arc<RdpFrame>>>,
+    /// 帧泵就地合成的整屏缓冲与按需共享快照缓存；命令层按需取 `Arc<RdpFrame>`。
+    composite: Mutex<Option<CompositeSurface>>,
     /// 最近一次被前端取走的帧序号；与 `latest.sequence` 相同表示没有新帧。
     last_delivered: AtomicU64,
     /// 连接是否仍可用；对端断开、连续取帧失败或主动关闭都会置 `false`。
@@ -179,13 +240,17 @@ impl RdpRegistry {
     /// （原因见 [`connect_on_blocking_pool`]）。建连失败时不写表，调用方拿到的错误与
     /// [`RdpConnection::connect`] 完全一致，便于命令层透传错误码。
     pub async fn open(&self, id: u64, options: RdpConnectOptions) -> Result<(), RdpError> {
-        // 主机名要在移交 `options` 之前留一份：同主机去重要靠它。
+        // 主机名、端口、用户名要在移交 `options` 之前留一份：同目标去重与账号校验靠它们。
         let host = options.host.trim().to_owned();
+        let port = options.port;
+        let username = options.username.trim().to_owned();
         let connection = connect_on_blocking_pool(id, options).await?;
         let slot = Arc::new(RdpSlot {
             host,
+            port,
+            username,
             conn: Mutex::new(Some(Arc::new(connection))),
-            latest: Mutex::new(None),
+            composite: Mutex::new(None),
             last_delivered: AtomicU64::new(0),
             alive: AtomicBool::new(true),
             dead_at_ms: AtomicU64::new(0),
@@ -223,17 +288,8 @@ impl RdpRegistry {
                 "RDP 会话 id 重复，已用新连接替换旧连接"
             );
         }
-        // 同一主机只允许一条 RDP 会话：关掉同主机旧槽位，否则先连的那条会被
-        // 服务端挤下线，前端看到的是「画面还在、点哪儿都没反应」。清扫放在插表
-        // 之后、写锁之外：`close` 是异步的，绝不能在写锁里 await。
-        let duplicates: Vec<u64> = {
-            let slots = self.slots.read().unwrap_or_else(|poison| poison.into_inner());
-            slots
-                .iter()
-                .filter(|(other_id, other)| **other_id != id && other.host == slot.host)
-                .map(|(other_id, _)| *other_id)
-                .collect()
-        };
+        // 同一主机与端口只允许一条 RDP 会话（忽略主机 ASCII 大小写），不同端口映射允许并存。
+        let duplicates = self.duplicate_session_ids(id, &slot.host, slot.port);
         for old_id in duplicates {
             match self.close(old_id).await {
                 Ok(()) => warn!(
@@ -241,18 +297,44 @@ impl RdpRegistry {
                     session_id = old_id,
                     replaced_by = id,
                     host = %slot.host,
-                    "同主机旧 RDP 会话已被新连接替换"
+                    port = slot.port,
+                    "同主机端口旧 RDP 会话已被新连接替换"
                 ),
                 Err(error) => warn!(
                     target: REMOTE_LOG_TARGET,
                     session_id = old_id,
                     %error,
-                    "同主机旧 RDP 会话关闭失败"
+                    "同主机端口旧 RDP 会话关闭失败"
                 ),
             }
         }
-        info!(target: REMOTE_LOG_TARGET, session_id = id, host = %slot.host, "RDP 会话已登记，帧泵启动");
+        info!(
+            target: REMOTE_LOG_TARGET,
+            session_id = id,
+            host = %slot.host,
+            port = slot.port,
+            "RDP 会话已登记，帧泵启动"
+        );
         Ok(())
+    }
+
+    /// 找出与指定 `(host, port)` 重复的旧会话 id（忽略主机 ASCII 大小写，排除 `exclude_id`）。
+    fn duplicate_session_ids(&self, exclude_id: u64, host: &str, port: u16) -> Vec<u64> {
+        let slots = self.slots.read().unwrap_or_else(|poison| poison.into_inner());
+        slots
+            .iter()
+            .filter(|(other_id, other)| {
+                **other_id != exclude_id
+                    && other.port == port
+                    && other.host.eq_ignore_ascii_case(host)
+            })
+            .map(|(other_id, _)| *other_id)
+            .collect()
+    }
+
+    /// 判断已登记会话的登录用户名是否与给定用户名一致（Windows 账号忽略 ASCII 大小写）。
+    pub fn matches_user(&self, id: u64, username: &str) -> bool {
+        self.slot(id).is_some_and(|slot| slot.username.eq_ignore_ascii_case(username.trim()))
     }
 
     /// 取一帧「比上次更新」的画面；没有新帧返回 `None`。
@@ -261,16 +343,16 @@ impl RdpRegistry {
     /// 不会出现两个请求同时回同一帧的浪费。
     ///
     /// 返回共享引用而不是整帧：编码方（Tauri 命令 / AI 工具）只读像素，
-    /// 复制 8 MB 的缓冲没有任何收益。
+    /// 同一序号连续读取复用同一份按需快照。
     pub fn frame(&self, id: u64) -> Option<Arc<RdpFrame>> {
         let slot = self.slot(id)?;
-        let latest = slot.latest.lock().unwrap_or_else(|poison| poison.into_inner());
-        let frame = latest.as_ref()?;
-        if slot.last_delivered.load(Ordering::SeqCst) == frame.sequence {
+        let mut composite = slot.composite.lock().unwrap_or_else(|poison| poison.into_inner());
+        let surface = composite.as_mut()?;
+        if slot.last_delivered.load(Ordering::SeqCst) == surface.sequence {
             return None;
         }
-        slot.last_delivered.store(frame.sequence, Ordering::SeqCst);
-        Some(Arc::clone(frame))
+        slot.last_delivered.store(surface.sequence, Ordering::SeqCst);
+        Some(surface.snapshot())
     }
 
     /// 取走最新一次光标状态；没有新状态返回 `None`。
@@ -296,10 +378,7 @@ impl RdpRegistry {
         // 先取一次最新帧：新窗口挂上来时远端可能完全静止，若只等下一帧，
         // 画面会一直黑到用户碰一下鼠标为止。这里立刻补一张整屏，
         // 之后如果帧泵又推来更新的帧，前端按序号去重即可。
-        let snapshot = {
-            let latest = slot.latest.lock().unwrap_or_else(|poison| poison.into_inner());
-            latest.as_ref().map(|frame| Arc::new(full_update(frame)))
-        };
+        let snapshot = snapshot_slot_frame(&slot).map(|frame| Arc::new(full_update(&frame)));
         let (tx, rx) = tokio::sync::mpsc::channel(capacity.max(1));
         // 快照能塞进通道就把 needs_full 清掉，避免同一帧被整屏再发一次；
         // 通道容量至少为 1，容量为 0 的情况已经在上面的 `max(1)` 排除。
@@ -338,11 +417,10 @@ impl RdpRegistry {
     /// 与 [`RdpRegistry::frame`] 的区别是「不消费」：连续调用拿到同一序号，
     /// 之后 `frame` 仍能把这一帧交给前端。
     ///
-    /// 返回 `Arc` 共享帧：锁内只复制引用计数，不复制约 8 MB 的像素缓冲。
+    /// 返回 `Arc` 共享帧：同一序号命中缓存后只复制引用计数，不重复拷贝像素缓冲。
     pub fn peek_frame(&self, id: u64) -> Option<Arc<RdpFrame>> {
         let slot = self.slot(id)?;
-        let latest = slot.latest.lock().unwrap_or_else(|poison| poison.into_inner());
-        latest.clone()
+        snapshot_slot_frame(&slot)
     }
 
     /// 画面变化判定：把当前帧与基准帧比对，返回矩形内的变化像素占比。
@@ -361,16 +439,9 @@ impl RdpRegistry {
     ) -> Result<ProbeOutcome, RdpError> {
         let slot =
             self.slot(id).ok_or_else(|| RdpError::new(RDP_CLOSED, "RDP 会话不存在或已关闭"))?;
-        // 两帧都只在短锁里取 `Arc` 引用、立刻放锁：1080p 一帧约 8 MB，逐像素比较要
-        // 几十毫秒；若占着 latest 锁跑完比较，帧泵写新帧会被整段堵住，前端画面直接卡顿。
-        // 引用复制是纳秒级，整帧拷贝（8 MB memcpy）没有意义。
-        let latest = {
-            let latest_guard = slot.latest.lock().unwrap_or_else(|poison| poison.into_inner());
-            match latest_guard.as_ref() {
-                Some(frame) => Arc::clone(frame),
-                None => return Err(RdpError::new(RDP_FRAME_PENDING, "RDP 会话还没有收到第一帧")),
-            }
-        };
+        // 只在短锁里取按需快照并立刻放锁，逐像素比对在锁外完成。
+        let latest = snapshot_slot_frame(&slot)
+            .ok_or_else(|| RdpError::new(RDP_FRAME_PENDING, "RDP 会话还没有收到第一帧"))?;
         let sequence = latest.sequence;
         if reset {
             // 记基准：本次不判变化，下一步再比。
@@ -644,11 +715,16 @@ fn retire_slot(slot: &RdpSlot) {
     }
 }
 
-/// 帧泵主循环：反复等帧，有帧就写 `latest`，连续失败到阈值或连接关闭就停。
-///
-/// `Ok(None)` 只代表「这个超时窗口内没有新帧」，不写 `latest`，也不清空上一帧：
-/// 桌面静止时前端应当继续显示最后一张图，而不是黑屏。
+/// 从槽位按需取当前整屏共享快照（短锁内复用或生成缓存）。
+fn snapshot_slot_frame(slot: &RdpSlot) -> Option<Arc<RdpFrame>> {
+    let mut composite = slot.composite.lock().unwrap_or_else(|poison| poison.into_inner());
+    composite.as_mut().map(CompositeSurface::snapshot)
+}
+
 /// 把一块矩形叠加到整屏 RGBA 缓冲上；越界部分裁掉，非 RGBA 负载整块跳过。
+///
+/// 源行步长必须按原始矩形宽度 `rect.w * 4` 计算，不能用裁切后的拷贝宽度，
+/// 否则矩形右侧越界裁切时每一行都会错位斜切。
 fn apply_rect(buffer: &mut [u8], stride: usize, width: u16, height: u16, rect: &RectPayload) {
     if rect.format != RectFormat::Rgba {
         return;
@@ -658,15 +734,16 @@ fn apply_rect(buffer: &mut [u8], stride: usize, width: u16, height: u16, rect: &
     if right <= rect.x || bottom <= rect.y {
         return;
     }
-    let row_bytes = usize::from(right - rect.x) * BYTES_PER_PIXEL;
+    let src_stride = usize::from(rect.w) * BYTES_PER_PIXEL;
+    let copy_bytes = usize::from(right - rect.x) * BYTES_PER_PIXEL;
     for row in 0..usize::from(bottom - rect.y) {
-        let src = row * row_bytes;
-        let Some(slice) = rect.payload.get(src..src + row_bytes) else {
+        let src = row * src_stride;
+        let Some(slice) = rect.payload.get(src..src + copy_bytes) else {
             // 负载残缺时整块放弃，别把错位数据糊到画面上。
             return;
         };
         let dst = (usize::from(rect.y) + row) * stride + usize::from(rect.x) * BYTES_PER_PIXEL;
-        buffer[dst..dst + row_bytes].copy_from_slice(slice);
+        buffer[dst..dst + copy_bytes].copy_from_slice(slice);
     }
 }
 
@@ -688,15 +765,33 @@ fn full_update(frame: &RdpFrame) -> FrameUpdate {
     }
 }
 
-/// 把增量推给所有订阅者：通道满的标记掉队（下次改推整屏），接收端已关的剔除。
-fn publish_frame(slot: &RdpSlot, partial: &Arc<FrameUpdate>, full: &RdpFrame) {
+/// 把增量推给所有订阅者：只有存在 `needs_full` 订阅者时才按需生成整屏快照，
+/// 常规增量帧推送全程零整屏克隆。
+fn publish_frame(slot: &RdpSlot, partial: &Arc<FrameUpdate>, resized: bool) {
     use tokio::sync::mpsc::error::TrySendError;
 
+    let any_needs_full = {
+        let mut subs = slot.subs.lock().unwrap_or_else(|poison| poison.into_inner());
+        if resized {
+            for sub in subs.iter_mut() {
+                sub.needs_full = true;
+            }
+        }
+        subs.iter().any(|sub| sub.needs_full)
+    };
+    let full_message = if any_needs_full {
+        snapshot_slot_frame(slot).map(|frame| Arc::new(full_update(&frame)))
+    } else {
+        None
+    };
+
     let mut subs = slot.subs.lock().unwrap_or_else(|poison| poison.into_inner());
-    let mut full_message: Option<Arc<FrameUpdate>> = None;
     subs.retain_mut(|sub| {
         let message = if sub.needs_full {
-            Arc::clone(full_message.get_or_insert_with(|| Arc::new(full_update(full))))
+            match &full_message {
+                Some(full) => Arc::clone(full),
+                None => return true,
+            }
         } else {
             Arc::clone(partial)
         };
@@ -715,27 +810,23 @@ fn publish_frame(slot: &RdpSlot, partial: &Arc<FrameUpdate>, full: &RdpFrame) {
     });
 }
 
-/// 帧泵主循环：反复等帧，有帧就叠加进整屏缓冲，同时推增量、刷新整屏快照。
+/// 帧泵主循环：并行等待画面帧与远端光标事件，就地合成脏矩形并推送订阅者。
 ///
-/// `Ok(None)` 只代表「这个超时窗口内没有新帧」，不写 `latest`，也不清空上一帧：
-/// 桌面静止时前端应当继续显示最后一张图，而不是黑屏。
+/// 与旧实现相比有两项性能改进：
+/// 1. 用 `select!` 等待 `next_frame` 与 `wait_pointer`，再用非阻塞 `try_next_pointer` 排空，
+///    彻底消除每帧 1 ms（Windows 定时精度下常睡 15.6 ms）的空睡开销；
+/// 2. 脏矩形直接叠加到槽内 `CompositeSurface`，常态下不再每帧克隆 8 MB 整屏。
 async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
-    // 只统计真实错误：`Ok(None)` 是「窗口内没新帧」，静止桌面本来就不推帧，
-    // 记进去会让健康会话在 30 秒后被误判掉线。
     let mut consecutive_errors: u32 = 0;
-    // 最后一条错误码，阈值触发时一并打出，方便定位是哪类链路错误。
     let mut last_error_code: Option<&'static str> = None;
-    // 每秒窗口内的出帧数，用于日志观测真实帧率（静止为 0 时不刷日志）。
     let mut frames_in_window: u32 = 0;
     let mut fps_window_start = Instant::now();
-    // 整屏合成缓冲：脏矩形按坐标叠加到这里，AI 侧的 `latest` 仍能读到完整画面。
-    let mut composite: Option<(u16, u16, Vec<u8>)> = None;
+    let mut pointer_closed = false;
+
     loop {
-        // 先看存活标记：`close` 置 `false` 后最多再等一个窗口就退出。
         if !slot.alive.load(Ordering::SeqCst) {
             break;
         }
-        // 锁只保护取 `Arc`；等帧期间不持锁，命令层的输入才不会被帧泵堵住。
         let connection = {
             let guard = slot.conn.lock().unwrap_or_else(|poison| poison.into_inner());
             match guard.as_ref() {
@@ -743,52 +834,57 @@ async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
                 None => break,
             }
         };
-        match connection.next_frame(FRAME_WAIT_TIMEOUT).await {
-            Ok(Some(update)) => {
+
+        enum PumpEvent {
+            Frame(Result<Option<FrameUpdate>, RdpError>),
+            Pointer(Result<RdpPointer, RdpError>),
+        }
+
+        let event = tokio::select! {
+            frame_res = connection.next_frame(FRAME_WAIT_TIMEOUT) => PumpEvent::Frame(frame_res),
+            pointer_res = connection.wait_pointer(), if !pointer_closed => PumpEvent::Pointer(pointer_res),
+        };
+
+        match event {
+            PumpEvent::Frame(Ok(Some(update))) => {
                 consecutive_errors = 0;
                 frames_in_window = frames_in_window.saturating_add(1);
                 let FrameUpdate { width, height, sequence, damage, rects } = update;
-                let stride = usize::from(width) * BYTES_PER_PIXEL;
-                let resized = match &composite {
-                    Some((w, h, _)) => *w != width || *h != height,
-                    None => true,
-                };
-                if resized {
-                    composite = Some((width, height, vec![0u8; stride * usize::from(height)]));
-                }
-                let Some((_, _, buffer)) = composite.as_mut() else {
-                    // 上面刚赋过值，逻辑上到不了这里；真到了就停泵，别空转。
-                    break;
-                };
-                for rect in &rects {
-                    apply_rect(buffer, stride, width, height, rect);
-                }
-
-                // 每帧一次 `Arc` 分配（只包住指针与序号，像素 `Vec` 直接移进堆），
-                // 换来之后所有读取方共享同一份缓冲。
-                let full = Arc::new(RdpFrame { width, height, rgba: buffer.clone(), sequence });
-                let partial = Arc::new(FrameUpdate { width, height, sequence, damage, rects });
-
-                if resized {
-                    // 分辨率变了：所有订阅者必须整屏重铺，否则旧尺寸的纹理残留。
-                    let mut subs = slot.subs.lock().unwrap_or_else(|poison| poison.into_inner());
-                    for sub in subs.iter_mut() {
-                        sub.needs_full = true;
+                let resized = {
+                    let mut composite =
+                        slot.composite.lock().unwrap_or_else(|poison| poison.into_inner());
+                    match composite.as_mut() {
+                        Some(surface) => surface.apply_update(width, height, sequence, &rects),
+                        None => {
+                            *composite =
+                                Some(CompositeSurface::new(width, height, sequence, &rects));
+                            true
+                        }
                     }
-                    drop(subs);
-                }
-                publish_frame(&slot, &partial, &full);
+                };
+                let partial = Arc::new(FrameUpdate { width, height, sequence, damage, rects });
+                publish_frame(&slot, &partial, resized);
 
-                *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) =
-                    Some(Arc::clone(&full));
+                // 顺手非阻塞排空已到队列的指针事件，避免高帧率下光标更新滞后，且零睡眠开销。
+                while !pointer_closed {
+                    match connection.try_next_pointer() {
+                        Ok(Some(pointer)) => {
+                            *slot.pointer.lock().unwrap_or_else(|poison| poison.into_inner()) =
+                                Some(pointer);
+                        }
+                        Ok(None) => break,
+                        Err(_) => {
+                            pointer_closed = true;
+                            break;
+                        }
+                    }
+                }
             }
-            Ok(None) => {
+            PumpEvent::Frame(Ok(None)) => {
                 // 超时窗口内无新帧：桌面静止的常态，不计入错误、不算断线。
             }
-            Err(error) => {
+            PumpEvent::Frame(Err(error)) => {
                 if error.code() == RDP_CLOSED {
-                    // 会话任务已退出（通道发送端消失或主动关闭）：立刻收工，
-                    // 不必再空等 150 个窗口。
                     mark_dead(&slot);
                     info!(target: REMOTE_LOG_TARGET, session_id = id, "RDP 连接已断开，帧泵停止");
                     break;
@@ -803,13 +899,15 @@ async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
                     "RDP 取帧失败"
                 );
             }
+            PumpEvent::Pointer(Ok(pointer)) => {
+                *slot.pointer.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(pointer);
+            }
+            PumpEvent::Pointer(Err(_)) => {
+                // 指针通道关闭不立刻判死：等下一次帧通道返回 RDP_CLOSED 统一收尾。
+                pointer_closed = true;
+            }
         }
-        // 指针状态每轮顺带取一次：1 ms 内没有新事件就保持旧值。
-        // 不参与 `consecutive_errors` 计数，光标静止是常态，不该被当成链路无响应。
-        if let Ok(Some(pointer)) = connection.next_pointer(POINTER_POLL_TIMEOUT).await {
-            *slot.pointer.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(pointer);
-        }
-        // 每秒汇总一次帧率：有出帧才打，静止不刷屏。
+
         if frames_in_window > 0 && fps_window_start.elapsed() >= FPS_REPORT_INTERVAL {
             info!(
                 target: REMOTE_LOG_TARGET,
@@ -833,7 +931,6 @@ async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
             break;
         }
     }
-    // 泵退出即关订阅：前端画面窗口据此立刻停止等待。
     slot.subs.lock().unwrap_or_else(|poison| poison.into_inner()).clear();
     info!(target: REMOTE_LOG_TARGET, session_id = id, "RDP 帧泵已退出");
 }
@@ -841,10 +938,17 @@ async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
 impl RdpSlot {
     /// 造一个不连网的槽：只用于验证去重与生命周期，不参与真实传输。
     fn for_test() -> Self {
+        Self::for_test_target("", 3389, "")
+    }
+
+    /// 造一个带主机/端口/用户名的离线测试槽。
+    fn for_test_target(host: &str, port: u16, username: &str) -> Self {
         Self {
-            host: String::new(),
+            host: host.to_owned(),
+            port,
+            username: username.to_owned(),
             conn: Mutex::new(None),
-            latest: Mutex::new(None),
+            composite: Mutex::new(None),
             last_delivered: AtomicU64::new(0),
             alive: AtomicBool::new(true),
             dead_at_ms: AtomicU64::new(0),
@@ -856,6 +960,18 @@ impl RdpSlot {
             audio_gen: watch::channel(0).0,
             clipboard_gen: watch::channel(0).0,
         }
+    }
+
+    /// 测试辅助：把一帧完整快照写入槽位的合成缓冲。
+    fn set_frame_for_test(&self, frame: RdpFrame) {
+        let surface = CompositeSurface {
+            width: frame.width,
+            height: frame.height,
+            sequence: frame.sequence,
+            rgba: frame.rgba,
+            cached: None,
+        };
+        *self.composite.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(surface);
     }
 }
 
@@ -878,14 +994,14 @@ mod tests {
         let registry = RdpRegistry::new();
         let slot = Arc::new(RdpSlot::for_test());
         let first = RdpFrame::new(1, 1, vec![0u8; BYTES_PER_PIXEL], 1).expect("长度正确");
-        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(Arc::new(first));
+        slot.set_frame_for_test(first);
         registry.insert_for_test(7, Arc::clone(&slot));
 
         assert_eq!(registry.frame(7).expect("首帧应返回").sequence, 1);
         assert!(registry.frame(7).is_none(), "同一序号第二次取应为无新帧");
 
         let second = RdpFrame::new(1, 1, vec![9u8; BYTES_PER_PIXEL], 2).expect("长度正确");
-        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(Arc::new(second));
+        slot.set_frame_for_test(second);
         assert_eq!(registry.frame(7).expect("新序号应返回").sequence, 2);
     }
 
@@ -928,8 +1044,7 @@ mod tests {
     fn peek_frame_does_not_consume() {
         let registry = RdpRegistry::new();
         let slot = Arc::new(RdpSlot::for_test());
-        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) =
-            Some(Arc::new(solid_frame(1, 1)));
+        slot.set_frame_for_test(solid_frame(1, 1));
         registry.insert_for_test(9, slot);
 
         assert_eq!(registry.peek_frame(9).expect("应读到帧").sequence, 1);
@@ -946,8 +1061,7 @@ mod tests {
     fn peek_and_frame_share_same_buffer() {
         let registry = RdpRegistry::new();
         let slot = Arc::new(RdpSlot::for_test());
-        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) =
-            Some(Arc::new(solid_frame(7, 3)));
+        slot.set_frame_for_test(solid_frame(7, 3));
         registry.insert_for_test(15, slot);
 
         let peeked = registry.peek_frame(15).expect("peek 应读到帧");
@@ -960,8 +1074,7 @@ mod tests {
     fn probe_reset_then_compare() {
         let registry = RdpRegistry::new();
         let slot = Arc::new(RdpSlot::for_test());
-        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) =
-            Some(Arc::new(solid_frame(0, 1)));
+        slot.set_frame_for_test(solid_frame(0, 1));
         registry.insert_for_test(11, Arc::clone(&slot));
 
         let first = registry.probe(11, true, None).expect("有帧即可判定");
@@ -972,8 +1085,7 @@ mod tests {
         assert!(!same.changed, "同一帧不应判为变化");
         assert_eq!(same.changed_ratio, 0.0);
 
-        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) =
-            Some(Arc::new(solid_frame(255, 2)));
+        slot.set_frame_for_test(solid_frame(255, 2));
         let changed = registry.probe(11, false, None).expect("基准已存在");
         assert!(changed.changed, "整帧变色应判为变化");
         assert_eq!(changed.changed_ratio, 1.0);
@@ -1018,8 +1130,7 @@ mod tests {
     async fn subscribe_seeds_latest_frame_without_waiting_for_next() {
         let registry = RdpRegistry::new();
         let slot = Arc::new(RdpSlot::for_test());
-        *slot.latest.lock().unwrap_or_else(|poison| poison.into_inner()) =
-            Some(Arc::new(solid_frame(5, 9)));
+        slot.set_frame_for_test(solid_frame(5, 9));
         registry.insert_for_test(31, Arc::clone(&slot));
 
         let mut receiver = registry.subscribe(31, 4).expect("会话存在应能订阅");
@@ -1032,7 +1143,7 @@ mod tests {
         assert!(receiver.try_recv().is_err(), "同一帧不该立刻重复推");
 
         // 快照之后帧泵再推新帧：订阅者按序号去重，依旧只收到一次。
-        let newer = Arc::new(solid_frame(6, 10));
+        let newer = solid_frame(6, 10);
         let partial = Arc::new(FrameUpdate {
             width: 4,
             height: 4,
@@ -1047,7 +1158,8 @@ mod tests {
                 payload: newer.rgba.clone(),
             }],
         });
-        publish_frame(&slot, &partial, &newer);
+        slot.set_frame_for_test(newer);
+        publish_frame(&slot, &partial, false);
         let next = receiver.try_recv().expect("应收到新帧");
         assert_eq!(next.sequence, 10);
         assert_eq!(next.rects.len(), 1, "首帧已被快照消费，后续应推增量");
@@ -1059,6 +1171,42 @@ mod tests {
         registry.insert_for_test(32, Arc::new(RdpSlot::for_test()));
         let mut receiver = registry.subscribe(32, 2).expect("会话存在应能订阅");
         assert!(receiver.try_recv().is_err(), "还没有帧时不应凭空造一张");
+    }
+
+    #[test]
+    fn apply_rect_uses_source_width_stride_when_right_edge_clipped() {
+        // 4x2 桌面，贴一个起点 x=2、宽 w=4、高 h=2 的矩形（右侧越界 2 像素）。
+        // 源矩形第 0 行像素值为 10,11,12,13，第 1 行像素值为 20,21,22,23；
+        // 裁切后目标 (2,0)=10,(3,0)=11,(2,1)=20,(3,1)=21，不能错把 (2,1) 写成 12。
+        let mut buffer = vec![0u8; 4 * 2 * BYTES_PER_PIXEL];
+        let mut payload = Vec::new();
+        for val in [10u8, 11, 12, 13, 20, 21, 22, 23] {
+            payload.extend_from_slice(&[val, val, val, 255]);
+        }
+        let rect = RectPayload { x: 2, y: 0, w: 4, h: 2, format: RectFormat::Rgba, payload };
+        apply_rect(&mut buffer, 4 * BYTES_PER_PIXEL, 4, 2, &rect);
+
+        let pixel = |x: usize, y: usize| buffer[(y * 4 + x) * BYTES_PER_PIXEL];
+        assert_eq!(pixel(2, 0), 10);
+        assert_eq!(pixel(3, 0), 11);
+        assert_eq!(pixel(2, 1), 20, "第 2 行必须按源步长跳到下一行，不能斜切");
+        assert_eq!(pixel(3, 1), 21);
+    }
+
+    #[test]
+    fn duplicate_session_ids_respect_port_and_ascii_case() {
+        let registry = RdpRegistry::new();
+        registry.insert_for_test(1, Arc::new(RdpSlot::for_test_target("WIN-HOST", 3389, "Admin")));
+        registry.insert_for_test(2, Arc::new(RdpSlot::for_test_target("win-host", 13389, "Admin")));
+        registry.insert_for_test(3, Arc::new(RdpSlot::for_test_target("win-host", 3389, "Guest")));
+
+        assert_eq!(
+            registry.duplicate_session_ids(3, "win-host", 3389),
+            vec![1],
+            "同主机不同端口不得互踢，大小写不同的同主机同端口必须命中"
+        );
+        assert!(registry.matches_user(1, "admin"), "用户名比对忽略 ASCII 大小写");
+        assert!(!registry.matches_user(1, "guest"), "不同用户名不得误判一致");
     }
 
     #[tokio::test]

@@ -167,6 +167,8 @@ pub enum RdpInputEvent {
         #[serde(deserialize_with = "deserialize_coord")]
         y: u16,
         /// 浏览器 `WheelEvent.deltaY` 原值，i16；一格通常是 120。
+        /// 精密触控板与缩放 WebView 可能产生浮点小数，反序列化时四舍五入并夹取到 i16。
+        #[serde(deserialize_with = "deserialize_wheel_delta")]
         delta_y: i16,
     },
     /// 物理按键；`code` 是 DOM `KeyboardEvent.code` 原值（如 `KeyA` / `ArrowLeft`）。
@@ -193,6 +195,24 @@ where
 {
     let raw = f64::deserialize(deserializer)?;
     Ok(clamp_coord(raw))
+}
+
+/// 把 JSON 里的滚轮增量夹到 i16：精密触控板与缩放 WebView 常产小数 `deltaY`，
+/// 允许按浮点读取并四舍五入钳位，避免整批 `remote_rdp_input` 反序列化失败。
+fn deserialize_wheel_delta<'de, D>(deserializer: D) -> Result<i16, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = f64::deserialize(deserializer)?;
+    Ok(clamp_wheel_delta(raw))
+}
+
+/// 四舍五入 + 夹取到 `i16::MIN..=i16::MAX`；NaN / 无穷按 0 处理。
+fn clamp_wheel_delta(raw: f64) -> i16 {
+    if !raw.is_finite() {
+        return 0;
+    }
+    raw.round().clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
 }
 
 /// 四舍五入 + 夹取到 0..=65535；NaN / 无穷按 0 处理。
@@ -1171,5 +1191,26 @@ mod tests {
         };
         assert!(error.contains("不支持的键盘 code"), "错误串应可读：{error}");
         assert!(error.contains("KeyÅ"), "错误串应回第一个被跳过的 code：{error}");
+    }
+
+    #[test]
+    fn wheel_delta_y_accepts_floats_and_clamps_out_of_range() {
+        let fractional: RdpInputEvent =
+            serde_json::from_str(r#"{"kind":"wheel","x":12.4,"y":34.6,"deltaY":-12.7}"#)
+                .expect("精密触控板浮点 deltaY 必须反序列化成功");
+        assert_eq!(fractional, RdpInputEvent::Wheel { x: 12, y: 35, delta_y: -13 });
+
+        let overflow: RdpInputEvent =
+            serde_json::from_str(r#"{"kind":"wheel","x":0,"y":0,"deltaY":99999.9}"#)
+                .expect("超大浮点 deltaY 应夹取到 i16::MAX");
+        assert_eq!(overflow, RdpInputEvent::Wheel { x: 0, y: 0, delta_y: i16::MAX });
+
+        let underflow: RdpInputEvent =
+            serde_json::from_str(r#"{"kind":"wheel","x":0,"y":0,"deltaY":-99999.9}"#)
+                .expect("超小浮点 deltaY 应夹取到 i16::MIN");
+        assert_eq!(underflow, RdpInputEvent::Wheel { x: 0, y: 0, delta_y: i16::MIN });
+
+        assert_eq!(clamp_wheel_delta(f64::NAN), 0);
+        assert_eq!(clamp_wheel_delta(f64::INFINITY), 0);
     }
 }

@@ -143,7 +143,9 @@ pub(super) async fn rdp_open(core: &Core, params: &Value) -> Result<Value, ToolE
                 && info.host.trim().eq_ignore_ascii_case(host.trim())
         })
         .collect();
-    let (reusable, stale) = plan_reuse(same_target, |id| core.remote_rdp.is_alive(id));
+    let (reusable, stale) = plan_reuse(same_target, |id| {
+        core.remote_rdp.is_alive(id) && core.remote_rdp.matches_user(id, &username)
+    });
     for info in &stale {
         let stale_id = info.id.get();
         let stale_state = info.state.as_str();

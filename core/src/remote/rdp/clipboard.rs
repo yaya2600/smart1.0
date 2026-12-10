@@ -17,6 +17,7 @@
 //! 文件剪贴板（`FileGroupDescriptorW` / `FileContents*`）本版不做：四个回调空实现，
 //! 避免远端文件拖拽在半路把会话卡住。
 
+use std::collections::VecDeque;
 use std::fmt;
 
 use ironrdp_cliprdr::backend::CliprdrBackend;
@@ -27,9 +28,13 @@ use ironrdp_cliprdr::pdu::{
 };
 use ironrdp_core::impl_as_any;
 use tokio::sync::mpsc;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::remote::REMOTE_LOG_TARGET;
+
+/// 远端 `FormatDataRequest` 待发应答队列上限：防止异常远端洪水请求耗尽内存，
+/// 同时保留连续多次并发取数（例如多窗口监听剪贴板）而不覆盖前一条应答。
+const MAX_PENDING_CLIPBOARD_RESPONSES: usize = 16;
 
 /// 只通告 Unicode 文本一种格式。
 ///
@@ -48,8 +53,9 @@ pub(super) struct ClipboardBackend {
     pub(super) remote_tx: mpsc::Sender<String>,
     /// 本地待通告文本。界面在用户显式粘贴时写入，由会话循环触发 `initiate_copy`。
     pub(super) pending_text: Option<String>,
-    /// 已生成的应答 PDU。回调里只能写字段，发包交给会话循环。
-    pub(super) pending_response: Option<OwnedFormatDataResponse>,
+    /// 已生成的应答 PDU 队列。回调里只能入队，发包交给会话循环按 FIFO 顺序写出，
+    /// 避免连续多个 `FormatDataRequest` 覆盖掉前一条应答。
+    pub(super) pending_responses: VecDeque<OwnedFormatDataResponse>,
     /// 远端剪贴板出现了文本、需要主动去取。
     pub(super) want_paste: bool,
     /// 服务端要求本地发一份格式表。
@@ -80,7 +86,7 @@ impl ClipboardBackend {
         Self {
             remote_tx,
             pending_text: None,
-            pending_response: None,
+            pending_responses: VecDeque::new(),
             want_paste: false,
             want_format_list: false,
             announced: false,
@@ -124,7 +130,7 @@ impl fmt::Debug for ClipboardBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClipboardBackend")
             .field("pending_text_len", &self.pending_text.as_ref().map(String::len))
-            .field("has_response", &self.pending_response.is_some())
+            .field("pending_responses_len", &self.pending_responses.len())
             .field("want_paste", &self.want_paste)
             .field("want_format_list", &self.want_format_list)
             .field("announced", &self.announced)
@@ -215,7 +221,15 @@ impl CliprdrBackend for ClipboardBackend {
             // 未通告的格式：本版只支持文本。
             FormatDataResponse::new_error()
         };
-        self.pending_response = Some(response);
+        if self.pending_responses.len() >= MAX_PENDING_CLIPBOARD_RESPONSES {
+            self.pending_responses.pop_front();
+            warn!(
+                target: REMOTE_LOG_TARGET,
+                limit = MAX_PENDING_CLIPBOARD_RESPONSES,
+                "RDP 剪贴板待发应答队列已满，丢弃最早一条应答"
+            );
+        }
+        self.pending_responses.push_back(response);
     }
 
     fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
@@ -244,7 +258,11 @@ impl CliprdrBackend for ClipboardBackend {
                         chars = trimmed.chars().count(),
                         "RDP 剪贴板已把远端文本推给前端"
                     ),
-                    Err(_) => debug!(
+                    Err(mpsc::error::TrySendError::Full(_)) => warn!(
+                        target: REMOTE_LOG_TARGET,
+                        "RDP 剪贴板前端通道已满，丢弃远端文本"
+                    ),
+                    Err(mpsc::error::TrySendError::Closed(_)) => debug!(
                         target: REMOTE_LOG_TARGET,
                         "RDP 剪贴板前端通道已关闭，丢弃远端文本"
                     ),
@@ -315,7 +333,7 @@ mod tests {
         backend.on_format_data_request(FormatDataRequest {
             format: ClipboardFormatId::CF_UNICODETEXT,
         });
-        let response = backend.pending_response.take().expect("应生成应答");
+        let response = backend.pending_responses.pop_front().expect("应生成应答");
         assert!(response.is_error());
     }
 
@@ -328,12 +346,28 @@ mod tests {
             backend.on_format_data_request(FormatDataRequest {
                 format: ClipboardFormatId::CF_UNICODETEXT,
             });
-            let response = backend.pending_response.take().expect("应生成应答");
+            let response = backend.pending_responses.pop_front().expect("应生成应答");
             assert!(!response.is_error());
             assert_eq!(response.to_unicode_string().unwrap(), "hello");
         }
         // 请求路径只读不取，文本留到下次 set_local_text 覆盖。
         assert_eq!(backend.pending_text.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn consecutive_format_data_requests_queue_without_overwriting() {
+        let (mut backend, _rx) = backend();
+        backend.set_local_text("queued".to_owned());
+        backend.on_format_data_request(FormatDataRequest {
+            format: ClipboardFormatId::CF_UNICODETEXT,
+        });
+        backend.on_format_data_request(FormatDataRequest { format: ClipboardFormatId::new(8) });
+        assert_eq!(backend.pending_responses.len(), 2, "连续两条请求不得互相覆盖");
+        let first = backend.pending_responses.pop_front().expect("首条应答");
+        assert!(!first.is_error());
+        assert_eq!(first.to_unicode_string().unwrap(), "queued");
+        let second = backend.pending_responses.pop_front().expect("次条应答");
+        assert!(second.is_error(), "未知格式应回错误应答");
     }
 
     #[test]
@@ -343,14 +377,14 @@ mod tests {
         backend.on_format_data_request(FormatDataRequest {
             format: ClipboardFormatId::CF_UNICODETEXT,
         });
-        let response = backend.pending_response.take().expect("应生成应答");
+        let response = backend.pending_responses.pop_front().expect("应生成应答");
         assert!(response.is_error(), "仅含 NUL 的文本必须按空文本回错");
 
         backend.set_local_text("safe-paste\0".to_owned());
         backend.on_format_data_request(FormatDataRequest {
             format: ClipboardFormatId::CF_UNICODETEXT,
         });
-        let response = backend.pending_response.take().expect("应生成应答");
+        let response = backend.pending_responses.pop_front().expect("应生成应答");
         assert!(!response.is_error());
         assert_eq!(response.to_unicode_string().unwrap(), "safe-paste");
     }
