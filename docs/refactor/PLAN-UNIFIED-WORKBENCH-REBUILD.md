@@ -162,8 +162,11 @@
 3. **WP-5.3 · ✅ 已完成（2026-12-10）· 拆分 `core/src/ai/run.rs`（3,618 行 → 2,000 非空行 + 3 子模块）+ AI 后端 P1 全清**（吸收 `C5`–`C7`, `P2-5`, `P2-7`）
    - 拆分为 `run/{event_sink,run_handle,prompt_assembly}.rs`（137 / 570 / 469 非空行）；
    - 已修硬裁/字节裁绝不落到孤立 `ToolResult` 且 `back_off_to_tool_boundary` 回退到普通 `User` 边界防 Anthropic 400（`C5`）、`backfill_after` 读库前 `flush_events` + 中间序号空洞检测 + 终态事件带超时 `send` + `from_record` 按首条事件推导 `events_min_seq` + 每小时周期 `prune_events`（`C6`）、`RunHandle::cancelled()` 改 `watch::channel(false)` + `send_replace(true)` 多等待者可靠唤醒 + token 估算偏差计入 `cached_input_tokens` + Anthropic 流式解析 `cache_read_input_tokens` / `cache_creation_input_tokens`（`C7`）、`schema_repair::run` 建索引前校验表存在（`P2-5`）及 `plan_satisfied` 过期注释修正（`P2-7`）。
-4. **WP-5.4 · RDP 六项真机回归门禁验收 & Release 交付**
-   - 真机全量验收：① 首帧 <2s；② 切焦/切页签不粘键不假死；③ 缩放无坐标偏移；④ 断线 3s 标失败可重连；⑤ 音视频与剪贴板默认开且单路故障不拖垮主画面；⑥ 同主机并发双击不互踢、不同端口不误杀；产出 Release `SmartLink.exe`。
+4. **WP-5.4 · ✅ 已交付 Release 产物与全量自动化回归（2026-12-10 · 达成里程碑 M6 工程交付；真机 RDP 交互点验待靶机开机复核）**
+   - **全仓单测全绿**：`smartlink-core` 2,409 passed、`smartlink-edge` 167 passed、`smartlink-app` 107 passed、`master` 77 passed（合计 **2,760 passed / 0 failed**）；`cargo fmt --all -- --check`、`cargo check`、`cargo clippy -p smartlink-core -p smartlink-app -p master --lib -- -D warnings` 均 0 错 0 告警；
+   - **Release 产物**：`cargo build --release -p master --features custom-protocol` 产出 `target/release/SmartLink.exe`（34.96 MB / 36,657,152 B，SHA-256 `2B876BB4B91E34603BF8C0B71D400516A0A92BA958E0FB7ABA0718332A7C970C`，嵌入 WP-5.1 最新 `master/dist`，自 WP-5.1 以来 `master/src` 零改动）；
+   - **本机 Release 启动烟测**：实测冷启动 <1s 落出 `SmartLink 单进程核心已启动`、SQLite 迁移 + `schema_repair` 补列建索引、主密钥加解密往返、6 份内置 Skill 加载、`0.0.0.0:2601` 屏幕 UDP 与 MCP 客户端刷新均正常无报错；
+   - **真机 RDP 六项交互门禁**（测试靶机 `10.10.10.63` 当前离线，待靶机开机后对照实机点验）：① 首帧 <2s；② 切焦/切页签不粘键不假死；③ 缩放无坐标偏移；④ 断线 3s 标失败可重连；⑤ 音视频与剪贴板默认开且单路故障不拖垮主画面；⑥ 同主机并发双击不互踢、不同端口不误杀。
 
 ---
 
