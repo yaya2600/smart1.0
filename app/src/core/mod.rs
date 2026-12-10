@@ -4,8 +4,10 @@
 //! 屏幕帧汇聚、AI 运行时、payload 构建器与关机协调器。master 只拿到
 //! `Arc<Core>`，不再持有任何 HTTP 客户端，也不存在第二份状态副本。
 
+pub mod ai_settings;
 mod boot;
 mod dispatch;
+pub mod remote_targets;
 pub mod sftp;
 
 pub use boot::{BootError, BootOptions};
@@ -127,6 +129,11 @@ impl Core {
     /// 屏幕 UDP 中继也会在当前 runtime 上 spawn。
     pub async fn boot(options: BootOptions) -> Result<Self, BootError> {
         boot::boot(options).await
+    }
+
+    /// 取进程内共享的 MCP 客户端中枢，避免 L5 命令层直触 `db.pool()`。
+    pub fn mcp_hub(&self) -> Arc<smartlink_core::ai::McpHub> {
+        smartlink_core::ai::McpHub::global(self.db.pool().clone())
     }
 
     /// 取远程会话快照：先对账僵尸会话，再由会话表按保留期过滤。

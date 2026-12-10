@@ -145,7 +145,7 @@ impl RunHandle {
         operator: &str,
         after: Option<u64>,
     ) -> Result<(RunSnapshot, Vec<RunEvent>, bool), AiRunError> {
-        let (snapshot, memory, min_seq, run_id, store) = {
+        let (snapshot, memory, min_seq, next_seq, run_id, store) = {
             let state = self.state.lock().await;
             if state.operator != operator {
                 return Err(AiRunError::Forbidden);
@@ -160,6 +160,7 @@ impl RunHandle {
                 build_snapshot(&state, None),
                 memory,
                 state.events_min_seq,
+                state.next_seq,
                 state.run_id.clone(),
                 self.store.clone(),
             )
@@ -170,8 +171,15 @@ impl RunHandle {
         let mut expired = false;
         let needs_store = match after {
             Some(seq) => {
-                seq < min_seq
-                    || merged.keys().next().is_none_or(|first| *first > seq.saturating_add(1))
+                // 若游标已经追平最新事件（seq + 1 >= next_seq 且未落到淘汰水位之前），
+                // 无需冲刷队列或查询 SQLite，直接返回空增量。
+                let caught_up = seq >= min_seq && seq.saturating_add(1) >= next_seq;
+                if caught_up {
+                    false
+                } else {
+                    seq < min_seq
+                        || merged.keys().next().is_none_or(|first| *first > seq.saturating_add(1))
+                }
             }
             None => min_seq > 0,
         };
@@ -662,5 +670,18 @@ mod tests {
 
         let persisted = rx.recv().await.expect("Done 终态事件不得在背压下丢失");
         assert!(matches!(persisted, EventPersistItem::Event { seq: 0, .. }));
+    }
+
+    /// 客户端游标已追平最新事件时，即使没有绑定数据库也应直接返回空增量且不误报 `expired`。
+    #[tokio::test]
+    async fn backfill_after_at_latest_cursor_returns_empty_without_false_expired() {
+        let handle = RunHandle::for_test("run-caught-up", "alice");
+        handle.emit_text("hello").await;
+        handle.emit_text("world").await;
+
+        let (_, events, expired) =
+            handle.backfill_after("alice", Some(1)).await.expect("归属校验应通过");
+        assert!(events.is_empty(), "游标已到末尾，不应返回重复事件");
+        assert!(!expired, "游标已追平，绝不能误判成需要 resync");
     }
 }

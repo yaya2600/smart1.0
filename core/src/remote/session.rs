@@ -366,7 +366,7 @@ mod tests {
         assert!(manager.set_state(id, SessionState::Ready));
         let info = manager.get(id).expect("session exists");
         assert_eq!(info.state, SessionState::Ready);
-        assert!(SessionState::Ready.is_terminal() == false);
+        assert!(!SessionState::Ready.is_terminal());
         assert!(SessionState::Failed.is_terminal());
     }
 

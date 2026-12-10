@@ -229,7 +229,7 @@ mod tests {
         };
 
         let mut binary = vec![0x4D, 0x5A]; // PE header start
-        binary.extend_from_slice(&vec![0u8; 200]);
+        binary.extend_from_slice(&[0u8; 200]);
         binary.extend_from_slice(&encode_manifest(&manifest).expect("encode"));
 
         let extracted = extract_manifest(&binary).expect("extract");

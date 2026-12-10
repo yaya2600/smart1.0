@@ -528,8 +528,8 @@ const AUDIO_WAIT_MS: u64 = 200;
 
 /// 订阅 RDP 声音回流（远端播放 → 本地扬声器）。
 ///
-/// 每块 16 bit / 48 kHz / 立体声 PCM 以原始二进制推给前端；解码、排队与
-/// 静音都在前端 `AudioContext`，后端不碰声卡。前端关闭通道或会话退出时任务自然结束。
+/// 每块带 8 字节格式头 + 协商出的 PCM16 数据（支持 8–192 kHz / 1–8 声道）以原始二进制推给前端；
+/// 解码、排队与静音都在前端 `AudioContext`，后端不碰声卡。前端关闭通道或会话退出时任务自然结束。
 #[tauri::command]
 pub async fn remote_rdp_audio_attach(
     state: State<'_, Arc<Core>>,

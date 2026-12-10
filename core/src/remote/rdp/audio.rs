@@ -361,7 +361,7 @@ mod tests {
     fn choose_formats_keeps_server_offered_format_when_degraded() {
         let (backend, _rx) = backend();
         let offer = server_44k_stereo();
-        let chosen = backend.choose_formats(&[offer.clone()]);
+        let chosen = backend.choose_formats(std::slice::from_ref(&offer));
         assert_eq!(chosen.len(), 1, "服务端只给 44.1k 也要选一项，不能通告空表");
         assert!(
             chosen[0].matches_for_negotiation(&offer),

@@ -9,21 +9,19 @@ use ironrdp_pdu::input::MousePdu;
 use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags};
 use ironrdp_pdu::input::mouse::PointerFlags;
 use smartlink_core::remote::input::{
-    ABSOLUTE_COORD_MAX, InputGate, InputSource, MouseButton, RdpInputEncoder, RdpInputEvent,
-    RdpMouseButton, RemoteInput, WHEEL_DELTA,
+    InputGate, InputSource, MouseButton, RdpInputEncoder, RdpInputEvent, RdpMouseButton,
+    RemoteInput, WHEEL_DELTA,
 };
 
 const VIEWPORT_WIDTH: u16 = 1920;
 const VIEWPORT_HEIGHT: u16 = 1080;
 
-/// 与实现同源的线性换算（MS-RDPBCGR 2.2.8.1.5）：像素 → 16 位绝对坐标。
-/// 用同一公式算期望值，断言的是「边界与中点都按契约映射」，而不是抄死字面量。
-fn scale_axis(pixel: u16, extent: u16) -> u16 {
+/// 与实现同源的像素夹取：ironrdp MousePdu 直接携带远端桌面像素坐标，越界夹到 `0..extent`。
+fn clamp_axis(pixel: u16, extent: u16) -> u16 {
     if extent <= 1 {
         return 0;
     }
-    let numerator = u32::from(pixel) * ABSOLUTE_COORD_MAX;
-    u16::try_from((numerator / u32::from(extent - 1)).min(ABSOLUTE_COORD_MAX)).unwrap_or(u16::MAX)
+    pixel.min(extent - 1)
 }
 
 /// 取事件流里的普通鼠标 PDU；移动、按键、滚轮都走这个变体。
@@ -62,14 +60,14 @@ fn absolute_coordinates_map_across_viewport() {
     let origin = encoder.mouse_position();
     assert_eq!((origin.x, origin.y), (0, 0), "去重不能改变位置");
 
-    // 中点两侧各取一格，验证线性映射和向下取整，而不是只测两端。
+    // 中点两侧各取一格，验证像素坐标原样透传。
     for (x, y) in [(959_u16, 539_u16), (960, 540)] {
         let events = encoder.encode(RemoteInput::MouseMove { x, y });
         let pdu = mouse_events(&events)[0];
         assert_eq!(
             (pdu.x_position, pdu.y_position),
-            (scale_axis(x, VIEWPORT_WIDTH), scale_axis(y, VIEWPORT_HEIGHT)),
-            "({x},{y}) 的绝对坐标换算不符"
+            (clamp_axis(x, VIEWPORT_WIDTH), clamp_axis(y, VIEWPORT_HEIGHT)),
+            "({x},{y}) 的像素坐标透传不符"
         );
         let position = encoder.mouse_position();
         assert_eq!(
@@ -79,11 +77,10 @@ fn absolute_coordinates_map_across_viewport() {
         );
     }
 
-    // 右下角必须落在 16 位绝对坐标上限，这一步同时覆盖越界夹取。
-    let events = encoder.encode(RemoteInput::MouseMove { x: 1919, y: 1079 });
+    // 右下角与越界像素必须被夹在视口最大像素坐标（width - 1, height - 1）。
+    let events = encoder.encode(RemoteInput::MouseMove { x: 2500, y: 1500 });
     let pdu = mouse_events(&events)[0];
-    assert_eq!((pdu.x_position, pdu.y_position), (65535, 65535));
-    assert_eq!(ABSOLUTE_COORD_MAX, u32::from(u16::MAX));
+    assert_eq!((pdu.x_position, pdu.y_position), (VIEWPORT_WIDTH - 1, VIEWPORT_HEIGHT - 1));
 }
 
 #[test]
@@ -208,7 +205,7 @@ fn hundred_moves_keep_last_position() {
     let position = encoder.mouse_position();
     assert_eq!(
         (position.x, position.y),
-        (scale_axis(last.0, VIEWPORT_WIDTH), scale_axis(last.1, VIEWPORT_HEIGHT)),
+        (clamp_axis(last.0, VIEWPORT_WIDTH), clamp_axis(last.1, VIEWPORT_HEIGHT)),
         "最后一次移动必须落在内存态"
     );
 }
@@ -279,7 +276,7 @@ async fn input_gate_serializes_writers() {
     let position = gate.with_input(|encoder| encoder.mouse_position()).await;
     assert_eq!(
         (position.x, position.y),
-        (scale_axis(640, VIEWPORT_WIDTH), scale_axis(360, VIEWPORT_HEIGHT)),
+        (clamp_axis(640, VIEWPORT_WIDTH), clamp_axis(360, VIEWPORT_HEIGHT)),
         "闸门释放后鼠标应停在最后一次提交的位置"
     );
 
@@ -317,7 +314,7 @@ fn unknown_key_is_skipped_per_event() {
     assert!(!mice.is_empty(), "同批鼠标移动必须保留");
     assert_eq!(
         (mice[0].x_position, mice[0].y_position),
-        (scale_axis(5, VIEWPORT_WIDTH), scale_axis(6, VIEWPORT_HEIGHT))
+        (clamp_axis(5, VIEWPORT_WIDTH), clamp_axis(6, VIEWPORT_HEIGHT))
     );
 
     // 整批都是未知 code 时没有任何可应用输入，必须保留错误路径。

@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use smartlink_app::Core;
+use smartlink_app::core::remote_targets::RemoteTargetError;
 use smartlink_core::database::TeamserverError;
 use smartlink_core::remote::targets::{parse_protocol, protocol_as_str};
 use smartlink_core::remote::{RemoteTarget, RemoteTargetDraft};
@@ -22,14 +23,17 @@ fn db_error(error: TeamserverError) -> String {
     format!("DATABASE: 读写远程配置失败：{error}")
 }
 
+/// 目标编排错误映射到前端契约前缀。
+fn target_error(error: RemoteTargetError) -> String {
+    match error {
+        RemoteTargetError::NotFound(id) => format!("NOT_FOUND: 远程目标 {id} 不存在"),
+        RemoteTargetError::Database(err) => db_error(err),
+    }
+}
+
 /// 参数校验失败统一前缀。
 fn invalid_args(reason: &str) -> String {
     format!("INVALID_ARGS: {reason}")
-}
-
-/// 目标不存在统一前缀：前端可以据此把列表刷新一次。
-fn not_found(id: i64) -> String {
-    format!("NOT_FOUND: 远程目标 {id} 不存在")
 }
 
 /// 前端契约的协议文案。
@@ -134,14 +138,11 @@ impl DraftInput {
 /// 列出全部远程目标；已用过的排在前面，从未用过的沉底。
 #[tauri::command]
 pub async fn remote_list_targets(state: State<'_, Arc<Core>>) -> Result<Vec<TargetView>, String> {
-    let targets = state.remote_targets.list().await.map_err(db_error)?;
+    let targets = state.list_remote_targets().await.map_err(db_error)?;
     Ok(targets.into_iter().map(TargetView::from).collect())
 }
 
 /// 新建目标；`secret` 非空时先写保险箱再把引用落到目标上。
-///
-/// 约定：`Some("")` 视为“这次没填密码”，与 `None` 等价；不 trim，
-/// 因为空格可能是密码的一部分。
 #[tauri::command]
 pub async fn remote_create_target(
     state: State<'_, Arc<Core>>,
@@ -149,22 +150,7 @@ pub async fn remote_create_target(
     secret: Option<String>,
 ) -> Result<i64, String> {
     let draft = draft.into_draft()?;
-    let credential_ref = match secret.as_deref().filter(|value| !value.is_empty()) {
-        Some(plain) => Some(state.remote_vault.put(plain).await.map_err(db_error)?),
-        None => None,
-    };
-    let created = state.remote_targets.create(&draft, credential_ref.as_deref()).await;
-    match created {
-        Ok(id) => Ok(id),
-        Err(error) => {
-            // 目标没写进去，刚落的凭据就是孤儿：顺手清掉再报错，
-            // 避免保险箱里堆一堆找不到引用方的密文。
-            if let Some(reference) = credential_ref {
-                let _ = state.remote_vault.delete(&reference).await;
-            }
-            Err(db_error(error))
-        }
-    }
+    state.create_remote_target(&draft, secret.as_deref()).await.map_err(db_error)
 }
 
 /// 覆盖目标的可编辑字段；不动凭据与“最近使用”时间。
@@ -175,30 +161,16 @@ pub async fn remote_update_target(
     draft: DraftInput,
 ) -> Result<(), String> {
     let draft = draft.into_draft()?;
-    // 先确认存在：仓储的 update 对 0 行只报内部错误，这里给前端一句可用的提示。
-    if state.remote_targets.get(id).await.map_err(db_error)?.is_none() {
-        return Err(not_found(id));
-    }
-    state.remote_targets.update(id, &draft).await.map_err(db_error)
+    state.update_remote_target(id, &draft).await.map_err(target_error)
 }
 
 /// 删除目标并连带删除它的凭据。
-///
-/// 先删凭据再删目标：凭据删除失败时目标仍完整（引用未失效），
-/// 调用方可以重试；反过来则可能留下指向空凭据的悬空引用。
 #[tauri::command]
 pub async fn remote_delete_target(state: State<'_, Arc<Core>>, id: i64) -> Result<(), String> {
-    let existing = state.remote_targets.get(id).await.map_err(db_error)?;
-    if let Some(reference) = existing.as_ref().and_then(|target| target.credential_ref.clone()) {
-        state.remote_vault.delete(&reference).await.map_err(db_error)?;
-    }
-    state.remote_targets.delete(id).await.map_err(db_error)
+    state.delete_remote_target(id).await.map_err(db_error)
 }
 
 /// 保存 / 替换一个目标的口令。
-///
-/// 新凭据落库成功后才替换指针；旧引用若存在且与新引用不同，随即删除，
-/// 防止“改密码”在保险箱里越积越多。
 #[tauri::command]
 pub async fn remote_save_credential(
     state: State<'_, Arc<Core>>,
@@ -208,32 +180,11 @@ pub async fn remote_save_credential(
     if secret.is_empty() {
         return Err(invalid_args("密码不能为空"));
     }
-    let existing = state.remote_targets.get(id).await.map_err(db_error)?;
-    let Some(existing) = existing else {
-        return Err(not_found(id));
-    };
-    let previous = existing.credential_ref;
-    let reference = state.remote_vault.put(&secret).await.map_err(db_error)?;
-    if let Err(error) = state.remote_targets.set_credential_ref(id, Some(&reference)).await {
-        // 指针没改成功：删掉刚写的密文，调用方重试即可，不产生孤儿。
-        let _ = state.remote_vault.delete(&reference).await;
-        return Err(db_error(error));
-    }
-    if let Some(old) = previous.filter(|old| old != &reference) {
-        // 旧密文删不掉不影响本次保存结果，但会留下垃圾，记一条警告便于排查。
-        if let Err(error) = state.remote_vault.delete(&old).await {
-            tracing::warn!(target: "smartlink_remote", %error, "旧远程凭据清理失败");
-        }
-    }
-    Ok(())
+    state.save_remote_credential(id, &secret).await.map_err(target_error)
 }
 
 /// 该目标是否已存有可用的口令。
 #[tauri::command]
 pub async fn remote_has_credential(state: State<'_, Arc<Core>>, id: i64) -> Result<bool, String> {
-    let existing = state.remote_targets.get(id).await.map_err(db_error)?;
-    let Some(reference) = existing.and_then(|target| target.credential_ref) else {
-        return Ok(false);
-    };
-    state.remote_vault.exists(&reference).await.map_err(db_error)
+    state.has_remote_credential(id).await.map_err(db_error)
 }

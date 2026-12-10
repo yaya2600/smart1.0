@@ -2,7 +2,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
 use red_cell_common::crypto::ecdh::{ListenerKeypair, build_registration_packet};
-use red_cell_common::demon::{ArchonEnvelope, DemonCommand};
+use red_cell_common::demon::DemonCommand;
 use sqlx::Row;
 
 use smartlink_core::AgentRegistry;

@@ -53,7 +53,7 @@ fn assert_crate_matches_workspace(crate_manifest: &Path) {
 
     for (section, key) in [("lints", "rust"), ("lints", "clippy")] {
         let expected = lint_table(
-            &workspace.get("workspace").unwrap_or(&toml::Value::Boolean(false)),
+            workspace.get("workspace").unwrap_or(&toml::Value::Boolean(false)),
             section,
             key,
         );

@@ -140,7 +140,7 @@ mod tests {
     #[test]
     fn recv_buffer_is_larger_than_a_full_size_datagram() {
         // 缓冲区必须能装下满尺寸数据报，否则内核截断后解密必然失败。
-        assert!(SCREEN_UDP_RECV_BUFFER_LEN > SCREEN_UDP_MAX_DATAGRAM_LEN);
+        const { assert!(SCREEN_UDP_RECV_BUFFER_LEN > SCREEN_UDP_MAX_DATAGRAM_LEN) };
     }
 
     #[test]

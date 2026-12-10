@@ -3,7 +3,7 @@
 use super::super::profile::is_valid_fqdn;
 use super::super::*;
 
-use super::{HAVOC_DATA_PROFILE, HAVOC_PROFILE, HTTP_PROFILE};
+use super::{HAVOC_DATA_PROFILE, HAVOC_PROFILE};
 
 #[test]
 fn parses_base_havoc_profile() {

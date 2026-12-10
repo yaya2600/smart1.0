@@ -160,7 +160,7 @@ fn load_session_keys(corpus_dir: &Path) -> Result<CorpusSessionKeys, ReplayError
 
 /// Decode a lowercase hex string into bytes.
 fn hex_decode(field: &'static str, hex: &str) -> Result<Vec<u8>, ReplayError> {
-    if hex.len() % 2 != 0 {
+    if !hex.len().is_multiple_of(2) {
         return Err(ReplayError::InvalidHex {
             field,
             inner: format!("odd hex length {}", hex.len()),

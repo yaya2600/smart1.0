@@ -13,12 +13,9 @@ use smartlink_app::Core;
 use smartlink_core::ai::{McpHub, McpServerView};
 use tauri::State;
 
-/// 取进程内共享的 MCP 中枢；首次调用时用当前连接池初始化。
-///
-/// 单进程单用户下全局只有这一份实例，四个命令与 AI 工具层看到的是同一批
-/// 连接与工具缓存。
+/// 取进程内共享的 MCP 中枢（经 `Core::mcp_hub` 获取，L5 不直触数据库连接池）。
 fn hub(state: &State<'_, Arc<Core>>) -> Arc<McpHub> {
-    McpHub::global(state.db.pool().clone())
+    state.mcp_hub()
 }
 
 /// 把展示态数组转成前端要的 JSON；序列化失败只可能是字段类型异常。
