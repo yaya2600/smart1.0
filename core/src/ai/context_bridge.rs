@@ -104,26 +104,36 @@ fn starts_with_tool_result(message: &ChatMessage) -> bool {
     matches!(message.blocks.first(), Some(MessageBlock::ToolResult { .. }))
 }
 
-/// 把「保留区起点」向前回退到不会切出孤立工具结果的位置。
+/// 消息是否可作为合法对话起点：必须是普通用户消息（`ChatRole::User` 且非 `ToolResult`）。
 ///
-/// 上下文压缩与落盘裁剪必须用同一条规则：工具结果离开对应的工具调用
-/// 就是非法序列，上游会直接回 400。`boundary` 超出范围时按末尾处理。
+/// Anthropic 拒收以 `assistant` 开头的历史，且 OpenAI / Anthropic 均拒收以孤立
+/// `ToolResult` 开头的历史；压缩、硬裁与落盘裁剪必须统一落在这条边界上。
+#[must_use]
+pub fn is_valid_history_start(message: &ChatMessage) -> bool {
+    matches!(message.role, ChatRole::User) && !starts_with_tool_result(message)
+}
+
+/// 把「保留区起点」向前回退到合法的用户消息边界（非 `ToolResult`、非 `Assistant`）。
+///
+/// 上下文压缩与落盘裁剪必须用同一条规则：工具结果离开对应的工具调用或历史以
+/// `Assistant` 开头都会导致上游（尤其 Anthropic）直接回 400。`boundary` 超出范围时按末尾处理。
 #[must_use]
 pub fn back_off_to_tool_boundary(messages: &[ChatMessage], boundary: usize) -> usize {
+    if messages.is_empty() {
+        return 0;
+    }
     let mut boundary = boundary.min(messages.len().saturating_sub(1));
-    while boundary > 0 && starts_with_tool_result(&messages[boundary]) {
+    while boundary > 0 && !is_valid_history_start(&messages[boundary]) {
         boundary -= 1;
     }
     boundary
 }
 
-/// 从头部丢弃消息时，跳过被单独留下的工具结果。
-///
-/// 与 [`back_off_to_tool_boundary`] 方向相反：一个从保留区起点往前退，
-/// 一个从删除点往后跳；两者都保证裁剪后首条不是 `ToolResult`。
+/// 从头部丢弃消息时，向前跳过非法开头（孤立 `ToolResult` 或 `Assistant` 消息），
+/// 直到遇到下一个合法的 `User` 起点或到达末尾。
 #[must_use]
 pub fn skip_orphan_tool_results(messages: &[ChatMessage], mut index: usize) -> usize {
-    while index < messages.len() && starts_with_tool_result(&messages[index]) {
+    while index < messages.len() && !is_valid_history_start(&messages[index]) {
         index += 1;
     }
     index
@@ -212,15 +222,30 @@ mod tests {
         assert!(view.summary.is_none());
     }
 
-    /// 裁剪边界必须向前回退，不能留下孤立工具结果。
+    /// 裁剪边界必须回退到合法的用户消息起点：既不留孤立工具结果，也不以 Assistant 开头。
     #[test]
     fn boundary_never_orphans_tool_result() {
-        let messages =
-            vec![ChatMessage::user_text("任务"), tool_use("call-1"), tool_result("call-1")];
-        // keep=1 时原始边界正好落在工具结果上，必须回退到调用消息之前。
+        let messages = vec![
+            ChatMessage::user_text("旧任务"),
+            ChatMessage::assistant_text("旧答复"),
+            ChatMessage::user_text("任务"),
+            tool_use("call-1"),
+            tool_result("call-1"),
+        ];
+        // keep=1 时原始边界落在 tool_result 上，必须一路回退到同轮的 User 起点（下标 2），
+        // 避免向 Anthropic 发送以 Assistant 开头的消息序列。
         let view = build_view(&messages, 1, 512);
-        assert_eq!(view.dropped, 1);
-        assert!(matches!(view.messages[0].blocks[0], MessageBlock::ToolUse { .. }));
+        assert_eq!(view.dropped, 2);
+        assert!(is_valid_history_start(&view.messages[0]));
+        assert!(matches!(view.messages[0].blocks[0], MessageBlock::Text(ref t) if t == "任务"));
+        assert!(matches!(view.messages[1].blocks[0], MessageBlock::ToolUse { .. }));
+
+        // 若全历史只有一轮 User + ToolUse + ToolResult，边界必须回退到 0 完整保留。
+        let single_turn =
+            vec![ChatMessage::user_text("唯一任务"), tool_use("call-2"), tool_result("call-2")];
+        let single_view = build_view(&single_turn, 1, 512);
+        assert_eq!(single_view.dropped, 0);
+        assert_eq!(single_view.messages.len(), 3);
     }
 
     /// 工具参数 JSON 带安全系数，避免标点密集时低估。

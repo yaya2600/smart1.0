@@ -211,14 +211,14 @@ fn trim_for_storage(messages: &[ChatMessage]) -> Result<Vec<ChatMessage>, String
     let mut kept = messages[start..].to_vec();
 
     let mut encoded = serde_json::to_string(&kept).map_err(|error| error.to_string())?;
-    // 至少保留最新一条：单条消息本身超限时也没有更早的可丢项。
+    // 字节裁剪只能跳转到下一个合法 User 起点；若已无更晚的合法起点，则停止继续删，
+    // 绝不把单条孤立 ToolResult 或 Assistant 开头写进 SQLite。
     while encoded.len() > MAX_SESSION_BYTES && kept.len() > 1 {
-        // 丢掉最旧一条；若因此把工具调用和结果拆开，连同孤立结果一起丢。
-        kept.remove(0);
-        let skip = crate::ai::context_bridge::skip_orphan_tool_results(&kept, 0);
-        if skip > 0 && skip < kept.len() {
-            kept.drain(..skip);
+        let next_valid = crate::ai::context_bridge::skip_orphan_tool_results(&kept, 1);
+        if next_valid >= kept.len() {
+            break;
         }
+        kept.drain(..next_valid);
         encoded = serde_json::to_string(&kept).map_err(|error| error.to_string())?;
     }
     Ok(kept)
@@ -288,10 +288,10 @@ mod tests {
         assert!(matches!(loaded[0].blocks[0], MessageBlock::Text(ref text) if text == "第 5 条"));
     }
 
-    /// 条数裁剪不能切出孤立工具结果。
+    /// 条数裁剪不能切出孤立工具结果，也不能以 Assistant 开头（Anthropic 会报 400）。
     ///
     /// 构造长度为 `MAX_SESSION_MESSAGES + 2` 的历史，让裸切边界正好落在
-    /// tool_result 上；断言边界回退到成对的 assistant tool_use。
+    /// tool_result 上；断言边界回退到该轮的 User 起点。
     #[tokio::test]
     async fn history_trim_never_starts_with_orphan_tool_result() {
         let mut messages = vec![
@@ -307,9 +307,23 @@ mod tests {
         let trimmed = trim_for_storage(&messages).expect("裁剪应成功");
 
         assert!(
-            matches!(trimmed[0].blocks[0], MessageBlock::ToolUse { .. }),
-            "边界必须回退到工具调用，而不是留下孤立工具结果"
+            crate::ai::context_bridge::is_valid_history_start(&trimmed[0]),
+            "边界必须回退到普通 User 起点，不能留下孤立工具结果或 Assistant 开头"
         );
+    }
+
+    /// 仅剩单轮超大「User + ToolUse + ToolResult」时，字节裁剪绝不能把历史裁成单条孤立 ToolResult。
+    #[tokio::test]
+    async fn byte_trim_never_reduces_single_tool_turn_to_orphan_result() {
+        let messages = vec![
+            ChatMessage::user_text("x".repeat(MAX_SESSION_BYTES)),
+            assistant_tool_use("call-9"),
+            ChatMessage::tool_result("call-9", "结果", false),
+        ];
+
+        let trimmed = trim_for_storage(&messages).expect("裁剪应成功");
+        assert_eq!(trimmed.len(), 3, "无更晚合法 User 边界时应保留完整轮次而非切出孤立 ToolResult");
+        assert!(crate::ai::context_bridge::is_valid_history_start(&trimmed[0]));
     }
 
     /// 字节裁剪丢掉工具调用后，必须连带丢掉它的结果。

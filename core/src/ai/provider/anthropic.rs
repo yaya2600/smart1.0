@@ -238,8 +238,15 @@ impl Accumulator {
             }
             "message_start" => {
                 if let Some(usage) = value.get("message").and_then(|message| message.get("usage")) {
-                    self.usage.input_tokens =
-                        usage.get("input_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let input = usage.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    let cache_creation = usage
+                        .get("cache_creation_input_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let cache_read =
+                        usage.get("cache_read_input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    self.usage.input_tokens = input.saturating_add(cache_creation) as u32;
+                    self.usage.cached_input_tokens = cache_read as u32;
                     self.usage.output_tokens =
                         usage.get("output_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
                 }
@@ -316,10 +323,15 @@ impl Accumulator {
                 {
                     self.stop_reason = Some(reason.to_owned());
                 }
-                if let Some(usage) = value.get("usage")
-                    && let Some(output) = usage.get("output_tokens").and_then(Value::as_u64)
-                {
-                    self.usage.output_tokens = output as u32;
+                if let Some(usage) = value.get("usage") {
+                    if let Some(output) = usage.get("output_tokens").and_then(Value::as_u64) {
+                        self.usage.output_tokens = output as u32;
+                    }
+                    if let Some(cache_read) =
+                        usage.get("cache_read_input_tokens").and_then(Value::as_u64)
+                    {
+                        self.usage.cached_input_tokens = cache_read as u32;
+                    }
                 }
             }
             _ => {}
@@ -463,5 +475,36 @@ mod tests {
         let body = build_body(&config(), "claude-test", "", &messages, &[], false);
         let block = &body["messages"][0]["content"][0];
         assert!(block["content"].is_string(), "无图时 content 必须是字符串");
+    }
+
+    /// 流式 SSE `message_start` 中的 `cache_read_input_tokens` 与 `cache_creation_input_tokens` 必须进入 usage。
+    #[test]
+    fn streaming_accumulator_parses_cache_read_tokens() {
+        let mut acc = Accumulator::default();
+        let mut on_text = |_: &str| {};
+        let mut on_reasoning = |_: &str| {};
+        acc.apply(
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":120,"cache_creation_input_tokens":30,"cache_read_input_tokens":450,"output_tokens":5}}}"#,
+            &mut on_text,
+            &mut on_reasoning,
+        )
+        .expect("message_start 应解析成功");
+        acc.apply(
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"ok"}}"#,
+            &mut on_text,
+            &mut on_reasoning,
+        )
+        .expect("文本块应解析成功");
+        acc.apply(
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":42}}"#,
+            &mut on_text,
+            &mut on_reasoning,
+        )
+        .expect("message_delta 应解析成功");
+
+        let turn = acc.finish().expect("流式收尾应成功");
+        assert_eq!(turn.usage.input_tokens, 150, "input_tokens 应包含 cache_creation_input_tokens");
+        assert_eq!(turn.usage.cached_input_tokens, 450, "必须解析 cache_read_input_tokens");
+        assert_eq!(turn.usage.output_tokens, 42);
     }
 }

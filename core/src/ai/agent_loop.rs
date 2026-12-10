@@ -323,13 +323,16 @@ pub async fn run_loop(
         // 缓存命中的输入同样计入累计用量与费用：这部分不是免费流量。
         usage.cached_input_tokens =
             usage.cached_input_tokens.saturating_add(turn.usage.cached_input_tokens);
-        // 只在拿到真实输入用量时记录偏差，避免流式回包缺 usage 时刷出 0 样本。
-        if turn.usage.input_tokens > 0 {
+        // 只在拿到真实输入用量（含缓存命中）时记录偏差，避免把缓存命中的输入漏算导致比值失真。
+        let actual_input = turn.usage.input_tokens.saturating_add(turn.usage.cached_input_tokens);
+        if actual_input > 0 {
             info!(
                 round,
                 estimated = estimated_tokens,
-                actual = turn.usage.input_tokens,
-                ratio = estimated_tokens as f64 / f64::from(turn.usage.input_tokens),
+                actual = actual_input,
+                uncached = turn.usage.input_tokens,
+                cached = turn.usage.cached_input_tokens,
+                ratio = estimated_tokens as f64 / f64::from(actual_input),
                 "上下文 token 估算偏差"
             );
         }
@@ -564,10 +567,10 @@ fn build_model_view(
     Ok((trimmed_messages, effective_system, true))
 }
 
-/// 从最旧一条开始整条丢弃，直到估算进预算或只剩最后一条。
+/// 从最旧的合法轮次开始整段丢弃，直到估算进预算或没有更晚的合法 `User` 起点。
 ///
-/// 每丢一条后跳过被拆散的孤立工具结果，保证留下的历史仍然是
-/// 「工具调用 + 结果」成对的合法序列；第二项返回额外丢掉的条数。
+/// 每一步都直接跳到下一个非 `ToolResult` 的 `User` 边界，绝不落到单条孤立 `ToolResult`
+/// 或 `Assistant` 开头；若单个完整轮次本身仍超预算，停止裁剪并交由上层报预算超限。
 fn hard_trim_to_budget(
     messages: &[ChatMessage],
     system: &str,
@@ -576,13 +579,13 @@ fn hard_trim_to_budget(
     let mut start = 0;
     let mut tokens = context_bridge::estimate_tokens(system, messages);
     while tokens >= budget && start + 1 < messages.len() {
-        start += 1;
-        start = context_bridge::skip_orphan_tool_results(messages, start);
-        if start >= messages.len() {
-            // 剩下的全是孤立工具结果；保留最后一条，总比发空历史强。
-            start = messages.len() - 1;
+        let next_start = context_bridge::skip_orphan_tool_results(messages, start + 1);
+        if next_start >= messages.len() {
+            // 后面已无合法的 User 边界（剩下的全是当前轮的 Assistant / ToolResult），
+            // 必须停止继续切，绝不能退回单条孤立 ToolResult。
             break;
         }
+        start = next_start;
         tokens = context_bridge::estimate_tokens(system, &messages[start..]);
     }
     (messages[start..].to_vec(), start)
@@ -681,8 +684,8 @@ async fn complete_turn_streaming(
 
 /// 判断模型的首轮调用是否已经覆盖服务端计划。
 ///
-/// 只比对工具名、agent 参数与 mode；模型可以多调用别的工具，但计划里的
-/// 每个注销目标都必须出现，否则视为漏项并整体替换成计划。
+/// 只比对工具名、agent 参数与 mode；模型可以多调用别的工具。
+/// 若未覆盖全部计划项，调用方只记录告警并保留模型自己的选择（仅在模型一条工具都未调用时才用计划接管）。
 fn plan_satisfied(plan: &[ToolCall], calls: &[ToolCall]) -> bool {
     plan.iter().all(|planned| {
         calls.iter().any(|call| {
@@ -1017,5 +1020,26 @@ mod tests {
         assert_eq!(error.stop_reason(), StopReason::MaxTurns);
         let error = LoopError::Guard(LoopViolation::NoProgress { rounds: 5 });
         assert_eq!(error.stop_reason(), StopReason::LoopDetected);
+    }
+
+    /// 硬裁遇到仅剩单轮「User + ToolUse + ToolResult」时，绝不能落到单条孤立 ToolResult。
+    #[test]
+    fn hard_trim_never_drops_into_bare_tool_result() {
+        let messages = vec![
+            ChatMessage::user_text("x".repeat(400)),
+            ChatMessage {
+                role: crate::ai::types::ChatRole::Assistant,
+                blocks: vec![crate::ai::types::MessageBlock::ToolUse {
+                    id: "call-1".to_owned(),
+                    name: "agent_list".to_owned(),
+                    input: json!({}),
+                }],
+            },
+            ChatMessage::tool_result("call-1", "ok", false),
+        ];
+        let (kept, dropped) = hard_trim_to_budget(&messages, "", 1);
+        assert_eq!(dropped, 0, "无更晚合法 User 起点时不得硬切出孤立 ToolResult");
+        assert_eq!(kept.len(), 3);
+        assert!(context_bridge::is_valid_history_start(&kept[0]));
     }
 }

@@ -159,8 +159,9 @@
 2. **WP-5.2 · ✅ 已完成（2026-12-10）· 拆分 `core/src/remote/rdp/session.rs`（1,595 行 → 156 行）+ RDP 后端 P1 全清**（吸收 `R6`–`R13`, `P2-7`）
    - 拆分为 `session/{handshake,channels,loop_drive}.rs` 三子模块；
    - 已修丢脏矩形置位 `force_full_frame` 与帧泵按需整屏快照 + `select!` 指针排空去 1ms 空睡/每帧 8MB 克隆（`R6`）、循环外 `interval` 替 `sleep` 防饿死 `drive_timeouts`（`R7`）、`CLIPRDR` `need_announce && ready` 门控 + `VecDeque` 应答队列 + `Full`/`Closed` 日志区分（`R8`）、`resize()` 不提前改本地视口（`R9`）、同目标去重按 `port`+忽略大小写与复用校用户名（`R10`/`P2-7`）、`Wheel::delta_y` 浮点四舍五入钳位反序列化（`R11`）、`apply_rect` 按源宽步长裁切与 `to_wire` 截断/全量预留（`R12`）、`WRITER_DRAIN_TIMEOUT=250ms` 与 `reactivate_stage` `close_rx` 取消（`R13`）及过时注释修正（`P2-7`）。
-3. **WP-5.3 · 拆分 `core/src/ai/run.rs`（3,486 行）+ AI 后端 P1 全清**（吸收 `C5`–`C7`, `P2-5`）
-   - 拆 `prompt_assembly.rs` / `event_sink.rs` / `run_handle.rs` / `run.rs`；修硬裁/字节裁残留 `ToolResult` 与 Anthropic 首条 Assistant 400、事件回放缺口与 `Done` 终态保护、`RunHandle::cancelled()` 多等待者唤醒、Token 校准与 Anthropic 流式缓存计数、`schema_repair` 索引表存在检查。
+3. **WP-5.3 · ✅ 已完成（2026-12-10）· 拆分 `core/src/ai/run.rs`（3,618 行 → 2,000 非空行 + 3 子模块）+ AI 后端 P1 全清**（吸收 `C5`–`C7`, `P2-5`, `P2-7`）
+   - 拆分为 `run/{event_sink,run_handle,prompt_assembly}.rs`（137 / 570 / 469 非空行）；
+   - 已修硬裁/字节裁绝不落到孤立 `ToolResult` 且 `back_off_to_tool_boundary` 回退到普通 `User` 边界防 Anthropic 400（`C5`）、`backfill_after` 读库前 `flush_events` + 中间序号空洞检测 + 终态事件带超时 `send` + `from_record` 按首条事件推导 `events_min_seq` + 每小时周期 `prune_events`（`C6`）、`RunHandle::cancelled()` 改 `watch::channel(false)` + `send_replace(true)` 多等待者可靠唤醒 + token 估算偏差计入 `cached_input_tokens` + Anthropic 流式解析 `cache_read_input_tokens` / `cache_creation_input_tokens`（`C7`）、`schema_repair::run` 建索引前校验表存在（`P2-5`）及 `plan_satisfied` 过期注释修正（`P2-7`）。
 4. **WP-5.4 · RDP 六项真机回归门禁验收 & Release 交付**
    - 真机全量验收：① 首帧 <2s；② 切焦/切页签不粘键不假死；③ 缩放无坐标偏移；④ 断线 3s 标失败可重连；⑤ 音视频与剪贴板默认开且单路故障不拖垮主画面；⑥ 同主机并发双击不互踢、不同端口不误杀；产出 Release `SmartLink.exe`。
 

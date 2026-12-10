@@ -535,7 +535,7 @@ impl RdpConnection {
     /// 消费 `self`：关闭之后句柄不该再被使用，交给类型系统保证。
     pub async fn close(self) -> Result<(), RdpError> {
         self.alive.store(false, Ordering::SeqCst);
-        let _ = self.close_tx.send(true);
+        self.close_tx.send_replace(true);
         // 用 try_send：关闭命令不能等通道腾位置，否则会话线程卡死时这里会把
         // 关闭路径一起挂住。投不进去就靠 `close_tx` 与下面的 join 兜底。
         if self.cmd_tx.try_send(SessionCommand::Close).is_err() {
@@ -567,7 +567,7 @@ impl RdpConnection {
     /// 线程不能 abort，这里置死标记 + 取消信号 + detach，由线程立刻中止等待并退出。
     pub(crate) fn request_close(&self) {
         self.alive.store(false, Ordering::SeqCst);
-        let _ = self.close_tx.send(true);
+        self.close_tx.send_replace(true);
         let _ = self.cmd_tx.try_send(SessionCommand::Close);
         // 取走句柄后直接丢弃即 detach；不能在这里 join，会占住调用方的异步工作线程。
         drop(self.session.lock().unwrap_or_else(|poison| poison.into_inner()).take());
@@ -604,7 +604,7 @@ impl Drop for RdpConnection {
     /// 线程不可 abort，只能置死 + 取消信号 + detach；`Drop` 里不能阻塞，否则会卡住异步运行时。
     fn drop(&mut self) {
         self.alive.store(false, Ordering::SeqCst);
-        let _ = self.close_tx.send(true);
+        self.close_tx.send_replace(true);
         let _ = self.cmd_tx.try_send(SessionCommand::Close);
         drop(self.session.lock().unwrap_or_else(|poison| poison.into_inner()).take());
     }

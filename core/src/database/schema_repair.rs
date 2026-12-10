@@ -60,11 +60,13 @@ const REQUIRED_COLUMNS: &[RequiredColumn] = &[
     },
 ];
 
-/// 一条「必须存在」的索引：索引名 + 建索引语句。
+/// 一条「必须存在」的索引：所属表名 + 索引名 + 建索引语句。
 ///
 /// 索引依赖的列可能同样由本函数补齐，所以不能写进迁移（迁移先跑，
-/// 列还不存在时建索引会直接报错）。`IF NOT EXISTS` 保证重复启动无副作用。
+/// 列还不存在时建索引会直接报错）。建索引前先确认表存在，`IF NOT EXISTS` 保证重复启动无副作用。
 struct RequiredIndex {
+    /// 目标表名；表尚未建立时跳过建索引，避免旧库/空库报错。
+    table: &'static str,
     /// 索引名，仅用于日志。
     name: &'static str,
     /// 建索引语句，必须自带 `IF NOT EXISTS`。
@@ -73,6 +75,7 @@ struct RequiredIndex {
 
 /// 全部必须存在的索引。
 const REQUIRED_INDEXES: &[RequiredIndex] = &[RequiredIndex {
+    table: AI_RUN_EVENTS_TABLE,
     name: "idx_ts_ai_run_events_created",
     sql: "CREATE INDEX IF NOT EXISTS idx_ts_ai_run_events_created \
           ON ts_ai_run_events (created_at_ms)",
@@ -101,6 +104,10 @@ pub(crate) async fn run(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         info!(table = required.table, column = required.column, "补齐缺失列");
     }
     for required in REQUIRED_INDEXES {
+        if column_names(pool, required.table).await?.is_empty() {
+            debug!(table = required.table, index = required.name, "表尚不存在，跳过建索引");
+            continue;
+        }
         sqlx::query(required.sql).execute(pool).await?;
         debug!(index = required.name, "确认索引存在");
     }
@@ -152,5 +159,12 @@ mod tests {
         let columns =
             column_names(database.pool(), PAYLOAD_BUILDS_TABLE).await.expect("读列名应成功");
         assert!(columns.iter().any(|name| name == ARTIFACT_SHA256_COLUMN));
+    }
+
+    /// 目标表尚不存在时（例如未建表的空库），建索引步骤必须跳过而不是报错。
+    #[tokio::test]
+    async fn repair_skips_index_when_target_table_is_absent() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.expect("空内存库应能打开");
+        run(&pool).await.expect("缺表时建索引必须安全跳过");
     }
 }
