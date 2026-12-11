@@ -21,6 +21,18 @@ use tracing::{info, warn};
 /// 返回 ERROR_ACCESS_DENIED 是常态；重试几次就能拿到。
 const CLIPBOARD_RETRY_ATTEMPTS: u32 = 3;
 
+/// `clipboard-win` 单轮打开系统剪贴板的内部尝试次数。
+#[cfg(windows)]
+const CLIPBOARD_OPEN_ATTEMPTS: usize = 10;
+
+/// Windows Shell 用于指示拖放/粘贴动作（复制或移动）的注册剪贴板格式名。
+#[cfg(windows)]
+const PREFERRED_DROP_EFFECT_FORMAT: &str = "Preferred DropEffect";
+
+/// Windows Shell `DROPEFFECT_COPY` 常量（Win32 `oleidl.h`）：粘贴时按复制语义处理。
+#[cfg(windows)]
+const DROPEFFECT_COPY: u32 = 1;
+
 /// 每次重试前的等待时间（毫秒）。
 const CLIPBOARD_RETRY_DELAY_MS: u64 = 30;
 
@@ -192,13 +204,28 @@ fn read_files_blocking() -> Result<Option<Vec<String>>, String> {
     Ok(None)
 }
 
-/// Windows 下把绝对路径列表写入 `CF_HDROP` 系统剪贴板。
+/// Windows 下清空旧剪贴板格式并写入 `CF_HDROP` 文件列表与 `Preferred DropEffect=COPY`。
 #[cfg(windows)]
 fn write_files_blocking(paths: &[String]) -> Result<(), String> {
     let mut last_error = String::new();
     for attempt in 0..CLIPBOARD_RETRY_ATTEMPTS {
-        let result = clipboard_win::Clipboard::new_attempts(10)
-            .and_then(|_clip| clipboard_win::raw::set_file_list(paths));
+        let result =
+            clipboard_win::Clipboard::new_attempts(CLIPBOARD_OPEN_ATTEMPTS).and_then(|_clip| {
+                // 必须显式传 `DoClear` 先调 `EmptyClipboard()`：
+                // `clipboard_win::raw::set_file_list` 默认用 `NoClear`，会残留上一次资源管理器
+                // 复制的 `Shell IDList Array` / `FileNameW` 等格式，导致本地 Ctrl+V 时资源管理器
+                // 仍优先粘贴旧文件、完全忽略新写入的 `CF_HDROP`。
+                clipboard_win::raw::set_file_list_with(paths, clipboard_win::options::DoClear)?;
+                if let Some(drop_effect_fmt) =
+                    clipboard_win::raw::register_format(PREFERRED_DROP_EFFECT_FORMAT)
+                {
+                    let _ = clipboard_win::raw::set_without_clear(
+                        drop_effect_fmt.get(),
+                        &DROPEFFECT_COPY.to_le_bytes(),
+                    );
+                }
+                Ok(())
+            });
         match result {
             Ok(()) => return Ok(()),
             Err(error) => last_error = error.to_string(),
@@ -274,5 +301,38 @@ mod tests {
     fn validate_clipboard_files_rejects_empty_and_missing_paths() {
         assert!(validate_clipboard_files(&[]).is_err());
         assert!(validate_clipboard_files(&["Z:\\nonexistent\\file.bin".to_owned()]).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn write_files_clears_stale_formats_and_sets_copy_drop_effect() {
+        let temp_file =
+            std::env::temp_dir().join(format!("smartlink-clip-test-{}.txt", std::process::id()));
+        std::fs::write(&temp_file, b"rdp-clip-test").expect("创建测试文件");
+        let path_str = temp_file.to_string_lossy().into_owned();
+
+        // 先写入一条纯文本模拟剪贴板里残留的旧格式，确认写入文件列表后会将其彻底清空。
+        write_text_blocking("stale-clipboard-text".to_owned()).expect("预置旧文本格式");
+        write_files_blocking(std::slice::from_ref(&path_str)).expect("写入文件剪贴板");
+
+        assert!(
+            !clipboard_win::is_format_avail(clipboard_win::formats::CF_UNICODETEXT),
+            "写入 CF_HDROP 时必须清空旧格式，避免残留 Shell IDList Array / 文本覆盖新文件"
+        );
+        let read_back = read_files_blocking().expect("读取文件剪贴板").expect("应返回文件列表");
+        assert_eq!(read_back, vec![path_str]);
+
+        let drop_effect_fmt = clipboard_win::raw::register_format(PREFERRED_DROP_EFFECT_FORMAT)
+            .expect("注册 Preferred DropEffect 格式");
+        let _clip = clipboard_win::Clipboard::new_attempts(CLIPBOARD_OPEN_ATTEMPTS)
+            .expect("打开剪贴板校验 Preferred DropEffect");
+        let mut raw_effect = [0u8; 4];
+        let n = clipboard_win::raw::get(drop_effect_fmt.get(), &mut raw_effect)
+            .expect("应写入 Preferred DropEffect");
+        assert_eq!(n, 4);
+        assert_eq!(u32::from_le_bytes(raw_effect), DROPEFFECT_COPY);
+        drop(_clip);
+
+        let _ = std::fs::remove_file(&temp_file);
     }
 }

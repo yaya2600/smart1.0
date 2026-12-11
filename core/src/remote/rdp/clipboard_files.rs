@@ -310,9 +310,35 @@ pub(super) fn cleanup_stale_staging_dirs() {
     }
 }
 
-/// 返回暂存根目录路径（`%TEMP%\SmartLink-rdp-clip`）。
+/// 返回暂存根目录路径（`%TEMP%\SmartLink-rdp-clip`），在 Windows 上展开 8.3 短路径并去掉 `\\?\` 前缀。
+///
+/// 为什么不直接返回 `std::env::temp_dir()`：Windows 的 `%TEMP%` 常见为 `C:\Users\ADMINI~1\...`
+/// 8.3 短路径；展开为规范长路径并去掉资源管理器不认的 `\\?\` 前缀后，既兼容 `CF_HDROP` 粘贴，
+/// 也保证前后两次路径签名一致、不会触发回声循环。
 fn staging_base_dir() -> PathBuf {
-    std::env::temp_dir().join(STAGING_ROOT_DIR)
+    normalize_long_path(std::env::temp_dir()).join(STAGING_ROOT_DIR)
+}
+
+/// 展开目录为规范长路径，并剥离 Windows `fs::canonicalize` 附带的 `\\?\` 逐字前缀。
+fn normalize_long_path(path: PathBuf) -> PathBuf {
+    let Ok(canonical) = fs::canonicalize(&path) else {
+        return path;
+    };
+    strip_windows_verbatim_prefix(canonical)
+}
+
+/// 去掉 Windows `\\?\` / `\\?\UNC\` 逐字路径前缀，避免写入 `CF_HDROP` 时被资源管理器拒绝。
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let Some(raw) = path.to_str() else {
+        return path;
+    };
+    if let Some(unc_rest) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc_rest}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path
+    }
 }
 
 /// 待下载的单个远端文件任务。
@@ -577,6 +603,7 @@ impl RemoteFileDownload {
                 let data = response.data();
                 if data.is_empty() {
                     let _ = writer.flush();
+                    drop(writer);
                     self.completed_items += 1;
                     return Some(self.advance(next_stream_id));
                 }
@@ -597,6 +624,7 @@ impl RemoteFileDownload {
 
                 if offset >= total_size || self.downloaded_bytes >= MAX_REMOTE_CLIP_TOTAL_BYTES {
                     let _ = writer.flush();
+                    drop(writer);
                     self.completed_items += 1;
                     return Some(self.advance(next_stream_id));
                 }
@@ -823,11 +851,33 @@ mod tests {
             DownloadStep::Completed { paths, total_bytes } => {
                 assert_eq!(total_bytes, 10);
                 assert_eq!(paths.len(), 1, "只应返回顶层目录 pkg");
+                assert!(
+                    !paths[0].starts_with(r"\\?\"),
+                    "暂存路径不得带 Windows 逐字前缀，以免 CF_HDROP 粘贴异常"
+                );
                 let saved = PathBuf::from(&paths[0]).join("a.txt");
                 assert_eq!(fs::read(&saved).expect("读回暂存文件"), b"0123456789");
                 let _ = fs::remove_dir_all(&dl.staging_root);
             }
             other => panic!("期望 Completed，实际 {:?}", other),
         }
+    }
+
+    #[test]
+    fn strip_windows_verbatim_prefix_handles_drive_and_unc_paths() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\C:\Users\Administrator\Temp")),
+            PathBuf::from(r"C:\Users\Administrator\Temp")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\dir")),
+            PathBuf::from(r"\\server\share\dir")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"C:\plain\path")),
+            PathBuf::from(r"C:\plain\path")
+        );
+        let base = staging_base_dir();
+        assert!(!base.to_string_lossy().starts_with(r"\\?\"));
     }
 }
