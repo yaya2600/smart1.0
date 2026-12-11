@@ -184,7 +184,7 @@ export function useSftp(sessionId: number) {
           done += chunk.length;
           setProgress({ done, total });
         }
-        const merged = new Uint8Array(total);
+        const merged = new Uint8Array(done);
         let cursor = 0;
         for (const part of parts) {
           merged.set(part, cursor);

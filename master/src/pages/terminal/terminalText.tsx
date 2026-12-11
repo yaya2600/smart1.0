@@ -13,12 +13,24 @@ export const HISTORY_LIMIT = 50;
  * 原样交给 cmd.exe 执行（经 `/c` 包装），带上前缀会让命令行变成
  * `cmd /c "shell whoami"`，直接报「不是内部或外部命令」。
  */
-export const QUICK_COMMANDS: { label: string; command: string }[] = [
+/** Windows 常用快捷命令（Specter / Archon）。 */
+export const WINDOWS_QUICK_COMMANDS: { label: string; command: string }[] = [
   { label: "whoami", command: "whoami" },
   { label: "ipconfig", command: "ipconfig /all" },
   { label: "ps", command: "tasklist /v" },
   { label: "pwd", command: "cd" },
 ];
+
+/** Linux 常用快捷命令（Phantom）。 */
+export const LINUX_QUICK_COMMANDS: { label: string; command: string }[] = [
+  { label: "id", command: "id" },
+  { label: "ip", command: "ip addr" },
+  { label: "ps", command: "ps aux" },
+  { label: "pwd", command: "pwd" },
+];
+
+/** 保留旧导出名（默认 Windows 快捷命令列表）。 */
+export const QUICK_COMMANDS = WINDOWS_QUICK_COMMANDS;
 
 /** 终端错误的结构化展示：把 HTTP 状态码与业务错误码从原始文本里拆出来。 */
 export interface TerminalErrorView {

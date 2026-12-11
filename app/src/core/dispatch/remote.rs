@@ -354,10 +354,9 @@ async fn ssh_open(core: &Core, params: &Value) -> Result<Value, ToolError> {
         core.remote.set_state(session, SessionState::Failed);
         return Err(ToolError::api(error.code(), format!("SSH PTY 建连失败：{error}")));
     }
-    core.remote.set_state(session, SessionState::Ready);
-    tracing::info!(target: REMOTE_LOG_TARGET, session_id, host = %host, port, "SSH 会话已就绪");
     // SFTP 与 PTY 各走一条独立 SSH 连接（PTY 的 handle 不对外暴露，无法复用）；
-    // 登记参数后立即建连，失败只降级文件面板，不把已经就绪的终端打回 Failed。
+    // 登记参数并先完成 SFTP 建连再把会话状态翻到 Ready，确保前端收到 ready 快照时
+    // 终端与文件面板都已经就绪（SFTP 失败仅告警降级，不影响终端进入 Ready）。
     core.remote_sftp.register_connection(
         session,
         host.clone(),
@@ -368,6 +367,8 @@ async fn ssh_open(core: &Core, params: &Value) -> Result<Value, ToolError> {
     if let Err(error) = core.remote_sftp.open(session).await {
         tracing::warn!(target: REMOTE_LOG_TARGET, session_id, %error, "SFTP 建连失败，仅影响文件面板");
     }
+    core.remote.set_state(session, SessionState::Ready);
+    tracing::info!(target: REMOTE_LOG_TARGET, session_id, host = %host, port, "SSH 会话已就绪");
     Ok(json!({ "sessionId": session_id, "host": host, "port": port, "username": username }))
 }
 

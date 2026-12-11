@@ -77,6 +77,8 @@ export function useRdpInput({
 }: UseRdpInputOptions): RdpInputHandlers {
   const queueRef = useRef<RdpInputEvent[]>([]);
   const flushRafRef = useRef<number | null>(null);
+  // 严格 FIFO 串行链：保证 pointerDown → mouseMove → pointerUp 跨异步 IPC 永不乱序。
+  const sendChainRef = useRef<Promise<void>>(Promise.resolve());
   const inputWarnedRef = useRef(false);
   const modifierHeldRef = useRef(false);
   const lastMoveAtRef = useRef(0);
@@ -92,26 +94,43 @@ export function useRdpInput({
   const pasteSuppressVUpRef = useRef(false);
   const heldModifiersRef = useRef<Set<string>>(new Set());
 
+  const dispatchBatch = useCallback(
+    (events: RdpInputEvent[]) => {
+      if (events.length === 0) return;
+      sendChainRef.current = sendChainRef.current
+        .then(() => remoteApi.rdpInput(sessionId, events))
+        .catch((error: unknown) => {
+          if (inputWarnedRef.current) return;
+          inputWarnedRef.current = true;
+          console.warn("RDP 输入发送失败，后续失败将静默：", error);
+        });
+    },
+    [sessionId],
+  );
+
+  const flushNow = useCallback(
+    (extra: RdpInputEvent[] = []) => {
+      if (flushRafRef.current !== null) {
+        window.cancelAnimationFrame(flushRafRef.current);
+        flushRafRef.current = null;
+      }
+      const pending = queueRef.current;
+      queueRef.current = [];
+      const batch = extra.length === 0 ? pending : [...pending, ...extra];
+      if (batch.length === 0) return;
+      dispatchBatch(batch);
+    },
+    [dispatchBatch],
+  );
+
   const scheduleFlush = useCallback(() => {
     if (flushRafRef.current !== null) return;
     flushRafRef.current = window.requestAnimationFrame(() => {
       flushRafRef.current = null;
       if (!aliveRef.current) return;
-      const events = queueRef.current;
-      if (events.length === 0) return;
-      queueRef.current = [];
-      void remoteApi
-        .rdpInput(sessionId, events)
-        .catch((error: unknown) => {
-          if (inputWarnedRef.current) return;
-          inputWarnedRef.current = true;
-          console.warn("RDP 输入发送失败，后续失败将静默：", error);
-        })
-        .finally(() => {
-          if (aliveRef.current && queueRef.current.length > 0) scheduleFlush();
-        });
+      flushNow();
     });
-  }, [aliveRef, sessionId]);
+  }, [aliveRef, flushNow]);
 
   const send = useCallback(
     (events: RdpInputEvent[]) => {
@@ -122,13 +141,14 @@ export function useRdpInput({
     [active, scheduleFlush],
   );
 
+  // 关键离散事件（鼠标按下/抬起、按键抬起、粘贴）：立即与积压队列一起冲刷，
+  // 绝不等下一帧 rAF，避免紧随 releasePointerCapture 而来的 lostpointercapture 抢先打断。
   const sendCritical = useCallback(
     (events: RdpInputEvent[]) => {
       if (events.length === 0) return;
-      queueRef.current.push(...events);
-      scheduleFlush();
+      flushNow(events);
     },
-    [scheduleFlush],
+    [flushNow],
   );
 
   /** 把仍按着的鼠标键与键盘键逐个补发抬起，并重置粘贴状态。 */
@@ -145,13 +165,6 @@ export function useRdpInput({
     const keys = Array.from(pressedKeysRef.current);
     pressedKeysRef.current.clear();
 
-    if (buttons.length === 0 && keys.length === 0) {
-      queueRef.current = [];
-      return;
-    }
-
-    const pending = queueRef.current;
-    queueRef.current = [];
     const releases: RdpInputEvent[] = [];
 
     if (buttons.length > 0) {
@@ -171,9 +184,10 @@ export function useRdpInput({
     for (const code of keys) {
       releases.push({ kind: "key", code, pressed: false });
     }
-    if (pending.length === 0 && releases.length === 0) return;
-    void remoteApi.rdpInput(sessionId, [...pending, ...releases]).catch(() => {});
-  }, [frameSizeRef, sessionId]);
+    // 绝不丢弃 queueRef 中已入队的事件（例如 pointerUp 刚入队、紧接着 releasePointerCapture 触发 lostpointercapture）；
+    // 统一把积压队列与补抬起一并按序发出。
+    flushNow(releases);
+  }, [flushNow, frameSizeRef]);
 
   // W14：卸载/切会话清理时先 releaseAllButtons 再取消 rAF 与置 aliveRef=false，
   // 保证补抬起队列不会被提前清空。
@@ -352,6 +366,7 @@ export function useRdpInput({
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!active) return;
     // W8：IME 组合态（isComposing / Process）绝不 preventDefault，让中文输入法正常弹出候选词并上屏。
     if (shouldPassThroughIme({ isComposing: event.nativeEvent.isComposing, key: event.key, keyCode: event.keyCode })) {
       return;
@@ -388,7 +403,7 @@ export function useRdpInput({
     }
     modifierHeldRef.current = event.ctrlKey || event.altKey || event.metaKey;
     pressedKeysRef.current.add(code);
-    send([{ kind: "key", code, pressed: true }]);
+    sendCritical([{ kind: "key", code, pressed: true }]);
   };
 
   const handleKeyUp = (event: ReactKeyboardEvent<HTMLDivElement>) => {

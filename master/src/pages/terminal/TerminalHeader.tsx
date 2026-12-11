@@ -2,7 +2,6 @@
 // 仅内嵌在工作台 Agent 二级标签中，目标由一级标签固定。
 import { Button } from "../../components/ui/button";
 import { IconTerminal } from "../../components/icons";
-import { QUICK_COMMANDS } from "./terminalText";
 
 /** 可选原生 Shell 项。 */
 export interface ShellOption {
@@ -26,6 +25,8 @@ export interface TerminalHeaderProps {
   selectedShell: string;
   /** 切换原生 Shell */
   onSelectShell: (program: string) => void;
+  /** 按目标平台提供的快捷命令列表 */
+  quickCommands: readonly { label: string; command: string }[];
   /** 点快捷命令 */
   onQuickCommand: (command: string) => void;
   /** 复制全部输出 */
@@ -42,6 +43,7 @@ export function TerminalHeader({
   shellOptions,
   selectedShell,
   onSelectShell,
+  quickCommands,
   onQuickCommand,
   onCopy,
   onClear,
@@ -75,7 +77,7 @@ export function TerminalHeader({
         ) : null}
       </div>
       <div className="panel-actions">
-        {QUICK_COMMANDS.map((item) => (
+        {quickCommands.map((item) => (
           <Button
             variant="ghost"
             key={item.label}

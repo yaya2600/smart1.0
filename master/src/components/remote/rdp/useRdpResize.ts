@@ -29,11 +29,14 @@ function alignToEven(value: number): number {
  */
 export function useRdpResize(
   sessionId: number,
+  active: boolean,
   hostRef: RefObject<HTMLDivElement | null>,
   frameSizeRef: MutableRefObject<FrameSize | null>,
   sinkRef: MutableRefObject<RdpFrameSink | null>,
 ): () => void {
   const lastReportedSizeRef = useRef<FrameSize | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
 
   useEffect(() => {
     lastReportedSizeRef.current = null;
@@ -86,7 +89,7 @@ export function useRdpResize(
     let timer: number | null = null;
 
     const reportSize = () => {
-      if (cancelled) return;
+      if (cancelled || !activeRef.current) return;
       const width = alignToEven(host.clientWidth);
       const height = alignToEven(host.clientHeight);
       if (width <= 0 || height <= 0 || width > MAX_RDP_DIMENSION || height > MAX_RDP_DIMENSION) {
@@ -113,6 +116,7 @@ export function useRdpResize(
 
     const observer = new ResizeObserver(() => {
       layoutCanvas();
+      if (!activeRef.current) return;
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = null;
@@ -121,12 +125,20 @@ export function useRdpResize(
     });
     observer.observe(host);
 
+    if (active) {
+      layoutCanvas();
+      timer = window.setTimeout(() => {
+        timer = null;
+        reportSize();
+      }, RESIZE_DEBOUNCE_MS);
+    }
+
     return () => {
       cancelled = true;
       observer.disconnect();
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [hostRef, layoutCanvas, sessionId]);
+  }, [active, hostRef, layoutCanvas, sessionId]);
 
   return layoutCanvas;
 }

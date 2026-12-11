@@ -3,6 +3,9 @@
 // 尺寸自适应与 DPR 在 useRdpResize，光标 LRU 与轮询在 useRdpPointer。
 // 页面铁律：只经 remoteApi / Tauri command 与后端通信，不出现 fetch / XHR / WebSocket。
 import { useEffect, useRef } from "react";
+import { RotateCw } from "lucide-react";
+import { Button } from "../ui/button";
+import type { RemoteSessionState } from "../../lib/remoteApi";
 import type { ClipboardBridge } from "./rdp/clipboard";
 import type { RdpFrameSink } from "./rdp/rdpRenderer";
 import { useRdpInput } from "./rdp/useRdpInput";
@@ -10,12 +13,29 @@ import { useRdpPointer } from "./rdp/useRdpPointer";
 import { useRdpResize, type FrameSize } from "./rdp/useRdpResize";
 import { useRdpStreams } from "./rdp/useRdpStreams";
 
+export interface RdpCanvasProps {
+  /** 后端会话 id；变化时清空帧尺寸与待发事件，重新挂接推送通道 */
+  sessionId: number;
+  /** 所在标签是否可见且已离开 connecting；false 时停流、补松键并暂停外设通道 */
+  active?: boolean;
+  /** 后端会话状态；connecting/failed/closed 时展示明确状态横幅 */
+  sessionState?: RemoteSessionState;
+  /** 是否正在执行一键重连 */
+  reconnecting?: boolean;
+  /** 断线后点击「重新连接」的回调 */
+  onReconnect?: () => void;
+}
+
 /**
  * RDP 画面视图。
- * @param sessionId 后端会话 id；变化时清空帧尺寸与待发事件，重新挂接推送通道
- * @param active 所在标签是否可见；false 时停流、补松键并暂停外设通道
  */
-export function RdpCanvas({ sessionId, active = true }: { sessionId: number; active?: boolean }) {
+export function RdpCanvas({
+  sessionId,
+  active = true,
+  sessionState,
+  reconnecting = false,
+  onReconnect,
+}: RdpCanvasProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sinkRef = useRef<RdpFrameSink | null>(null);
@@ -24,6 +44,7 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
   const aliveRef = useRef(true);
   const activeRef = useRef(active);
   activeRef.current = active;
+  const disconnected = sessionState === "failed" || sessionState === "closed";
 
   useEffect(() => {
     aliveRef.current = true;
@@ -38,7 +59,7 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
     hostRef.current?.focus({ preventScroll: true });
   }, [active, sessionId]);
 
-  const layoutCanvas = useRdpResize(sessionId, hostRef, frameSizeRef, sinkRef);
+  const layoutCanvas = useRdpResize(sessionId, active, hostRef, frameSizeRef, sinkRef);
 
   const input = useRdpInput({
     sessionId,
@@ -88,10 +109,35 @@ export function RdpCanvas({ sessionId, active = true }: { sessionId: number; act
         onLostPointerCapture={input.handleLostPointerCapture}
         onContextMenu={(event) => event.preventDefault()}
       />
+      {disconnected ? (
+        <div className="ssh-disconnect-banner absolute inset-x-0 top-0 z-10" role="status">
+          <span className="ssh-disconnect-banner-text">
+            <span className="ssh-disconnect-dot" aria-hidden="true" />
+            RDP 连接已断开
+          </span>
+          {onReconnect && (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              className="h-6 gap-1 px-2.5 text-xs"
+              disabled={reconnecting}
+              onClick={onReconnect}
+            >
+              <RotateCw className={reconnecting ? "h-3 w-3 animate-spin" : "h-3 w-3"} />
+              {reconnecting ? "正在重连…" : "重新连接"}
+            </Button>
+          )}
+        </div>
+      ) : null}
       {hasFrame && fpsBadge !== null ? (
         <div className="rdp-fps-badge">{fpsBadge} FPS</div>
       ) : null}
-      {hasFrame ? null : <div className="rdp-placeholder">等待远端画面…</div>}
+      {hasFrame ? null : (
+        <div className="rdp-placeholder">
+          {sessionState === "connecting" ? "正在建立 RDP 连接…" : "等待远端画面…"}
+        </div>
+      )}
     </div>
   );
 }

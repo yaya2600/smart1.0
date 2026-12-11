@@ -176,10 +176,15 @@ pub async fn remote_ssh_attach(
     if !matches!(info.protocol, RemoteProtocol::Ssh) {
         return Err(invalid_args("该会话不是 SSH，终端推送通道只服务 SSH PTY"));
     }
+    if info.state == SessionState::Connecting {
+        return Err(format!("SSH_CONNECTING: SSH 会话 {session_id} 正在建立中，请稍后重试"));
+    }
 
     let start_cursor = from_cursor.unwrap_or(0);
-    let subscription =
-        state.remote_pty.subscribe(session_id, start_cursor).map_err(|error| error.to_string())?;
+    let subscription = state.remote_pty.subscribe(session_id, start_cursor).map_err(|error| {
+        warn!(target: REMOTE_LOG_TARGET, session_id, %error, "SSH PTY 输出推送通道挂接失败");
+        error.to_string()
+    })?;
     info!(
         target: REMOTE_LOG_TARGET,
         session_id,

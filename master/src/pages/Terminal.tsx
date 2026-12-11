@@ -22,7 +22,9 @@ import { TerminalHeader, type ShellOption } from "./terminal/TerminalHeader";
 import { TerminalFooter } from "./terminal/TerminalFooter";
 import {
   HISTORY_LIMIT,
+  LINUX_QUICK_COMMANDS,
   TerminalErrorPop,
+  WINDOWS_QUICK_COMMANDS,
   describeTerminalError,
   entryClass,
   renderEntry,
@@ -97,6 +99,10 @@ export function Terminal({ agentId, active = true }: TerminalProps) {
   );
   const shellOptions = useMemo(
     () => (platform === "linux" ? LINUX_SHELL_OPTIONS : WINDOWS_SHELL_OPTIONS),
+    [platform],
+  );
+  const quickCommands = useMemo(
+    () => (platform === "linux" ? LINUX_QUICK_COMMANDS : WINDOWS_QUICK_COMMANDS),
     [platform],
   );
   const [selectedShell, setSelectedShell] = useState<string>(() => shellOptions[0].program);
@@ -178,6 +184,11 @@ export function Terminal({ agentId, active = true }: TerminalProps) {
       return next;
     });
     setHistoryCursor(null);
+    // 自动补全词典提供的 `screenshot` 走原生 CommandScreenshot(2510)，不要交给 shell 执行。
+    if (line.toLowerCase() === "screenshot") {
+      await run(line, "screenshot");
+      return;
+    }
     await run(line, "shell", { program: selectedShell });
   }, [agentId, input, run, selectedShell]);
 
@@ -295,6 +306,7 @@ export function Terminal({ agentId, active = true }: TerminalProps) {
         shellOptions={shellOptions}
         selectedShell={selectedShell}
         onSelectShell={setSelectedShell}
+        quickCommands={quickCommands}
         onQuickCommand={(command) => void run(command, "shell", { program: selectedShell })}
         onCopy={onCopyAll}
         onClear={clear}

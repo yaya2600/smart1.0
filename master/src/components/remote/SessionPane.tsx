@@ -91,7 +91,13 @@ export function SessionPane({
                   onReconnect={onReconnectSession ? () => onReconnectSession(session) : undefined}
                 />
               ) : (
-                <RdpCanvas sessionId={session.sessionId} active={isActive} />
+                <RdpCanvas
+                  sessionId={session.sessionId}
+                  active={isActive && session.state !== "connecting"}
+                  sessionState={session.state}
+                  reconnecting={reconnectingSessionId === session.sessionId}
+                  onReconnect={onReconnectSession ? () => onReconnectSession(session) : undefined}
+                />
               )}
             </Suspense>
           </div>
@@ -120,7 +126,7 @@ function SshSessionView({
   onReconnect?: () => void;
 }) {
   const terminalActive = active && sub === "terminal";
-  const sftpActive = active && sub === "files";
+  const sftpActive = active && sub === "files" && session.state !== "connecting";
   return (
     <>
       <div

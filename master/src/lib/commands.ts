@@ -235,7 +235,12 @@ export async function callRaw<T>(
     }
     cachedInvoke = mod.invoke;
   }
-  return cachedInvoke<T>(command, payload, { headers });
+  const body =
+    payload instanceof Uint8Array &&
+    (payload.byteOffset !== 0 || payload.byteLength !== payload.buffer.byteLength)
+      ? payload.slice()
+      : payload;
+  return cachedInvoke<T>(command, body, { headers });
 }
 
 /**

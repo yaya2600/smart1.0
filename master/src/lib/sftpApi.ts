@@ -42,15 +42,19 @@ export const sftpApi = {
     offset: number,
     data: Uint8Array,
     truncate: boolean,
-  ): Promise<void> =>
-    invoke<void>(CMD.remoteSftpWrite, data, {
+  ): Promise<void> => {
+    // 规整非零 byteOffset 的 subarray 视图，防止底层 IPC 误发整个共享 ArrayBuffer。
+    const body =
+      data.byteOffset === 0 && data.byteLength === data.buffer.byteLength ? data : data.slice();
+    return invoke<void>(CMD.remoteSftpWrite, body, {
       headers: {
         "x-session-id": String(sessionId),
         "x-path": encodeURIComponent(path),
         "x-offset": String(offset),
         "x-truncate": truncate ? "1" : "0",
       },
-    }),
+    });
+  },
 
   /** 新建目录。 */
   mkdir: (sessionId: number, path: string): Promise<void> =>

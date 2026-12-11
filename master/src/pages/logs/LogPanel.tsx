@@ -69,8 +69,9 @@ export function LogPanel() {
   const pendingRef = useRef("");
   // 当前文件名镜像：等待异步结果时用于判断是否已切文件
   const fileNameRef = useRef("");
-  // 防止同一文件并发轮询
+  // 防止同一文件并发读取；在途期间收到新事件则记脏并在本轮结束后补拉一轮。
   const inFlightRef = useRef(false);
+  const dirtyRef = useRef(false);
   // 全局 Toast：成功绿 / 注意黄 / 失败红
   const toast = useToast();
 
@@ -111,8 +112,13 @@ export function LogPanel() {
 
   // 拉一轮增量；reset 时清屏重读，truncated 时最多再追 MAX_DRAIN_ROUNDS 轮。
   const readOnce = useCallback(async () => {
-    if (!fileName || inFlightRef.current) return;
+    if (!fileName) return;
+    if (inFlightRef.current) {
+      dirtyRef.current = true;
+      return;
+    }
     inFlightRef.current = true;
+    dirtyRef.current = false;
     // 本轮累计的新增行，最后一次性入 state，避免多次重渲染。
     const incoming: string[] = [];
     try {
@@ -149,6 +155,10 @@ export function LogPanel() {
       if (fileNameRef.current === fileName) setTailError(errorText(error));
     } finally {
       inFlightRef.current = false;
+      if (dirtyRef.current && fileNameRef.current === fileName) {
+        dirtyRef.current = false;
+        void readOnce();
+      }
     }
   }, [fileName]);
 

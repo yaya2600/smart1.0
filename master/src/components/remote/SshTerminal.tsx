@@ -125,12 +125,16 @@ export function SshTerminal({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const attachWarnedRef = useRef(false);
   const writeWarnedRef = useRef(false);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const searchOpenRef = useRef(false);
   const toastRef = useRef(showToast);
   toastRef.current = showToast;
   const endpointKey = host && port ? sshReconnectKey(host, port) : "";
 
   const [fontSize, setFontSize] = useState(DEFAULT_SSH_FONT_SIZE);
   const [searchOpen, setSearchOpen] = useState(false);
+  searchOpenRef.current = searchOpen;
   const [searchQuery, setSearchQuery] = useState("");
   const [matchCursor, setMatchCursor] = useState(-1);
   const [matchTotal, setMatchTotal] = useState(0);
@@ -372,38 +376,11 @@ export function SshTerminal({
       });
     });
 
-    // 原始字节推送通道：后端先重放内存滚动窗口内的历史分块，再实时广播新增字节。
-    // 收到 0 字节 Raw 帧表示远端 PTY 已退出/断线（WP-3.2 EOF 哨兵），立即浮出重连横幅。
-    const channel = new Channel<ArrayBuffer>();
-    channel.onmessage = (buffer) => {
-      if (disposed) return;
-      try {
-        const bytes = new Uint8Array(buffer);
-        if (bytes.byteLength === 0) {
-          setStreamEnded(true);
-          return;
-        }
-        term.write(bytes);
-      } catch (error: unknown) {
-        // 绝不让异常逃出 Channel.onmessage，避免冻住 Tauri 通道序号。
-        console.warn("SSH 输出块写入 xterm 失败，已跳过：", error);
-      }
-    };
-
-    void invoke<void>(CMD.remoteSshAttach, {
-      sessionId,
-      fromCursor: 0,
-      onOutput: channel,
-    }).catch((error: unknown) => {
-      if (disposed || attachWarnedRef.current) return;
-      attachWarnedRef.current = true;
-      setStreamEnded(true);
-      console.warn("SSH 输出推送通道订阅失败：", error);
-    });
-
+    // 原始字节推送通道放到下方独立 effect：必须等 sessionState 离开 connecting 才挂接，
+    // 否则 core.remote.allocate 刚推来 connecting 时 PTY 还在 TCP/SSH 握手，
+    // remote_ssh_attach 会撞上「会话不存在」并永久置为已断开。
     return () => {
       disposed = true;
-      channel.onmessage = () => {};
       fitAndReportRef.current = null;
       host.removeEventListener("mouseup", onMouseUp);
       host.removeEventListener("contextmenu", onContextMenu);
@@ -414,6 +391,80 @@ export function SshTerminal({
       term.dispose();
     };
   }, [applyFontSize, endpointKey, sessionId]);
+
+  // SSH PTY 实时输出推送通道：等后端会话进入 ready（或外部未传 sessionState）后再挂接；
+  // connecting 期间不调用 remote_ssh_attach，避免握手在途时误判断线。
+  useEffect(() => {
+    if (sessionState === "connecting") {
+      setStreamEnded(false);
+      return;
+    }
+    if (sessionState === "failed" || sessionState === "closed") {
+      return;
+    }
+
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let activeChannel: Channel<ArrayBuffer> | null = null;
+    attachWarnedRef.current = false;
+    setStreamEnded(false);
+
+    const attach = (attempt: number) => {
+      if (cancelled) return;
+      const channel = new Channel<ArrayBuffer>();
+      activeChannel = channel;
+      channel.onmessage = (buffer) => {
+        if (cancelled) return;
+        try {
+          const bytes = new Uint8Array(buffer);
+          if (bytes.byteLength === 0) {
+            setStreamEnded(true);
+            return;
+          }
+          termRef.current?.write(bytes);
+        } catch (error: unknown) {
+          // 绝不让异常逃出 Channel.onmessage，避免冻住 Tauri 通道序号。
+          console.warn("SSH 输出块写入 xterm 失败，已跳过：", error);
+        }
+      };
+
+      void invoke<void>(CMD.remoteSshAttach, {
+        sessionId,
+        fromCursor: 0,
+        onOutput: channel,
+      })
+        .then(() => {
+          if (cancelled) return;
+          // 通道挂接成功后立即同步一次真实终端行列，纠正握手期间可能跳过的 resize。
+          fitAndReportRef.current?.();
+          if (activeRef.current && !searchOpenRef.current) {
+            termRef.current?.focus();
+          }
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return;
+          const message = error instanceof Error ? error.message : String(error);
+          // 极端竞态下后端仍处于握手尾声（SSH_CONNECTING）：短暂退避重试，不误报断线。
+          if (message.includes("SSH_CONNECTING") && attempt < 10) {
+            retryTimer = setTimeout(() => attach(attempt + 1), 150);
+            return;
+          }
+          if (!attachWarnedRef.current) {
+            attachWarnedRef.current = true;
+            setStreamEnded(true);
+            console.warn("SSH 输出推送通道订阅失败：", error);
+          }
+        });
+    };
+
+    attach(0);
+
+    return () => {
+      cancelled = true;
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+      if (activeChannel !== null) activeChannel.onmessage = () => {};
+    };
+  }, [sessionId, sessionState]);
 
   const handleReconnectClick = useCallback(() => {
     if (!onReconnect || reconnecting) return;
@@ -438,6 +489,14 @@ export function SshTerminal({
 
   return (
     <div className="ssh-terminal-wrap">
+      {sessionState === "connecting" && (
+        <div className="ssh-disconnect-banner" role="status">
+          <span className="ssh-disconnect-banner-text">
+            <RotateCw className="h-3 w-3 animate-spin" />
+            正在建立 SSH 连接…
+          </span>
+        </div>
+      )}
       {disconnected && (
         <div className="ssh-disconnect-banner" role="status">
           <span className="ssh-disconnect-banner-text">
