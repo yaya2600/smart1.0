@@ -21,8 +21,8 @@ test("Specter 支持实时屏幕流", () => {
   assert.equal(screenStreamUnavailableReason("Specter"), null);
 });
 
-test("Archon / Demon / Phantom 不支持实时屏幕流", () => {
-  const unsupported: AgentKind[] = ["Archon", "Demon", "Phantom"];
+test("Archon / Phantom 不支持实时屏幕流", () => {
+  const unsupported: AgentKind[] = ["Archon", "Phantom"];
   for (const agent of unsupported) {
     assert.equal(supportsScreenStream(agent), false, `${agent} 不应被判定为支持 2590`);
     // 原因必须能直接展示，不能是空串
@@ -41,9 +41,8 @@ test("Specter / Phantom 支持 2600 键鼠注入", () => {
   assert.equal(supportsScreenInput("Phantom"), true);
 });
 
-test("Archon / Demon 没有 2600 输入通道", () => {
+test("Archon 没有 2600 输入通道", () => {
   assert.equal(supportsScreenInput("Archon"), false);
-  assert.equal(supportsScreenInput("Demon"), false);
 });
 
 test("推流能力与输入能力互不替代：Phantom 只能输入不能推流", () => {
@@ -59,8 +58,8 @@ test("Specter / Phantom 支持 2610 剪切板", () => {
   assert.equal(clipboardUnavailableReason("Phantom"), null);
 });
 
-test("Archon / Demon 没有 2610，且提示文案非空", () => {
-  const unsupported: AgentKind[] = ["Archon", "Demon"];
+test("Archon 没有 2610，且提示文案非空", () => {
+  const unsupported: AgentKind[] = ["Archon"];
   for (const agent of unsupported) {
     assert.equal(supportsClipboard(agent), false, `${agent} 不应被判定为支持 2610`);
     assert.ok((clipboardUnavailableReason(agent) ?? "").length > 0, `${agent} 缺少提示文案`);

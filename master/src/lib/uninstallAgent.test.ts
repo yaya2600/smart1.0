@@ -31,7 +31,6 @@ import {
   clampUninstallDelay,
   summarizeBatchUninstallResults,
   uninstallAgentWith,
-  uninstallDemonWith,
   uninstallModesFor,
   uninstallTargetWith,
   type UninstallTarget,
@@ -161,15 +160,14 @@ test("下发任务走 sendRaw 通道，CommandID 固定 3010", async () => {
   assert.deepEqual(Array.from(call.payload ?? []), [7, 0, 0, 0, 3, 0, 0, 0]);
 });
 
-test("四类家族在线均可卸载，休眠一律不可", () => {
-  for (const agent of ["Demon", "Archon", "Phantom", "Specter"] as const) {
+test("三类家族在线均可卸载，休眠一律不可", () => {
+  for (const agent of ["Archon", "Phantom", "Specter"] as const) {
     assert.equal(canUninstallSession({ agent, status: "active" }), true);
     assert.equal(canUninstallSession({ agent, status: "sleep" }), false);
   }
 });
 
 test("可选的卸载模式按家族收窄", () => {
-  assert.deepEqual(uninstallModesFor("Demon"), []);
   assert.deepEqual(uninstallModesFor("Archon"), ["full"]);
   assert.deepEqual(uninstallModesFor("Phantom"), ["persistence", "full"]);
   assert.deepEqual(uninstallModesFor("Specter"), ["persistence", "full"]);
@@ -200,60 +198,12 @@ test("Phantom 完整卸载发送 flags=7 的 3010", async () => {
   assert.deepEqual(Array.from(calls[0]?.payload ?? []), [7, 0, 0, 0, 3, 0, 0, 0]);
 });
 
-test("Demon 卸载：优雅结束 → 确认 Active=false → 移除记录", async () => {
-  const { gateway, calls } = fakeGateway((call) => {
-    if (call.kind === "show") return { body: { Active: false } };
-    return undefined;
-  });
-
-  await uninstallDemonWith(gateway, "0012AB34", { timeoutMs: 0 });
-
-  assert.equal(calls.length, 3);
-  assert.equal(calls[0]?.kind, "kill");
-  assert.equal(calls[0]?.agentId, "0012AB34");
-  assert.equal(calls[0]?.mode, "graceful");
-  assert.equal(calls[1]?.kind, "show");
-  assert.equal(calls[1]?.agentId, "0012AB34");
-  assert.equal(calls[2]?.kind, "kill");
-  assert.equal(calls[2]?.mode, "deregister");
-});
-
-test("Demon 未在超时内退出：报错且不移除记录", async () => {
-  const { gateway, calls } = fakeGateway((call) =>
-    call.kind === "show" ? { body: { Active: true } } : undefined,
-  );
-
-  await assert.rejects(
-    () => uninstallDemonWith(gateway, "0012AB34", { timeoutMs: 0 }),
-    /未在 0 秒内回连退出/,
-  );
-  assert.equal(
-    calls.some((call) => call.kind === "kill" && call.mode === "deregister"),
-    false,
-  );
-});
-
-test("Demon 记录已被移除（show 抛 NOT_FOUND）视为成功", async () => {
-  const { gateway, calls } = fakeGateway((call) => {
-    if (call.kind === "show") {
-      return { error: "NOT_FOUND: agent 0012AB34 不存在" };
-    }
-    return undefined;
-  });
-
-  await uninstallDemonWith(gateway, "0012AB34", { timeoutMs: 0 });
-  assert.equal(calls[calls.length - 1]?.kind, "kill");
-  assert.equal(calls[calls.length - 1]?.mode, "deregister");
-});
-
-test("批量卸载混合家族：按 id 去重并按家族分派", async () => {
-  const { gateway, calls } = fakeGateway((call) =>
-    call.kind === "show" ? { body: { Active: false } } : undefined,
-  );
+test("批量卸载混合家族：按 id 去重并统一走 3010", async () => {
+  const { gateway, calls } = fakeGateway();
   const targets: UninstallTarget[] = [
-    { id: "DEMON001", agent: "Demon", status: "active" },
+    { id: "PHAN0001", agent: "Phantom", status: "active" },
     { id: "SPEC0001", agent: "Specter", status: "active" },
-    { id: "DEMON001", agent: "Demon", status: "active" },
+    { id: "PHAN0001", agent: "Phantom", status: "active" },
     { id: "ARCH0001", agent: "Archon", status: "active" },
   ];
   const progress: Array<[number, number]> = [];
@@ -265,20 +215,18 @@ test("批量卸载混合家族：按 id 去重并按家族分派", async () => {
     3,
     2,
     (done, total) => progress.push([done, total]),
-    { timeoutMs: 0 },
   );
 
   assert.deepEqual(
     results.map((item) => item.agentId),
-    ["DEMON001", "SPEC0001", "ARCH0001"],
+    ["PHAN0001", "SPEC0001", "ARCH0001"],
   );
   assert.equal(
     results.every((item) => item.ok),
     true,
   );
-  // Demon 3 次调用（kill / show / kill）+ Specter 1 次 sendRaw + Archon 1 次 sendRaw
-  assert.equal(calls.length, 5);
-  assert.equal(calls.filter((call) => call.kind === "sendRaw").length, 2);
+  assert.equal(calls.length, 3);
+  assert.equal(calls.filter((call) => call.kind === "sendRaw").length, 3);
   assert.equal(progress[progress.length - 1]?.[0], 3);
   assert.equal(progress[progress.length - 1]?.[1], 3);
 });

@@ -1,12 +1,17 @@
 // 会话内容舞台：只渲染当前选中会话的终端 / SFTP / RDP 画面，不持有轮询与标签状态。
 // 轮询已上移到 useRemoteSessions（由 Workbench 调用），标签条在 SessionShell 里；
 // 这里保持「所有会话常驻挂载、只切 display」的旧行为，切回来不丢终端缓冲。
-import { RdpCanvas } from "../../components/remote/RdpCanvas";
-import { SshTerminal } from "../../components/remote/SshTerminal";
-import { SftpPane } from "../../pages/remote/sftp/SftpPane";
+import { Suspense, lazy } from "react";
 import { EmptyState } from "../../pages/remote/EmptyState";
 import type { RemoteSessionInfo } from "../../lib/remoteApi";
 import type { SubTabId } from "../../lib/workbenchTabs";
+
+// 重交互视图按需加载：未打开 SSH/RDP 会话时不下载 xterm 与 RDP WebGL 代码块。
+const RdpCanvas = lazy(() => import("../../components/remote/RdpCanvas").then((m) => ({ default: m.RdpCanvas })));
+const SshTerminal = lazy(() =>
+  import("../../components/remote/SshTerminal").then((m) => ({ default: m.SshTerminal })),
+);
+const SftpPane = lazy(() => import("../../pages/remote/sftp/SftpPane").then((m) => ({ default: m.SftpPane })));
 
 export interface SessionPaneProps {
   /** 当前可见会话（已过滤 closed 墓碑） */
@@ -76,17 +81,19 @@ export function SessionPane({
               overflow: "hidden",
             }}
           >
-            {session.protocol === "ssh" ? (
-              <SshSessionView
-                session={session}
-                active={isActive}
-                sub={sshSub}
-                reconnecting={reconnectingSessionId === session.sessionId}
-                onReconnect={onReconnectSession ? () => onReconnectSession(session) : undefined}
-              />
-            ) : (
-              <RdpCanvas sessionId={session.sessionId} active={isActive} />
-            )}
+            <Suspense fallback={null}>
+              {session.protocol === "ssh" ? (
+                <SshSessionView
+                  session={session}
+                  active={isActive}
+                  sub={sshSub}
+                  reconnecting={reconnectingSessionId === session.sessionId}
+                  onReconnect={onReconnectSession ? () => onReconnectSession(session) : undefined}
+                />
+              ) : (
+                <RdpCanvas sessionId={session.sessionId} active={isActive} />
+              )}
+            </Suspense>
           </div>
         );
       })}

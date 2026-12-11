@@ -1,16 +1,8 @@
-//! 四类 Agent 的「卸载」前端封装。
+//! 三类 Agent（Specter / Phantom / Archon）的「卸载」前端封装。
 //!
-//! 为什么不能只有一条命令：四个家族的实现不同，界面必须按服务端返回的
-//! `AgentType` 精确分派，不能靠进程名猜（Archon 注入 notepad 时进程名是
-//! notepad.exe，猜错会把 Demon 的卸载方式套到 Archon 上）。
-//!
-//! - Specter / Phantom / Archon：下发 `CommandID=3010`（`CommandUninstall`），
-//!   由 Agent 自己清持久化、删自身 exe、回包后退出。载荷 8 字节小端：
-//!   `[flags: u32][delay_seconds: u32]`；flags 位：1=清持久化、2=删自身、
-//!   4=回包后退出；delay 上限 60 秒。
-//! - Demon：源码冻结，没有 3010，也不能自删除。卸载 = 下发 `CommandExit`(92)
-//!   让注入线程退出，确认 Agent 已停止回调后移除本机 Core 记录；宿主 exe
-//!   （例如 notepad.exe）原样保留。
+//! 全部统一走 `CommandID=3010`（`CommandUninstall`），经 `sendRaw` 零 Base64 直传
+//! 8 字节小端载荷 `[flags: u32][delay_seconds: u32]`：
+//! flags 位：1=清持久化、2=删自身、4=回包后退出；delay 上限 60 秒。
 //!
 //! 离线/休眠会话收不到任务，界面必须禁用：本机 Core 不检查 `active`，
 //! 任务会一直排在队列里，等 Agent 下次回连才可能执行。
@@ -18,7 +10,6 @@ import type { AgentKind, SessionRecord, SessionStatus } from "./sessionTypes.ts"
 import type { AgentGateway } from "./agentApi.ts";
 import { defaultAgentGateway } from "./agentApi.ts";
 import type { AgentTaskQueued } from "./agentTypes.ts";
-import { isAgentNotFound } from "./apiError.ts";
 
 /** 卸载命令 id：`DemonCommand::CommandUninstall` = 3010。 */
 export const UNINSTALL_COMMAND_ID = "3010";
@@ -48,17 +39,8 @@ const UNINSTALL_PAYLOAD_BYTES = 8;
 /** 单个 u32 的字节数；用于计算第二个字段的写入偏移。 */
 const U32_BYTES = 4;
 
-/** Demon 退出确认的默认等待时长，单位毫秒。 */
-export const DEMON_EXIT_TIMEOUT_MS = 10_000;
-
-/** Demon 退出确认的默认轮询间隔，单位毫秒。 */
-export const DEMON_EXIT_POLL_INTERVAL_MS = 500;
-
 /** 界面上的两种卸载强度；只对 Specter / Phantom 有意义。 */
 export type UninstallMode = "persistence" | "full";
-
-/** 三个支持 3010 的家族；Demon 走「结束 + 移除记录」。 */
-export type UninstallStrategy = "task" | "demon-exit";
 
 /** 一条待卸载会话的最小信息；批量操作只依赖这三个字段。 */
 export interface UninstallTarget {
@@ -81,16 +63,6 @@ export const UNINSTALL_MODE_LABEL: Record<UninstallMode, string> = {
   persistence: "仅清持久化",
   full: "完整卸载",
 };
-
-/** Demon 退出等待的可调参数；单测注入 0 延迟，避免真实等待。 */
-export interface DemonUninstallOptions {
-  /** 最长等待毫秒数 */
-  timeoutMs?: number;
-  /** 轮询间隔毫秒数 */
-  pollIntervalMs?: number;
-  /** 等待实现，默认 setTimeout */
-  sleep?: (ms: number) => Promise<void>;
-}
 
 /** 批量卸载的单条结果。 */
 export interface BatchUninstallResult {
@@ -125,25 +97,13 @@ export const DEFAULT_UNINSTALL_BATCH_CONCURRENCY = 4;
 /** 批量错误文案最大字符数：Toast 只展示一行。 */
 const ERROR_MESSAGE_MAX_CHARS = 120;
 
-/** 默认等待实现：把 setTimeout 包成 Promise。 */
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/** 返回该家族使用的卸载策略。 */
-export function uninstallStrategyFor(agent: AgentKind): UninstallStrategy {
-  return agent === "Demon" ? "demon-exit" : "task";
-}
-
 /**
  * 返回该家族在界面上可选的卸载模式。
  *
  * - Specter / Phantom：持久化清理与完整卸载都支持；
- * - Archon：没有内置持久化，只保留完整卸载；
- * - Demon：没有 3010，模式不适用，返回空数组，界面只显示确认框。
+ * - Archon：没有内置持久化，只保留完整卸载。
  */
 export function uninstallModesFor(agent: AgentKind): readonly UninstallMode[] {
-  if (agent === "Demon") return [];
   if (agent === "Archon") return ["full"];
   return ["persistence", "full"];
 }
@@ -210,86 +170,18 @@ export function uninstallAgentWith(
 }
 
 /**
- * Demon 卸载：优雅结束 + 确认退出后移除服务端记录。
+ * 按家族分派一次卸载（Specter / Phantom / Archon 统一走 3010）。
  *
- * 为什么不直接 `?force=true`：force 会在入队 CommandExit 后立刻删除注册表，
- * 而队列挂在注册表条目上，条目一删任务就丢了，Agent 下次回连会重新注册。
- * 因此这里先发优雅结束（202），轮询 `Active` 变为 false 后再 deregister。
- *
- * 等待超时不算成功：Agent 可能在长睡眠，操作员可以稍后重试；
- * 与会话记录一起保留，避免界面谎报「已卸载」。
- */
-export async function uninstallDemonWith(
-  gateway: AgentGateway,
-  agentId: string,
-  options: DemonUninstallOptions = {},
-): Promise<void> {
-  // graceful = 下发 CommandExit(92)；Agent 在下一次回连时消费。
-  await gateway.kill(agentId, "graceful");
-
-  const exited = await waitForDemonExit(gateway, agentId, options);
-  if (!exited) {
-    const seconds = Math.round((options.timeoutMs ?? DEMON_EXIT_TIMEOUT_MS) / 1000);
-    throw new Error(`结束命令已下发，但 Agent 未在 ${seconds} 秒内回连退出；会话记录已保留，可稍后重试`);
-  }
-
-  try {
-    // deregister = 只删服务端记录，不再给 Agent 下发任何命令。
-    await gateway.kill(agentId, "deregister");
-  } catch (error) {
-    // 记录已被别处移除：对卸载而言等同于成功。
-    if (!isAgentNotFound(error)) throw error;
-  }
-}
-
-/**
- * 轮询单个 Agent 是否已停止回调。
- *
- * @returns true=已休眠或记录已消失；false=超时仍在回调
- */
-async function waitForDemonExit(
-  gateway: AgentGateway,
-  agentId: string,
-  options: DemonUninstallOptions,
-): Promise<boolean> {
-  const timeoutMs = Math.max(0, options.timeoutMs ?? DEMON_EXIT_TIMEOUT_MS);
-  const pollIntervalMs = Math.max(1, options.pollIntervalMs ?? DEMON_EXIT_POLL_INTERVAL_MS);
-  const sleep = options.sleep ?? defaultSleep;
-  const deadline = Date.now() + timeoutMs;
-
-  for (;;) {
-    try {
-      const record = await gateway.show(agentId);
-      if (record.Active === false) return true;
-    } catch (error) {
-      // 记录已经被移除：没有进程会再回连，视为退出完成。
-      if (isAgentNotFound(error)) return true;
-      // 其他错误（网络抖动、代理重启）继续重试，直到超时。
-    }
-    if (Date.now() >= deadline) return false;
-    await sleep(pollIntervalMs);
-  }
-}
-
-/**
- * 按家族分派一次卸载。
- *
- * 模式只影响 Specter / Phantom 的 3010 flags；Archon 固定完整卸载
- * （它没有内置持久化），Demon 固定「结束 + 移除记录」。
+ * 模式只影响 Specter / Phantom 的 3010 flags；Archon 没有内置持久化，固定完整卸载。
  */
 export async function uninstallTargetWith(
   gateway: AgentGateway,
   target: UninstallTarget,
   mode: UninstallMode = "full",
   delaySeconds: number = DEFAULT_UNINSTALL_DELAY_SECONDS,
-  options: DemonUninstallOptions = {},
 ): Promise<void> {
   if (!canUninstallSession(target)) {
     throw new Error("会话休眠中，等待下次回连后再卸载");
-  }
-  if (target.agent === "Demon") {
-    await uninstallDemonWith(gateway, target.id, options);
-    return;
   }
   const flags = target.agent === "Archon" ? DEFAULT_UNINSTALL_FLAGS : UNINSTALL_MODE_FLAGS[mode];
   await uninstallAgentWith(gateway, target.id, flags, delaySeconds);
@@ -354,7 +246,6 @@ export async function batchUninstallAgentsWith(
   delaySeconds: number = DEFAULT_UNINSTALL_DELAY_SECONDS,
   concurrency: number = DEFAULT_UNINSTALL_BATCH_CONCURRENCY,
   onProgress?: BatchUninstallProgressHandler,
-  options: DemonUninstallOptions = {},
 ): Promise<BatchUninstallResult[]> {
   // 按 id 去重但保留第一次出现的家族信息。
   const seen = new Set<string>();
@@ -380,7 +271,7 @@ export async function batchUninstallAgentsWith(
       if (index >= total) return;
       const target = uniqueTargets[index]!;
       try {
-        await uninstallTargetWith(gateway, target, mode, delaySeconds, options);
+        await uninstallTargetWith(gateway, target, mode, delaySeconds);
         results[index] = { agentId: target.id, ok: true, message: null };
       } catch (error) {
         results[index] = {

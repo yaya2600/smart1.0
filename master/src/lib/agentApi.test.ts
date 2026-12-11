@@ -16,6 +16,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { fetchAgentOutputWith, taskAgentWith, type AgentGateway } from "./agentApi.ts";
+import type { AgentTaskRequest } from "./agentTypes.ts";
 
 /** 假 gateway 的一次调用记录。 */
 interface GatewayCall {
@@ -24,7 +25,7 @@ interface GatewayCall {
   /** 目标 agent id。 */
   agentId: string;
   /** task 调用传入的完整任务体。 */
-  body?: unknown;
+  body?: AgentTaskRequest;
   /** output 调用传入的游标（undefined 表示未传）。 */
   since?: number;
 }
@@ -61,12 +62,7 @@ function fakeGateway(responses: unknown[]): { gateway: AgentGateway; calls: Gate
   return { gateway, calls };
 }
 
-/**
- * 计算 `base64("/c whoami")`，与 Rust 侧同一输入必须产出同一字符串。
- */
-const EXPECTED_WHOAMI_B64 = "L2Mgd2hvYW1p";
-
-test("taskAgentWith 走 gateway.task，请求体用大驼峰字段", async () => {
+test("taskAgentWith 走 gateway.task，明文 UTF-8 直传（零 Base64）", async () => {
   const { gateway, calls } = fakeGateway([{ agent_id: "A1B2C3D4", task_id: "t-1", queued_jobs: 1 }]);
 
   const result = await taskAgentWith(gateway, "a1b2c3d4", "whoami");
@@ -78,44 +74,25 @@ test("taskAgentWith 走 gateway.task，请求体用大驼峰字段", async () =>
   assert.equal(calls.length, 1);
   assert.equal(calls[0].kind, "task");
   assert.equal(calls[0].agentId, "a1b2c3d4");
-  // 字段名必须与 Rust AgentTaskInfo 的 serde rename 完全一致。
-  // TaskID / CommandLine / DemonID / CommandID 四个 key 缺一不可
-  // （服务端未标 serde default，缺 key 会被拒绝并点名缺失字段）；
-  // CommandID 必须是十进制数字串（4112 = CommandProc 0x1010）。
   assert.deepEqual(calls[0].body, {
     TaskID: "",
     CommandID: "4112",
     CommandLine: "whoami",
     DemonID: "A1B2C3D4",
     SubCommand: "create",
-    Args: `0;TRUE;TRUE;C:\\Windows\\System32\\cmd.exe;${EXPECTED_WHOAMI_B64}`,
+    Command: "whoami",
+    Piped: true,
   });
 });
 
-test("taskAgentWith 的 Args 五段式逐字节正确", async () => {
+test("taskAgentWith 支持 piped=false 透传", async () => {
   const { gateway, calls } = fakeGateway([{ agent_id: "X", task_id: "t", queued_jobs: 1 }]);
-  await taskAgentWith(gateway, "deadbeef", "whoami");
-  const args = (calls[0].body as { Args: string }).Args;
-  // 五段式：state;verbose;piped;program;base64(cmd_tail)
-  const parts = args.split(";");
-  assert.equal(parts.length, 5);
-  assert.equal(parts[0], "0");
-  assert.equal(parts[1], "TRUE");
-  assert.equal(parts[2], "TRUE");
-  assert.equal(parts[3], "C:\\Windows\\System32\\cmd.exe");
-  // 末段是 `/c whoami` 的 base64，前端与 agent 必须对得上
-  assert.equal(atob(parts[4]), "/c whoami");
+  await taskAgentWith(gateway, "deadbeef", "notepad.exe", "shell", { piped: false });
+  assert.equal(calls[0].body?.Command, "notepad.exe");
+  assert.equal(calls[0].body?.Piped, false);
 });
 
-test("taskAgentWith 剥掉已存在的 cmd.exe /c 前缀，避免嵌套 CMD", async () => {
-  const { gateway, calls } = fakeGateway([{ agent_id: "X", task_id: "t", queued_jobs: 1 }]);
-  await taskAgentWith(gateway, "deadbeef", "cmd.exe /c whoami");
-  const parts = (calls[0].body as { Args: string }).Args.split(";");
-  // 不能再包一层 /c，否则 agent 会起两个 CMD
-  assert.equal(atob(parts[4]), "/c whoami");
-});
-
-test("taskAgentWith 对截图命令改用 CommandScreenshot 且不带 SubCommand/Args", async () => {
+test("taskAgentWith 对截图命令改用 CommandScreenshot 且不带 SubCommand/Command", async () => {
   const { gateway, calls } = fakeGateway([{ agent_id: "X", task_id: "t", queued_jobs: 1 }]);
   await taskAgentWith(gateway, "deadbeef", "screenshot", "screenshot");
   assert.deepEqual(calls[0].body, {
@@ -126,14 +103,10 @@ test("taskAgentWith 对截图命令改用 CommandScreenshot 且不带 SubCommand
   });
 });
 
-test("taskAgentWith 对非 ASCII 命令行也能编码（UTF-8 → base64）", async () => {
+test("taskAgentWith 对非 ASCII 命令行明文直传，无需 Base64", async () => {
   const { gateway, calls } = fakeGateway([{ agent_id: "X", task_id: "t", queued_jobs: 1 }]);
-  // 中文参数：btoa 直接吃会抛错，必须走 UTF-8 编码
   await taskAgentWith(gateway, "deadbeef", "echo 你好");
-  const parts = (calls[0].body as { Args: string }).Args.split(";");
-  // atob 返回的是 latin1 二进制串而非 UTF-8 文本，正确解码要走 TextDecoder
-  const decoded = new TextDecoder().decode(Uint8Array.from(atob(parts[4]), (c) => c.charCodeAt(0)));
-  assert.equal(decoded, "/c echo 你好");
+  assert.equal(calls[0].body?.Command, "echo 你好");
 });
 
 test("taskAgentWith 透传后端错误（不吞异常）", async () => {

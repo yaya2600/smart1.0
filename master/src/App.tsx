@@ -3,18 +3,20 @@
 //   .app(height:100vh 纵向 flex) = .titlebar(52px) + .shell(flex:1) + .statusbar(30px)
 // 路由用 HashRouter：Tauri 生产环境以 file:// 加载，History 路由不可用。
 // 注意：状态栏与抽屉都在 .app 内部、位于 .shell 之后（原型顺序）。
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { Titlebar } from "./components/Titlebar";
 import { SvgBrandDefs } from "./components/icons";
 import { Sidebar } from "./components/Sidebar";
 import AiPanel from "./components/AiPanel";
 import { Overview } from "./pages/Overview";
-import { Listeners } from "./pages/Listeners";
-import { Payloads } from "./pages/Payloads";
-import { Logs } from "./pages/Logs";
-import { Loot } from "./pages/Loot";
-import SettingsPage from "./pages/settings";
+
+// 非首屏主路由按需懒加载，缩短冷启动解析与执行时间。
+const Listeners = lazy(() => import("./pages/Listeners").then((m) => ({ default: m.Listeners })));
+const Payloads = lazy(() => import("./pages/Payloads").then((m) => ({ default: m.Payloads })));
+const Logs = lazy(() => import("./pages/Logs").then((m) => ({ default: m.Logs })));
+const Loot = lazy(() => import("./pages/Loot").then((m) => ({ default: m.Loot })));
+const SettingsPage = lazy(() => import("./pages/settings"));
 import { useServerStatus, type ServerStatus } from "./lib/useServerStatus";
 import { APP_DISPLAY_VERSION } from "./lib/version";
 import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
@@ -267,20 +269,22 @@ function AppShell() {
         />
         <main className="main">
           <div className="content">
-            <Routes>
-              <Route path="/" element={<Overview screenUdpEndpoint={screenUdpEndpoint} />} />
-              {/* 监听管理：真实列表 */}
-              <Route path="/listeners" element={<Listeners />} />
-              <Route path="/payloads" element={<Payloads />} />
-              {/* 运行日志：一级菜单页；状态栏快捷入口也指向这里 */}
-              <Route path="/logs" element={<Logs />} />
-              {/* 抓取结果：浏览 agent 上传的文件 / 凭据，支持预览与另存 */}
-              <Route path="/loot" element={<Loot />} />
-              {/* 系统设置：模型服务 / 技能工具 / MCP / 界面 / 关于诊断五个页签 */}
-              <Route path="/settings" element={<SettingsPage />} />
-              {/* 未知或旧深链统一落回会话总览 */}
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
+            <Suspense fallback={null}>
+              <Routes>
+                <Route path="/" element={<Overview screenUdpEndpoint={screenUdpEndpoint} />} />
+                {/* 监听管理：真实列表 */}
+                <Route path="/listeners" element={<Listeners />} />
+                <Route path="/payloads" element={<Payloads />} />
+                {/* 运行日志：一级菜单页；状态栏快捷入口也指向这里 */}
+                <Route path="/logs" element={<Logs />} />
+                {/* 抓取结果：浏览 agent 上传的文件 / 凭据，支持预览与另存 */}
+                <Route path="/loot" element={<Loot />} />
+                {/* 系统设置：模型服务 / 技能工具 / MCP / 界面 / 关于诊断五个页签 */}
+                <Route path="/settings" element={<SettingsPage />} />
+                {/* 未知或旧深链统一落回会话总览 */}
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
           </div>
         </main>
         {/* 右侧 AI 面板：与路由 outlet 平级、不参与路由；收起时外壳直接卸载，不占宽 */}

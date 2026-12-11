@@ -14,7 +14,7 @@ import {
 test("detectAgentPlatform 准确区分 Phantom/Linux 与 Windows Agent", () => {
   assert.equal(detectAgentPlatform("Phantom", "Linux 6.1"), "linux");
   assert.equal(detectAgentPlatform("Specter", "Windows 11"), "windows");
-  assert.equal(detectAgentPlatform("Demon", "Windows Server 2022"), "windows");
+  assert.equal(detectAgentPlatform("Archon", "Windows Server 2022"), "windows");
   assert.equal(detectAgentPlatform("", "Ubuntu 24.04"), "linux");
 });
 

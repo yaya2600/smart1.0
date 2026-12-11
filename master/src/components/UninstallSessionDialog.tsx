@@ -1,10 +1,8 @@
-// 四类 Agent 的卸载确认弹窗。
+// 三类 Agent（Specter / Phantom / Archon）的卸载确认弹窗，统一走 3010 卸载命令。
 //
-// 界面必须按家族写清真实动作，否则操作员会误以为 Demon 也会删文件：
 // - Specter：清注册表 Run 键 / 启动目录 / PowerShell profile，完整模式再删 exe；
 // - Phantom：清 crontab @reboot / systemd 用户服务 / shell rc，完整模式再删 exe；
-// - Archon：没有内置持久化，完整模式只删自身磁盘文件并退出注入线程；
-// - Demon：源码冻结，只能下发退出命令并移除服务端记录，宿主 exe 原样保留。
+// - Archon：没有内置持久化，完整模式只删自身磁盘文件并退出注入线程。
 import { useState } from "react";
 import { Button } from "./ui/button";
 import {
@@ -24,7 +22,7 @@ import {
 import { IconWarning } from "./icons";
 import { RadioGroup, RadioGroupItem } from "./ui/radio-group";
 
-/** 单个家族的模式文案；键为「家族 + 模式」，避免四套分支散在 JSX 里。 */
+/** 单个家族的模式文案；键为「家族 + 模式」。 */
 const MODE_DETAILS: Record<string, string> = {
   "Specter:persistence":
     "删除注册表 Run 键、启动目录脚本和 PowerShell profile 标记块；保留正在运行的 Agent 与会话。",
@@ -42,11 +40,6 @@ const MODE_LABELS: Record<UninstallMode, string> = {
   full: "完整卸载",
 };
 
-/** Demon 没有模式可选，单独说明它实际执行的三步动作。 */
-const DEMON_DETAIL =
-  "执行动作：下发 CommandExit(92) → 每 0.5 秒确认 Active 变为 false → 移除服务端记录；" +
-  "宿主进程（例如 notepad.exe）继续运行。";
-
 /** 各家族的底部警示文案。 */
 const AGENT_WARNINGS: Record<string, string> = {
   Specter:
@@ -54,8 +47,6 @@ const AGENT_WARNINGS: Record<string, string> = {
   Phantom:
     "Linux 允许删除正在运行的 exe，目录项会立即消失；进程在回包后退出。若有清理项失败，进程保持运行以便重试。",
   Archon: "只退出 Agent 注入的线程，宿主进程（例如 notepad.exe）继续运行；若为反射加载则不会删除任何文件。",
-  Demon:
-    "会下发退出命令，确认 Agent 停止回调后移除服务端记录。Demon 不支持自删除，宿主 exe（可能是系统进程）不会被删除。操作不可撤销。",
 };
 
 /** 卸载确认弹窗入参。 */
@@ -66,7 +57,7 @@ export interface UninstallSessionDialogProps {
   uninstalling: boolean;
   /** 关闭弹窗 */
   onClose: () => void;
-  /** 确认执行；mode 决定 3010 的 flags，Demon 忽略该参数 */
+  /** 确认执行；mode 决定 3010 的 flags */
   onConfirm: (mode: UninstallMode) => void;
 }
 
@@ -82,7 +73,7 @@ export function UninstallSessionDialog({
   const initialMode: UninstallMode = modes.includes("full") ? "full" : "persistence";
   const [mode, setMode] = useState<UninstallMode>(initialMode);
 
-  const warning = AGENT_WARNINGS[row.agent] ?? AGENT_WARNINGS.Demon!;
+  const warning = AGENT_WARNINGS[row.agent] ?? AGENT_WARNINGS.Specter!;
 
   return (
     <Dialog
@@ -101,14 +92,8 @@ export function UninstallSessionDialog({
               <IconWarning className="i-16" />
             </span>
             <div>
-              <DialogTitle>
-                {row.agent === "Demon" ? "结束 Demon 会话？" : `卸载 ${row.agent} Agent？`}
-              </DialogTitle>
-              <DialogDescription>
-                {row.agent === "Demon"
-                  ? "下发退出命令并移除服务端记录，宿主 exe 原样保留。"
-                  : "清理目标上的持久化与 Agent 文件，操作不可撤销。"}
-              </DialogDescription>
+              <DialogTitle>{`卸载 ${row.agent} Agent？`}</DialogTitle>
+              <DialogDescription>清理目标上的持久化与 Agent 文件，操作不可撤销。</DialogDescription>
             </div>
           </div>
         </DialogHeader>
@@ -119,27 +104,23 @@ export function UninstallSessionDialog({
           <span className="status-pill is-active">{row.agent} · 活跃</span>
         </div>
 
-        {modes.length > 0 ? (
-          <RadioGroup
-            className="batch-modes"
-            aria-label="卸载方式"
-            value={mode}
-            onValueChange={(value) => setMode(value as typeof mode)}
-            disabled={uninstalling}
-          >
-            {modes.map((item) => (
-              <label key={item} className={item === mode ? "batch-mode is-active" : "batch-mode"}>
-                <RadioGroupItem value={item} />
-                <span className="batch-mode-body">
-                  <strong>{MODE_LABELS[item]}</strong>
-                  <span>{MODE_DETAILS[`${row.agent}:${item}`] ?? ""}</span>
-                </span>
-              </label>
-            ))}
-          </RadioGroup>
-        ) : (
-          <p className="kill-warning">{DEMON_DETAIL}</p>
-        )}
+        <RadioGroup
+          className="batch-modes"
+          aria-label="卸载方式"
+          value={mode}
+          onValueChange={(value) => setMode(value as typeof mode)}
+          disabled={uninstalling}
+        >
+          {modes.map((item) => (
+            <label key={item} className={item === mode ? "batch-mode is-active" : "batch-mode"}>
+              <RadioGroupItem value={item} />
+              <span className="batch-mode-body">
+                <strong>{MODE_LABELS[item]}</strong>
+                <span>{MODE_DETAILS[`${row.agent}:${item}`] ?? ""}</span>
+              </span>
+            </label>
+          ))}
+        </RadioGroup>
 
         <p className="kill-warning" id="uninstallSessionWarning">
           {warning}
@@ -151,11 +132,11 @@ export function UninstallSessionDialog({
           </Button>
           <button
             type="button"
-            className={row.agent === "Demon" || mode === "full" ? "btn btn-danger" : "btn btn-danger-soft"}
+            className={mode === "full" ? "btn btn-danger" : "btn btn-danger-soft"}
             onClick={() => onConfirm(mode)}
             disabled={uninstalling}
           >
-            {uninstalling ? "执行中…" : row.agent === "Demon" ? "结束会话并移除记录" : MODE_LABELS[mode]}
+            {uninstalling ? "执行中…" : MODE_LABELS[mode]}
           </button>
         </DialogFooter>
       </DialogContent>

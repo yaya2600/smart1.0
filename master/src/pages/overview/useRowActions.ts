@@ -201,7 +201,7 @@ export function useRowActions({ selection, showToast, refresh, handlers }: UseRo
     }
   };
 
-  // 卸载：Demon 走「移除服务端记录」，其余家族按模式下发 3010；同步 ref 锁防双击（W18）。
+  // 卸载：Specter / Phantom / Archon 统一按模式下发 3010；同步 ref 锁防双击（W18）。
   const confirmUninstall = async (mode: UninstallMode) => {
     const target = uninstallTarget;
     if (target === null || uninstallingRef.current) return;
@@ -210,11 +210,9 @@ export function useRowActions({ selection, showToast, refresh, handlers }: UseRo
     try {
       await uninstallSession(target, mode);
       showToast(
-        target.agent === "Demon"
-          ? "已结束 Demon 会话并移除服务端记录；宿主 exe 保留"
-          : mode === "full"
-            ? `已下发 ${target.agent} 完整卸载命令，Agent 将在回包后退出`
-            : "已下发持久化清理命令，Agent 保持运行",
+        mode === "full"
+          ? `已下发 ${target.agent} 完整卸载命令，Agent 将在回包后退出`
+          : "已下发持久化清理命令，Agent 保持运行",
         "success",
       );
       setUninstallTarget(null);

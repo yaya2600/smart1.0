@@ -5,7 +5,7 @@
 //! 真实数据由 lib/sessionMapper.ts 从本机 Core 的会话快照映射得到。
 
 /** 单个 Agent 家族类型：用于会话列配色与详情展示。 */
-export type AgentKind = "Demon" | "Archon" | "Phantom" | "Specter";
+export type AgentKind = "Archon" | "Phantom" | "Specter";
 
 /** 会话状态：active=心跳正常，sleep=等待下一次回连。 */
 export type SessionStatus = "active" | "sleep";

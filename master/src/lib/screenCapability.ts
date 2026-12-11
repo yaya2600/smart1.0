@@ -19,7 +19,6 @@ const SCREEN_STREAM_AGENTS: readonly AgentKind[] = ["Specter"];
 const UNSUPPORTED_REASON: Record<AgentKind, string> = {
   Specter: "",
   Archon: "Archon 仅支持 2510 单张截图，实时屏幕流尚未实现",
-  Demon: "Demon 仅支持 2510 单张截图，实时屏幕流尚未实现",
   Phantom: "Phantom 仅支持 2510 单张截图，实时屏幕流尚未实现",
 };
 
@@ -74,7 +73,6 @@ const CLIPBOARD_UNSUPPORTED_REASON: Record<AgentKind, string> = {
   Specter: "",
   Phantom: "",
   Archon: "Archon 未实现 2610 剪切板命令",
-  Demon: "Demon 未实现 2610 剪切板命令",
 };
 
 /**

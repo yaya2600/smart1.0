@@ -87,51 +87,7 @@ const COMMAND_PROC_CREATE_ID = "4112";
 const COMMAND_SCREENSHOT_ID = "2510";
 
 /**
- * Windows `cmd.exe` 全路径：作为 `CommandProc` create 载荷的 program 段。
- * 与 common/src/demon/commands.rs 的 WINDOWS_CMD_EXE_PATH 一致。
- */
-const WINDOWS_CMD_EXE_PATH = "C:\\Windows\\System32\\cmd.exe";
-
-/**
- * 把用户命令行包装成 `CommandProc` create 的五段式 `Args`。
- *
- * 格式：`{state};{verbose};{piped};{program};{base64(cmd_tail)}`
- * - state/verbose/piped 固定 `0` / `TRUE` / `TRUE`（与 Rust 参考实现相同）；
- * - program 固定为 cmd.exe 全路径，让 agent 在空 `%PATH%` 下也能起进程；
- * - cmd_tail 为 `/c <命令行>`，经 UTF-8 base64 编码。
- *
- * 之所以不用浏览器内置 `btoa`：它对非 ASCII 会抛错，
- * 而命令行里可能出现中文路径或参数，因此手动走 UTF-8 → base64。
- *
- * @param commandLine 原始命令行，允许带 `cmd.exe /c` 前缀（会被剥掉避免嵌套）
- * @returns 五段式 Args 字符串
- */
-export function buildProcCreateArgs(commandLine: string, piped: boolean): string {
-  const CMD_EXE_C = "cmd.exe /c";
-  let inner = commandLine.trimStart();
-  // 大小写不敏感地剥掉已有的 `cmd.exe /c` 前缀，否则会嵌套多一层 CMD
-  if (inner.slice(0, CMD_EXE_C.length).toLowerCase() === CMD_EXE_C) {
-    inner = inner.slice(CMD_EXE_C.length).trimStart();
-  }
-  inner = inner.trimEnd();
-  // 末尾必须留一个空格，兼容 agent 侧对 `/c ` 前缀的匹配
-  const cmdTail = `/c ${inner}`;
-  const base64 = base64FromUtf8(cmdTail);
-  return `0;TRUE;${piped ? "TRUE" : "FALSE"};${WINDOWS_CMD_EXE_PATH};${base64}`;
-}
-
-/** 把字符串按 UTF-8 编码后转 base64（浏览器与 node 均可用）。 */
-export function base64FromUtf8(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary);
-}
-
-/**
- * 向指定 agent 下发一条任务（可注入 gateway，便于测试）。
+ * 向指定 agent 下发一条任务（可注入 gateway，便于测试；明文 UTF-8 直传，零 Base64）。
  *
  * @param gateway 通道实现
  * @param agentId agent id，8 位十六进制（可带 0x 前缀，Rust 侧会规范化）
@@ -162,7 +118,8 @@ export async function taskAgentWith(
           CommandLine: commandLine,
           DemonID: agentId.toUpperCase(),
           SubCommand: "create",
-          Args: buildProcCreateArgs(commandLine, options.piped ?? true),
+          Command: commandLine,
+          Piped: options.piped ?? true,
         };
   return sendAgentTaskWith(gateway, agentId, body);
 }

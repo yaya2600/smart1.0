@@ -188,11 +188,7 @@ pub(super) async fn agent_upload(
     Ok(json!({ "task_id": task_id, "queued_jobs": queued_jobs }))
 }
 
-/// 从 agent 侧路径下载文件。
-///
-/// 下载分支的 `encode_fs_payload` 会把**整个** `Arguments` 当成一段 base64
-/// 解码成路径，因此这里只能放 base64(路径)，不能像上传那样带分隔符或
-/// 尾部分号——多一个字符都会让 base64 解码失败。
+/// 从 agent 侧路径下载文件（明文 `Path` 直传，零 Base64）。
 pub(super) async fn agent_download(
     core: &Core,
     agent_id: &str,
@@ -202,15 +198,15 @@ pub(super) async fn agent_download(
         .map_err(|error| ToolError::invalid(format!("agent_id 不合法：{error}")))?;
     let task_id = next_task_id();
 
-    let task = AgentTaskInfo {
+    let mut task = AgentTaskInfo {
         task_id: task_id.clone(),
         command_line: format!("download {remote_path}"),
         demon_id: format!("{parsed_agent_id:0width$X}", width = DEMON_ID_HEX_WIDTH),
         command_id: u32::from(DemonCommand::CommandFs).to_string(),
         sub_command: Some(DOWNLOAD_SUB_COMMAND.to_owned()),
-        arguments: Some(BASE64.encode(remote_path)),
         ..AgentTaskInfo::default()
     };
+    task.extra.insert("Path".to_owned(), Value::String(remote_path.to_owned()));
 
     let queued_jobs = enqueue_task(core, task).await?;
     info!(

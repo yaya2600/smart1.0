@@ -1,14 +1,10 @@
-// 载荷列表数据源 hook：从本机 Core 拉取已构建载荷。
+// 载荷列表数据源 hook：从本机 Core 拉取已构建载荷（零后台轮询）。
 //
-// 行为约定与 useListeners 一致：首屏立即拉取，之后周期刷新；
-// 拉取失败保留上一次成功数据，只把 error 暴露给界面提示；
-// 页面隐藏时暂停轮询，回到前台立即补一次。
+// 载荷列表只在构建完成或删除时变更（操作方会显式调用 refresh()），
+// 因此只需首屏拉取 + 回到前台补拉一次，彻底消除 10s 定时轮询空转。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listPayloads } from "./payloadActions";
 import type { ApiPayloadSummary } from "./payloadTypes";
-
-/** 轮询间隔，单位毫秒。载荷列表只在构建完成后变化，10 秒足够。 */
-const REFRESH_INTERVAL_MS = 10_000;
 
 export interface UsePayloadsResult {
   /** 当前展示的载荷列表 */
@@ -57,37 +53,18 @@ export function usePayloads(): UsePayloadsResult {
 
   useEffect(() => {
     mountedRef.current = true;
-    let timer: ReturnType<typeof setInterval> | undefined;
-
-    const startPolling = () => {
-      if (timer !== undefined) return;
-      timer = setInterval(() => {
-        void fetchOnce();
-      }, REFRESH_INTERVAL_MS);
-    };
-
-    const stopPolling = () => {
-      if (timer === undefined) return;
-      clearInterval(timer);
-      timer = undefined;
-    };
 
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
         void fetchOnce();
-        startPolling();
-      } else {
-        stopPolling();
       }
     };
 
     void fetchOnce();
-    startPolling();
     document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       mountedRef.current = false;
-      stopPolling();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [fetchOnce]);

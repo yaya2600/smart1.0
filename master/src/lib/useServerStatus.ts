@@ -7,10 +7,14 @@
 //! - 页面隐藏时暂停轮询，回到前台立即补一次，避免后台无谓请求。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { serverHealth, withTimeout } from "./commands";
+import { onAgentEvent, type Unlisten } from "./events";
 import type { ApiHealth, ApiSubsystemError } from "./sessionMapper";
 
-/** 轮询间隔，单位毫秒。取 8000：单接口约 8 次/分钟，开销可忽略。 */
-const REFRESH_INTERVAL_MS = 8_000;
+/** 事件驱动刷新防抖窗口，单位毫秒。 */
+const EVENT_DEBOUNCE_MS = 500;
+
+/** 健康快照低频对账间隔，单位毫秒（实时变化由 `agent:event` 立即触发）。 */
+const REFRESH_INTERVAL_MS = 30_000;
 
 /** 单次请求超时，单位毫秒。与 Rust 侧 10 秒上限留出余量。 */
 const REQUEST_TIMEOUT_MS = 8_000;
@@ -138,15 +142,26 @@ export function useServerStatus(): ServerStatusHandle {
   useEffect(() => {
     mountedRef.current = true;
     let timer: ReturnType<typeof setInterval> | undefined;
+    let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+    let unlisten: Unlisten | undefined;
 
-    const startPolling = () => {
+    const scheduleRefresh = () => {
+      if (!mountedRef.current || document.visibilityState !== "visible") return;
+      if (debounceTimer !== undefined) return;
+      debounceTimer = setTimeout(() => {
+        debounceTimer = undefined;
+        void fetchOnce();
+      }, EVENT_DEBOUNCE_MS);
+    };
+
+    const startReconcile = () => {
       if (timer !== undefined) return;
       timer = setInterval(() => {
         void fetchOnce();
       }, REFRESH_INTERVAL_MS);
     };
 
-    const stopPolling = () => {
+    const stopReconcile = () => {
       if (timer === undefined) return;
       clearInterval(timer);
       timer = undefined;
@@ -155,19 +170,30 @@ export function useServerStatus(): ServerStatusHandle {
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
         void fetchOnce();
-        startPolling();
+        startReconcile();
       } else {
-        stopPolling();
+        stopReconcile();
       }
     };
 
     void fetchOnce();
-    startPolling();
+    startReconcile();
     document.addEventListener("visibilitychange", onVisibilityChange);
+    void onAgentEvent(() => scheduleRefresh())
+      .then((fn) => {
+        if (!mountedRef.current) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
 
     return () => {
       mountedRef.current = false;
-      stopPolling();
+      stopReconcile();
+      if (debounceTimer !== undefined) clearTimeout(debounceTimer);
+      unlisten?.();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [fetchOnce]);

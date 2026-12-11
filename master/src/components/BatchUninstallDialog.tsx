@@ -1,4 +1,4 @@
-// 批量卸载四类 Agent 的确认弹窗。
+// 批量卸载三类 Agent（Specter / Phantom / Archon）的确认弹窗。
 //
 // 与单条 UninstallSessionDialog 的差异：
 // - 选区里可能混有多个家族，必须先告诉操作员每个家族会执行什么；
@@ -36,9 +36,8 @@ const MODES: { mode: UninstallMode; label: string; detail: string }[] = [
 
 /** 模式对应的底部警示文案。 */
 const MODE_WARNINGS: Record<UninstallMode, string> = {
-  persistence:
-    "只断掉自启，不结束当前进程；目标上的 exe 仍然保留。Demon 不受该模式影响，仍会结束并移除记录。",
-  full: "Agent 回包后退出；若某台机器上清理失败，该 Agent 会保持运行，可在输出里查看失败项后重试。Demon 不删除宿主 exe。",
+  persistence: "只断掉自启，不结束当前进程；目标上的 exe 仍然保留。",
+  full: "Agent 回包后退出；若某台机器上清理失败，该 Agent 会保持运行，可在输出里查看失败项后重试。",
 };
 
 /** 批量卸载弹窗入参。 */
@@ -79,7 +78,6 @@ export function BatchUninstallDialog({
   const percent =
     progress && progress.total > 0 ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0;
 
-  const hasDemon = families.includes("Demon");
   const hasArchon = families.includes("Archon");
   const hasPersistenceModes = families.includes("Specter") || families.includes("Phantom");
 
@@ -134,7 +132,6 @@ export function BatchUninstallDialog({
 
         <p className="kill-warning" id="batchUninstallWarning">
           {hasPersistenceModes ? MODE_WARNINGS[mode] : ""}
-          {hasDemon ? " Demon 会结束进程并移除服务端记录，不删除宿主 exe。" : ""}
           {hasArchon ? " Archon 没有内置持久化，按完整卸载处理。" : ""}
           {skippedCount > 0 ? ` 已选中但会被跳过：${skippedCount} 个（休眠会话）。` : ""}
         </p>

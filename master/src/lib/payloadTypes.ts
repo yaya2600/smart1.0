@@ -7,7 +7,7 @@ export type PayloadArch = "x64" | "x86";
 /**
  * 输出文件格式。
  *
- * - `exe` / `dll` / `bin`：Demon / Archon 的常规 PE、DLL、带加载头的 shellcode；
+ * - `exe` / `dll` / `bin`：Archon 的常规 PE、DLL、带加载头的 shellcode；
  * - `elf`：Phantom 在 Linux 构建机产出的可执行文件；
  * - `staged`：先落地再从监听器拉取后续 shellcode 的 stager，产物是 exe；
  * - `raw`：裸 shellcode，需要外部加载器注入，仅 x64 有 DllLdr 前置块。
@@ -15,7 +15,7 @@ export type PayloadArch = "x64" | "x86";
 export type PayloadFormat = "exe" | "dll" | "bin" | "elf" | "staged" | "raw";
 
 /** 可构建的 agent 类型；小写形式即 `payload_build` 的 agent 字段。 */
-export type PayloadAgent = "demon" | "archon" | "phantom" | "specter";
+export type PayloadAgent = "specter" | "phantom" | "archon";
 
 /**
  * `payload_list` 的单条记录。
@@ -26,7 +26,7 @@ export type PayloadAgent = "demon" | "archon" | "phantom" | "specter";
 export interface ApiPayloadSummary {
   /** 构建记录 ID，下载接口按它取产物 */
   id: string;
-  /** 产物文件名，例如 `demon.x64.exe` */
+  /** 产物文件名，例如 `specter.x64.exe` */
   name: string;
   /** 目标架构：x64 / x86 */
   arch: string;

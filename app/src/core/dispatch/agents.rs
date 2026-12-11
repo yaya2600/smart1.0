@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use red_cell_common::demon::{COMMAND_PROC_CREATE_ID, DemonCommand, format_proc_create_args};
+use red_cell_common::demon::{COMMAND_PROC_CREATE_ID, DemonCommand};
 use red_cell_common::operator::{AgentTaskInfo, EventCode, FlatInfo, Message, MessageHead};
 use serde_json::{Map, Value, json};
 use smartlink_core::ai::tools::runtime::AgentKillMode;
@@ -44,7 +44,8 @@ const PROC_CREATE_SUB_COMMAND: &str = "create";
 ///
 /// 必须塞进 `extra`：`string_field` 只对 `Arguments` / `SubCommand` 做特判，
 /// 其余键一律从 `info.extra` 里取。
-const PROC_ARGS_FIELD: &str = "Args";
+/// 进程创建子命令的明文命令行字段名（零 Base64）。
+const PROC_COMMAND_FIELD: &str = "Command";
 
 /// 终止命令的 `command` 字段取值；`is_exit_command` 认这个别名。
 const KILL_COMMAND_NAME: &str = "kill";
@@ -207,12 +208,10 @@ fn summarize_responses(responses: &[AgentResponseRecord]) -> (String, Option<Str
     (output, error)
 }
 
-/// 组装 `agent exec` 的任务消息。
+/// 组装 `agent exec` 的任务消息（明文 UTF-8 直传，零 Base64）。
 ///
-/// `CommandID` 缺省时沿用旧 REST 的口径 `4112`（`CommandProc`）；该命令走
-/// Havoc 的五段式 `Args`，所以同时补 `SubCommand=create` 与
-/// `extra["Args"]`。其它命令号把原始命令行放进 `Arguments`，交给对应
-/// 编码器按自己的语义读取。
+/// `CommandID` 缺省时为 `4112`（`CommandProc`），补 `SubCommand=create` 与
+/// `extra["Command"]` 明文命令行；其它命令号把原始命令行放进 `Arguments`。
 fn build_exec_task(agent_id: u32, command: &str, command_id: &str, task_id: &str) -> AgentTaskInfo {
     let mut info = AgentTaskInfo {
         task_id: task_id.to_owned(),
@@ -224,10 +223,8 @@ fn build_exec_task(agent_id: u32, command: &str, command_id: &str, task_id: &str
 
     if info.command_id == COMMAND_PROC_CREATE_ID {
         info.sub_command = Some(PROC_CREATE_SUB_COMMAND.to_owned());
-        // 传给内核的是原始命令行，不是带 `agent exec` 前缀的展示文本，
-        // 否则 agent 侧会真的去执行 `agent exec ...`。
-        info.extra
-            .insert(PROC_ARGS_FIELD.to_owned(), Value::String(format_proc_create_args(command)));
+        // 传给内核的是明文原始命令行（不经过 Base64 编解码往返）。
+        info.extra.insert(PROC_COMMAND_FIELD.to_owned(), Value::String(command.to_owned()));
     } else {
         info.arguments = Some(command.to_owned());
     }

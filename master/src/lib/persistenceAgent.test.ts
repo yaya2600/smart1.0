@@ -105,7 +105,7 @@ test("只有在线 Phantom 允许管理开机自启", () => {
   assert.equal(canManageBootPersistence({ agent: "Phantom", status: "active" }), true);
   assert.equal(canManageBootPersistence({ agent: "Phantom", status: "sleep" }), false);
   assert.equal(canManageBootPersistence({ agent: "Specter", status: "active" }), false);
-  assert.equal(canManageBootPersistence({ agent: "Demon", status: "active" }), false);
+  assert.equal(canManageBootPersistence({ agent: "Archon", status: "active" }), false);
   assert.match(bootPersistenceUnavailableReason({ agent: "Specter", status: "active" }) ?? "", /Phantom/);
   assert.match(bootPersistenceUnavailableReason({ agent: "Phantom", status: "sleep" }) ?? "", /休眠/);
 });

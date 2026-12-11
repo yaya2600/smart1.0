@@ -84,12 +84,11 @@ export interface AgentTaskRequest {
   CommandID: string;
   /** 通用 shell 命令固定为 `create`；截图等命令省略。 */
   SubCommand?: string;
-  /**
-   * `CommandProc` create 的五段式载荷：
-   * `{state};{verbose};{piped};{program};{base64(cmd_tail)}`，
-   * 详见 common/src/demon/commands.rs 的 format_proc_create_args。
-   * 注意 JSON 字段名是 `Args`（对应 Rust 字段 arguments）。
-   */
+  /** `CommandProc` create 的明文 UTF-8 命令行（零 Base64）。 */
+  Command?: string;
+  /** `CommandProc` create 是否接管管道回显；缺省 true。 */
+  Piped?: boolean;
+  /** 可选参数字段（仅 `kill` / `modules` / `grep` 等非 create 子命令使用）。 */
   Args?: string;
   /**
    * 文件系统命令的八段式载荷（仅 `CommandFs` 使用）。
@@ -99,12 +98,10 @@ export interface AgentTaskRequest {
    * 格式见 `buildFileListTask`：`path;explorer;subdirs;files_only;dirs_only;;;`。
    */
   Arguments?: string;
-  /** agent 类型，如 `demon` / `specter` / `phantom`。 */
+  /** agent 类型，如 `specter` / `phantom` / `archon`。 */
   AgentType?: string;
   /** 任务附带的文本消息。 */
   TaskMessage?: string;
-  /** 命令名（`shell` / `ls` / `download` 等）；参考实现不下发，留作扩展。 */
-  Command?: string;
 }
 
 /** 结束会话的三种语义，与 Rust 命令 `agent_kill` 的 `mode` 参数一致。 */

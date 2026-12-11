@@ -2,7 +2,7 @@
 
 use red_cell_common::demon::{
     DemonFilesystemCommand, DemonInjectWay, DemonKerberosCommand, DemonProcessCommand,
-    DemonSocketCommand, DemonTokenCommand,
+    DemonSocketCommand, DemonTokenCommand, WINDOWS_CMD_EXE_PATH,
 };
 
 use super::AgentCommandError;
@@ -48,8 +48,13 @@ pub fn encode_fs_payload(
             write_len_prefixed_bytes(&mut payload, &encode_utf16(parts[7]))?;
         }
         DemonFilesystemCommand::Download | DemonFilesystemCommand::Cat => {
-            let path = decode_base64_required(info, &["Arguments"], "Arguments")?;
-            let path = String::from_utf8_lossy(&path).into_owned();
+            // 优先直取明文 UTF-8 `Path`（零 Base64）；仅在旧调用方未传 `Path` 时回退解析 `Arguments`。
+            let path = if let Some(plain) = flat_info_string_from_extra(&info.extra, &["Path"]) {
+                plain
+            } else {
+                let raw = decode_base64_required(info, &["Arguments"], "Arguments")?;
+                String::from_utf8_lossy(&raw).into_owned()
+            };
             write_len_prefixed_bytes(&mut payload, &encode_utf16(&path))?;
         }
         DemonFilesystemCommand::Upload => {
@@ -65,15 +70,24 @@ pub fn encode_fs_payload(
             write_len_prefixed_bytes(&mut payload, &encode_utf16(&path))?;
         }
         DemonFilesystemCommand::Copy | DemonFilesystemCommand::Move => {
-            let args = required_string(info, &["Arguments"], "Arguments")?;
-            let parts = args.splitn(2, ';').collect::<Vec<_>>();
-            if parts.len() != 2 {
-                return Err(AgentCommandError::MissingField { field: "Arguments" });
-            }
-            let from = String::from_utf8_lossy(&decode_base64_field("Arguments[0]", parts[0])?)
-                .into_owned();
-            let to = String::from_utf8_lossy(&decode_base64_field("Arguments[1]", parts[1])?)
-                .into_owned();
+            // 优先直取明文 `From` / `To`（零 Base64），否则兼容旧 `Arguments` 分号拼接形态。
+            let (from, to) = if let (Some(from), Some(to)) = (
+                flat_info_string_from_extra(&info.extra, &["From"]),
+                flat_info_string_from_extra(&info.extra, &["To"]),
+            ) {
+                (from, to)
+            } else {
+                let args = required_string(info, &["Arguments"], "Arguments")?;
+                let parts = args.splitn(2, ';').collect::<Vec<_>>();
+                if parts.len() != 2 {
+                    return Err(AgentCommandError::MissingField { field: "Arguments" });
+                }
+                let from = String::from_utf8_lossy(&decode_base64_field("Arguments[0]", parts[0])?)
+                    .into_owned();
+                let to = String::from_utf8_lossy(&decode_base64_field("Arguments[1]", parts[1])?)
+                    .into_owned();
+                (from, to)
+            };
             write_len_prefixed_bytes(&mut payload, &encode_utf16(&from))?;
             write_len_prefixed_bytes(&mut payload, &encode_utf16(&to))?;
         }
@@ -81,6 +95,25 @@ pub fn encode_fs_payload(
     }
 
     Ok(payload)
+}
+
+/// 将明文命令行规整为 `cmd.exe` 的 `/c <inner>` 参数尾巴（零 Base64）。
+///
+/// 若调用方已带 `cmd.exe /c` 前缀则先剥除避免嵌套 CMD；空命令也保留 `/c ` 以兼容
+/// Phantom 侧对 `/c ` 前缀的识别。
+fn format_cmd_exe_tail(command_line: &str) -> String {
+    const CMD_EXE_C: &[u8] = b"cmd.exe /c";
+    let trimmed = command_line.trim_start();
+    let inner = if trimmed
+        .as_bytes()
+        .get(..CMD_EXE_C.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(CMD_EXE_C))
+    {
+        trimmed.get(CMD_EXE_C.len()..).unwrap_or("").trim_start()
+    } else {
+        trimmed
+    };
+    format!("/c {}", inner.trim_end())
 }
 
 pub fn encode_proc_command_payload(
@@ -96,22 +129,39 @@ pub fn encode_proc_command_payload(
             write_u32(&mut payload, pid);
         }
         DemonProcessCommand::Create => {
-            let arguments = required_string(info, &["Args", "Arguments"], "Args")?;
-            let parts = arguments.splitn(5, ';').collect::<Vec<_>>();
-            if parts.len() != 5 {
-                return Err(AgentCommandError::InvalidProcessCreateArguments);
-            }
+            // 优先走明文 UTF-8 `Command` 字段（零 Base64、无分号拼接）；仅在缺省时兼容旧五段式 `Args`。
+            let (state, verbose, piped, program, process_args) =
+                if let Some(command) = flat_info_string_from_extra(&info.extra, &["Command"]) {
+                    let state = optional_u32(info, &["State"]).unwrap_or(0);
+                    let verbose = extra_bool(info, &["Verbose"]).unwrap_or(true);
+                    let piped = extra_bool(info, &["Piped"]).unwrap_or(true);
+                    let program = flat_info_string_from_extra(&info.extra, &["Program"])
+                        .unwrap_or_else(|| WINDOWS_CMD_EXE_PATH.to_owned());
+                    let process_args = if program.eq_ignore_ascii_case(WINDOWS_CMD_EXE_PATH) {
+                        format_cmd_exe_tail(&command)
+                    } else {
+                        command
+                    };
+                    (state, verbose, piped, program, process_args)
+                } else {
+                    let arguments = required_string(info, &["Args", "Arguments"], "Args")?;
+                    let parts = arguments.splitn(5, ';').collect::<Vec<_>>();
+                    if parts.len() != 5 {
+                        return Err(AgentCommandError::InvalidProcessCreateArguments);
+                    }
 
-            let state = parse_u32_field("Args[0]", parts[0])?;
-            let verbose = parse_bool_field("Args[1]", parts[1])?;
-            let piped = parse_bool_field("Args[2]", parts[2])?;
-            let program = parts[3];
-            let process_args = decode_base64_field("Args[4]", parts[4])?;
-            let process_args = String::from_utf8_lossy(&process_args).into_owned();
+                    let state = parse_u32_field("Args[0]", parts[0])?;
+                    let verbose = parse_bool_field("Args[1]", parts[1])?;
+                    let piped = parse_bool_field("Args[2]", parts[2])?;
+                    let program = parts[3].to_owned();
+                    let process_args = decode_base64_field("Args[4]", parts[4])?;
+                    let process_args = String::from_utf8_lossy(&process_args).into_owned();
+                    (state, verbose, piped, program, process_args)
+                };
 
             write_u32(&mut payload, state);
-            // encode_utf16("") produces [0x00,0x00] (length=2 not 0); use [] directly so Demon sets Process=NULL
-            let program_encoded = if program.is_empty() { vec![] } else { encode_utf16(program) };
+            // encode_utf16("") 会产出 [0x00,0x00]（长度 2 而非 0）；空程序名直接写空切片。
+            let program_encoded = if program.is_empty() { vec![] } else { encode_utf16(&program) };
             write_len_prefixed_bytes(&mut payload, &program_encoded)?;
             write_len_prefixed_bytes(&mut payload, &encode_utf16(&process_args))?;
             write_u32(&mut payload, u32::from(piped));
@@ -731,6 +781,44 @@ mod tests {
 
         let expected = cat(&[le32(10), len_prefixed(&utf16z(path))]);
         assert_eq!(encode_fs_payload(&fs_task("cat", &encoded)).expect("cat"), expected);
+    }
+
+    #[test]
+    fn fs_download_and_copy_accept_plain_utf8_fields_without_base64() {
+        let mut dl = with_extras(&[("Path", r"C:\中文\a.bin")]);
+        dl.sub_command = Some("download".to_owned());
+        assert_eq!(
+            encode_fs_payload(&dl).expect("plain download"),
+            cat(&[le32(2), len_prefixed(&utf16z(r"C:\中文\a.bin"))])
+        );
+
+        let mut cp = with_extras(&[("From", r"C:\src.txt"), ("To", r"D:\dst.txt")]);
+        cp.sub_command = Some("copy".to_owned());
+        assert_eq!(
+            encode_fs_payload(&cp).expect("plain copy"),
+            cat(&[
+                le32(7),
+                len_prefixed(&utf16z(r"C:\src.txt")),
+                len_prefixed(&utf16z(r"D:\dst.txt"))
+            ])
+        );
+    }
+
+    #[test]
+    fn proc_create_accepts_plain_command_without_base64() {
+        let mut info = with_extras(&[("Command", "cmd.exe /c echo 你好")]);
+        info.sub_command = Some("create".to_owned());
+        info.extra.insert("Piped".to_owned(), serde_json::Value::Bool(false));
+        let payload = encode_proc_command_payload(&info).expect("plain proc create");
+        let expected = cat(&[
+            le32(4),
+            le32(0),
+            len_prefixed(&utf16z(WINDOWS_CMD_EXE_PATH)),
+            len_prefixed(&utf16z("/c echo 你好")),
+            le32(0),
+            le32(1),
+        ]);
+        assert_eq!(payload, expected);
     }
 
     #[test]

@@ -34,7 +34,6 @@ test("formatBytes 对空值与非法值返回占位符", () => {
 });
 
 test("payloadAgentFromName 按文件名前缀识别 agent", () => {
-  assert.equal(payloadAgentFromName("demon.x64.exe"), "demon");
   assert.equal(payloadAgentFromName("Archon.x86.dll"), "archon");
   assert.equal(payloadAgentFromName("phantom.x64.exe"), "phantom");
   assert.equal(payloadAgentFromName("specter.x64.exe"), "specter");
@@ -62,13 +61,13 @@ test("buildPayloadBody 只在显式提供时发送可选字段", () => {
     listener: "default",
     arch: "x64",
     format: "exe",
-    agent: "demon",
+    agent: "archon",
   });
   assert.deepEqual(minimal, {
     listener: "default",
     arch: "x64",
     format: "exe",
-    agent: "demon",
+    agent: "archon",
   });
   assert.equal("sleep" in minimal, false);
 

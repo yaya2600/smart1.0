@@ -26,7 +26,7 @@ const ARCH_OPTIONS: PayloadArch[] = ["x64", "x86"];
 /**
  * 输出格式档位；顺序即按钮顺序。
  *
- * 后两档只对 Demon / Archon 开放：`staged` 是 stager，`raw` 是裸 shellcode。
+ * 后两档只对 Archon 开放：`staged` 是 stager，`raw` 是裸 shellcode。
  */
 const FORMAT_OPTIONS: PayloadFormat[] = ["exe", "dll", "bin", "staged", "raw"];
 
@@ -66,8 +66,8 @@ export function PayloadBuildDialog({
     const running = listeners.find(isListenerRunning);
     return running?.name ?? listeners[0]?.name ?? "";
   });
-  // agent 类型
-  const [agent, setAgent] = useState<PayloadAgent>("demon");
+  // agent 类型（默认主推 Specter）
+  const [agent, setAgent] = useState<PayloadAgent>("specter");
   // 目标架构
   const [arch, setArch] = useState<PayloadArch>("x64");
   // 输出格式
@@ -82,10 +82,10 @@ export function PayloadBuildDialog({
   // Rust agent 的构建管线只产出 exe，且目标是 64 位；切换时同步纠正另外两个字段
   const isRustAgent = RUST_AGENTS.includes(agent);
 
-  // 能力查询晚于弹窗打开时，可能先选中 Phantom；确认不可构建后回退到 Demon，
+  // 能力查询晚于弹窗打开时，可能先选中 Phantom；确认不可构建后回退到 Specter，
   // 避免提交按钮仍可点击、最终由服务端报错。
   useEffect(() => {
-    if (agent === "phantom" && !phantomBuildable) setAgent("demon");
+    if (agent === "phantom" && !phantomBuildable) setAgent("specter");
   }, [agent, phantomBuildable]);
 
   useEffect(() => {
@@ -304,7 +304,7 @@ export function PayloadBuildDialog({
             {phantomBuildable
               ? isRustAgent
                 ? "Phantom / Specter 是 Rust agent，只产出 64 位二进制（Specter 为 Windows 可执行文件，Phantom 为 Linux ELF），架构与格式已锁定。"
-                : "Demon / Archon 由 C/ASM 交叉编译，支持 x64 / x86 与 exe / dll / bin / staged / raw；raw 仅 x64。"
+                : "Archon 由 C/ASM 交叉编译，支持 x64 / x86 与 exe / dll / bin / staged / raw；raw 仅 x64。"
               : "未找到 zig，暂时不能构建 Phantom。执行 pip install ziglang 后重新打开本弹窗即可；若 zig 已装好，请确认 ZIG 环境变量指向 zig.exe。"}
           </p>
 

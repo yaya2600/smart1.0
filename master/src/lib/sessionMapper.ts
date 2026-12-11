@@ -4,7 +4,7 @@
 //! `[AgentRecord, listener_name, agent_kind]` 三元组：
 //! - `AgentRecord` 字段全集见 common/src/domain/agents.rs；
 //! - `listener_name` 由 core 侧 join 得到，不在记录体内；
-//! - `agent_kind` 是 Demon / Archon / Phantom / Specter 之一。
+//! - `agent_kind` 是 Archon / Phantom / Specter 之一。
 //! 目标结构：src/lib/sessionTypes.ts 的 `SessionRecord`，字段与原型
 //! pic/index.html 的 data-* 属性同名，因此映射后可直接复用原有渲染与筛选逻辑。
 import type { AgentKind, SessionRecord, SessionStatus } from "./sessionTypes";
@@ -39,7 +39,7 @@ export interface ApiAgentInfo {
   LastCallIn: string;
   Listener: string;
   /**
-   * 会话所属 Agent 家族：Demon / Archon / Phantom / Specter。
+   * 会话所属 Agent 家族：Archon / Phantom / Specter。
    *
    * v2 不放在记录体里，而是三元组的第三项；本字段仅用于把
    * `toSessionRecordsFromTriples` 合成后的临时对象接入同一套映射逻辑。
@@ -96,7 +96,6 @@ export function toShortId(agentId: number): string {
  */
 export function toAgentKind(agentType: string | undefined, processName = ""): AgentKind {
   switch (agentType) {
-    case "Demon":
     case "Archon":
     case "Phantom":
     case "Specter":
@@ -106,10 +105,9 @@ export function toAgentKind(agentType: string | undefined, processName = ""): Ag
   }
   const lower = processName.toLowerCase();
   if (lower.includes("phantom")) return "Phantom";
-  if (lower.includes("specter")) return "Specter";
   if (lower.includes("archon")) return "Archon";
-  // 其余（含 demon.exe）回落 Demon：Demon 是默认家族，也是历史数据最可能的来源
-  return "Demon";
+  // 其余未知或历史记录默认归为 Specter。
+  return "Specter";
 }
 
 /**

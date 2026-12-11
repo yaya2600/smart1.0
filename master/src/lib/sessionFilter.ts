@@ -55,7 +55,7 @@ function osFamily(row: SessionRecord): "windows" | "linux" | "other" {
   if (/^Windows/i.test(row.os)) return "windows";
   if (/Linux|Ubuntu/i.test(row.os)) return "linux";
   if (row.agent === "Phantom" || row.processPath?.startsWith("/")) return "linux";
-  if (row.agent === "Specter" || row.agent === "Demon" || row.agent === "Archon") {
+  if (row.agent === "Specter" || row.agent === "Archon") {
     return "windows";
   }
   return "other";

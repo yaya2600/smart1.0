@@ -40,7 +40,7 @@ function makeFakeGateway(): FakeGateway {
 
 test("submitPayloadBuild 未填可选字段时不发送该键", async () => {
   const fake = makeFakeGateway();
-  await submitPayloadBuild({ listener: "default", arch: "x86", format: "exe", agent: "demon" }, fake.gateway);
+  await submitPayloadBuild({ listener: "default", arch: "x86", format: "exe", agent: "archon" }, fake.gateway);
   const sent = fake.buildCalls[0];
   assert.equal("sleep" in sent, false);
 });
@@ -50,7 +50,7 @@ test("submitPayloadBuild 对缺失 job_id 的返回抛错", async () => {
   fake.gateway.build = async () => ({});
   await assert.rejects(
     () =>
-      submitPayloadBuild({ listener: "default", arch: "x64", format: "exe", agent: "demon" }, fake.gateway),
+      submitPayloadBuild({ listener: "default", arch: "x64", format: "exe", agent: "archon" }, fake.gateway),
     /未返回 job_id/,
   );
 });

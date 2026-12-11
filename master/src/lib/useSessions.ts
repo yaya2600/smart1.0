@@ -1,18 +1,21 @@
-//! 会话数据源 hook：经 Tauri command 拉取真实 agent 记录。
+//! 会话数据源 hook：经 Tauri command 拉取真实 agent 记录 + 订阅 `agent:event` 实时更新。
 //!
 //! 行为约定：
-//! - 首次挂载立即拉一次；之后按 REFRESH_INTERVAL_MS 周期刷新，让「最后心跳」
-//!   一列有时间推进的效果（与每 2 秒心跳的 agent 节奏匹配）。
+//! - 首次挂载立即拉一次，同时订阅 `agent:event`（250ms 防抖），有上下线/回调即刻刷新；
+//! - 后台保留 15s 低频对账（仅前台可见时运行），用于推进「最后心跳」相对时间文案；
 //! - 拉取失败时保留上一次成功的数据，仅把 error 暴露给界面提示；
 //!   从未成功过则保持空列表，绝不注入演示数据。
-//! - 页面隐藏时暂停轮询，回到前台再恢复，避免无谓请求。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { agentList, withTimeout } from "./commands";
+import { onAgentEvent, type Unlisten } from "./events";
 import { toSessionRecordsFromTriples } from "./sessionMapper";
 import type { SessionRecord } from "./sessionTypes";
 
-/** 轮询间隔，单位毫秒。取 3000：agent 默认 2 秒心跳，3 秒刷新足够跟上。 */
-const REFRESH_INTERVAL_MS = 3000;
+/** 事件触发防抖窗口，单位毫秒：合并短时间内的连续回执/心跳广播。 */
+const EVENT_DEBOUNCE_MS = 250;
+
+/** 低频对账间隔，单位毫秒：用于刷新相对心跳时间，替代旧 3s 高频轮询。 */
+const RECONCILE_INTERVAL_MS = 15_000;
 
 /** 拉取超时，单位毫秒。取 8000：与 Rust 侧 10 秒上限留出余量。 */
 const REQUEST_TIMEOUT_MS = 8000;
@@ -35,8 +38,15 @@ export function useSessions(): UseSessionsResult {
   const [loading, setLoading] = useState(true);
   // 组件卸载后不再写状态，避免开发模式 StrictMode 双挂载时产生过期更新。
   const disposedRef = useRef(false);
+  const inFlightRef = useRef(false);
+  const queuedRef = useRef(false);
 
   const fetchOnce = useCallback(async () => {
+    if (inFlightRef.current) {
+      queuedRef.current = true;
+      return;
+    }
+    inFlightRef.current = true;
     try {
       // agent_list 返回 [AgentRecord, listener, kind] 三元组数组。
       const agents = await withTimeout(agentList<unknown[]>(), REQUEST_TIMEOUT_MS);
@@ -50,44 +60,75 @@ export function useSessions(): UseSessionsResult {
       // 失败时只记录错误，保留上一次成功的数据；没有成功过就继续显示空列表。
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (!disposedRef.current) setLoading(false);
+      inFlightRef.current = false;
+      if (!disposedRef.current) {
+        setLoading(false);
+        if (queuedRef.current) {
+          queuedRef.current = false;
+          void fetchOnce();
+        }
+      }
     }
   }, []);
 
-  // 首次加载 + 周期轮询 + 页面可见性联动。
+  // 首次加载 + 事件驱动刷新 + 15s 低频对账（后台暂停）。
   useEffect(() => {
     disposedRef.current = false;
-    let timer: ReturnType<typeof setInterval> | undefined;
+    let reconcileTimer: ReturnType<typeof setInterval> | undefined;
+    let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+    let unlisten: Unlisten | undefined;
 
-    const startPolling = () => {
-      if (timer !== undefined) return;
-      timer = setInterval(() => {
+    const scheduleEventRefresh = () => {
+      if (disposedRef.current || document.visibilityState !== "visible") return;
+      if (debounceTimer !== undefined) return;
+      debounceTimer = setTimeout(() => {
+        debounceTimer = undefined;
         void fetchOnce();
-      }, REFRESH_INTERVAL_MS);
+      }, EVENT_DEBOUNCE_MS);
     };
 
-    const stopPolling = () => {
-      if (timer === undefined) return;
-      clearInterval(timer);
-      timer = undefined;
+    const startReconcile = () => {
+      if (reconcileTimer !== undefined) return;
+      reconcileTimer = setInterval(() => {
+        void fetchOnce();
+      }, RECONCILE_INTERVAL_MS);
+    };
+
+    const stopReconcile = () => {
+      if (reconcileTimer === undefined) return;
+      clearInterval(reconcileTimer);
+      reconcileTimer = undefined;
     };
 
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
         void fetchOnce();
-        startPolling();
+        startReconcile();
       } else {
-        stopPolling();
+        stopReconcile();
       }
     };
 
     void fetchOnce();
-    startPolling();
+    startReconcile();
     document.addEventListener("visibilitychange", onVisibilityChange);
+    void onAgentEvent(() => scheduleEventRefresh())
+      .then((fn) => {
+        if (disposedRef.current) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // 非 Tauri 预览环境无事件桥，继续靠低频对账兜底。
+      });
 
     return () => {
       disposedRef.current = true;
-      stopPolling();
+      stopReconcile();
+      if (debounceTimer !== undefined) clearTimeout(debounceTimer);
+      unlisten?.();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [fetchOnce]);

@@ -1,16 +1,16 @@
-// 监听器数据源 hook：经 Tauri command 拉取真实监听器列表。
+// 监听器数据源 hook：经 Tauri command 拉取真实监听器列表，事件驱动更新（零轮询）。
 //
 // 行为约定：
-// - 首次挂载立即拉取一次，之后按 REFRESH_INTERVAL_MS 周期刷新；
+// - 首次挂载、回到前台、写操作后或收到后端 `agent:event` 时刷新，无定时轮询；
 // - 拉取失败时保留上一次成功的数据，只把 error 暴露给界面提示；
-// - 页面隐藏时暂停轮询，回到前台立即补一次；
 // - 返回值必须是数组，避免后端异常返回把界面渲染成空白。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listenerList, withTimeout } from "./commands";
+import { onAgentEvent, type Unlisten } from "./events";
 import type { ApiListenerSummary } from "./listenerTypes";
 
-/** 轮询间隔，单位毫秒。取 8000：监听器状态变化不频繁，避免无谓调用。 */
-const REFRESH_INTERVAL_MS = 8_000;
+/** 事件刷新防抖窗口，单位毫秒。 */
+const EVENT_DEBOUNCE_MS = 250;
 
 /** 单次调用超时，单位毫秒。与 Rust 侧 10 秒上限留出余量。 */
 const REQUEST_TIMEOUT_MS = 8_000;
@@ -86,37 +86,40 @@ export function useListeners(): UseListenersResult {
 
   useEffect(() => {
     mountedRef.current = true;
-    let timer: ReturnType<typeof setInterval> | undefined;
+    let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+    let unlisten: Unlisten | undefined;
 
-    const startPolling = () => {
-      if (timer !== undefined) return;
-      timer = setInterval(() => {
+    const scheduleRefresh = () => {
+      if (!mountedRef.current || document.visibilityState !== "visible") return;
+      if (debounceTimer !== undefined) return;
+      debounceTimer = setTimeout(() => {
+        debounceTimer = undefined;
         void fetchOnce();
-      }, REFRESH_INTERVAL_MS);
-    };
-
-    const stopPolling = () => {
-      if (timer === undefined) return;
-      clearInterval(timer);
-      timer = undefined;
+      }, EVENT_DEBOUNCE_MS);
     };
 
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
         void fetchOnce();
-        startPolling();
-      } else {
-        stopPolling();
       }
     };
 
     void fetchOnce();
-    startPolling();
     document.addEventListener("visibilitychange", onVisibilityChange);
+    void onAgentEvent(() => scheduleRefresh())
+      .then((fn) => {
+        if (!mountedRef.current) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
 
     return () => {
       mountedRef.current = false;
-      stopPolling();
+      if (debounceTimer !== undefined) clearTimeout(debounceTimer);
+      unlisten?.();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [fetchOnce]);

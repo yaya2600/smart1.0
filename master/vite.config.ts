@@ -39,5 +39,23 @@ export default defineConfig({
   build: {
     target: "chrome105",
     outDir: "dist",
+    rollupOptions: {
+      output: {
+        // 按第三方重依赖拆包，避免首屏生成 1.3 MB 单体 chunk，提升浏览器缓存与解析速度。
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (id.includes("@xterm/")) return "vendor-xterm";
+          if (id.includes("react-markdown") || id.includes("remark-") || id.includes("micromark") || id.includes("mdast") || id.includes("hast") || id.includes("unist")) {
+            return "vendor-markdown";
+          }
+          if (id.includes("lucide-react")) return "vendor-icons";
+          if (id.includes("@radix-ui/")) return "vendor-radix";
+          if (id.includes("react-dom") || id.includes("react-router") || id.includes("/react/")) {
+            return "vendor-react";
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

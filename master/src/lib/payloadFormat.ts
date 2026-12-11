@@ -12,15 +12,14 @@ const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
 /** 相邻单位之间的换算基数。 */
 const BYTE_STEP = 1024;
 
-/** agent 识别顺序：必须按前缀长度从长到短无关，四个名字互不为前缀，顺序仅影响稳定性。 */
-export const AGENT_ORDER: PayloadAgent[] = ["demon", "archon", "phantom", "specter"];
+/** agent 识别顺序：主推 Specter / Phantom / Archon。 */
+export const AGENT_ORDER: PayloadAgent[] = ["specter", "phantom", "archon"];
 
 /** agent 小写类型 → 界面显示名。 */
 export const AGENT_LABELS: Record<PayloadAgent, string> = {
-  demon: "Demon",
-  archon: "Archon",
-  phantom: "Phantom",
   specter: "Specter",
+  phantom: "Phantom",
+  archon: "Archon",
 };
 
 /**

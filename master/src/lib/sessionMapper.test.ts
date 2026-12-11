@@ -111,8 +111,8 @@ test("三元组转会话记录：坏项逐条丢弃", () => {
       null,
       {},
       [agent()],
-      ["x", "http-main", "Demon"],
-      [agent({ AgentID: 0x00000002 }), "http-main", "Demon"],
+      ["x", "http-main", "Archon"],
+      [agent({ AgentID: 0x00000002 }), "http-main", "Archon"],
     ],
     Date.parse("2026-10-25T00:00:05Z"),
   );
