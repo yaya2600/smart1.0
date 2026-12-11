@@ -711,7 +711,9 @@ async fn set_replay_lockout_params_rejects_zero_duration() -> Result<(), Teamser
 
     // Sanity-check: the default duration is positive, so the lockout must last at
     // least a few seconds.
-    assert!(REPLAY_LOCKOUT_DURATION_SECS > 0, "compile-time default must be positive");
+    const {
+        assert!(REPLAY_LOCKOUT_DURATION_SECS > 0, "compile-time default must be positive");
+    }
 
     Ok(())
 }

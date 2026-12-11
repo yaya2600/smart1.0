@@ -321,11 +321,11 @@ async fn fs_download_over_kcp_runs_open_write_close() {
             states.push(state.to_owned());
         }
         // 完成回执的定位文本写在 extra["Message"]，output 列是空的。
-        if let Some(text) = message.info.extra.get("Message").and_then(|value| value.as_str()) {
-            if text.contains("Finished download of file") {
-                finished = true;
-                break;
-            }
+        if let Some(text) = message.info.extra.get("Message").and_then(|value| value.as_str())
+            && text.contains("Finished download of file")
+        {
+            finished = true;
+            break;
         }
         if states.len() > 8 {
             break;

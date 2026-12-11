@@ -542,7 +542,7 @@ async fn concurrent_appends_keep_chunks_intact() -> Result<(), Box<dyn std::erro
     let content = tokio::fs::read(&spool_path).await?;
     assert_eq!(content.len(), 64);
     // 每个 4 字节块必须完整来自同一次 append，不能被别的 chunk 切开。
-    for block in content.chunks_exact(4) {
+    for block in content.as_chunks::<4>().0 {
         assert!(block.iter().all(|byte| *byte == block[0]), "chunk 被撕裂: {block:?}");
     }
     let finished = tracker.finish(0xAAAA_CCCC, 0x79).await;

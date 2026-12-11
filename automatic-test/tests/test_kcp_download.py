@@ -20,12 +20,14 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from lib.kcp_download import (
     assert_no_kcp_anomalies,
     count_kcp_2515,
+    invoke_cdp_helper,
     new_agent_id_for_host,
     read_agent_ids_for_host,
     read_latest_agent_id,
     read_public_key_from_db,
     read_public_key_from_logs,
     read_transfer_row,
+    resolve_cdp_runner,
     wait_for_download_loot,
 )
 from lib.wait import ScenarioFailed
@@ -242,6 +244,31 @@ class LogParsingTests(unittest.TestCase):
         for needle in ("no data plane; message dropped", "channel table mismatch"):
             with self.assertRaises(ScenarioFailed):
                 assert_no_kcp_anomalies([_json_line("boom: " + needle)])
+
+
+class CdpRunnerTests(unittest.TestCase):
+    def test_resolve_cdp_runner_prefers_python_helper(self):
+        runner = resolve_cdp_runner()
+        self.assertIsNotNone(runner)
+        exe, script = runner
+        self.assertEqual(exe, sys.executable)
+        self.assertEqual(script.name, "invoke_cdp.py")
+        self.assertTrue(script.is_file())
+
+    def test_python_cdp_helper_rejects_missing_required_env(self):
+        exe, script = resolve_cdp_runner()
+        with self.assertRaises(ScenarioFailed) as ctx:
+            invoke_cdp_helper(
+                exe,
+                script,
+                agent_id="",
+                remote_path="",
+                payload_b64="",
+                cdp_port=9333,
+                mode="start",
+                timeout=10.0,
+            )
+        self.assertIn("SMARTLINK_AGENT_ID", str(ctx.exception))
 
 
 if __name__ == "__main__":

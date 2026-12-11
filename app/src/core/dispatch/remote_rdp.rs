@@ -201,7 +201,7 @@ pub(super) async fn rdp_open(core: &Core, params: &Value) -> Result<Value, ToolE
     if let Err(error) = core.remote_rdp.open(session_id, options).await {
         // 建连失败必须把状态推到 Failed，否则前端会一直停在「连接中」。
         core.remote.set_state(session, SessionState::Failed);
-        return Err(ToolError::api(error.code(), format!("RDP 建连失败：{error}")));
+        return Err(ToolError::api(error.code(), format!("RDP 建连失败：{}", error.message())));
     }
     core.remote.set_state(session, SessionState::Ready);
     tracing::info!(target: REMOTE_LOG_TARGET, session_id, host = %host, port, "RDP 会话已就绪");

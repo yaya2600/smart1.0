@@ -29,8 +29,8 @@ from lib.deploy import (DeployError, ensure_work_dir, execute_background,
     firewall_remove_outbound_tcp, firewall_remove_program, run_remote, upload)
 from lib.kcp_download import (assert_no_kcp_anomalies, count_kcp_2515,
     invoke_cdp_helper, new_agent_id_for_host, read_agent_ids_for_host,
-    read_public_key_from_db,
-    read_public_key_from_logs, read_transfer_row, wait_for_download_loot)
+    read_public_key_from_db, read_public_key_from_logs, read_transfer_row,
+    resolve_cdp_runner, wait_for_download_loot)
 from lib.wait import ScenarioFailed
 
 DESCRIPTION = "跨机（windows2）KCP 2515 下载落库"
@@ -155,11 +155,10 @@ def run(ctx) -> None:
     specter_exe = resolve_specter_exe(repo_root)
     if specter_exe is None:
         raise ScenarioSkipped("未找到 Specter 可执行文件")
-    node_exe = shutil.which("node")
-    if node_exe is None:
-        raise ScenarioSkipped("PATH 里没有 node，无法通过 CDP 下发命令")
-    if not _CDP_SCRIPT.is_file():
-        raise ScenarioFailed(f"CDP 辅助脚本不存在: {_CDP_SCRIPT}")
+    cdp_runner = resolve_cdp_runner()
+    if cdp_runner is None:
+        raise ScenarioSkipped("未找到 Python CDP 助手或 node，无法通过 CDP 下发命令")
+    node_exe, cdp_script = cdp_runner
     local_ip = _detect_local_ip(target.host)
     if local_ip is None:
         raise ScenarioSkipped(f"无法探测面朝 {target.host} 的本机地址")
@@ -277,7 +276,7 @@ def run(ctx) -> None:
         # 第一次 CDP：下发屏幕流，注册 KCP 2515 依赖的 UDP 数据面。
         screen_since = time.time()
         invoke_cdp_helper(
-            node_exe, _CDP_SCRIPT, agent_id=demon_id, remote_path=remote_source,
+            node_exe, cdp_script, agent_id=demon_id, remote_path=remote_source,
             payload_b64=screen_payload, cdp_port=_CDP_PORT, mode="start",
             timeout=_CDP_TIMEOUT_SECS,
         )
@@ -287,7 +286,7 @@ def run(ctx) -> None:
         # 第二次 CDP：下发下载；两次间隔必须小于 60 秒命令窗口。
         download_since = time.time()
         invoke_cdp_helper(
-            node_exe, _CDP_SCRIPT, agent_id=demon_id, remote_path=remote_source,
+            node_exe, cdp_script, agent_id=demon_id, remote_path=remote_source,
             payload_b64=screen_payload, cdp_port=_CDP_PORT, mode="download",
             timeout=_CDP_TIMEOUT_SECS,
         )

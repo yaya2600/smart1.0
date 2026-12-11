@@ -28,6 +28,14 @@ impl Core {
         self.remote_targets.list().await
     }
 
+    /// 按主键读取单个远程目标；不存在返回 `Ok(None)`。
+    pub async fn get_remote_target(
+        &self,
+        id: i64,
+    ) -> Result<Option<RemoteTarget>, TeamserverError> {
+        self.remote_targets.get(id).await
+    }
+
     /// 新建远程目标；`secret` 非空时先写保险箱再挂指针，目标落库失败则清理孤儿密文。
     pub async fn create_remote_target(
         &self,

@@ -2069,7 +2069,7 @@ mod tests {
                 "RC_AI_TEST_BASE_KEY",
                 None,
                 "profiles/rc_ai_key.txt",
-                &[root.clone()],
+                std::slice::from_ref(&root),
             )
             .expect("按基准目录应能读到凭证文件");
             assert_eq!(key.as_deref(), Some("sk-from-profile-dir"));
@@ -2488,8 +2488,10 @@ mod tests {
     /// 仅保存预算而无供应商时，即使环境变量存在 RC_AI_API_KEY 也不得合成空 base_url 供应商导致启动崩溃。
     #[test]
     fn empty_providers_with_api_key_env_starts_in_disabled_state() {
-        let mut profile = Profile::default();
-        profile.ai = Some(AiConfig::from_providers(Vec::new(), String::new()));
+        let profile = Profile {
+            ai: Some(AiConfig::from_providers(Vec::new(), String::new())),
+            ..Profile::default()
+        };
 
         temp_env::with_var("RC_AI_API_KEY", Some("sk-dummy-key-for-test"), || {
             let runtime = AiRuntime::from_profile(&profile)

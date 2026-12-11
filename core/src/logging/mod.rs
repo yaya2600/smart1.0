@@ -103,12 +103,11 @@ mod tests {
                     Some(log_file(&log_dir, "teamserver.log", LogRotation::Never)),
                 );
 
-                let guard = match init_tracing(Some(&profile), false) {
+                let _guard = match init_tracing(Some(&profile), false) {
                     Ok(guard) => guard,
                     Err(error) => panic!("json file logging init should succeed: {error}"),
                 };
                 tracing::info!(marker = "json_file_format_test", "hello from json test");
-                drop(guard);
             }
             "pretty_file_format" => {
                 let log_dir = match env::var(SUBPROCESS_LOG_DIR_ENV) {
@@ -121,12 +120,11 @@ mod tests {
                     Some(log_file(&log_dir, "teamserver.log", LogRotation::Never)),
                 );
 
-                let guard = match init_tracing(Some(&profile), false) {
+                let _guard = match init_tracing(Some(&profile), false) {
                     Ok(guard) => guard,
                     Err(error) => panic!("pretty file logging init should succeed: {error}"),
                 };
                 tracing::info!(marker = "pretty_file_format_test", "hello from pretty test");
-                drop(guard);
             }
             "invalid_filter" => {
                 let filter = match env::var(SUBPROCESS_FILTER_ENV) {
@@ -496,16 +494,16 @@ mod tests {
             assert!(obj.contains_key("timestamp"), "JSON record should have 'timestamp' field");
             assert!(obj.contains_key("level"), "JSON record should have 'level' field");
             assert!(obj.contains_key("fields"), "JSON record should have 'fields' field");
-            if let Some(fields) = obj.get("fields").and_then(|f| f.as_object()) {
-                if fields.get("marker").and_then(|m| m.as_str()) == Some("json_file_format_test") {
-                    found_marker = true;
-                    let message = fields.get("message").and_then(|m| m.as_str());
-                    assert_eq!(
-                        message,
-                        Some("hello from json test"),
-                        "JSON record should contain the emitted message"
-                    );
-                }
+            if let Some(fields) = obj.get("fields").and_then(|f| f.as_object())
+                && fields.get("marker").and_then(|m| m.as_str()) == Some("json_file_format_test")
+            {
+                found_marker = true;
+                let message = fields.get("message").and_then(|m| m.as_str());
+                assert_eq!(
+                    message,
+                    Some("hello from json test"),
+                    "JSON record should contain the emitted message"
+                );
             }
         }
         assert!(found_marker, "log file should contain the marker record");

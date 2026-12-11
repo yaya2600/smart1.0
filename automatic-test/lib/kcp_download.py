@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -49,6 +51,24 @@ _LOG_MAX_LINES = 200_000
 
 #: CDP 脚本允许的三种模式：只下发屏幕流、只下发下载、两者都做。
 _VALID_MODES = ("start", "download", "both")
+
+#: 优先使用的零依赖 Python CDP 脚本与 Node 回退脚本路径。
+_PY_CDP_SCRIPT = Path(__file__).resolve().parent / "invoke_cdp.py"
+_MJS_CDP_SCRIPT = Path(__file__).resolve().parent / "invoke_cdp.mjs"
+
+
+def resolve_cdp_runner() -> tuple[str, Path] | None:
+    """解析可用的 CDP 执行器与脚本路径。
+
+    优先使用纯标准库 Python 实现（``invoke_cdp.py``），使场景 35/36/37 在无 Node.js
+    的 Windows 靶机环境也能直接运行；缺失时回退到 ``node`` + ``invoke_cdp.mjs``。
+    """
+    if _PY_CDP_SCRIPT.is_file():
+        return (sys.executable, _PY_CDP_SCRIPT)
+    node_exe = shutil.which("node")
+    if node_exe is not None and _MJS_CDP_SCRIPT.is_file():
+        return (node_exe, _MJS_CDP_SCRIPT)
+    return None
 
 
 def invoke_cdp_helper(

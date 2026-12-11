@@ -884,12 +884,12 @@ fn big_endian_counter_direction_is_not_little_endian() {
     // LE advance of [0x00,...,0xFF, 0x00,...]: byte 0 = 0xFF → 0x00, byte 1 += 1.
     let mut le_advanced = iv_be_carry;
     // Simulate LE increment: start at index 0, carry up.
-    for i in 0..AGENT_IV_LENGTH {
-        if le_advanced[i] < 255 {
-            le_advanced[i] += 1;
+    for byte in le_advanced.iter_mut().take(AGENT_IV_LENGTH) {
+        if *byte < 255 {
+            *byte += 1;
             break;
         }
-        le_advanced[i] = 0;
+        *byte = 0;
     }
     let via_le_advance =
         encrypt_agent_data(&key, &le_advanced, plaintext).expect("LE advance encrypt");

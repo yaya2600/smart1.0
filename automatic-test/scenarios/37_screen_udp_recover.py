@@ -33,7 +33,8 @@ from lib.app_boot import (SINGLE_INSTANCE_PORT, count_established,
     stop_process, wait_for_database, wait_for_log_line, wait_for_port_or_exit,
     webview_debug_env)
 from lib.kcp_download import (invoke_cdp_helper, new_agent_id_for_host,
-    read_agent_ids_for_host, read_public_key_from_db, read_public_key_from_logs)
+    read_agent_ids_for_host, read_public_key_from_db, read_public_key_from_logs,
+    resolve_cdp_runner)
 from lib.screen_udp_probe import (RELAY_PORT, StatsProbe, UdpRelay,
     screen_payload)
 from lib.wait import ScenarioFailed
@@ -124,11 +125,10 @@ def run(ctx) -> None:
     specter_exe = resolve_specter_exe(repo_root)
     if specter_exe is None:
         raise ScenarioSkipped("未找到 Specter 可执行文件")
-    node_exe = shutil.which("node")
-    if node_exe is None:
-        raise ScenarioSkipped("PATH 里没有 node，无法通过 CDP 下发命令")
-    if not _CDP_SCRIPT.is_file():
-        raise ScenarioFailed(f"CDP 辅助脚本不存在: {_CDP_SCRIPT}")
+    cdp_runner = resolve_cdp_runner()
+    if cdp_runner is None:
+        raise ScenarioSkipped("未找到 Python CDP 助手或 node，无法通过 CDP 下发命令")
+    node_exe, cdp_script = cdp_runner
 
     run_dir = Path(ctx.run_dir)
     source_text = Path(ctx.app.profile_path).read_text(encoding="utf-8")
@@ -244,7 +244,7 @@ def run(ctx) -> None:
         # 下发 2590：屏幕流发到中继 2607，而不是应用 2601。
         start_since = time.time()
         invoke_cdp_helper(
-            node_exe, _CDP_SCRIPT, agent_id=demon_id,
+            node_exe, cdp_script, agent_id=demon_id,
             remote_path=str(run_dir / _STUB_REMOTE_NAME),
             payload_b64=screen_payload("127.0.0.1", RELAY_PORT),
             cdp_port=_CDP_PORT, mode="start", timeout=_CDP_TIMEOUT_SECS,

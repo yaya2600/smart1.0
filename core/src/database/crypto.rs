@@ -173,6 +173,16 @@ impl DbMasterKey {
     }
 }
 
+/// 单个十六进制字符（ASCII 字节）转数值；非法字符返回 `None`。
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::DbMasterKey;
@@ -257,15 +267,5 @@ mod tests {
         assert!(debug_str.contains("[redacted]"), "key must be redacted in Debug: {debug_str}");
         // Verify none of the actual key bytes appear as hex/base64 in the output.
         assert!(!debug_str.contains("DbMasterKey { key: [") || debug_str.contains("[redacted]"));
-    }
-}
-
-/// 单个十六进制字符（ASCII 字节）转数值；非法字符返回 `None`。
-fn hex_digit(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
     }
 }

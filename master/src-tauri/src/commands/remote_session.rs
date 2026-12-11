@@ -101,8 +101,7 @@ pub struct SshChunkView {
 #[tauri::command]
 pub async fn remote_open(state: State<'_, Arc<Core>>, target_id: i64) -> Result<u64, String> {
     let target = state
-        .remote_targets
-        .get(target_id)
+        .get_remote_target(target_id)
         .await
         .map_err(|error| format!("DATABASE: 读取远程目标失败：{error}"))?
         .ok_or_else(|| format!("NOT_FOUND: 远程目标 {target_id} 不存在"))?;

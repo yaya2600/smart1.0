@@ -343,6 +343,30 @@ fn to_pascal(name: &str) -> String {
     }
 }
 
+/// 计算 Rust agent 的载荷缓存键（十六进制 SHA-256）。
+///
+/// 输入包含 teamserver 版本、agent 名、目标三元组、编译期环境变量与 agent
+/// 源码树指纹。任何一项变化都必须得到不同的键：尤其是源码改动而不改版本号
+/// 的情况，否则会命中旧产物。
+fn rust_agent_cache_key(
+    agent_name: &str,
+    target_triple: &str,
+    cache_input: &str,
+    source_fingerprint: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.update(b"\0");
+    hasher.update(agent_name.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(target_triple.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(source_fingerprint.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(cache_input.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{rust_agent_cache_key, to_pascal};
@@ -392,28 +416,4 @@ mod tests {
         assert_ne!(base, other_target);
         assert_ne!(base, other_env);
     }
-}
-
-/// 计算 Rust agent 的载荷缓存键（十六进制 SHA-256）。
-///
-/// 输入包含 teamserver 版本、agent 名、目标三元组、编译期环境变量与 agent
-/// 源码树指纹。任何一项变化都必须得到不同的键：尤其是源码改动而不改版本号
-/// 的情况，否则会命中旧产物。
-fn rust_agent_cache_key(
-    agent_name: &str,
-    target_triple: &str,
-    cache_input: &str,
-    source_fingerprint: &str,
-) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
-    hasher.update(b"\0");
-    hasher.update(agent_name.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(target_triple.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(source_fingerprint.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(cache_input.as_bytes());
-    format!("{:x}", hasher.finalize())
 }

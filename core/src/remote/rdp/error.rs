@@ -39,6 +39,11 @@ impl RdpError {
     pub fn code(&self) -> &'static str {
         self.code
     }
+
+    /// 面向日志与界面的中文原因（不含重复错误码前缀）。
+    pub fn message(&self) -> &str {
+        &self.message
+    }
 }
 
 impl fmt::Display for RdpError {

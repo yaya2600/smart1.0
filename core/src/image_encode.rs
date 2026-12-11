@@ -341,7 +341,7 @@ mod tests {
             .expect("应编码成功");
 
         let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
-        for pixel in rgba.chunks_exact(RGBA_CHANNEL_COUNT) {
+        for pixel in rgba.as_chunks::<RGBA_CHANNEL_COUNT>().0 {
             rgb.extend_from_slice(&pixel[..3]);
         }
         let image = RgbImage::from_raw(width, height, rgb).expect("长度正确应组图成功");

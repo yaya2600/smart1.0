@@ -269,9 +269,11 @@ mod tests {
     // produce a zero-second timeout or zero-failure threshold.
     #[test]
     fn defaults_are_non_zero() {
-        assert!(DEFAULT_DEGRADED_THRESHOLD > 0);
-        assert!(DEFAULT_PROBE_SECS > 0);
-        assert!(DEFAULT_QUERY_TIMEOUT_SECS > 0);
+        const {
+            assert!(DEFAULT_DEGRADED_THRESHOLD > 0);
+            assert!(DEFAULT_PROBE_SECS > 0);
+            assert!(DEFAULT_QUERY_TIMEOUT_SECS > 0);
+        }
     }
 
     #[test]

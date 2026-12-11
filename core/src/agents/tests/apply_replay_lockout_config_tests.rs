@@ -60,10 +60,12 @@ async fn apply_replay_lockout_config_threshold_some_duration_none() -> Result<()
     const CUSTOM_THRESHOLD: u32 = 2;
     // Sanity guard: the custom value must be less than the default so the
     // test can distinguish between them.
-    assert!(
-        CUSTOM_THRESHOLD < REPLAY_LOCKOUT_THRESHOLD,
-        "test requires CUSTOM_THRESHOLD < default threshold"
-    );
+    const {
+        assert!(
+            CUSTOM_THRESHOLD < REPLAY_LOCKOUT_THRESHOLD,
+            "test requires CUSTOM_THRESHOLD < default threshold"
+        );
+    }
 
     let mut registry = AgentRegistry::new(test_database().await?);
     registry.apply_replay_lockout_config(Some(CUSTOM_THRESHOLD), None);
@@ -114,10 +116,12 @@ async fn apply_replay_lockout_config_both_some_happy_path() -> Result<(), Teamse
 
     const CUSTOM_THRESHOLD: u32 = 2;
     const CUSTOM_DURATION: u64 = 120;
-    assert!(
-        CUSTOM_THRESHOLD < REPLAY_LOCKOUT_THRESHOLD,
-        "test requires CUSTOM_THRESHOLD < default threshold"
-    );
+    const {
+        assert!(
+            CUSTOM_THRESHOLD < REPLAY_LOCKOUT_THRESHOLD,
+            "test requires CUSTOM_THRESHOLD < default threshold"
+        );
+    }
 
     let mut registry = AgentRegistry::new(test_database().await?);
     registry.apply_replay_lockout_config(Some(CUSTOM_THRESHOLD), Some(CUSTOM_DURATION));
