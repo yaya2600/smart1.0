@@ -1,6 +1,6 @@
-// SFTP 四个受控弹窗：新建目录 / 重命名 / 删除确认 / 在线编辑。
-// 弹窗状态全在本组件，父组件只传当前模式；模式一变就重置，迟到读取用序号作废。
-import { useEffect, useRef, useState } from "react";
+// SFTP 受控弹窗组：新建目录 / 新建文件 / 重命名 / 删除确认（支持批量与非空目录） / 在线编辑。
+// 弹窗状态全在本组件，父组件只传当前模式；表单均支持回车提交，迟到读取用序号作废。
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "../../../components/ui/button";
 import {
   Dialog,
@@ -16,7 +16,7 @@ import type { SftpEntry } from "../../../lib/sftpApi";
 import type { SftpController } from "./useSftp";
 
 /** 当前打开的弹窗；null 表示全部关闭。 */
-export type SftpDialogMode = "mkdir" | "rename" | "delete" | "edit" | null;
+export type SftpDialogMode = "mkdir" | "mkfile" | "rename" | "delete" | "edit" | null;
 
 /** 在线编辑状态：loading=读取中，reason 非空=不可编辑并展示原因。 */
 interface EditState {
@@ -25,42 +25,39 @@ interface EditState {
   loading: boolean;
 }
 
-/**
- * SFTP 弹窗组。
- * @param controller useSftp 状态机；动作成功后由 controller 内部弹 Toast 并刷新目录
- * @param selected 当前选中项；重命名 / 删除 / 编辑需要它
- * @param mode 当前弹窗模式；null 时全部关闭
- * @param onClose 关闭弹窗（父组件把 mode 置 null）
- */
+/** SFTP 弹窗组。 */
 export function SftpDialogs({
   controller,
   selected,
+  selectedItems,
   mode,
   onClose,
 }: {
   controller: SftpController;
   selected: SftpEntry | null;
+  selectedItems: readonly SftpEntry[];
   mode: SftpDialogMode;
   onClose: () => void;
 }) {
   const [busy, setBusy] = useState(false);
-  /** 新建 / 重命名共用一份输入值：两个弹窗不会同时开。 */
+  /** 新建目录 / 新建文件 / 重命名共用一份输入值：弹窗互斥。 */
   const [nameValue, setNameValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [edit, setEdit] = useState<EditState | null>(null);
   /** 编辑读取序号：关窗后迟到的读取结果不能把弹窗内容写回来。 */
   const editSeq = useRef(0);
-  // 回调与选中项放 ref：effect 只跟 mode 走，避免每次渲染都重放一次远端读取。
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
+  const selectedItemsRef = useRef(selectedItems);
+  selectedItemsRef.current = selectedItems;
 
   useEffect(() => {
     setBusy(false);
     setError(null);
     const target = selectedRef.current;
-    if (mode === "mkdir") {
+    if (mode === "mkdir" || mode === "mkfile") {
       setNameValue("");
       setEdit(null);
       return;
@@ -88,7 +85,6 @@ export function SftpDialogs({
       });
       return;
     }
-    // mode=null 或没有可编辑目标：作废在途读取并清空编辑态。
     editSeq.current += 1;
     setEdit(null);
   }, [mode]);
@@ -96,6 +92,7 @@ export function SftpDialogs({
   /** 统一跑一次动作：返回错误文案就停在弹窗里，返回 null 就关闭。 */
   const run = async (action: () => Promise<string | null>) => {
     setBusy(true);
+    setError(null);
     const message = await action();
     setBusy(false);
     if (message !== null) {
@@ -105,18 +102,34 @@ export function SftpDialogs({
     onClose();
   };
 
-  const handleMkdir = () => void run(() => controllerRef.current.createDir(nameValue));
+  const handleMkdir = (event?: FormEvent) => {
+    event?.preventDefault();
+    if (busy || nameValue.trim() === "") return;
+    void run(() => controllerRef.current.createDir(nameValue));
+  };
 
-  const handleRename = () => {
+  const handleMkfile = (event?: FormEvent) => {
+    event?.preventDefault();
+    if (busy || nameValue.trim() === "") return;
+    void run(() => controllerRef.current.createFile(nameValue));
+  };
+
+  const handleRename = (event?: FormEvent) => {
+    event?.preventDefault();
     const target = selectedRef.current;
-    if (!target) return;
+    if (!target || busy || nameValue.trim() === "") return;
     void run(() => controllerRef.current.renameEntry(target, nameValue));
   };
 
   const handleDelete = () => {
-    const target = selectedRef.current;
-    if (!target) return;
-    void run(() => controllerRef.current.removeEntry(target));
+    const targets =
+      selectedItemsRef.current.length > 0
+        ? selectedItemsRef.current
+        : selectedRef.current
+          ? [selectedRef.current]
+          : [];
+    if (targets.length === 0) return;
+    void run(() => controllerRef.current.removeEntries(targets));
   };
 
   const handleSave = () => {
@@ -126,53 +139,89 @@ export function SftpDialogs({
     void run(() => controllerRef.current.writeText(target.path, current.text));
   };
 
+  const deleteTargets = selectedItems.length > 0 ? selectedItems : selected ? [selected] : [];
+  const deleteSummary =
+    deleteTargets.length === 1
+      ? `确认删除「${deleteTargets[0].name}」${deleteTargets[0].isDir ? "及其下全部内容" : ""}？删除后无法恢复。`
+      : `确认删除选中的 ${deleteTargets.length} 项（含非空目录将一并清空）？删除后无法恢复。`;
+
   return (
     <>
       <Dialog open={mode === "mkdir"} onOpenChange={(open) => (open ? undefined : onClose())}>
         <DialogContent>
-          <DialogHeader>
-            <DialogTitle>新建目录</DialogTitle>
-            <DialogDescription>在当前目录 {controller.path} 下创建子目录。</DialogDescription>
-          </DialogHeader>
-          <Input
-            value={nameValue}
-            placeholder="目录名"
-            autoFocus
-            onChange={(event) => setNameValue(event.target.value)}
-          />
-          {error && <p className="sftp-error">{error}</p>}
-          <DialogFooter>
-            <Button variant="ghost" onClick={onClose} disabled={busy}>
-              取消
-            </Button>
-            <Button onClick={handleMkdir} disabled={busy || nameValue.trim() === ""}>
-              创建
-            </Button>
-          </DialogFooter>
+          <form className="space-y-3" onSubmit={handleMkdir}>
+            <DialogHeader>
+              <DialogTitle>新建目录</DialogTitle>
+              <DialogDescription>在 {controller.path} 下创建子目录。</DialogDescription>
+            </DialogHeader>
+            <Input
+              value={nameValue}
+              placeholder="输入目录名，回车创建"
+              autoFocus
+              onChange={(event) => setNameValue(event.target.value)}
+            />
+            {error && <p className="sftp-error">{error}</p>}
+            <DialogFooter>
+              <Button variant="ghost" type="button" onClick={onClose} disabled={busy}>
+                取消
+              </Button>
+              <Button type="submit" disabled={busy || nameValue.trim() === ""}>
+                创建
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={mode === "mkfile"} onOpenChange={(open) => (open ? undefined : onClose())}>
+        <DialogContent>
+          <form className="space-y-3" onSubmit={handleMkfile}>
+            <DialogHeader>
+              <DialogTitle>新建文件</DialogTitle>
+              <DialogDescription>在 {controller.path} 下创建空文件。</DialogDescription>
+            </DialogHeader>
+            <Input
+              value={nameValue}
+              placeholder="输入文件名（如 notes.txt），回车创建"
+              autoFocus
+              onChange={(event) => setNameValue(event.target.value)}
+            />
+            {error && <p className="sftp-error">{error}</p>}
+            <DialogFooter>
+              <Button variant="ghost" type="button" onClick={onClose} disabled={busy}>
+                取消
+              </Button>
+              <Button type="submit" disabled={busy || nameValue.trim() === ""}>
+                创建
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
       <Dialog open={mode === "rename"} onOpenChange={(open) => (open ? undefined : onClose())}>
         <DialogContent>
-          <DialogHeader>
-            <DialogTitle>重命名</DialogTitle>
-            <DialogDescription>只改名称，不改变所在目录。</DialogDescription>
-          </DialogHeader>
-          <Input
-            value={nameValue}
-            placeholder="新名称"
-            autoFocus
-            onChange={(event) => setNameValue(event.target.value)}
-          />
-          {error && <p className="sftp-error">{error}</p>}
-          <DialogFooter>
-            <Button variant="ghost" onClick={onClose} disabled={busy}>
-              取消
-            </Button>
-            <Button onClick={handleRename} disabled={busy || nameValue.trim() === ""}>
-              确定
-            </Button>
-          </DialogFooter>
+          <form className="space-y-3" onSubmit={handleRename}>
+            <DialogHeader>
+              <DialogTitle>重命名</DialogTitle>
+              <DialogDescription>只改名称，不改变所在目录。</DialogDescription>
+            </DialogHeader>
+            <Input
+              value={nameValue}
+              placeholder="输入新名称，回车确认"
+              autoFocus
+              onChange={(event) => setNameValue(event.target.value)}
+            />
+            {error && <p className="sftp-error">{error}</p>}
+            <DialogFooter>
+              <Button variant="ghost" type="button" onClick={onClose} disabled={busy}>
+                取消
+              </Button>
+              <Button type="submit" disabled={busy || nameValue.trim() === ""}>
+                确定
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 
@@ -180,14 +229,14 @@ export function SftpDialogs({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>删除确认</DialogTitle>
-            <DialogDescription>确认删除「{selected?.name ?? ""}」？删除后无法恢复。</DialogDescription>
+            <DialogDescription>{deleteSummary}</DialogDescription>
           </DialogHeader>
           {error && <p className="sftp-error">{error}</p>}
           <DialogFooter>
-            <Button variant="ghost" onClick={onClose} disabled={busy}>
+            <Button variant="ghost" type="button" onClick={onClose} disabled={busy}>
               取消
             </Button>
-            <Button variant="danger" onClick={handleDelete} disabled={busy}>
+            <Button variant="danger" type="button" onClick={handleDelete} disabled={busy}>
               删除
             </Button>
           </DialogFooter>
@@ -214,16 +263,21 @@ export function SftpDialogs({
             />
           )}
           {edit?.reason && <p className="sftp-error">{edit.reason}</p>}
+          {error && <p className="sftp-error">{error}</p>}
           {edit && !edit.loading && edit.reason === null && (
             <p className="sftp-editor-meta">
-              保存会覆盖远端文件；超过 4 MiB 的文件请改用双栏下载后本地编辑。
+              保存会覆盖远端文件；超过 4 MiB 的文件请右键下载到本地编辑。
             </p>
           )}
           <DialogFooter>
-            <Button variant="ghost" onClick={onClose} disabled={busy}>
+            <Button variant="ghost" type="button" onClick={onClose} disabled={busy}>
               取消
             </Button>
-            <Button onClick={handleSave} disabled={busy || !edit || edit.loading || edit.reason !== null}>
+            <Button
+              type="button"
+              onClick={handleSave}
+              disabled={busy || !edit || edit.loading || edit.reason !== null}
+            >
               保存
             </Button>
           </DialogFooter>

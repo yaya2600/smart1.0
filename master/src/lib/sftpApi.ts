@@ -25,6 +25,9 @@ export interface SftpEntry {
 
 /** SFTP 全部入口；读写全程走 Tauri 2 原生二进制 IPC（零 Base64）。 */
 export const sftpApi = {
+  /** 获取远端默认目录（通常为登录用户主目录）。 */
+  pwd: (sessionId: number): Promise<string> => call<string>(CMD.remoteSftpPwd, { sessionId }),
+
   /** 列目录；path 必须是绝对路径。 */
   list: (sessionId: number, path: string): Promise<SftpEntry[]> =>
     call<SftpEntry[]>(CMD.remoteSftpList, { sessionId, path }),

@@ -33,6 +33,10 @@ const MILLIS_PER_SECOND: i64 = 1000; // SFTP mtime 单位是秒，这里换毫�
 const DISCONNECT_DESCRIPTION: &str = "smartlink sftp closed"; // 协议要求非空断开描述
 const DISCONNECT_LANGUAGE_TAG: &str = "en"; // 协议要求非空语言标签
 const FINGERPRINT_MISSING: &str = "unknown"; // 拿不到指纹时的日志占位，避免与真实指纹混淆
+/// 递归删除非空目录时的最大深度，防止异常嵌套目录栈溢出。
+const MAX_REMOVE_DEPTH: usize = 32;
+/// 单次递归删除最多删除的条目数，防止误删整棵系统目录树。
+const MAX_REMOVE_ENTRIES: usize = 4_096;
 
 /// 一个远端目录项；字段名按前端契约用 camelCase。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,19 +177,49 @@ impl SftpManager {
         Ok(())
     }
 
-    /// 列目录；`ReadDir` 迭代自动跳过 `.` 与 `..`。
+    /// 查询远端 SFTP 当前工作目录（通常为登录用户主目录，如 `/home/kali` 或 `/root`）；
+    /// 对端不支持或返回空串时回落 `"/"`。
+    pub async fn pwd(&self, session: RemoteSessionId) -> Result<String, SftpError> {
+        let conn = self.conn(session)?;
+        match with_lib(conn.session.canonicalize("."), "获取当前目录").await {
+            Ok(path) if !path.trim().is_empty() => Ok(path),
+            Ok(_) => Ok("/".to_owned()),
+            Err(error) => {
+                debug!(
+                    target: crate::remote::REMOTE_LOG_TARGET,
+                    session = session.get(),
+                    %error,
+                    "SFTP canonicalize(\".\") 失败，回落根目录 /"
+                );
+                Ok("/".to_owned())
+            }
+        }
+    }
+
+    /// 列目录；`ReadDir` 迭代自动跳过 `.` 与 `..`，并对符号链接探测真实目标类型，
+    /// 避免 Linux `/bin`、`/lib` 等目录软链接被误判为普通文件而无法进入。
     pub async fn list(
         &self,
         session: RemoteSessionId,
         path: &str,
     ) -> Result<Vec<SftpEntry>, SftpError> {
         validate_path(path)?;
-        let entries = with_lib(self.conn(session)?.session.read_dir(path), "列出目录").await?;
+        let conn = self.conn(session)?;
+        let entries = with_lib(conn.session.read_dir(path), "列出目录").await?;
         let mut result = Vec::new();
         for entry in entries {
-            let metadata = entry.metadata();
-            let is_dir = entry.file_type().is_dir() || metadata.is_dir();
-            result.push(entry_from_attrs(entry.file_name(), entry.path(), &metadata, is_dir));
+            let mut metadata = entry.metadata();
+            let entry_path = entry.path();
+            let mut is_dir = entry.file_type().is_dir() || metadata.is_dir();
+            if !is_dir
+                && entry.file_type().is_symlink()
+                && let Ok(target_meta) =
+                    with_lib(conn.session.metadata(&entry_path), "探测链接目标").await
+            {
+                is_dir = target_meta.is_dir();
+                metadata = target_meta;
+            }
+            result.push(entry_from_attrs(entry.file_name(), entry_path, &metadata, is_dir));
         }
         Ok(result)
     }
@@ -283,7 +317,7 @@ impl SftpManager {
         with_lib(self.conn(session)?.session.create_dir(path), "创建目录").await
     }
 
-    /// 删除文件或空目录。
+    /// 删除文件或目录；目录非空时按后序递归清理子项（绝不穿透符号链接目录，且禁止删除根目录 `/`）。
     pub async fn remove(
         &self,
         session: RemoteSessionId,
@@ -292,11 +326,17 @@ impl SftpManager {
     ) -> Result<(), SftpError> {
         validate_path(path)?;
         let conn = self.conn(session)?;
-        if is_dir {
-            with_lib(conn.session.remove_dir(path), "删除目录").await
-        } else {
-            with_lib(conn.session.remove_file(path), "删除文件").await
+        if !is_dir {
+            return with_lib(conn.session.remove_file(path), "删除文件").await;
         }
+        if is_root_path(path) {
+            return Err(SftpError::BadPath("禁止删除根目录".to_owned()));
+        }
+        // 先尝试直接删除空目录；空目录只需一次往返，非空时再递归清理子项。
+        if with_lib(conn.session.remove_dir(path), "删除目录").await.is_ok() {
+            return Ok(());
+        }
+        remove_dir_recursive(&conn.session, path).await
     }
 
     /// 重命名；是否允许覆盖由服务端语义决定。
@@ -542,6 +582,50 @@ pub(crate) fn ignore_sync_unsupported(
         }
         Err(other) => Err(other),
     }
+}
+
+/// 判定是否为根目录（禁止递归删除）。
+pub(crate) fn is_root_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    trimmed == "/" || trimmed.chars().all(|ch| ch == '/')
+}
+
+/// 迭代式递归删除非空目录：只根据 `read_dir` 原始 `lstat` 类型决定是否进入子目录，
+/// 遇到符号链接一律按文件 `remove_file` 解链，绝不穿透链接目标造成误删或环路。
+async fn remove_dir_recursive(session: &SftpSession, root: &str) -> Result<(), SftpError> {
+    let mut stack: Vec<(String, usize, bool)> = vec![(root.to_owned(), 0, false)];
+    let mut visited = 0usize;
+
+    while let Some((dir, depth, expanded)) = stack.pop() {
+        if expanded {
+            with_lib(session.remove_dir(&dir), "删除目录").await?;
+            continue;
+        }
+        if depth > MAX_REMOVE_DEPTH {
+            return Err(SftpError::Protocol(format!(
+                "目录层级超过安全上限（{MAX_REMOVE_DEPTH} 层），已中止删除"
+            )));
+        }
+        let entries = with_lib(session.read_dir(&dir), "枚举待删目录").await?;
+        stack.push((dir, depth, true));
+        for entry in entries {
+            visited += 1;
+            if visited > MAX_REMOVE_ENTRIES {
+                return Err(SftpError::TooLarge {
+                    size: visited as u64,
+                    limit: MAX_REMOVE_ENTRIES as u64,
+                });
+            }
+            let child_path = entry.path();
+            let ft = entry.file_type();
+            if ft.is_dir() && !ft.is_symlink() {
+                stack.push((child_path, depth + 1, false));
+            } else {
+                with_lib(session.remove_file(&child_path), "删除子文件").await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 锁中毒不 panic：映射表取回内部值继续用，比整条链路崩掉好。

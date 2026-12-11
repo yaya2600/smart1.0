@@ -1,4 +1,4 @@
-// SFTP 面板状态机：目录导航、选中、增删改与 256 KiB 分块读写。
+// SFTP 面板状态机：目录导航（自动落到远端主目录）、选中、新建/重命名/批量删除与 256 KiB 分块读写。
 // 页面铁律：只经 sftpApi（内部走 CMD + call）通信，不出现 fetch / XHR / WebSocket。
 import { useCallback, useRef, useState } from "react";
 import { useToast } from "../../../components/ui/toast";
@@ -36,7 +36,7 @@ export function parentPath(path: string): string {
   return cut <= 0 ? "/" : trimmed.slice(0, cut);
 }
 
-/** 错误对象 → 一句中文；Tauri 抛出的通常是字符串。 */
+/** 错误对象 → 一句可读中文；Tauri 抛出的通常是字符串。 */
 export function sftpErrorText(cause: unknown): string {
   if (typeof cause === "string") return cause;
   if (cause instanceof Error) return cause.message;
@@ -53,26 +53,35 @@ export type SftpController = ReturnType<typeof useSftp>;
 export function useSftp(sessionId: number) {
   const toast = useToast();
   const [path, setPath] = useState("/");
+  const [homeDir, setHomeDir] = useState("/");
   const [entries, setEntries] = useState<SftpEntry[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [progress, setProgress] = useState<TransferProgress | null>(null);
   /** 请求序号：旧目录的迟到响应不能覆盖新目录列表。 */
   const requestSeq = useRef(0);
 
-  const fail = useCallback((cause: unknown) => toast(sftpErrorText(cause), "error"), [toast]);
+  const fail = useCallback(
+    (cause: unknown): string => {
+      const text = sftpErrorText(cause);
+      toast(text, "error");
+      return text;
+    },
+    [toast],
+  );
 
   /** 列目录并替换当前视图；target 省略时刷新当前目录。 */
   const refresh = useCallback(
     async (target?: string) => {
-      const dest = target ?? path;
+      const dest = (target ?? path).trim() || "/";
       const seq = requestSeq.current + 1;
       requestSeq.current = seq;
       setLoading(true);
+      setError(null);
       try {
         const list = await sftpApi.list(sessionId, dest);
         if (seq !== requestSeq.current) return;
-        // 目录优先，同类按名称排序：远端返回顺序不保证稳定。
         const sorted = [...list].sort((left, right) => {
           if (left.isDir !== right.isDir) return left.isDir ? -1 : 1;
           return left.name.localeCompare(right.name);
@@ -81,7 +90,10 @@ export function useSftp(sessionId: number) {
         setEntries(sorted);
         setSelectedPath(null);
       } catch (cause) {
-        if (seq === requestSeq.current) fail(cause);
+        if (seq === requestSeq.current) {
+          const message = fail(cause);
+          setError(message);
+        }
       } finally {
         if (seq === requestSeq.current) setLoading(false);
       }
@@ -89,7 +101,24 @@ export function useSftp(sessionId: number) {
     [fail, path, sessionId],
   );
 
-  /** 双击目录进入；双击文件只选中，不触发下载。 */
+  /** 首次打开 SFTP：解析远端用户主目录（如 `/home/kali`），避免默认落在无写权限的 `/`。 */
+  const init = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    let initial = "/";
+    try {
+      const resolved = await sftpApi.pwd(sessionId);
+      if (resolved.trim().startsWith("/")) {
+        initial = resolved.trim();
+      }
+    } catch {
+      initial = "/";
+    }
+    setHomeDir(initial);
+    await refresh(initial);
+  }, [refresh, sessionId]);
+
+  /** 双击目录进入；双击文件只选中。 */
   const enter = useCallback(
     (entry: SftpEntry) => {
       if (entry.isDir) void refresh(joinPath(path, entry.name));
@@ -99,7 +128,7 @@ export function useSftp(sessionId: number) {
   );
 
   const goUp = useCallback(() => void refresh(parentPath(path)), [path, refresh]);
-
+  const goHome = useCallback(() => void refresh(homeDir), [homeDir, refresh]);
   const select = useCallback((entry: SftpEntry) => setSelectedPath(entry.path), []);
 
   const createDir = useCallback(
@@ -113,23 +142,44 @@ export function useSftp(sessionId: number) {
         await refresh(path);
         return null;
       } catch (cause) {
-        fail(cause);
-        return "新建失败，请查看右下角提示";
+        return fail(cause);
       }
     },
     [fail, path, refresh, sessionId, toast],
   );
 
-  const removeEntry = useCallback(
-    async (entry: SftpEntry) => {
+  const createFile = useCallback(
+    async (name: string) => {
+      const trimmed = name.trim();
+      if (trimmed === "") return "文件名不能为空";
+      if (trimmed.includes("/")) return "文件名不能包含斜杠";
       try {
-        await sftpApi.remove(sessionId, entry.path, entry.isDir);
-        toast(`已删除：${entry.name}`, "info");
+        await sftpApi.write(sessionId, joinPath(path, trimmed), 0, new Uint8Array(0), true);
+        toast(`已新建文件：${trimmed}`, "info");
         await refresh(path);
         return null;
       } catch (cause) {
-        fail(cause);
-        return "删除失败，请查看右下角提示";
+        return fail(cause);
+      }
+    },
+    [fail, path, refresh, sessionId, toast],
+  );
+
+  const removeEntries = useCallback(
+    async (targets: readonly SftpEntry[]) => {
+      if (targets.length === 0) return null;
+      try {
+        for (const entry of targets) {
+          await sftpApi.remove(sessionId, entry.path, entry.isDir);
+        }
+        toast(
+          targets.length === 1 ? `已删除：${targets[0].name}` : `已删除 ${targets.length} 项`,
+          "info",
+        );
+        await refresh(path);
+        return null;
+      } catch (cause) {
+        return fail(cause);
       }
     },
     [fail, path, refresh, sessionId, toast],
@@ -146,8 +196,7 @@ export function useSftp(sessionId: number) {
         await refresh(path);
         return null;
       } catch (cause) {
-        fail(cause);
-        return "重命名失败，请查看右下角提示";
+        return fail(cause);
       }
     },
     [fail, path, refresh, sessionId, toast],
@@ -157,7 +206,7 @@ export function useSftp(sessionId: number) {
   const readText = useCallback(
     async (entry: SftpEntry): Promise<ReadResult> => {
       if (entry.size > MAX_EDIT_BYTES) {
-        const message = "超过 4 MiB 的文件暂不支持在线编辑，请改用双栏下载后本地编辑";
+        const message = "超过 4 MiB 的文件暂不支持在线编辑，请右键下载后本地编辑";
         toast(message, "warn");
         return { ok: false, reason: message };
       }
@@ -169,7 +218,6 @@ export function useSftp(sessionId: number) {
         while (done < total) {
           const len = Math.min(TRANSFER_CHUNK_BYTES, total - done);
           const chunk = await sftpApi.read(sessionId, entry.path, done, len);
-          // 远端文件在读取途中被截断时服务端可能回空块：立即中止，避免 while 死循环。
           if (chunk.length === 0) {
             toast("远端文件已变化，读取中止，请刷新后重试", "warn");
             return { ok: false, reason: "远端文件已变化，读取中止" };
@@ -193,8 +241,7 @@ export function useSftp(sessionId: number) {
         }
         return { ok: true, text: new TextDecoder("utf-8").decode(merged) };
       } catch (cause) {
-        fail(cause);
-        return { ok: false, reason: "读取失败，请查看右下角提示" };
+        return { ok: false, reason: fail(cause) };
       } finally {
         setProgress(null);
       }
@@ -210,7 +257,6 @@ export function useSftp(sessionId: number) {
       let done = 0;
       setProgress({ done: 0, total });
       try {
-        // 空文件也要发一次 truncate，否则远端旧内容会留在后面。
         if (total === 0) {
           await sftpApi.write(sessionId, target, 0, new Uint8Array(0), true);
         }
@@ -224,8 +270,7 @@ export function useSftp(sessionId: number) {
         await refresh(path);
         return null;
       } catch (cause) {
-        fail(cause);
-        return "保存失败，请查看右下角提示";
+        return fail(cause);
       } finally {
         setProgress(null);
       }
@@ -235,16 +280,21 @@ export function useSftp(sessionId: number) {
 
   return {
     path,
+    homeDir,
     entries,
     loading,
+    error,
     selectedPath,
     progress,
+    init,
     refresh,
     enter,
     goUp,
+    goHome,
     select,
     createDir,
-    removeEntry,
+    createFile,
+    removeEntries,
     renameEntry,
     readText,
     writeText,

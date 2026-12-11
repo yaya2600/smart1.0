@@ -408,6 +408,7 @@ pub fn run() {
             local_fs::local_list,
             local_fs::local_file_stat,
             // SFTP 文件面板：目录浏览与 256 KiB 分块读写，协议实现在 core。
+            commands::remote_sftp::remote_sftp_pwd,
             commands::remote_sftp::remote_sftp_list,
             commands::remote_sftp::remote_sftp_read,
             commands::remote_sftp::remote_sftp_write,

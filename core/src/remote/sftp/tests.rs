@@ -126,3 +126,13 @@ fn ignore_sync_unsupported_swallows_only_unsupported() {
         Err(SftpError::Io(_))
     ));
 }
+
+/// 根目录保护：禁止递归删除 `/` 或多斜杠根路径。
+#[test]
+fn root_path_guard_blocks_root_deletion() {
+    assert!(is_root_path("/"));
+    assert!(is_root_path("///"));
+    assert!(is_root_path(" / "));
+    assert!(!is_root_path("/tmp"));
+    assert!(!is_root_path("/home/kali/test"));
+}

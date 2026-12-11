@@ -185,6 +185,8 @@ export const CMD = {
   systemClipboardWriteText: "system_clipboard_write_text",
   /** 写系统剪贴板文件列表（远端复制文件暂存完成后写入 Windows CF_HDROP）。 */
   systemClipboardWriteFiles: "system_clipboard_write_files",
+  /** SFTP：查询默认工作目录（登录用户主目录）。 */
+  remoteSftpPwd: "remote_sftp_pwd",
   /** SFTP：列目录（参数 sessionId / path）。 */
   remoteSftpList: "remote_sftp_list",
   /** SFTP：按偏移读一段原始字节（Tauri 2 ipc::Response，零 Base64）。 */

@@ -1,6 +1,4 @@
-//! SFTP 双栏文件传输编排（与 Agent `useFileTransfer` 同构）：
-//! 左侧 `LocalPane` 选本地文件 → 上传到右侧当前 SFTP 目录；
-//! 右侧 SFTP 栏选远端文件 → 下载到左侧当前本地目录；全部记录统一落入传输历史。
+//! SFTP 双栏文件传输编排：支持右键即时指定条目或批量传输，全部记录统一落入传输历史。
 //!
 //! 传输数据面全部走 Rust 原生流式命令（`remote_sftp_upload_file` / `remote_sftp_download_file`），
 //! 零 Base64，大文件字节不经过 WebView 内存。
@@ -48,7 +46,7 @@ export interface SftpTransferOptions {
   reloadLocal: (path?: string) => void;
 }
 
-/** `useSftpTransfer` 对外暴露的状态与动作（形状与 `TransferBar` / `TransferHistory` 严格对齐）。 */
+/** `useSftpTransfer` 对外暴露的状态与动作。 */
 export interface SftpTransferState {
   busy: TransferDirection | null;
   canUpload: boolean;
@@ -56,8 +54,8 @@ export interface SftpTransferState {
   uploadPercent: number | null;
   uploadLabel: string;
   progress: TransferProgress | null;
-  upload: () => Promise<void>;
-  download: () => Promise<void>;
+  upload: (overrideEntries?: LocalEntry[]) => Promise<void>;
+  download: (overrideEntries?: SftpEntry[]) => Promise<void>;
   history: ReturnType<typeof useTransferHistory>["state"];
 }
 
@@ -113,110 +111,118 @@ export function useSftpTransfer(options: SftpTransferOptions): SftpTransferState
     [pushRecord, sessionTag],
   );
 
-  const upload = useCallback(async () => {
-    if (!target || uploadEntries.length === 0 || busy !== null) return;
-    setBusy("upload");
-    setUploadPercent(0);
-    try {
-      const total = uploadEntries.length;
-      for (let index = 0; index < total; index += 1) {
-        const entry = uploadEntries[index];
-        const remotePath = joinPath(target.remoteDir, entry.name);
-        setUploadLabel(`${index + 1}/${total} 个文件 · ${entry.name}`);
-        setUploadPercent(Math.round((index / total) * PERCENT_FULL));
-        try {
-          const written = await sftpApi.uploadFile(sessionId, entry.path, remotePath);
-          pushRecord({
-            id: nextTransferId(),
-            at: Date.now(),
-            direction: "upload",
-            localPath: entry.path,
-            remotePath,
-            sizeBytes: written,
-            status: "success",
-            error: null,
-            agentId: sessionTag,
-          });
-        } catch (error) {
-          recordFailure("upload", entry.path, remotePath, entry.size, error);
-          throw error;
+  const upload = useCallback(
+    async (overrideEntries?: LocalEntry[]) => {
+      const list = (overrideEntries ?? uploadEntries).filter((entry) => !entry.isDir);
+      if (!target || list.length === 0 || busy !== null) return;
+      setBusy("upload");
+      setUploadPercent(0);
+      try {
+        const total = list.length;
+        for (let index = 0; index < total; index += 1) {
+          const entry = list[index];
+          const remotePath = joinPath(target.remoteDir, entry.name);
+          setUploadLabel(`${index + 1}/${total} · ${entry.name}`);
+          setUploadPercent(Math.round((index / total) * PERCENT_FULL));
+          try {
+            const written = await sftpApi.uploadFile(sessionId, entry.path, remotePath);
+            pushRecord({
+              id: nextTransferId(),
+              at: Date.now(),
+              direction: "upload",
+              localPath: entry.path,
+              remotePath,
+              sizeBytes: written,
+              status: "success",
+              error: null,
+              agentId: sessionTag,
+            });
+          } catch (error) {
+            recordFailure("upload", entry.path, remotePath, entry.size, error);
+            throw error;
+          }
         }
+        setUploadPercent(PERCENT_FULL);
+        toast(`已上传 ${total} 个文件到 ${target.remoteDir}`, "info");
+        await reloadRemote(target.remoteDir);
+      } catch (error) {
+        toast(`上传失败：${describeTransferError(error)}`, "error");
+      } finally {
+        setBusy(null);
+        setUploadPercent(null);
+        setUploadLabel("");
       }
-      setUploadPercent(PERCENT_FULL);
-      toast(`已上传 ${total} 个文件`, "info");
-      await reloadRemote(target.remoteDir);
-    } catch (error) {
-      toast(`上传失败：${describeTransferError(error)}`, "error");
-    } finally {
-      setBusy(null);
-      setUploadPercent(null);
-      setUploadLabel("");
-    }
-  }, [busy, pushRecord, recordFailure, reloadRemote, sessionId, sessionTag, target, toast, uploadEntries]);
+    },
+    [busy, pushRecord, recordFailure, reloadRemote, sessionId, sessionTag, target, toast, uploadEntries],
+  );
 
-  const download = useCallback(async () => {
-    if (!target || downloadEntries.length === 0 || busy !== null) return;
-    setBusy("download");
-    const totalBytes = downloadEntries.reduce((sum, entry) => sum + entry.size, 0);
-    let completedBytes = 0;
-    setProgress({
-      label: `0/${downloadEntries.length} 个文件`,
-      transferredBytes: 0,
-      totalBytes,
-      percent: 0,
-      failed: false,
-    });
-    try {
-      const total = downloadEntries.length;
-      for (let index = 0; index < total; index += 1) {
-        const entry = downloadEntries[index];
-        const localPath = joinLocalPath(target.localDir, entry.name);
-        try {
-          const downloaded = await sftpApi.downloadFile(sessionId, entry.path, localPath);
-          completedBytes += downloaded;
-          const percent =
-            totalBytes > 0
-              ? Math.min(PERCENT_FULL, Math.round((completedBytes / totalBytes) * PERCENT_FULL))
-              : Math.round(((index + 1) / total) * PERCENT_FULL);
-          setProgress({
-            label: `${index + 1}/${total} 个文件 · ${entry.name}`,
-            transferredBytes: completedBytes,
-            totalBytes,
-            percent,
-            failed: false,
-          });
-          pushRecord({
-            id: nextTransferId(),
-            at: Date.now(),
-            direction: "download",
-            localPath,
-            remotePath: entry.path,
-            sizeBytes: downloaded,
-            status: "success",
-            error: null,
-            agentId: sessionTag,
-          });
-        } catch (error) {
-          setProgress({
-            label: `${entry.name} 下载失败`,
-            transferredBytes: completedBytes,
-            totalBytes,
-            percent: totalBytes > 0 ? Math.round((completedBytes / totalBytes) * PERCENT_FULL) : 0,
-            failed: true,
-          });
-          recordFailure("download", localPath, entry.path, entry.size, error);
-          throw error;
+  const download = useCallback(
+    async (overrideEntries?: SftpEntry[]) => {
+      const list = (overrideEntries ?? downloadEntries).filter((entry) => !entry.isDir);
+      if (!target || list.length === 0 || busy !== null) return;
+      setBusy("download");
+      const totalBytes = list.reduce((sum, entry) => sum + entry.size, 0);
+      let completedBytes = 0;
+      setProgress({
+        label: `0/${list.length}`,
+        transferredBytes: 0,
+        totalBytes,
+        percent: 0,
+        failed: false,
+      });
+      try {
+        const total = list.length;
+        for (let index = 0; index < total; index += 1) {
+          const entry = list[index];
+          const localPath = joinLocalPath(target.localDir, entry.name);
+          try {
+            const downloaded = await sftpApi.downloadFile(sessionId, entry.path, localPath);
+            completedBytes += downloaded;
+            const percent =
+              totalBytes > 0
+                ? Math.min(PERCENT_FULL, Math.round((completedBytes / totalBytes) * PERCENT_FULL))
+                : Math.round(((index + 1) / total) * PERCENT_FULL);
+            setProgress({
+              label: `${index + 1}/${total} · ${entry.name}`,
+              transferredBytes: completedBytes,
+              totalBytes,
+              percent,
+              failed: false,
+            });
+            pushRecord({
+              id: nextTransferId(),
+              at: Date.now(),
+              direction: "download",
+              localPath,
+              remotePath: entry.path,
+              sizeBytes: downloaded,
+              status: "success",
+              error: null,
+              agentId: sessionTag,
+            });
+          } catch (error) {
+            setProgress({
+              label: `${entry.name} 下载失败`,
+              transferredBytes: completedBytes,
+              totalBytes,
+              percent: totalBytes > 0 ? Math.round((completedBytes / totalBytes) * PERCENT_FULL) : 0,
+              failed: true,
+            });
+            recordFailure("download", localPath, entry.path, entry.size, error);
+            throw error;
+          }
         }
+        toast(`已下载 ${total} 个文件到 ${target.localDir}`, "info");
+        reloadLocal(target.localDir);
+      } catch (error) {
+        toast(`下载失败：${describeTransferError(error)}`, "error");
+      } finally {
+        setBusy(null);
+        setProgress(null);
       }
-      toast(`已下载 ${total} 个文件到 ${target.localDir}`, "info");
-      reloadLocal(target.localDir);
-    } catch (error) {
-      toast(`下载失败：${describeTransferError(error)}`, "error");
-    } finally {
-      setBusy(null);
-      setProgress(null);
-    }
-  }, [busy, downloadEntries, pushRecord, recordFailure, reloadLocal, sessionId, sessionTag, target, toast]);
+    },
+    [busy, downloadEntries, pushRecord, recordFailure, reloadLocal, sessionId, sessionTag, target, toast],
+  );
 
   return {
     busy,

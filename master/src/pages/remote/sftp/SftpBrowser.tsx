@@ -1,25 +1,56 @@
-// SFTP 双栏文件管理主视图：与 Agent `FileBrowser` 共享同一套本地/远端双栏 + 传输条 + 传输历史界面，
-// 同时保留 SFTP 独有的新建目录、重命名、在线编辑与删除能力。
-// 页面铁律：所有动作只经 Tauri command（sftpApi / localFsList），不出现 fetch / XHR / WebSocket。
+// SFTP 双栏文件管理主视图：极简双栏（左本地 / 右远端）+ 完整右键菜单 + 底部紧凑状态条。
+// 少按钮设计：每栏仅保留 1 行紧凑地址栏（上级 / 刷新 / 路径回车跳转 / 筛选），
+// 上传、下载、在线编辑、新建文件/目录、重命名、删除、复制路径全部收进右键菜单与快捷键。
+// 页面铁律：所有动作只经 Tauri command（sftpApi / localFsList / systemClipboardWriteText），无 fetch / XHR / WebSocket。
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { CheckSquare, File as FileIcon, Pencil, Plus, Trash2 } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Copy,
+  Download,
+  File as FileIcon,
+  FileCode2,
+  FilePlus2,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  History,
+  Home,
+  Pencil,
+  RefreshCw,
+  Trash2,
+  Upload,
+} from "lucide-react";
 
-import { RemoteFileExplorer } from "../../../components/files/RemoteFileExplorer";
-import { IconFolder } from "../../../components/icons";
-import { Pager } from "../../../components/Pager";
 import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
-import type { RemoteFileEntry } from "../../../lib/remoteFileExplorer";
-import { pruneSelection, toggleSelectAll } from "../../../lib/transferSelection";
-import { useClientPager } from "../../../lib/useClientPager";
-import { LocalPane } from "../../files/LocalPane.tsx";
-import { TransferBar } from "../../files/TransferBar.tsx";
+import { useToast } from "../../../components/ui/toast";
+import { CMD, localFsList } from "../../../lib/commands";
+import { formatBytes } from "../../../lib/payloadFormat";
+import type { SftpEntry } from "../../../lib/sftpApi";
+import { applySelectionClick } from "../../../lib/transferSelection";
+import { describeLocalError, formatLocalTime } from "../../files/format";
 import { TransferHistory } from "../../files/TransferHistory.tsx";
-import { useLocalPane } from "../../files/useLocalPane.ts";
+import type { LocalEntry, LocalListing } from "../../files/types";
+import { SftpContextMenu, type ContextMenuEntry, type ContextMenuState } from "./SftpContextMenu";
 import { SftpDialogs, type SftpDialogMode } from "./SftpDialogs";
 import type { SftpController } from "./useSftp";
 import { useSftpTransfer } from "./useSftpTransfer";
+
+/** 排序字段。 */
+type SortKey = "name" | "size" | "modified";
+/** 排序方向。 */
+type SortDir = "asc" | "desc";
 
 /** SFTP 双栏视图入参。 */
 export interface SftpBrowserProps {
@@ -31,74 +62,170 @@ export interface SftpBrowserProps {
   controller: SftpController;
 }
 
-/** SFTP 双栏文件管理主视图（与 Agent 文件管理同款双栏交互）。 */
+/** 格式化远端修改时间为紧凑 `MM-DD HH:mm` 或 `YYYY-MM-DD`。 */
+function formatShortTime(unixMs: number | null | undefined): string {
+  if (!unixMs || unixMs <= 0) return "—";
+  return formatLocalTime(unixMs);
+}
+
+/** 通用排序 + 关键词筛选（目录始终排在文件之前）。 */
+function sortAndFilter<T extends { name: string; isDir: boolean; size: number }>(
+  items: readonly T[],
+  getModified: (item: T) => number,
+  filter: string,
+  sortKey: SortKey,
+  sortDir: SortDir,
+): T[] {
+  const needle = filter.trim().toLowerCase();
+  const filtered = needle
+    ? items.filter((item) => item.name.toLowerCase().includes(needle))
+    : [...items];
+  const factor = sortDir === "asc" ? 1 : -1;
+  return filtered.sort((left, right) => {
+    if (left.isDir !== right.isDir) return left.isDir ? -1 : 1;
+    let cmp = 0;
+    if (sortKey === "name") {
+      cmp = left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" });
+    } else if (sortKey === "size") {
+      cmp = left.size - right.size;
+    } else {
+      cmp = getModified(left) - getModified(right);
+    }
+    return cmp * factor;
+  });
+}
+
+/** 写入系统剪贴板（优先 Tauri 命令，失败回落浏览器 API）。 */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await invoke<void>(CMD.systemClipboardWriteText, { text });
+    return true;
+  } catch {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+/** SFTP 双栏文件管理主视图。 */
 export function SftpBrowser({ sessionId, active = true, controller }: SftpBrowserProps) {
-  /** 弹窗模式：新建 / 重命名 / 删除 / 编辑同一时刻最多一个。 */
+  const toast = useToast();
+
+  // ── 本地栏状态 ───────────────────────────────────────────────────────────────
+  const [localListing, setLocalListing] = useState<LocalListing | null>(null);
+  const [localPathInput, setLocalPathInput] = useState("");
+  const [localLoading, setLocalLoading] = useState(true);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [localFilter, setLocalFilter] = useState("");
+  const [localSort, setLocalSort] = useState<{ key: SortKey; dir: SortDir }>({ key: "name", dir: "asc" });
+  const [localSelected, setLocalSelected] = useState<ReadonlySet<string>>(new Set());
+  const [localAnchor, setLocalAnchor] = useState<string | null>(null);
+
+  const loadLocal = useCallback((target?: string) => {
+    const trimmed = target?.trim() ?? "";
+    setLocalLoading(true);
+    setLocalError(null);
+    void localFsList<LocalListing>(trimmed || undefined)
+      .then((next) => {
+        setLocalListing(next);
+        setLocalPathInput(next.path);
+        setLocalSelected(new Set());
+        setLocalAnchor(null);
+      })
+      .catch((reason: unknown) => {
+        setLocalError(describeLocalError(reason));
+      })
+      .finally(() => {
+        setLocalLoading(false);
+      });
+  }, []);
+
+  useEffect(() => {
+    loadLocal();
+  }, [loadLocal]);
+
+  // ── 远端栏状态 ───────────────────────────────────────────────────────────────
+  const [remotePathInput, setRemotePathInput] = useState(controller.path);
+  const [remoteFilter, setRemoteFilter] = useState("");
+  const [remoteSort, setRemoteSort] = useState<{ key: SortKey; dir: SortDir }>({ key: "name", dir: "asc" });
+  const [remoteSelected, setRemoteSelected] = useState<ReadonlySet<string>>(new Set());
+  const [remoteAnchor, setRemoteAnchor] = useState<string | null>(null);
   const [dialog, setDialog] = useState<SftpDialogMode>(null);
-  /** 远端路径跳转输入框文本，跟随实际目录同步更新。 */
-  const [pathInput, setPathInput] = useState(controller.path);
-  /** 当前页已选中的远端文件路径集合（供批量下载）。 */
-  const [selectedDownload, setSelectedDownload] = useState<ReadonlySet<string>>(new Set());
-
-  const localPane = useLocalPane();
-  const pager = useClientPager(controller.entries);
-  const pageEntries = pager.slice;
+  const [dialogPrimary, setDialogPrimary] = useState<SftpEntry | null>(null);
+  const [dialogTargets, setDialogTargets] = useState<SftpEntry[]>([]);
+  const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   useEffect(() => {
-    setPathInput(controller.path);
-    pager.reset();
-  }, [controller.path, pager.reset]);
+    setRemotePathInput(controller.path);
+    setRemoteSelected(new Set());
+    setRemoteAnchor(null);
+  }, [controller.path]);
 
-  // 翻页或刷新目录时裁剪已不存在的远端勾选，避免误下载不可见页里的旧文件。
+  // 目录刷新后剔除已不存在的远端选中项。
   useEffect(() => {
-    setSelectedDownload((previous) =>
-      pruneSelection(
-        previous,
-        pageEntries.filter((entry) => !entry.isDir).map((entry) => entry.path),
-      ),
-    );
-  }, [pageEntries]);
+    const valid = new Set(controller.entries.map((entry) => entry.path));
+    setRemoteSelected((prev) => {
+      const next = new Set<string>();
+      for (const p of prev) {
+        if (valid.has(p)) next.add(p);
+      }
+      return next.size === prev.size ? prev : next;
+    });
+  }, [controller.entries]);
 
-  const selected = controller.entries.find((entry) => entry.path === controller.selectedPath) ?? null;
-  const pageFiles = useMemo(() => pageEntries.filter((entry) => !entry.isDir), [pageEntries]);
-  const selectedOnPage = pageFiles.filter((entry) => selectedDownload.has(entry.path)).length;
-  const allSelected = pageFiles.length > 0 && selectedOnPage === pageFiles.length;
-
-  const explorerEntries = useMemo<RemoteFileEntry[]>(
+  const localVisible = useMemo(
     () =>
-      pageEntries.map((entry) => ({
-        id: entry.path,
-        name: entry.name,
-        path: entry.path,
-        isDir: entry.isDir,
-        size: entry.size,
-        modifiedUnixMs: entry.modifiedUnixMs,
-      })),
-    [pageEntries],
+      sortAndFilter(
+        localListing?.entries ?? [],
+        (item) => item.modifiedMs ?? 0,
+        localFilter,
+        localSort.key,
+        localSort.dir,
+      ),
+    [localFilter, localListing?.entries, localSort.dir, localSort.key],
   );
 
-  // 高亮集合合并「批量下载多选的文件」与「当前点选的目录/文件」，让单选目录删除/重命名也有清晰视觉反馈。
-  const selectedIds = useMemo(() => {
-    const merged = new Set<string>(selectedDownload);
-    if (controller.selectedPath) merged.add(controller.selectedPath);
-    return merged;
-  }, [controller.selectedPath, selectedDownload]);
-
-  const entryMap = useMemo(
-    () => new Map(pageEntries.map((entry) => [entry.path, entry] as const)),
-    [pageEntries],
+  const remoteVisible = useMemo(
+    () =>
+      sortAndFilter(
+        controller.entries,
+        (item) => item.modifiedUnixMs,
+        remoteFilter,
+        remoteSort.key,
+        remoteSort.dir,
+      ),
+    [controller.entries, remoteFilter, remoteSort.dir, remoteSort.key],
   );
 
-  const localDir = localPane.listing?.path ?? "";
+  const localDir = localListing?.path ?? "";
   const remoteDir = controller.path;
-  const uploadEntries = localPane.files.filter((entry) => localPane.selected.has(entry.path));
-  const downloadEntries = pageFiles.filter((entry) => selectedDownload.has(entry.path));
 
-  // 单选唯一文件时同步上报给右侧 AI 副驾驶面板，与 Agent 文件管理行为保持一致。
-  const selectedLocalFiles = localPane.files.filter((entry) => localPane.selected.has(entry.path));
+  const selectedLocalEntries = useMemo(
+    () => localVisible.filter((entry) => localSelected.has(entry.path)),
+    [localSelected, localVisible],
+  );
+  const selectedLocalFiles = useMemo(
+    () => selectedLocalEntries.filter((entry) => !entry.isDir),
+    [selectedLocalEntries],
+  );
+
+  const selectedRemoteEntries = useMemo(
+    () => remoteVisible.filter((entry) => remoteSelected.has(entry.path)),
+    [remoteSelected, remoteVisible],
+  );
+  const selectedRemoteFiles = useMemo(
+    () => selectedRemoteEntries.filter((entry) => !entry.isDir),
+    [selectedRemoteEntries],
+  );
+
+  // 单选唯一文件时同步上报给右侧 AI 面板上下文。
   const contextFile =
-    downloadEntries.length === 1
-      ? { label: downloadEntries[0].name, path: downloadEntries[0].path }
+    selectedRemoteFiles.length === 1
+      ? { label: selectedRemoteFiles[0].name, path: selectedRemoteFiles[0].path }
       : selectedLocalFiles.length === 1
         ? { label: selectedLocalFiles[0].name, path: selectedLocalFiles[0].path }
         : null;
@@ -116,169 +243,696 @@ export function SftpBrowser({ sessionId, active = true, controller }: SftpBrowse
     sessionId,
     localDir,
     remoteDir,
-    uploadEntries,
-    downloadEntries,
+    uploadEntries: selectedLocalFiles,
+    downloadEntries: selectedRemoteFiles,
     remoteLoading: controller.loading,
     reloadRemote: controller.refresh,
-    reloadLocal: localPane.load,
+    reloadLocal: loadLocal,
   });
 
-  const handleSubmitPath = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const target = pathInput.trim() || "/";
-    void controller.refresh(target);
-  };
+  // ── 辅助操作 ─────────────────────────────────────────────────────────────────
+  const handleCopyPath = useCallback(
+    async (value: string) => {
+      const ok = await copyText(value);
+      toast(ok ? `已复制路径：${value}` : "复制路径失败", ok ? "info" : "error");
+    },
+    [toast],
+  );
 
-  const handleToggleAllFiles = () => {
-    setSelectedDownload((previous) =>
-      toggleSelectAll(
-        previous,
-        pageFiles.map((entry) => entry.path),
-      ).selected,
+  const openDialog = useCallback(
+    (mode: SftpDialogMode, primary: SftpEntry | null = null, targets: SftpEntry[] = []) => {
+      setDialogPrimary(primary);
+      setDialogTargets(targets);
+      setDialog(mode);
+    },
+    [],
+  );
+
+  const toggleSort = (
+    setter: React.Dispatch<React.SetStateAction<{ key: SortKey; dir: SortDir }>>,
+    key: SortKey,
+  ) => {
+    setter((prev) =>
+      prev.key === key ? { key, dir: prev.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" },
     );
   };
 
+  const renderSortIcon = (state: { key: SortKey; dir: SortDir }, key: SortKey) => {
+    if (state.key !== key) return null;
+    return state.dir === "asc" ? (
+      <ArrowUp className="sftp-sort-icon" aria-hidden="true" />
+    ) : (
+      <ArrowDown className="sftp-sort-icon" aria-hidden="true" />
+    );
+  };
+
+  // ── 本地栏交互 ───────────────────────────────────────────────────────────────
+  const handleLocalRowClick = (entry: LocalEntry, event: MouseEvent<HTMLTableRowElement>) => {
+    const result = applySelectionClick({
+      selected: localSelected,
+      visibleKeys: localVisible.map((item) => item.path),
+      anchorKey: localAnchor,
+      click: {
+        key: entry.path,
+        ctrl: event.ctrlKey || event.metaKey,
+        shift: event.shiftKey,
+      },
+    });
+    setLocalSelected(result.selected);
+    setLocalAnchor(result.anchorKey);
+  };
+
+  const handleLocalContextMenu = (
+    event: MouseEvent<HTMLElement>,
+    entry: LocalEntry | null,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    let effectiveEntries = selectedLocalEntries;
+    if (entry) {
+      if (!localSelected.has(entry.path)) {
+        setLocalSelected(new Set([entry.path]));
+        setLocalAnchor(entry.path);
+        effectiveEntries = [entry];
+      }
+    }
+    const effectiveFiles = effectiveEntries.filter((item) => !item.isDir);
+    const items: ContextMenuEntry[] = [];
+
+    if (entry) {
+      if (entry.isDir && effectiveEntries.length === 1) {
+        items.push({
+          kind: "item",
+          id: "local-open",
+          label: "进入目录",
+          icon: <FolderOpen className="size-3.5" />,
+          onSelect: () => loadLocal(entry.path),
+        });
+      }
+      if (effectiveFiles.length > 0) {
+        items.push({
+          kind: "item",
+          id: "local-upload",
+          label:
+            effectiveFiles.length === 1
+              ? `上传到远端 (${remoteDir})`
+              : `上传 ${effectiveFiles.length} 个文件到远端`,
+          icon: <Upload className="size-3.5" />,
+          disabled: transfer.busy !== null || controller.loading,
+          onSelect: () => void transfer.upload(effectiveFiles),
+        });
+      }
+      items.push({
+        kind: "item",
+        id: "local-copy-path",
+        label: "复制本地路径",
+        icon: <Copy className="size-3.5" />,
+        onSelect: () => void handleCopyPath(entry.path),
+      });
+      items.push({ kind: "separator", id: "local-sep-1" });
+    }
+
+    items.push({
+      kind: "item",
+      id: "local-refresh",
+      label: "刷新本地目录",
+      icon: <RefreshCw className="size-3.5" />,
+      shortcut: "F5",
+      onSelect: () => loadLocal(localDir || undefined),
+    });
+    if (localListing?.parent) {
+      const parent = localListing.parent;
+      items.push({
+        kind: "item",
+        id: "local-up",
+        label: "返回上级目录",
+        icon: <ArrowUp className="size-3.5" />,
+        onSelect: () => loadLocal(parent),
+      });
+    }
+    if (!entry && localDir) {
+      items.push({
+        kind: "item",
+        id: "local-copy-dir",
+        label: "复制当前目录路径",
+        icon: <Copy className="size-3.5" />,
+        onSelect: () => void handleCopyPath(localDir),
+      });
+    }
+
+    setMenu({ x: event.clientX, y: event.clientY, items });
+  };
+
+  // ── 远端栏交互 ───────────────────────────────────────────────────────────────
+  const handleRemoteRowClick = (entry: SftpEntry, event: MouseEvent<HTMLTableRowElement>) => {
+    const result = applySelectionClick({
+      selected: remoteSelected,
+      visibleKeys: remoteVisible.map((item) => item.path),
+      anchorKey: remoteAnchor,
+      click: {
+        key: entry.path,
+        ctrl: event.ctrlKey || event.metaKey,
+        shift: event.shiftKey,
+      },
+    });
+    setRemoteSelected(result.selected);
+    setRemoteAnchor(result.anchorKey);
+    controller.select(entry);
+  };
+
+  const handleRemoteContextMenu = (
+    event: MouseEvent<HTMLElement>,
+    entry: SftpEntry | null,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    let effectiveEntries = selectedRemoteEntries;
+    if (entry) {
+      if (!remoteSelected.has(entry.path)) {
+        setRemoteSelected(new Set([entry.path]));
+        setRemoteAnchor(entry.path);
+        controller.select(entry);
+        effectiveEntries = [entry];
+      }
+    }
+    const effectiveFiles = effectiveEntries.filter((item) => !item.isDir);
+    const items: ContextMenuEntry[] = [];
+
+    if (entry) {
+      if (entry.isDir && effectiveEntries.length === 1) {
+        items.push({
+          kind: "item",
+          id: "remote-open",
+          label: "进入目录",
+          icon: <FolderOpen className="size-3.5" />,
+          onSelect: () => controller.enter(entry),
+        });
+      }
+      if (effectiveFiles.length > 0) {
+        items.push({
+          kind: "item",
+          id: "remote-download",
+          label:
+            effectiveFiles.length === 1
+              ? "下载到本地当前目录"
+              : `下载 ${effectiveFiles.length} 个文件到本地`,
+          icon: <Download className="size-3.5" />,
+          disabled: transfer.busy !== null || !localDir,
+          onSelect: () => void transfer.download(effectiveFiles),
+        });
+      }
+      if (!entry.isDir && effectiveEntries.length === 1) {
+        items.push({
+          kind: "item",
+          id: "remote-edit",
+          label: "在线编辑",
+          icon: <FileCode2 className="size-3.5" />,
+          onSelect: () => openDialog("edit", entry),
+        });
+      }
+      if (effectiveEntries.length === 1) {
+        items.push({
+          kind: "item",
+          id: "remote-rename",
+          label: "重命名",
+          icon: <Pencil className="size-3.5" />,
+          shortcut: "F2",
+          onSelect: () => openDialog("rename", entry),
+        });
+      }
+      items.push({
+        kind: "item",
+        id: "remote-copy-path",
+        label: "复制远端路径",
+        icon: <Copy className="size-3.5" />,
+        onSelect: () => void handleCopyPath(entry.path),
+      });
+      items.push({ kind: "separator", id: "remote-sep-1" });
+      items.push({
+        kind: "item",
+        id: "remote-delete",
+        label:
+          effectiveEntries.length === 1
+            ? entry.isDir
+              ? "删除目录"
+              : "删除文件"
+            : `删除选中的 ${effectiveEntries.length} 项`,
+        icon: <Trash2 className="size-3.5" />,
+        shortcut: "Del",
+        danger: true,
+        onSelect: () => openDialog("delete", entry, effectiveEntries),
+      });
+      items.push({ kind: "separator", id: "remote-sep-2" });
+    }
+
+    items.push({
+      kind: "item",
+      id: "remote-mkfile",
+      label: "新建文件",
+      icon: <FilePlus2 className="size-3.5" />,
+      onSelect: () => openDialog("mkfile"),
+    });
+    items.push({
+      kind: "item",
+      id: "remote-mkdir",
+      label: "新建目录",
+      icon: <FolderPlus className="size-3.5" />,
+      onSelect: () => openDialog("mkdir"),
+    });
+    items.push({ kind: "separator", id: "remote-sep-3" });
+    items.push({
+      kind: "item",
+      id: "remote-refresh",
+      label: "刷新远端目录",
+      icon: <RefreshCw className="size-3.5" />,
+      shortcut: "F5",
+      onSelect: () => void controller.refresh(),
+    });
+    if (controller.path !== "/") {
+      items.push({
+        kind: "item",
+        id: "remote-up",
+        label: "返回上级目录",
+        icon: <ArrowUp className="size-3.5" />,
+        onSelect: () => controller.goUp(),
+      });
+    }
+    if (controller.homeDir && controller.path !== controller.homeDir) {
+      items.push({
+        kind: "item",
+        id: "remote-home",
+        label: `回到主目录 (${controller.homeDir})`,
+        icon: <Home className="size-3.5" />,
+        onSelect: () => controller.goHome(),
+      });
+    }
+    if (!entry) {
+      items.push({
+        kind: "item",
+        id: "remote-copy-dir",
+        label: "复制当前目录路径",
+        icon: <Copy className="size-3.5" />,
+        onSelect: () => void handleCopyPath(controller.path),
+      });
+    }
+
+    setMenu({ x: event.clientX, y: event.clientY, items });
+  };
+
+  const handleRemoteKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "F5") {
+      event.preventDefault();
+      void controller.refresh();
+    } else if (event.key === "F2" && selectedRemoteEntries.length === 1) {
+      event.preventDefault();
+      openDialog("rename", selectedRemoteEntries[0]);
+    } else if (event.key === "Delete" && selectedRemoteEntries.length > 0) {
+      event.preventDefault();
+      openDialog("delete", selectedRemoteEntries[0], selectedRemoteEntries);
+    } else if (event.key === "Backspace" && controller.path !== "/") {
+      event.preventDefault();
+      controller.goUp();
+    }
+  };
+
+  const handleLocalPathSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    loadLocal(localPathInput);
+  };
+
+  const handleRemotePathSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void controller.refresh(remotePathInput.trim() || "/");
+  };
+
+  // ── 底部状态条进度计算 ───────────────────────────────────────────────────────
+  const activeProgress = useMemo(() => {
+    if (transfer.busy === "upload" && transfer.uploadPercent !== null) {
+      return {
+        label: `上传中 ${transfer.uploadPercent}%${transfer.uploadLabel ? ` · ${transfer.uploadLabel}` : ""}`,
+        percent: transfer.uploadPercent,
+        failed: false,
+      };
+    }
+    if (transfer.busy === "download" && transfer.progress) {
+      const p = transfer.progress;
+      return {
+        label: `下载中 ${p.percent}% · ${formatBytes(p.transferredBytes)} / ${formatBytes(p.totalBytes)}`,
+        percent: p.totalBytes > 0 ? p.percent : 100,
+        failed: p.failed,
+      };
+    }
+    if (controller.progress) {
+      const { done, total } = controller.progress;
+      const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 100;
+      return {
+        label: `读写中 ${percent}% · ${formatBytes(done)} / ${formatBytes(total)}`,
+        percent,
+        failed: false,
+      };
+    }
+    return null;
+  }, [controller.progress, transfer.busy, transfer.progress, transfer.uploadLabel, transfer.uploadPercent]);
+
+  const historyCount = transfer.history.records.length;
+
   return (
-    <section className="panel files-panel is-embedded" aria-label="文件传输">
-      <div className="panel-head">
-        <div className="panel-title-group">
-          <span className="panel-title">
-            <IconFolder className="i-14" /> 文件传输
-          </span>
-        </div>
-      </div>
-
-      <div className="files-split">
-        <LocalPane pane={localPane} />
-
-        <section className="files-card" aria-label="远端文件">
-          <header className="files-card-head">
-            <span className="files-card-title">
-              <IconFolder className="i-13" /> 远端
-            </span>
-            <span className="files-card-path mono" title={controller.path}>
-              {controller.path}
-            </span>
+    <div className="sftp-shell" aria-label="SSH 文件管理">
+      <div className="sftp-dual">
+        {/* ── 左栏：本地文件 ─────────────────────────────────────────── */}
+        <section className="sftp-pane" aria-label="本地文件">
+          <header className="sftp-bar">
+            <span className="sftp-badge">本地</span>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              type="button"
+              className="size-7 shrink-0"
+              disabled={!localListing?.parent || localLoading}
+              onClick={() => localListing?.parent && loadLocal(localListing.parent)}
+              title="返回上级目录"
+              aria-label="返回本地上级目录"
+            >
+              <ArrowUp className="size-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              type="button"
+              className="size-7 shrink-0"
+              disabled={localLoading}
+              onClick={() => loadLocal(localDir || undefined)}
+              title="刷新本地目录"
+              aria-label="刷新本地目录"
+            >
+              <RefreshCw className={localLoading ? "size-3.5 animate-spin" : "size-3.5"} />
+            </Button>
+            <form className="min-w-0 flex-1" onSubmit={handleLocalPathSubmit}>
+              <Input
+                className="h-7 w-full font-mono text-xs"
+                value={localPathInput}
+                onChange={(event) => setLocalPathInput(event.target.value)}
+                placeholder="输入本地路径后回车…"
+                aria-label="本地目录路径"
+                spellCheck={false}
+              />
+            </form>
+            <Input
+              className="h-7 w-24 shrink-0 text-xs"
+              value={localFilter}
+              onChange={(event) => setLocalFilter(event.target.value)}
+              placeholder="筛选…"
+              aria-label="筛选本地文件"
+            />
           </header>
 
-          <div className="min-h-0 flex-1 overflow-hidden">
-            <RemoteFileExplorer
-              path={controller.path}
-              entries={explorerEntries}
-              loading={controller.loading}
-              selectedIds={selectedIds}
-              canGoUp={controller.path !== "/"}
-              onRefresh={() => void controller.refresh()}
-              onGoUp={controller.goUp}
-              onNavigate={(nextPath) => void controller.refresh(nextPath)}
-              onSelect={(entry) => {
-                const hit = entryMap.get(entry.id);
-                if (!hit) return;
-                controller.select(hit);
-                if (!hit.isDir) {
-                  setSelectedDownload((previous) => {
-                    const next = new Set(previous);
-                    if (next.has(hit.path)) next.delete(hit.path);
-                    else next.add(hit.path);
-                    return next;
-                  });
-                }
-              }}
-              onOpen={(entry) => {
-                const hit = entryMap.get(entry.id);
-                if (hit) controller.enter(hit);
-              }}
-              progress={controller.progress}
-              toolbarActions={
-                <>
-                  <form className="flex items-center gap-1" onSubmit={handleSubmitPath}>
-                    <Input
-                      className="h-7 w-40 font-mono text-xs"
-                      value={pathInput}
-                      onChange={(event) => setPathInput(event.target.value)}
-                      aria-label="远端目录路径"
-                      placeholder="输入路径…"
-                      spellCheck={false}
-                    />
-                    <Button variant="soft" size="sm" type="submit" disabled={controller.loading}>
-                      前往
-                    </Button>
-                  </form>
-                  {pageFiles.length > 0 && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={allSelected ? "soft" : "ghost"}
-                      onClick={handleToggleAllFiles}
-                      title="切换全选当前页文件（供下载）"
-                    >
-                      <CheckSquare className="size-3.5" />
-                      {allSelected ? `已选 ${selectedOnPage}` : "全选文件"}
-                    </Button>
-                  )}
-                  <Button size="sm" variant="ghost" onClick={() => setDialog("mkdir")}>
-                    <Plus className="size-3.5" />
-                    新建目录
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setDialog("rename")} disabled={!selected}>
-                    <Pencil className="size-3.5" />
-                    重命名
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setDialog("edit")}
-                    disabled={!selected || selected.isDir}
-                  >
-                    <FileIcon className="size-3.5" />
-                    编辑
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="danger-soft"
-                    onClick={() => setDialog("delete")}
-                    disabled={!selected}
-                  >
-                    <Trash2 className="size-3.5" />
-                    删除
-                  </Button>
-                </>
+          {localError ? (
+            <div className="sftp-banner" role="alert">
+              <span className="min-w-0 flex-1 truncate" title={localError}>
+                {localError}
+              </span>
+              <Button variant="soft" size="sm" type="button" onClick={() => loadLocal(localPathInput || undefined)}>
+                重试
+              </Button>
+            </div>
+          ) : null}
+
+          <div
+            className="sftp-scroll"
+            tabIndex={0}
+            onContextMenu={(event) => handleLocalContextMenu(event, null)}
+            onKeyDown={(event) => {
+              if (event.key === "F5") {
+                event.preventDefault();
+                loadLocal(localDir || undefined);
+              } else if (event.key === "Backspace" && localListing?.parent) {
+                event.preventDefault();
+                loadLocal(localListing.parent);
               }
-            />
+            }}
+          >
+            {localLoading && !localListing ? (
+              <p className="sftp-empty">正在读取本地目录…</p>
+            ) : localVisible.length === 0 ? (
+              <p className="sftp-empty">
+                {localFilter.trim() ? "没有匹配的本地文件" : "当前目录为空（右键可刷新或返回上级）"}
+              </p>
+            ) : (
+              <table className="sftp-table">
+                <thead>
+                  <tr>
+                    <th className="sftp-col-name" onClick={() => toggleSort(setLocalSort, "name")}>
+                      名称{renderSortIcon(localSort, "name")}
+                    </th>
+                    <th className="sftp-col-size" onClick={() => toggleSort(setLocalSort, "size")}>
+                      大小{renderSortIcon(localSort, "size")}
+                    </th>
+                    <th className="sftp-col-time" onClick={() => toggleSort(setLocalSort, "modified")}>
+                      修改时间{renderSortIcon(localSort, "modified")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {localVisible.map((entry) => {
+                    const isSelected = localSelected.has(entry.path);
+                    return (
+                      <tr
+                        key={entry.path}
+                        className={`sftp-row${isSelected ? " is-selected" : ""}${entry.isDir ? " is-dir" : ""}`}
+                        onClick={(event) => handleLocalRowClick(entry, event)}
+                        onDoubleClick={() => {
+                          if (entry.isDir) loadLocal(entry.path);
+                        }}
+                        onContextMenu={(event) => handleLocalContextMenu(event, entry)}
+                        title={entry.path}
+                      >
+                        <td className="sftp-col-name">
+                          <span className="sftp-name">
+                            {entry.isDir ? (
+                              <Folder className="sftp-icon is-dir" aria-hidden="true" />
+                            ) : (
+                              <FileIcon className="sftp-icon" aria-hidden="true" />
+                            )}
+                            <span className="sftp-name-text">{entry.name}</span>
+                          </span>
+                        </td>
+                        <td className="sftp-col-size">
+                          {entry.isDir ? "—" : formatBytes(entry.size)}
+                        </td>
+                        <td className="sftp-col-time">{formatShortTime(entry.modifiedMs)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
 
-          <div className="files-card-foot">
-            <Pager
-              total={controller.entries.length}
-              limit={pager.limit}
-              offset={pager.offset}
+          <footer className="sftp-foot">
+            <span>
+              共 {localVisible.length} 项
+              {selectedLocalEntries.length > 0 ? ` · 已选 ${selectedLocalEntries.length} 项` : ""}
+            </span>
+            <span className="sftp-foot-hint">右键上传 / 打开</span>
+          </footer>
+        </section>
+
+        {/* ── 右栏：远端 SFTP 文件 ────────────────────────────────────── */}
+        <section className="sftp-pane" aria-label="远端文件">
+          <header className="sftp-bar">
+            <span className="sftp-badge is-remote">远端</span>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              type="button"
+              className="size-7 shrink-0"
+              disabled={controller.loading || controller.path === "/"}
+              onClick={controller.goUp}
+              title="返回上级目录"
+              aria-label="返回远端上级目录"
+            >
+              <ArrowUp className="size-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              type="button"
+              className="size-7 shrink-0"
               disabled={controller.loading}
-              onOffsetChange={pager.setOffset}
-              onLimitChange={pager.setLimit}
+              onClick={controller.goHome}
+              title={`回到主目录 (${controller.homeDir})`}
+              aria-label="回到远端主目录"
+            >
+              <Home className="size-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              type="button"
+              className="size-7 shrink-0"
+              disabled={controller.loading}
+              onClick={() => void controller.refresh()}
+              title="刷新远端目录"
+              aria-label="刷新远端目录"
+            >
+              <RefreshCw className={controller.loading ? "size-3.5 animate-spin" : "size-3.5"} />
+            </Button>
+            <form className="min-w-0 flex-1" onSubmit={handleRemotePathSubmit}>
+              <Input
+                className="h-7 w-full font-mono text-xs"
+                value={remotePathInput}
+                onChange={(event) => setRemotePathInput(event.target.value)}
+                placeholder="输入远端路径后回车…"
+                aria-label="远端目录路径"
+                spellCheck={false}
+              />
+            </form>
+            <Input
+              className="h-7 w-24 shrink-0 text-xs"
+              value={remoteFilter}
+              onChange={(event) => setRemoteFilter(event.target.value)}
+              placeholder="筛选…"
+              aria-label="筛选远端文件"
             />
+          </header>
+
+          {controller.error ? (
+            <div className="sftp-banner" role="alert">
+              <span className="min-w-0 flex-1 truncate" title={controller.error}>
+                {controller.error}
+              </span>
+              <Button variant="soft" size="sm" type="button" onClick={() => void controller.refresh()}>
+                重试
+              </Button>
+            </div>
+          ) : null}
+
+          <div
+            className="sftp-scroll"
+            tabIndex={0}
+            onContextMenu={(event) => handleRemoteContextMenu(event, null)}
+            onKeyDown={handleRemoteKeyDown}
+          >
+            {controller.loading && controller.entries.length === 0 ? (
+              <p className="sftp-empty">正在读取远端目录…</p>
+            ) : remoteVisible.length === 0 ? (
+              <p className="sftp-empty">
+                {remoteFilter.trim()
+                  ? "没有匹配的远端文件"
+                  : "当前目录为空（右键可新建文件、新建目录或刷新）"}
+              </p>
+            ) : (
+              <table className="sftp-table">
+                <thead>
+                  <tr>
+                    <th className="sftp-col-name" onClick={() => toggleSort(setRemoteSort, "name")}>
+                      名称{renderSortIcon(remoteSort, "name")}
+                    </th>
+                    <th className="sftp-col-size" onClick={() => toggleSort(setRemoteSort, "size")}>
+                      大小{renderSortIcon(remoteSort, "size")}
+                    </th>
+                    <th className="sftp-col-time" onClick={() => toggleSort(setRemoteSort, "modified")}>
+                      修改时间{renderSortIcon(remoteSort, "modified")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {remoteVisible.map((entry) => {
+                    const isSelected = remoteSelected.has(entry.path);
+                    return (
+                      <tr
+                        key={entry.path}
+                        className={`sftp-row${isSelected ? " is-selected" : ""}${entry.isDir ? " is-dir" : ""}`}
+                        onClick={(event) => handleRemoteRowClick(entry, event)}
+                        onDoubleClick={() => {
+                          if (entry.isDir) {
+                            controller.enter(entry);
+                          } else {
+                            openDialog("edit", entry);
+                          }
+                        }}
+                        onContextMenu={(event) => handleRemoteContextMenu(event, entry)}
+                        title={entry.path}
+                      >
+                        <td className="sftp-col-name">
+                          <span className="sftp-name">
+                            {entry.isDir ? (
+                              <Folder className="sftp-icon is-dir" aria-hidden="true" />
+                            ) : (
+                              <FileIcon className="sftp-icon" aria-hidden="true" />
+                            )}
+                            <span className="sftp-name-text">{entry.name}</span>
+                          </span>
+                        </td>
+                        <td className="sftp-col-size">
+                          {entry.isDir ? "—" : formatBytes(entry.size)}
+                        </td>
+                        <td className="sftp-col-time">{formatShortTime(entry.modifiedUnixMs)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
+
+          <footer className="sftp-foot">
+            <span>
+              共 {remoteVisible.length} 项
+              {selectedRemoteEntries.length > 0 ? ` · 已选 ${selectedRemoteEntries.length} 项` : ""}
+            </span>
+            <span className="sftp-foot-hint">右键下载 / 编辑 / 新建 / 删除 · 双击编辑</span>
+          </footer>
         </section>
       </div>
 
-      <TransferBar
-        busy={transfer.busy}
-        canUpload={transfer.canUpload}
-        canDownload={transfer.canDownload}
-        uploadPercent={transfer.uploadPercent}
-        uploadLabel={transfer.uploadLabel}
-        progress={transfer.progress}
-        onUpload={() => void transfer.upload()}
-        onDownload={() => void transfer.download()}
-      />
+      {/* ── 按需展开的传输记录抽屉（默认收起，不侵占浏览区高度） ─────── */}
+      {historyOpen ? (
+        <div className="sftp-history-drawer">
+          <TransferHistory history={transfer.history} />
+        </div>
+      ) : null}
 
-      <TransferHistory history={transfer.history} />
+      {/* ── 底部 32px 紧凑状态栏 ─────────────────────────────────────── */}
+      <footer className="sftp-statusbar">
+        {activeProgress ? (
+          <div className="sftp-status-progress" role="status" aria-live="polite">
+            <div className="sftp-progress-track">
+              <div
+                className={`sftp-progress-fill${activeProgress.failed ? " is-failed" : ""}`}
+                style={{ width: `${activeProgress.percent}%` }}
+              />
+            </div>
+            <span className="sftp-progress-text">{activeProgress.label}</span>
+          </div>
+        ) : (
+          <span className="sftp-status-hint">
+            左栏右键可上传到远端；右栏右键可下载、在线编辑、新建、重命名、删除（支持 Ctrl / Shift 多选）
+          </span>
+        )}
+        <Button
+          variant={historyOpen ? "soft" : "ghost"}
+          size="sm"
+          type="button"
+          className="ml-auto h-6 shrink-0 gap-1 px-2 text-[11px]"
+          onClick={() => setHistoryOpen((prev) => !prev)}
+        >
+          <History className="size-3" />
+          传输记录{historyCount > 0 ? ` (${historyCount})` : ""}
+        </Button>
+      </footer>
+
+      <SftpContextMenu menu={menu} onClose={() => setMenu(null)} />
 
       <SftpDialogs
         controller={controller}
-        selected={selected}
+        selected={dialogPrimary}
+        selectedItems={dialogTargets}
         mode={dialog}
         onClose={() => setDialog(null)}
       />
-    </section>
+    </div>
   );
 }

@@ -62,6 +62,21 @@ fn command_error(session_id: u64, action: &str, error: &sftp::SftpError) -> Stri
     sftp::to_command_error(error)
 }
 
+/// 查询 SFTP 当前默认目录（通常为登录用户主目录，如 `/home/kali` 或 `/root`）。
+#[tauri::command]
+pub async fn remote_sftp_pwd(
+    state: State<'_, Arc<Core>>,
+    session_id: u64,
+) -> Result<String, String> {
+    let dir = state
+        .remote_sftp
+        .pwd(sftp_session_id(session_id))
+        .await
+        .map_err(|error| command_error(session_id, "pwd", &error))?;
+    info!(target: REMOTE_LOG_TARGET, session_id, path = %dir, "SFTP 解析初始目录完成");
+    Ok(dir)
+}
+
 /// 列目录：`path` 为远端绝对路径。
 #[tauri::command]
 pub async fn remote_sftp_list(
@@ -146,10 +161,12 @@ pub async fn remote_sftp_mkdir(
         .remote_sftp
         .mkdir(sftp_session_id(session_id), &path)
         .await
-        .map_err(|error| command_error(session_id, "mkdir", &error))
+        .map_err(|error| command_error(session_id, "mkdir", &error))?;
+    info!(target: REMOTE_LOG_TARGET, session_id, path = %path, "SFTP 新建目录完成");
+    Ok(())
 }
 
-/// 删除文件或目录；`is_dir` 必须与远端对象类型一致。
+/// 删除文件或目录；`is_dir` 必须与远端对象类型一致（目录非空时自动递归清理）。
 #[tauri::command]
 pub async fn remote_sftp_remove(
     state: State<'_, Arc<Core>>,
@@ -161,7 +178,9 @@ pub async fn remote_sftp_remove(
         .remote_sftp
         .remove(sftp_session_id(session_id), &path, is_dir)
         .await
-        .map_err(|error| command_error(session_id, "remove", &error))
+        .map_err(|error| command_error(session_id, "remove", &error))?;
+    info!(target: REMOTE_LOG_TARGET, session_id, path = %path, is_dir, "SFTP 删除完成");
+    Ok(())
 }
 
 /// 重命名 / 移动；`from` / `to` 都是远端绝对路径。
@@ -176,7 +195,9 @@ pub async fn remote_sftp_rename(
         .remote_sftp
         .rename(sftp_session_id(session_id), &from, &to)
         .await
-        .map_err(|error| command_error(session_id, "rename", &error))
+        .map_err(|error| command_error(session_id, "rename", &error))?;
+    info!(target: REMOTE_LOG_TARGET, session_id, from = %from, to = %to, "SFTP 重命名完成");
+    Ok(())
 }
 
 /// 构造下载原子落盘用的同目录临时文件路径，避免跨盘 rename 失败。

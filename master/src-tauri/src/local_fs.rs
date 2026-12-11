@@ -39,60 +39,44 @@ fn allowed_roots_path(app: &AppHandle) -> Option<PathBuf> {
     app_data_dir(app).map(|dir| dir.join(ALLOWED_ROOTS_FILE_NAME))
 }
 
-/// 默认允许根：用户主目录、系统临时目录、当前工作目录。
-///
-/// 不默认放开整块磁盘：任意前端注入都能读 `C:\` 就等于没有白名单。
-fn default_allowed_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    for key in ["USERPROFILE", "HOME"] {
-        if let Some(value) = std::env::var_os(key) {
-            roots.push(PathBuf::from(value));
+/// 读取用户手工配置的白名单根目录；未配置（文件不存在或为空列表）时返回 `None`，
+/// 表示单机单用户桌面工具放行本机任意可访问路径，不再阻断切换到其它盘符。
+fn configured_allowed_roots(app: &AppHandle) -> Option<Vec<PathBuf>> {
+    let path = allowed_roots_path(app)?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!("读取 {} 失败，跳过白名单限制：{error}", path.display());
+            return None;
         }
-    }
-    roots.push(std::env::temp_dir());
-    if let Ok(cwd) = std::env::current_dir() {
-        roots.push(cwd);
-    }
-    roots
-}
-
-/// 读取允许根：配置文件优先，缺失或解析失败时回落到默认根。
-///
-/// 所有候选路径都做 `canonicalize`，目录不存在或不是目录的条目直接丢弃，
-/// 保证后续 `starts_with` 比较的是同一形态的绝对路径。
-fn allowed_roots(app: &AppHandle) -> Vec<PathBuf> {
-    let mut configured: Vec<PathBuf> = Vec::new();
-    if let Some(path) = allowed_roots_path(app) {
-        match std::fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str::<AllowedRootsFile>(&text) {
-                Ok(file) => configured = file.roots.into_iter().map(PathBuf::from).collect(),
-                Err(error) => {
-                    tracing::warn!("{} 解析失败，改用默认允许根：{error}", path.display());
-                }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => tracing::warn!("读取 {} 失败：{error}", path.display()),
+    };
+    let parsed = match serde_json::from_str::<AllowedRootsFile>(&text) {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::warn!("{} 解析失败，跳过白名单限制：{error}", path.display());
+            return None;
         }
+    };
+    if parsed.roots.is_empty() {
+        return None;
     }
-    let candidates = if configured.is_empty() { default_allowed_roots() } else { configured };
-    let mut roots = Vec::with_capacity(candidates.len());
-    for candidate in candidates {
+    let mut roots = Vec::with_capacity(parsed.roots.len());
+    for candidate in parsed.roots {
         if let Ok(resolved) = std::fs::canonicalize(&candidate)
             && resolved.is_dir()
         {
             roots.push(resolved);
         }
     }
-    roots
+    (!roots.is_empty()).then_some(roots)
 }
 
-/// 校验目标路径是否落在允许根内。
-///
-/// 调用前必须已 `canonicalize`：只有解析掉 `..`、符号链接与 8.3 短名之后，
-/// `starts_with` 才是可靠的包含判断（否则 `C:\Users\me\..\Windows`
-/// 这类路径能绕过前缀比较）。
+/// 校验目标路径是否落在可选的用户白名单根内；未配置白名单文件时放行本机路径。
 fn ensure_allowed(app: &AppHandle, target: &Path) -> Result<(), String> {
-    let roots = allowed_roots(app);
+    let Some(roots) = configured_allowed_roots(app) else {
+        return Ok(());
+    };
     if roots.iter().any(|root| target.starts_with(root)) {
         return Ok(());
     }
@@ -100,9 +84,7 @@ fn ensure_allowed(app: &AppHandle, target: &Path) -> Result<(), String> {
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "应用数据目录".to_string());
     Err(format!(
-        "路径 {} 不在允许范围内。master 只允许访问用户主目录、系统临时目录，\
-         以及 {hint} 中列出的根目录；如需访问其它位置，请编辑该文件，\
-         例如 {{\"roots\": [\"D:\\\\work\"]}}。",
+        "路径 {} 不在 {hint} 配置的允许根目录范围内；如需访问其它位置，请编辑或删除该白名单文件。",
         display_path(target)
     ))
 }
