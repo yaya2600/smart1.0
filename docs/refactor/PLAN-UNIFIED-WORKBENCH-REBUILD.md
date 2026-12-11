@@ -162,15 +162,24 @@
 3. **WP-5.3 · ✅ 已完成（2026-12-10）· 拆分 `core/src/ai/run.rs`（3,618 行 → 2,000 非空行 + 3 子模块）+ AI 后端 P1 全清**（吸收 `C5`–`C7`, `P2-5`, `P2-7`）
    - 拆分为 `run/{event_sink,run_handle,prompt_assembly}.rs`（137 / 570 / 469 非空行）；
    - 已修硬裁/字节裁绝不落到孤立 `ToolResult` 且 `back_off_to_tool_boundary` 回退到普通 `User` 边界防 Anthropic 400（`C5`）、`backfill_after` 读库前 `flush_events` + 中间序号空洞检测 + 终态事件带超时 `send` + `from_record` 按首条事件推导 `events_min_seq` + 每小时周期 `prune_events`（`C6`）、`RunHandle::cancelled()` 改 `watch::channel(false)` + `send_replace(true)` 多等待者可靠唤醒 + token 估算偏差计入 `cached_input_tokens` + Anthropic 流式解析 `cache_read_input_tokens` / `cache_creation_input_tokens`（`C7`）、`schema_repair::run` 建索引前校验表存在（`P2-5`）及 `plan_satisfied` 过期注释修正（`P2-7`）。
-4. **WP-5.4 · ✅ 已交付 Release 产物与全量自动化回归（2026-12-10 · 达成里程碑 M6 工程交付；真机 RDP 交互点验待靶机开机复核）**
+4. **WP-5.4 · ✅ 已完成全量自动化回归与真机实测验收（2026-12-10 ~ 2026-12-11 · 全面达成里程碑 M6）**
    - **全仓全面体检与收口优化（2026-12-10 复检轮）**：
      - **清零全部 L5 越层直连 DB（审计 P2-1 闭环）**：在 `smartlink-app` 新增 `app/src/core/ai_settings.rs`（`load_effective_ai_budget` / `load_ai_settings` / `save_ai_settings`）与 `app/src/core/remote_targets.rs`（远程目标 CRUD + 凭据保管与旧凭据清零），并在 `Core` 暴露 `mcp_hub()`；`master/src-tauri/src/commands/{ai_settings,mcp,remote}.rs` 全部下沉经 `Core` 调用，全 L5 壳（`master/src-tauri/src/`）经检索确认 `.db.` / `sqlx::` / `remote_targets.` / `remote_vault.` 零残留，并修正 `commands/remote_session.rs` 过期音频注释；
      - **优化 AI 事件补拉热路径**：`core/src/ai/run/run_handle.rs` 的 `backfill_after` 对已追平游标（`seq >= min_seq && seq + 1 >= next_seq`）直接返回空，避免前端每次拉取触发无意义 `flush_events()` 与 SQLite 查询，并补单测 `backfill_after_at_latest_cursor_returns_empty_without_false_expired`；
      - **修复遗留集成测试与全仓 Clippy 清零**：修复 `core/tests/remote_input_encoding.rs` 过期坐标协议断言并全部通过（8/8），清零 `smartlink-core`、`smartlink-edge`、`smartlink-app`、`master`、`red-cell-common`、`ai-core` 六个 crate 的 `--lib -- -D warnings` 全部告警；
-   - **全仓单测与集成测试全绿**：`smartlink-core` 单测 2,410 passed + 集成测试 12 套件 129 passed、`red-cell-common` 685 passed、`smartlink-edge` 167 passed、`smartlink-app` 111 passed、`master` 76 passed、`ai-core` 54 passed（合计 **3,632 passed / 0 failed**）；`cargo fmt --all -- --check`、`cargo clippy -p smartlink-core -p smartlink-edge -p smartlink-app -p master -p red-cell-common -p ai-core --lib -- -D warnings` 均 0 错 0 告警；
+   - **全仓单测与集成测试全绿**：`smartlink-core` 单测 2,410 passed + 集成测试 12 套件 129 passed、`red-cell-common` 685 passed、`smartlink-edge` 167 passed、`smartlink-app` 111 passed、`master` 76 passed、`ai-core` 54 passed（Rust 合计 **3,632 passed / 0 failed**）；`automatic-test/test.py --unit` **502 passed / 0 failed**；`cargo fmt --all -- --check`、`cargo clippy -p smartlink-core -p smartlink-edge -p smartlink-app -p master -p red-cell-common -p ai-core --lib -- -D warnings` 均 0 错 0 告警；
    - **Release 产物**：`cargo build --release -p master --features custom-protocol` 产出 `target/release/SmartLink.exe`（34.98 MB / 36,675,072 B，SHA-256 `85AB6B5ED5010F5E046A554B4FCE767F345E7D7FE0B587B9CEBA668B21829F74`，嵌入 WP-5.1 最新 `master/dist`，自 WP-5.1 以来 `master/src` 零改动）；
-   - **本机 Release 启动烟测**：实测冷启动 ~0.31s 落出 `SmartLink 单进程核心已启动`、SQLite 迁移 + `schema_repair` 补列建索引、主密钥加解密往返、6 份内置 Skill 加载、`0.0.0.0:2601` 屏幕 UDP 与 MCP 客户端刷新均正常无报错；
-   - **真机 RDP 六项交互门禁**（测试靶机 `10.10.10.63` 当前离线，待靶机开机后对照实机点验）：① 首帧 <2s；② 切焦/切页签不粘键不假死；③ 缩放无坐标偏移；④ 断线 3s 标失败可重连；⑤ 音视频与剪贴板默认开且单路故障不拖垮主画面；⑥ 同主机并发双击不互踢、不同端口不误杀。
+   - **黑盒自动化场景回归（Release `SmartLink.exe`）**：
+     - 场景 30（单 exe 启动与回收）：**PASSED（1.2s）**，WebView2 加载 `http://tauri.localhost/`；
+     - 场景 31（Specter agent 回连与 checkin）：**PASSED（3.3s）**，listener 19200 `ESTABLISHED=1`、`ts_agents=1`、稳态 CPU `7.0%` / RSS `46.6 MB`；
+   - **真机 RDP 六项交互门禁（WIN2025 `10.10.10.57:3389`）+ 真机 SSH/SFTP（`10.10.10.10:22` U-NAS Linux）全部实测通过（0 控制台异常）**：
+     - ① **首帧 < 2s**：UI 双击目标行到 `RdpCanvas` 渲染 `1050×590` 真实画面仅 **0.89s**；
+     - ② **切焦/切页签不粘键不假死**：含浮点滚轮（`120.5` / `-60.25`）键鼠批量输入 **2.3ms**，`blur` + 6 个主导航页（`#/`、`#/listeners`、`#/payloads`、`#/loot`、`#/logs`、`#/settings`）全遍历返回后输入 **3.9ms**，零假死零异常；
+     - ③ **缩放无坐标偏移**：`remote_rdp_resize` `1280×720 → 1024×640` 后画布按比例同步更新（`1050×590` [16:9] → `1050×656` [16:10]），边界坐标 `(640,360)` / `(1279,719)` 无报错；
+     - ④ **断线 3s 标失败可重连**：WIN2025 服务端执行 `tsdiscon 3` 主动踢断后 **0.95s** 标为 `failed`，随即 `remote_open` **0.14s** 建新会话并达 `ready`；
+     - ⑤ **音视频与剪贴板默认开且单路不拖垮主画面**：INFO 日志证实 `CLIPRDR` 与 `RDPSND`（`static` + `dvc`）默认随会话协商并随关闭释放，`remote_rdp_clipboard_set` 后主画面稳定 `ready`；
+     - ⑥ **同主机并发双击不互踢、不同端口不误杀**：并发双发 `remote_open` 返回同一 `[1, 1]`；新建同主机异端口 `10.10.10.57:3390` 建连超时失败时原 `3389` 会话保持 `ready`；
+     - **附带真机 SSH + SFTP**：`10.10.10.10:22`（`root@U-NAS`）PTY 命令执行返回 `U-NAS / Linux`、SFTP 列 `/tmp` 与会话退出清理全链路通过，INFO 日志完整覆盖。
 
 ---
 
