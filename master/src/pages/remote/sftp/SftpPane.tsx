@@ -24,5 +24,5 @@ export function SftpPane({ sessionId, active }: { sessionId: number; active: boo
     void refreshRef.current("/");
   }, [active]);
 
-  return <SftpBrowser controller={controller} />;
+  return <SftpBrowser sessionId={sessionId} active={active} controller={controller} />;
 }

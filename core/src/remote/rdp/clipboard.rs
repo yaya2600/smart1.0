@@ -36,12 +36,14 @@ use crate::remote::REMOTE_LOG_TARGET;
 /// 同时保留连续多次并发取数（例如多窗口监听剪贴板）而不覆盖前一条应答。
 const MAX_PENDING_CLIPBOARD_RESPONSES: usize = 16;
 
-/// 只通告 Unicode 文本一种格式。
+/// 通告给远端的文本格式表：优先 Unicode（UTF-16LE），同时提供 ANSI `CF_TEXT` 兼容老旧应用。
 ///
 /// 必须写成 `const` 数组：`ClipboardFormat::new` 是 `const fn`，而
 /// `ClipboardFormatId::new` 不是；用关联常量才能落进常量数组。
-pub(super) const TEXT_FORMATS: [ClipboardFormat; 1] =
-    [ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)];
+pub(super) const TEXT_FORMATS: [ClipboardFormat; 2] = [
+    ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT),
+    ClipboardFormat::new(ClipboardFormatId::CF_TEXT),
+];
 
 /// 宿主侧剪贴板后端。
 ///
@@ -56,8 +58,10 @@ pub(super) struct ClipboardBackend {
     /// 已生成的应答 PDU 队列。回调里只能入队，发包交给会话循环按 FIFO 顺序写出，
     /// 避免连续多个 `FormatDataRequest` 覆盖掉前一条应答。
     pub(super) pending_responses: VecDeque<OwnedFormatDataResponse>,
-    /// 远端剪贴板出现了文本、需要主动去取。
-    pub(super) want_paste: bool,
+    /// 远端剪贴板出现了文本、需要主动去取的格式（优先 `CF_UNICODETEXT`，回落 `CF_TEXT`）。
+    pub(super) want_paste_format: Option<ClipboardFormatId>,
+    /// 已发出的 `FormatDataRequest` 对应格式队列（FIFO），供回包解码区分 UTF-16LE 与 ANSI/GBK。
+    pub(super) pending_paste_formats: VecDeque<ClipboardFormatId>,
     /// 服务端要求本地发一份格式表。
     ///
     /// 为什么单开一个标志：`MonitorReady` 阶段必须由客户端主动发
@@ -87,7 +91,8 @@ impl ClipboardBackend {
             remote_tx,
             pending_text: None,
             pending_responses: VecDeque::new(),
-            want_paste: false,
+            want_paste_format: None,
+            pending_paste_formats: VecDeque::new(),
             want_format_list: false,
             announced: false,
             ready_logged: false,
@@ -106,15 +111,20 @@ impl ClipboardBackend {
     }
 
     /// 为一次 `FormatData` 请求准备应答文本（只使用界面显式推入的 `pending_text`）。
-    fn build_local_text_response(&self) -> FormatDataResponse<'static> {
+    fn build_local_text_response(&self, format: ClipboardFormatId) -> FormatDataResponse<'static> {
         match self.pending_text.as_deref().map(|raw| raw.trim_end_matches('\0')) {
             Some(text) if !text.is_empty() => {
                 debug!(
                     target: REMOTE_LOG_TARGET,
                     bytes = text.len(),
+                    format_id = format.value(),
                     "RDP 剪贴板使用已推送文本应答远端取数"
                 );
-                FormatDataResponse::new_unicode_string(text)
+                if format == ClipboardFormatId::CF_TEXT {
+                    FormatDataResponse::new_string(text)
+                } else {
+                    FormatDataResponse::new_unicode_string(text)
+                }
             }
             // 未推过文本或为空：必须回错误，不能空包，否则对端会一直等 dataLen。
             _ => {
@@ -131,7 +141,7 @@ impl fmt::Debug for ClipboardBackend {
         f.debug_struct("ClipboardBackend")
             .field("pending_text_len", &self.pending_text.as_ref().map(String::len))
             .field("pending_responses_len", &self.pending_responses.len())
-            .field("want_paste", &self.want_paste)
+            .field("want_paste_format", &self.want_paste_format)
             .field("want_format_list", &self.want_format_list)
             .field("announced", &self.announced)
             .finish()
@@ -195,13 +205,25 @@ impl CliprdrBackend for ClipboardBackend {
             formats = ?format_summary,
             "RDP 收到远端剪贴板格式表"
         );
-        let has_text =
-            available_formats.iter().any(|format| format.id == ClipboardFormatId::CF_UNICODETEXT);
-        if has_text {
-            self.want_paste = true;
-            info!(target: REMOTE_LOG_TARGET, "RDP 远端剪贴板含文本，等待拉取");
+        let preferred = if available_formats
+            .iter()
+            .any(|format| format.id == ClipboardFormatId::CF_UNICODETEXT)
+        {
+            Some(ClipboardFormatId::CF_UNICODETEXT)
+        } else if available_formats.iter().any(|format| format.id == ClipboardFormatId::CF_TEXT) {
+            Some(ClipboardFormatId::CF_TEXT)
         } else {
-            debug!(target: REMOTE_LOG_TARGET, "RDP 远端剪贴板不含 Unicode 文本，忽略");
+            None
+        };
+        if let Some(format_id) = preferred {
+            self.want_paste_format = Some(format_id);
+            info!(
+                target: REMOTE_LOG_TARGET,
+                format_id = format_id.value(),
+                "RDP 远端剪贴板含文本，等待拉取"
+            );
+        } else {
+            debug!(target: REMOTE_LOG_TARGET, "RDP 远端剪贴板不含受支持的文本格式，忽略");
         }
     }
 
@@ -215,8 +237,10 @@ impl CliprdrBackend for ClipboardBackend {
             "RDP 远端请求剪贴板数据"
         );
         // 只读不取：远端可能重复拉取（第二次粘贴 / 重发请求），同一份文本要能应答多次。
-        let response = if request.format == ClipboardFormatId::CF_UNICODETEXT {
-            self.build_local_text_response()
+        let response = if request.format == ClipboardFormatId::CF_UNICODETEXT
+            || request.format == ClipboardFormatId::CF_TEXT
+        {
+            self.build_local_text_response(request.format)
         } else {
             // 未通告的格式：本版只支持文本。
             FormatDataResponse::new_error()
@@ -233,16 +257,31 @@ impl CliprdrBackend for ClipboardBackend {
     }
 
     fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
+        let requested_format =
+            self.pending_paste_formats.pop_front().unwrap_or(ClipboardFormatId::CF_UNICODETEXT);
         info!(
             target: REMOTE_LOG_TARGET,
             is_error = response.is_error(),
+            format_id = requested_format.value(),
             "RDP 收到远端剪贴板数据响应"
         );
         if response.is_error() {
             debug!(target: REMOTE_LOG_TARGET, "RDP 剪贴板远端返回错误响应");
             return;
         }
-        match response.to_unicode_string() {
+        let decoded = if requested_format == ClipboardFormatId::CF_TEXT {
+            let raw = response.data();
+            let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+            let slice = &raw[..end];
+            // CF_TEXT 可能是 UTF-8 或中文 Windows 默认的 GBK：先尝试 UTF-8，失败退回 GBK。
+            match std::str::from_utf8(slice) {
+                Ok(text) => Ok(text.to_owned()),
+                Err(_) => Ok(encoding_rs::GBK.decode(slice).0.into_owned()),
+            }
+        } else {
+            response.to_unicode_string().map_err(|error| error.to_string())
+        };
+        match decoded {
             Ok(text) => {
                 // 解码结果可能带尾 NUL，裁剪后再交给前端。
                 let trimmed = text.trim_end_matches('\0');
@@ -313,10 +352,16 @@ mod tests {
     fn remote_copy_marks_paste_only_for_text() {
         let (mut backend, _rx) = backend();
         backend.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::new(8))]);
-        assert!(!backend.want_paste);
+        assert!(backend.want_paste_format.is_none());
 
-        backend.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)]);
-        assert!(backend.want_paste);
+        backend.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_TEXT)]);
+        assert_eq!(backend.want_paste_format, Some(ClipboardFormatId::CF_TEXT));
+
+        backend.on_remote_copy(&[
+            ClipboardFormat::new(ClipboardFormatId::CF_TEXT),
+            ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT),
+        ]);
+        assert_eq!(backend.want_paste_format, Some(ClipboardFormatId::CF_UNICODETEXT));
     }
 
     #[test]

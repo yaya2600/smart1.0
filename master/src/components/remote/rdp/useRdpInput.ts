@@ -11,6 +11,7 @@ import {
 } from "react";
 import { remoteApi, type RdpInputEvent } from "../../../lib/remoteApi";
 import type { ClipboardBridge } from "./clipboard";
+import type { RdpAudioPlayer } from "./rdpAudio";
 import {
   isCtrlOrMetaCode,
   isLocalPasteShortcut,
@@ -47,6 +48,7 @@ export interface UseRdpInputOptions {
   hostRef: RefObject<HTMLDivElement | null>;
   canvasRef: RefObject<HTMLCanvasElement | null>;
   frameSizeRef: MutableRefObject<FrameSize | null>;
+  audioPlayerRef: MutableRefObject<RdpAudioPlayer | null>;
   bridgeRef: MutableRefObject<ClipboardBridge | null>;
   aliveRef: MutableRefObject<boolean>;
 }
@@ -72,6 +74,7 @@ export function useRdpInput({
   hostRef,
   canvasRef,
   frameSizeRef,
+  audioPlayerRef,
   bridgeRef,
   aliveRef,
 }: UseRdpInputOptions): RdpInputHandlers {
@@ -329,6 +332,10 @@ export function useRdpInput({
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     hostRef.current?.focus({ preventScroll: true });
+    // 在真实点击手势里唤醒 AudioContext，绕过 WebView2 自动播放策略挂起。
+    audioPlayerRef.current?.unlock();
+    // 点击（尤其是右键菜单粘贴前）触发轻量同步，确保本地最新文本已通告给远端。
+    void bridgeRef.current?.syncLocalClipboard();
     const button = mouseButtonName(event.button);
     if (button === null) return;
     event.preventDefault();
@@ -367,8 +374,20 @@ export function useRdpInput({
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!active) return;
-    // W8：IME 组合态（isComposing / Process）绝不 preventDefault，让中文输入法正常弹出候选词并上屏。
-    if (shouldPassThroughIme({ isComposing: event.nativeEvent.isComposing, key: event.key, keyCode: event.keyCode })) {
+    // 在真实按键手势里唤醒 AudioContext。
+    audioPlayerRef.current?.unlock();
+    // W8：仅放行真正的 IME 组合态；快捷键（Ctrl+C/V 等）与带物理 code 的非组合键必须直达远端。
+    if (
+      shouldPassThroughIme({
+        isComposing: event.nativeEvent.isComposing,
+        key: event.key,
+        keyCode: event.keyCode,
+        code: event.code,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        altKey: event.altKey,
+      })
+    ) {
       return;
     }
     const code = resolveDomKeyCode(event);
@@ -407,7 +426,17 @@ export function useRdpInput({
   };
 
   const handleKeyUp = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (shouldPassThroughIme({ isComposing: event.nativeEvent.isComposing, key: event.key, keyCode: event.keyCode })) {
+    if (
+      shouldPassThroughIme({
+        isComposing: event.nativeEvent.isComposing,
+        key: event.key,
+        keyCode: event.keyCode,
+        code: event.code,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        altKey: event.altKey,
+      })
+    ) {
       return;
     }
     const code = resolveDomKeyCode(event);

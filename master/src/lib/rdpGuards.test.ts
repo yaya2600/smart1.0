@@ -133,5 +133,18 @@ test("W8: resolveDomKeyCode 补全导航键与 F1-F12，shouldPassThroughIme 放
   assert.equal(shouldPassThroughIme({ isComposing: true, key: "a" }), true);
   assert.equal(shouldPassThroughIme({ isComposing: false, key: "Process" }), true);
   assert.equal(shouldPassThroughIme({ isComposing: false, key: "a", keyCode: 229 }), true);
-  assert.equal(shouldPassThroughIme({ isComposing: false, key: "a", keyCode: 65 }), false);
+  // 中文输入法开启时非组合态物理键与 Ctrl/Meta/Alt 快捷键不得被吞掉。
+  assert.equal(
+    shouldPassThroughIme({ isComposing: false, key: "Process", keyCode: 229, code: "KeyV", ctrlKey: true }),
+    false,
+  );
+  assert.equal(
+    shouldPassThroughIme({ isComposing: true, key: "Process", keyCode: 229, code: "KeyC", ctrlKey: true }),
+    false,
+  );
+  assert.equal(
+    shouldPassThroughIme({ isComposing: false, key: "Process", keyCode: 229, code: "KeyA" }),
+    false,
+  );
+  assert.equal(shouldPassThroughIme({ isComposing: false, key: "a", keyCode: 65, code: "KeyA" }), false);
 });

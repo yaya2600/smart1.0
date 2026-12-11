@@ -3,14 +3,23 @@
 //! - `remote_sftp_read`：返回 `tauri::ipc::Response::new(bytes)`，前端直收 `ArrayBuffer`；
 //! - `remote_sftp_write`：通过 `tauri::ipc::Request` 接收原始二进制体 + 元数据请求头。
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 use smartlink_app::Core;
 use smartlink_app::core::sftp;
 use smartlink_core::remote::{REMOTE_LOG_TARGET, RemoteSessionId};
 use tauri::State;
-use tracing::warn;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tracing::{info, warn};
+
+/// SFTP 文件直传单块字节数（256 KiB），与协议层分块上限对齐。
+const SFTP_FILE_TRANSFER_CHUNK_BYTES: usize = 256 * 1024;
+
+/// 下载临时文件单调序号：同进程并发下载同名文件时互不覆盖。
+static DOWNLOAD_PART_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// 写入命令请求头：会话号（十进制 u64）。
 const HEADER_SESSION_ID: &str = "x-session-id";
@@ -168,4 +177,181 @@ pub async fn remote_sftp_rename(
         .rename(sftp_session_id(session_id), &from, &to)
         .await
         .map_err(|error| command_error(session_id, "rename", &error))
+}
+
+/// 构造下载原子落盘用的同目录临时文件路径，避免跨盘 rename 失败。
+fn download_part_path(target: &Path) -> PathBuf {
+    let file_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("download");
+    let seq = DOWNLOAD_PART_SEQ.fetch_add(1, Ordering::Relaxed);
+    let part_name = format!(".{file_name}.smartlink-part-{}-{seq}", std::process::id());
+    match target.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(part_name),
+        _ => PathBuf::from(part_name),
+    }
+}
+
+/// 把本地文件直接流式上传到 SFTP 远端路径（零 Base64、文件字节不经过 WebView）。
+///
+/// 按 256 KiB 分块读取本地文件并写入远端；返回实际写入的字节数。
+#[tauri::command]
+pub async fn remote_sftp_upload_file(
+    state: State<'_, Arc<Core>>,
+    session_id: u64,
+    local_path: String,
+    remote_path: String,
+) -> Result<u64, String> {
+    let local_trimmed = local_path.trim();
+    let remote_trimmed = remote_path.trim();
+    if local_trimmed.is_empty() || remote_trimmed.is_empty() {
+        return Err("INVALID_ARGS: 本地路径与远端路径不能为空".to_owned());
+    }
+    let metadata = tokio::fs::metadata(local_trimmed)
+        .await
+        .map_err(|error| format!("IO_ERROR: 无法访问本地文件 {local_trimmed}: {error}"))?;
+    if !metadata.is_file() {
+        return Err(format!("INVALID_ARGS: {local_trimmed} 不是普通文件，无法上传"));
+    }
+
+    let mut file = tokio::fs::File::open(local_trimmed)
+        .await
+        .map_err(|error| format!("IO_ERROR: 打开本地文件失败: {error}"))?;
+
+    info!(
+        target: REMOTE_LOG_TARGET,
+        session_id,
+        local_path = local_trimmed,
+        remote_path = remote_trimmed,
+        size = metadata.len(),
+        "SFTP 开始上传本地文件"
+    );
+
+    let mut buf = vec![0u8; SFTP_FILE_TRANSFER_CHUNK_BYTES];
+    let mut offset: u64 = 0;
+    loop {
+        let read_len = file
+            .read(&mut buf)
+            .await
+            .map_err(|error| format!("IO_ERROR: 读取本地文件失败: {error}"))?;
+        if read_len == 0 {
+            if offset == 0 {
+                // 空文件也要写一次 truncate=true，保证远端文件被创建或清空。
+                state
+                    .remote_sftp
+                    .write_chunk(sftp_session_id(session_id), remote_trimmed, 0, &[], true)
+                    .await
+                    .map_err(|error| command_error(session_id, "upload_file", &error))?;
+            }
+            break;
+        }
+        state
+            .remote_sftp
+            .write_chunk(
+                sftp_session_id(session_id),
+                remote_trimmed,
+                offset,
+                &buf[..read_len],
+                offset == 0,
+            )
+            .await
+            .map_err(|error| command_error(session_id, "upload_file", &error))?;
+        offset += read_len as u64;
+    }
+
+    info!(
+        target: REMOTE_LOG_TARGET,
+        session_id,
+        local_path = local_trimmed,
+        remote_path = remote_trimmed,
+        bytes = offset,
+        "SFTP 上传本地文件完成"
+    );
+    Ok(offset)
+}
+
+/// 把 SFTP 远端文件直接流式下载到本地路径（零 Base64、临时文件原子落盘）。
+///
+/// 按 256 KiB 分块读取远端文件并写入同目录临时文件，全部成功后替换目标文件；
+/// 途中失败自动清理临时文件，不残留半截脏文件。返回实际下载的字节数。
+#[tauri::command]
+pub async fn remote_sftp_download_file(
+    state: State<'_, Arc<Core>>,
+    session_id: u64,
+    remote_path: String,
+    local_path: String,
+) -> Result<u64, String> {
+    let remote_trimmed = remote_path.trim();
+    let local_trimmed = local_path.trim();
+    if remote_trimmed.is_empty() || local_trimmed.is_empty() {
+        return Err("INVALID_ARGS: 远端路径与本地路径不能为空".to_owned());
+    }
+    let target = PathBuf::from(local_trimmed);
+    let part = download_part_path(&target);
+
+    info!(
+        target: REMOTE_LOG_TARGET,
+        session_id,
+        remote_path = remote_trimmed,
+        local_path = local_trimmed,
+        "SFTP 开始下载远端文件"
+    );
+
+    let mut file = tokio::fs::File::create(&part)
+        .await
+        .map_err(|error| format!("IO_ERROR: 创建本地临时文件失败: {error}"))?;
+
+    let mut offset: u64 = 0;
+    let stream_result: Result<(), String> = async {
+        loop {
+            let chunk = state
+                .remote_sftp
+                .read_chunk(
+                    sftp_session_id(session_id),
+                    remote_trimmed,
+                    offset,
+                    SFTP_FILE_TRANSFER_CHUNK_BYTES as u32,
+                )
+                .await
+                .map_err(|error| command_error(session_id, "download_file", &error))?;
+            if chunk.is_empty() {
+                break;
+            }
+            file.write_all(&chunk)
+                .await
+                .map_err(|error| format!("IO_ERROR: 写入本地文件失败: {error}"))?;
+            offset += chunk.len() as u64;
+        }
+        file.flush().await.map_err(|error| format!("IO_ERROR: 刷盘失败: {error}"))?;
+        Ok(())
+    }
+    .await;
+
+    drop(file);
+
+    if let Err(error) = stream_result {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(error);
+    }
+
+    // Windows 下 `tokio::fs::rename` 覆盖已存在文件可能报权限/已存在错误，先清理同名旧文件再落盘。
+    if tokio::fs::try_exists(&target).await.unwrap_or(false) {
+        let _ = tokio::fs::remove_file(&target).await;
+    }
+    if let Err(error) = tokio::fs::rename(&part, &target).await {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(format!("IO_ERROR: 落盘替换目标文件失败: {error}"));
+    }
+
+    info!(
+        target: REMOTE_LOG_TARGET,
+        session_id,
+        remote_path = remote_trimmed,
+        local_path = local_trimmed,
+        bytes = offset,
+        "SFTP 下载远端文件完成"
+    );
+    Ok(offset)
 }

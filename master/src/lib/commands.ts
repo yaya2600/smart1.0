@@ -191,6 +191,10 @@ export const CMD = {
   remoteSftpRemove: "remote_sftp_remove",
   /** SFTP：重命名 / 移动（参数 sessionId / from / to）。 */
   remoteSftpRename: "remote_sftp_rename",
+  /** SFTP：本地文件直接流式上传到远端路径（零 Base64）。 */
+  remoteSftpUploadFile: "remote_sftp_upload_file",
+  /** SFTP：远端文件直接流式下载到本地路径（零 Base64，原子落盘）。 */
+  remoteSftpDownloadFile: "remote_sftp_download_file",
 } as const;
 
 /** 命令名联合类型，便于在包装函数上做编译期校验。 */

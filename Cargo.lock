@@ -6254,6 +6254,7 @@ dependencies = [
  "ironrdp-pdu",
  "ironrdp-rdpsnd",
  "ironrdp-session",
+ "ironrdp-svc",
  "ironrdp-tls",
  "ironrdp-tokio",
  "red-cell-common",

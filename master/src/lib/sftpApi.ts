@@ -67,4 +67,12 @@ export const sftpApi = {
   /** 重命名 / 移动；from / to 都是绝对路径。 */
   rename: (sessionId: number, from: string, to: string): Promise<void> =>
     call<void>(CMD.remoteSftpRename, { sessionId, from, to }),
+
+  /** 本地文件流式上传到远端 SFTP 路径（零 Base64，返回写入字节数）。 */
+  uploadFile: (sessionId: number, localPath: string, remotePath: string): Promise<number> =>
+    call<number>(CMD.remoteSftpUploadFile, { sessionId, localPath, remotePath }),
+
+  /** 远端 SFTP 文件流式下载到本地路径（零 Base64，原子落盘，返回下载字节数）。 */
+  downloadFile: (sessionId: number, remotePath: string, localPath: string): Promise<number> =>
+    call<number>(CMD.remoteSftpDownloadFile, { sessionId, remotePath, localPath }),
 };

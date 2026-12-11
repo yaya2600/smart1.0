@@ -441,6 +441,7 @@ pub async fn remote_rdp_clipboard_attach(
 
     // State 的生命周期只有本次调用，后台任务要自己持一份 Arc。
     let core = Arc::clone(state.inner());
+    info!(target: REMOTE_LOG_TARGET, session_id, "RDP 剪贴板回流通道已挂接");
     tauri::async_runtime::spawn(async move {
         let wait = Duration::from_millis(CLIPBOARD_WAIT_MS);
         loop {
@@ -514,8 +515,10 @@ pub async fn remote_rdp_audio_attach(
 
     // State 的生命周期只有本次调用，后台任务要自己持一份 Arc。
     let core = Arc::clone(state.inner());
+    info!(target: REMOTE_LOG_TARGET, session_id, "RDP 声音回流通道已挂接");
     tauri::async_runtime::spawn(async move {
         let wait = Duration::from_millis(AUDIO_WAIT_MS);
+        let mut logged_first = false;
         loop {
             tokio::select! {
                 biased;
@@ -523,6 +526,15 @@ pub async fn remote_rdp_audio_attach(
                 next = core.remote_rdp.next_audio(session_id, wait) => {
                     match next {
                         Ok(Some(block)) => {
+                            if !logged_first {
+                                logged_first = true;
+                                info!(
+                                    target: REMOTE_LOG_TARGET,
+                                    session_id,
+                                    bytes = block.len(),
+                                    "RDP 声音首块已转发给前端播放器"
+                                );
+                            }
                             if on_audio.send(tauri::ipc::InvokeResponseBody::Raw(block)).is_err() {
                                 // 前端窗口已销毁：及时退出，别在后台留一个空转任务。
                                 break;

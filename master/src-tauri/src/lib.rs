@@ -411,6 +411,8 @@ pub fn run() {
             commands::remote_sftp::remote_sftp_mkdir,
             commands::remote_sftp::remote_sftp_remove,
             commands::remote_sftp::remote_sftp_rename,
+            commands::remote_sftp::remote_sftp_upload_file,
+            commands::remote_sftp::remote_sftp_download_file,
         ])
         .setup(move |app| {
             use tauri::Manager;

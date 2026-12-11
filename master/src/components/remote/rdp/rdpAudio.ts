@@ -24,6 +24,8 @@ const MAX_QUEUE_SECONDS = 0.6;
 export interface RdpAudioPlayer {
   /** 送入一块「8 字节头 + PCM」数据。 */
   push(data: ArrayBuffer | Uint8Array): void;
+  /** 在用户点击/按键手势里唤醒因 WebView 自动播放策略挂起的 AudioContext。 */
+  unlock(): void;
   /** 切换静音：只改增益，不打断已排队的播放时钟。 */
   setMuted(muted: boolean): void;
   /** 关闭 AudioContext 并丢弃引用。 */
@@ -242,6 +244,14 @@ export function createRdpAudioPlayer(): RdpAudioPlayer | null {
       // 现代 WebView 全部小端；Int16Array 直接读宿主字节序，与 RDP PCM 一致。
       const samples = new Int16Array(aligned.buffer, aligned.byteOffset, aligned.length >> 1);
       enqueue(samples, header);
+    },
+    unlock(): void {
+      if (disposed) return;
+      if (context.state === "suspended") {
+        // 唤醒前清零旧排播时间点，避免恢复瞬间出现时间戳偏移或滞后。
+        nextPlayTime = 0;
+        ensureRunning();
+      }
     },
     setMuted(next: boolean): void {
       if (disposed || muted === next) return;

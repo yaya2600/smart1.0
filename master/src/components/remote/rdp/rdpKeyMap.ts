@@ -30,15 +30,27 @@ export function isLocalPasteShortcut(
 }
 
 /**
- * W8：判断是否处于 IME 组合输入态（`isComposing` 或 `key === "Process"` / keyCode 229）。
- * 组合输入期间绝不能对 keydown 调 `preventDefault()`，否则中文/日文输入法候选框会被直接吞掉。
+ * W8：判断是否处于 IME 组合输入态。
+ *
+ * 两条红线：
+ * 1. 带 Ctrl / Meta / Alt 的快捷键（如 Ctrl+C / Ctrl+V / Alt+Tab）绝不放行给本地 IME，
+ *    否则 Windows WebView2 开启中文输入法时会返回 key="Process"/keyCode=229 直接吞掉复制粘贴；
+ * 2. 在非可编辑的 RDP 画布 div 上，中文输入法常把普通物理键也标成 key="Process"/keyCode=229
+ *    且不会触发 compositionend，因此只有真正处于组合态（isComposing）或缺少物理 code 时才放行。
  */
 export function shouldPassThroughIme(event: {
   isComposing?: boolean;
   key: string;
   keyCode?: number;
+  code?: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
 }): boolean {
-  return Boolean(event.isComposing) || event.key === "Process" || event.keyCode === 229;
+  if (event.ctrlKey || event.metaKey || event.altKey) return false;
+  if (event.isComposing) return true;
+  const isProcessKey = event.key === "Process" || event.keyCode === 229;
+  return isProcessKey && (event.code === undefined || event.code === "");
 }
 
 const DIRECT_KEY_TO_CODE: Record<string, string> = {

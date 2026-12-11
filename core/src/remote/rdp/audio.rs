@@ -19,12 +19,66 @@ use std::fmt;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ironrdp_rdpsnd::client::RdpsndClientHandler;
+use ironrdp_core::impl_as_any;
+use ironrdp_pdu::PduResult;
+use ironrdp_pdu::gcc::{ChannelName, ChannelOptions};
+use ironrdp_rdpsnd::client::{Rdpsnd, RdpsndClientHandler};
+use ironrdp_rdpsnd::codec::AudioDecoder;
 use ironrdp_rdpsnd::pdu::{AudioFormat, PitchPdu, VolumePdu, WaveFormat};
+use ironrdp_svc::{CompressionCondition, SvcClientProcessor, SvcMessage, SvcProcessor};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use crate::remote::REMOTE_LOG_TARGET;
+
+/// 静态 `rdpsnd` 通道包装器：补齐与 Windows mstsc / FreeRDP 一致的通道选项并记录首包到达。
+///
+/// 上游 `ironrdp_rdpsnd::client::Rdpsnd` 沿用 `SvcProcessor::channel_options` 默认空位；
+/// 在 GCC Client Network Data 里补上 `INITIALIZED | ENCRYPT_RDP` 可提高与 Windows RDS
+/// 音频重定向的兼容性，同时在首包到达时留一条 INFO 证据便于区分「服务端未推流」与「协商失败」。
+#[derive(Debug)]
+pub(super) struct AudioSvcChannel {
+    /// 上游 RDPSND 协议状态机。
+    inner: Rdpsnd,
+    /// 首包是否已记过 INFO；避免后续每块音频刷爆日志。
+    logged_first_pdu: AtomicBool,
+}
+
+impl AudioSvcChannel {
+    /// 包装一个已建好的静态 `Rdpsnd` 处理器。
+    pub(super) fn new(inner: Rdpsnd) -> Self {
+        Self { inner, logged_first_pdu: AtomicBool::new(false) }
+    }
+}
+
+impl_as_any!(AudioSvcChannel);
+
+impl SvcProcessor for AudioSvcChannel {
+    fn channel_name(&self) -> ChannelName {
+        self.inner.channel_name()
+    }
+
+    fn compression_condition(&self) -> CompressionCondition {
+        self.inner.compression_condition()
+    }
+
+    fn channel_options(&self) -> ChannelOptions {
+        ChannelOptions::INITIALIZED | ChannelOptions::ENCRYPT_RDP
+    }
+
+    fn process(&mut self, payload: &[u8]) -> PduResult<Vec<SvcMessage>> {
+        if !self.logged_first_pdu.swap(true, Ordering::Relaxed) {
+            info!(
+                target: REMOTE_LOG_TARGET,
+                bytes = payload.len(),
+                "RDP 静态 RDPSND 通道已收到服务端首包"
+            );
+        }
+        self.inner.process(payload)
+    }
+}
+
+impl SvcClientProcessor for AudioSvcChannel {}
 
 /// 通告给服务端的采样率（Hz）。
 ///
@@ -97,12 +151,22 @@ const MIN_AUDIO_CHANNELS: u16 = 1;
 /// 允许协商的最大声道数（7.1 环绕）；阻断 0 声道或 65535 声道畸形报文撑爆前端缓冲。
 const MAX_AUDIO_CHANNELS: u16 = 8;
 
+/// 是否落在前端 WebAudio 安全采样率与声道范围内的格式。
+fn is_valid_audio_geometry(format: &AudioFormat) -> bool {
+    (MIN_AUDIO_CHANNELS..=MAX_AUDIO_CHANNELS).contains(&format.n_channels)
+        && (MIN_AUDIO_SAMPLE_RATE_HZ..=MAX_AUDIO_SAMPLE_RATE_HZ).contains(&format.n_samples_per_sec)
+}
+
 /// 是否合法的 PCM16 格式；拒收 0 声道、超多声道或越界采样率，防止前端 WebAudio 抛未捕获异常。
 fn is_pcm16(format: &AudioFormat) -> bool {
     format.format == WaveFormat::PCM
         && format.bits_per_sample == AUDIO_BITS_PER_SAMPLE
-        && (MIN_AUDIO_CHANNELS..=MAX_AUDIO_CHANNELS).contains(&format.n_channels)
-        && (MIN_AUDIO_SAMPLE_RATE_HZ..=MAX_AUDIO_SAMPLE_RATE_HZ).contains(&format.n_samples_per_sec)
+        && is_valid_audio_geometry(format)
+}
+
+/// 是否可由上游 `AudioDecoder` 解码成 PCM16 的压缩/降级格式（PCM8 / G.711 / IMA ADPCM / MS ADPCM）。
+fn is_decodable_to_pcm16(format: &AudioFormat) -> bool {
+    is_valid_audio_geometry(format) && AudioDecoder::supports(format)
 }
 
 /// 前端首选的 48 kHz / 立体声 / 16 bit 组合。
@@ -115,7 +179,7 @@ fn is_playable_by_front_end(format: &AudioFormat) -> bool {
         && format.n_channels == AUDIO_CHANNELS
 }
 
-/// 按偏好阶梯从服务端 offer 里挑一个 PCM16 格式。
+/// 按偏好阶梯从服务端 offer 里挑一个可播格式：优先 PCM16，其次可解码的 ADPCM / G.711 / PCM8。
 ///
 /// 为什么不能直接返回自己的固定格式：上游 `retain_offered` 会把服务端没 offer
 /// 的格式静默滤掉，滤空后所有 wave 都变成 `out-of-range format_no`，
@@ -127,13 +191,18 @@ fn pick_server_format(server: &[AudioFormat]) -> Option<AudioFormat> {
     let rate =
         |format: &AudioFormat| is_pcm16(format) && format.n_samples_per_sec == AUDIO_SAMPLE_RATE_HZ;
     let channels = |format: &AudioFormat| is_pcm16(format) && format.n_channels == AUDIO_CHANNELS;
-    server
+    if let Some(pcm) = server
         .iter()
         .find(|format| exact(format))
         .or_else(|| server.iter().find(|format| rate(format)))
         .or_else(|| server.iter().find(|format| channels(format)))
         .or_else(|| server.iter().find(|format| is_pcm16(format)))
-        .map(normalize_format)
+    {
+        return Some(normalize_format(pcm));
+    }
+    // 非 PCM 格式必须原样返回服务端 offer：`AudioFormat::matches_for_negotiation`
+    // 对非 PCM 会严格比对 n_block_align / n_avg_bytes_per_sec / extra data。
+    server.iter().find(|format| is_decodable_to_pcm16(format)).cloned()
 }
 
 /// 用服务端的字段重算派生字段，保证通告出去的 `WAVEFORMATEX` 自洽。
@@ -156,17 +225,35 @@ fn normalize_format(format: &AudioFormat) -> AudioFormat {
 /// 音频块裸头长度：采样率 4 字节 + 声道数 2 字节 + 位深 2 字节。
 pub(super) const WAVE_HEADER_LEN: usize = 8;
 
-/// 给 PCM 数据块拼 8 字节裸头，全部小端。
+/// 用真实采样率与声道数打包 16-bit PCM 音频块（8 字节小端头 + PCM16 负载）。
 ///
-/// 前端只认识「头 + PCM」这一种块格式；用裸头而不是 WAV 头，是因为每条 UDP
+/// 前端只认识「头 + PCM16」这一种块格式；用裸头而不是 WAV 头，是因为每条
 /// 消息都带 44 字节 RIFF 太浪费，而且前端也不需要长度字段（消息边界就是长度）。
-pub(super) fn encode_wave_block(format: &AudioFormat, pcm: &[u8]) -> Vec<u8> {
-    let mut block = Vec::with_capacity(WAVE_HEADER_LEN + pcm.len());
-    block.extend_from_slice(&format.n_samples_per_sec.to_le_bytes());
-    block.extend_from_slice(&format.n_channels.to_le_bytes());
-    block.extend_from_slice(&format.bits_per_sample.to_le_bytes());
-    block.extend_from_slice(pcm);
+fn encode_pcm16_block(sample_rate_hz: u32, channels: u16, pcm16: &[u8]) -> Vec<u8> {
+    let mut block = Vec::with_capacity(WAVE_HEADER_LEN + pcm16.len());
+    block.extend_from_slice(&sample_rate_hz.to_le_bytes());
+    block.extend_from_slice(&channels.to_le_bytes());
+    block.extend_from_slice(&AUDIO_BITS_PER_SAMPLE.to_le_bytes());
+    block.extend_from_slice(pcm16);
     block
+}
+
+/// 将任意已协商格式的一块音频转为 16-bit PCM 字节流（PCM16 走零拷贝快路径，其它格式走 `AudioDecoder`）。
+fn decode_wave_to_pcm16<'a>(format: &AudioFormat, data: &'a [u8]) -> Option<Cow<'a, [u8]>> {
+    if is_pcm16(format) {
+        return Some(Cow::Borrowed(data));
+    }
+    let mut decoder = AudioDecoder::new(format).ok()?;
+    let mut samples = Vec::new();
+    decoder.decode(data, &mut samples).ok()?;
+    if samples.is_empty() {
+        return None;
+    }
+    let mut pcm16 = Vec::with_capacity(samples.len() * usize::from(AUDIO_BITS_PER_SAMPLE / 8));
+    for sample in samples {
+        pcm16.extend_from_slice(&sample.to_le_bytes());
+    }
+    Some(Cow::Owned(pcm16))
 }
 
 impl RdpsndClientHandler for AudioBackend {
@@ -185,7 +272,7 @@ impl RdpsndClientHandler for AudioBackend {
                     target: REMOTE_LOG_TARGET,
                     lane = self.lane,
                     offered = server_formats.len(),
-                    "RDPSND 服务端未提供 PCM16 格式，声音不可用"
+                    "RDPSND 服务端未提供受支持的 PCM/ADPCM/G.711 格式，声音不可用"
                 );
                 self.negotiated.lock().unwrap_or_else(|error| error.into_inner()).clear();
                 return Vec::new();
@@ -243,21 +330,34 @@ impl RdpsndClientHandler for AudioBackend {
             );
             return;
         }
+        let Some(pcm16) = decode_wave_to_pcm16(format, data.as_ref()) else {
+            debug!(
+                target: REMOTE_LOG_TARGET,
+                lane = self.lane,
+                ts,
+                format = ?format.format,
+                bits = format.bits_per_sample,
+                channels = format.n_channels,
+                "RDPSND 音频解码失败或结果为空，已丢弃"
+            );
+            return;
+        };
         // 只在首块打 INFO：证明服务端确实按 RDPSND 开始推流；
         // 每块都打会把会话日志刷爆，后续排障看首块这一条即可。
         if !self.logged_first_wave.swap(true, Ordering::Relaxed) {
             info!(
                 target: REMOTE_LOG_TARGET,
                 lane = self.lane,
+                format = ?format.format,
                 rate = format.n_samples_per_sec,
                 channels = format.n_channels,
                 bits = format.bits_per_sample,
-                bytes = data.len(),
+                bytes = pcm16.len(),
                 "RDPSND 已收到首块音频数据，声音通道打通"
             );
         }
-        // 全格式转发：块前拼 8 字节裸头，前端按真实参数重建 AudioBuffer 并重采样。
-        let block = encode_wave_block(format, data.as_ref());
+        // 全格式统一转为 PCM16 后转发：块前拼 8 字节裸头，前端按真实采样率/声道数重建 AudioBuffer 并重采样。
+        let block = encode_pcm16_block(format.n_samples_per_sec, format.n_channels, pcm16.as_ref());
         // 满通道说明前端消费跟不上：丢这一块只会在回放里留一个极短的空洞，
         // 而阻塞会话线程会让画面一起卡，两害相权取轻。
         if self.tx.try_send(block).is_err() {
@@ -449,5 +549,46 @@ mod tests {
 
         let chosen = backend.choose_formats(&[zero_ch, too_many_ch, too_low_rate, too_high_rate]);
         assert!(chosen.is_empty(), "越界声道或采样率必须全部拒收，防止前端 WebAudio 抛异常");
+    }
+
+    #[test]
+    fn static_audio_channel_advertises_initialized_and_encrypted_options() {
+        let (tx, _rx) = mpsc::channel(TEST_CAPACITY);
+        let channel = AudioSvcChannel::new(Rdpsnd::new(Box::new(AudioBackend::new(tx, "static"))));
+        let options = channel.channel_options();
+        assert!(
+            options.contains(ChannelOptions::INITIALIZED),
+            "静态 rdpsnd 通道必须声明 INITIALIZED 标志以兼容 Windows RDS"
+        );
+        assert!(
+            options.contains(ChannelOptions::ENCRYPT_RDP),
+            "静态 rdpsnd 通道必须声明 ENCRYPT_RDP 标志"
+        );
+        assert_eq!(channel.channel_name(), Rdpsnd::NAME);
+    }
+
+    #[test]
+    fn choose_formats_falls_back_to_g711_alaw_and_decodes_to_pcm16() {
+        let (mut backend, mut rx) = backend();
+        let alaw = AudioFormat {
+            format: WaveFormat::ALAW,
+            n_channels: 1,
+            n_samples_per_sec: 8_000,
+            n_avg_bytes_per_sec: 8_000,
+            n_block_align: 1,
+            bits_per_sample: 8,
+            data: None,
+        };
+        let chosen = backend.choose_formats(std::slice::from_ref(&alaw));
+        assert_eq!(chosen.len(), 1, "服务端仅提供 G.711 A-law 时应回退协商");
+        assert!(chosen[0].matches_for_negotiation(&alaw));
+
+        backend.wave(&chosen[0], 0, Cow::Borrowed(&[0xD5, 0x55]));
+        let block = rx.try_recv().expect("解码后的 G.711 应转为 PCM16 块转发");
+        // 8 字节头（8000 Hz, 1 ch, 16 bit）+ 2 个 i16 采样（4 字节）。
+        assert_eq!(block.len(), WAVE_HEADER_LEN + 4);
+        assert_eq!(u32::from_le_bytes(block[0..4].try_into().unwrap()), 8_000);
+        assert_eq!(u16::from_le_bytes(block[4..6].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(block[6..8].try_into().unwrap()), AUDIO_BITS_PER_SAMPLE);
     }
 }

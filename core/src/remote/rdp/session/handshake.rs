@@ -19,12 +19,13 @@ use ironrdp_connector::connection_activation::{
 };
 use ironrdp_core::WriteBuf;
 use ironrdp_graphics::image_processing::PixelFormat;
-use ironrdp_rdpsnd::client::{Rdpsnd, RdpsndDvcState};
+use ironrdp_rdpsnd::client::RdpsndDvcState;
 use ironrdp_session::ActiveStage;
 use ironrdp_session::image::DecodedImage;
 use ironrdp_tokio::single_sequence_step_read;
 
 use super::super::RdpConnectOptions;
+use super::super::audio::AudioSvcChannel;
 use super::super::config::build_config;
 use super::super::dvc::build_drdynvc;
 use super::super::error::{
@@ -117,7 +118,7 @@ pub(crate) async fn handshake(
     width: u16,
     height: u16,
     clipboard: Box<dyn CliprdrBackend>,
-    static_audio: Rdpsnd,
+    static_audio: AudioSvcChannel,
     dvc_audio: RdpsndDvcState,
 ) -> Result<(ironrdp_connector::ConnectionResult, SessionFramed), RdpError> {
     run_with_handshake_timeout(
@@ -136,7 +137,7 @@ async fn handshake_inner(
     width: u16,
     height: u16,
     clipboard: Box<dyn CliprdrBackend>,
-    static_audio: Rdpsnd,
+    static_audio: AudioSvcChannel,
     dvc_audio: RdpsndDvcState,
 ) -> Result<(ironrdp_connector::ConnectionResult, SessionFramed), RdpError> {
     let stream = TcpStream::connect((host, options.port))

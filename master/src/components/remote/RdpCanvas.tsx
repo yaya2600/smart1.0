@@ -7,6 +7,7 @@ import { RotateCw } from "lucide-react";
 import { Button } from "../ui/button";
 import type { RemoteSessionState } from "../../lib/remoteApi";
 import type { ClipboardBridge } from "./rdp/clipboard";
+import type { RdpAudioPlayer } from "./rdp/rdpAudio";
 import type { RdpFrameSink } from "./rdp/rdpRenderer";
 import { useRdpInput } from "./rdp/useRdpInput";
 import { useRdpPointer } from "./rdp/useRdpPointer";
@@ -39,6 +40,7 @@ export function RdpCanvas({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sinkRef = useRef<RdpFrameSink | null>(null);
+  const audioPlayerRef = useRef<RdpAudioPlayer | null>(null);
   const frameSizeRef = useRef<FrameSize | null>(null);
   const bridgeRef = useRef<ClipboardBridge | null>(null);
   const aliveRef = useRef(true);
@@ -67,6 +69,7 @@ export function RdpCanvas({
     hostRef,
     canvasRef,
     frameSizeRef,
+    audioPlayerRef,
     bridgeRef,
     aliveRef,
   });
@@ -77,6 +80,7 @@ export function RdpCanvas({
     canvasRef,
     frameSizeRef,
     sinkRef,
+    audioPlayerRef,
     bridgeRef,
     aliveRef,
     activeRef,
@@ -98,6 +102,7 @@ export function RdpCanvas({
       onKeyDown={input.handleKeyDown}
       onKeyUp={input.handleKeyUp}
       onCompositionEnd={input.handleCompositionEnd}
+      onFocus={() => void bridgeRef.current?.syncLocalClipboard()}
     >
       <canvas
         ref={canvasRef}

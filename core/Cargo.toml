@@ -82,6 +82,8 @@ ironrdp-cliprdr = "0.9"
 # 声音输出动态虚拟通道（rdpsnd）：接收远端 PCM 后在前端回放。
 # 版本随 ironrdp-session 0.13 / ironrdp-dvc 0.10 的代次锁定为 0.11，Cargo.lock 已锁 0.11.0。
 ironrdp-rdpsnd = "0.11"
+# 静态虚拟通道选项包装（为静态 rdpsnd 补齐 INITIALIZED | ENCRYPT_RDP 标志，Cargo.lock 已锁 0.10.0）。
+ironrdp-svc = "0.10"
 
 [dev-dependencies]
 # 集成测试要构造确定性的 ECDH 注册包（固定临时私钥），该构造器由 test-utils 特性提供。

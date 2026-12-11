@@ -10,7 +10,10 @@
 const MAX_CLIPBOARD_CHARS = 1 << 20;
 
 /** 推送被接受后到补发 Ctrl+V 的宽限（毫秒）：给远端走完 FormatList → FormatData 再粘贴。 */
-const REMOTE_PASTE_GRACE_MS = 200;
+const REMOTE_PASTE_GRACE_MS = 160;
+
+/** 鼠标点击 / 焦点触发的自动同步最小间隔（毫秒），避免连续点击高频读取系统剪贴板。 */
+const AUTO_SYNC_THROTTLE_MS = 400;
 
 /** 回显抑制有效期（毫秒）：超过这个时间同文本仍按远端新复制的内容处理。 */
 const ECHO_SUPPRESS_MS = 5_000;
@@ -35,7 +38,9 @@ export interface ClipboardBridgeHandlers {
 export interface ClipboardBridge {
   /** 处理一条远端回流文本：写入系统剪贴板；自己刚推出去的回显直接丢弃。 */
   acceptRemoteText(text: string): void;
-  /** 本地按下 Ctrl+V 时调用：读系统剪贴板 → 推给远端 → 补按键。 */
+  /** 主动同步本地剪贴板文本到远端（供窗口聚焦/点击/右键粘贴使用），有变化才通告。 */
+  syncLocalClipboard(force?: boolean): Promise<boolean>;
+  /** 本地按下 Ctrl+V 时调用：读系统剪贴板 → 如有变化先推给远端 → 补按键。 */
   requestLocalPaste(): Promise<void>;
   /** 清掉待触发的定时器与回显记录。 */
   dispose(): void;
@@ -49,12 +54,18 @@ function normalizeText(text: string): string {
 /**
  * 给画面装上剪贴板桥。
  *
+ * - 窗口获得焦点、切回前台或点击画布时自动调 `syncLocalClipboard()`，
+ *   让远端右键粘贴、Shift+Insert、菜单粘贴和 Ctrl+V 一样可用。
  * - 本地 Ctrl+V 由调用方在按键处理里调 `requestLocalPaste()`。
  * - 远端回流文本由调用方转给 `acceptRemoteText()`。
  */
 export function installClipboardBridge(handlers: ClipboardBridgeHandlers): ClipboardBridge {
   /** 最近一次推给远端的文本；远端原样通告回来时不再写本地剪贴板。 */
   let lastPushed: string | null = null;
+  /** 最近一次已与远端对齐的文本（本地推过去或远端回流下来的）；防止重复通告与回声循环。 */
+  let lastSyncedText: string | null = null;
+  let lastSyncAt = 0;
+  let syncInFlight: Promise<boolean> | null = null;
   let echoTimer: number | null = null;
   let pasteTimer: number | null = null;
   let pastePending = false;
@@ -92,7 +103,10 @@ export function installClipboardBridge(handlers: ClipboardBridgeHandlers): Clipb
     markPushed(text);
     return handlers
       .pushText(text)
-      .then(() => true)
+      .then(() => {
+        lastSyncedText = text;
+        return true;
+      })
       .catch((error: unknown) => {
         console.warn("RDP 剪贴板文本推送失败：", error);
         return false;
@@ -100,8 +114,18 @@ export function installClipboardBridge(handlers: ClipboardBridgeHandlers): Clipb
   };
 
   /** 推完之后再补按键：顺序反了远端粘的是旧内容。 */
-  const schedulePasteKeys = () => {
+  const schedulePasteKeys = (delayMs: number) => {
     if (pasteTimer !== null) window.clearTimeout(pasteTimer);
+    if (delayMs <= 0) {
+      pasteTimer = null;
+      pastePending = false;
+      if (!disposed && handlers.isActive()) {
+        handlers.pasteKeys();
+      } else {
+        handlers.onPasteCancel?.();
+      }
+      return;
+    }
     pasteTimer = window.setTimeout(() => {
       pasteTimer = null;
       pastePending = false;
@@ -110,10 +134,36 @@ export function installClipboardBridge(handlers: ClipboardBridgeHandlers): Clipb
       } else {
         handlers.onPasteCancel?.();
       }
-    }, REMOTE_PASTE_GRACE_MS);
+    }, delayMs);
+  };
+
+  const syncLocalClipboard = async (force = false): Promise<boolean> => {
+    if (disposed || !handlers.isActive()) return false;
+    const now = Date.now();
+    if (!force && now - lastSyncAt < AUTO_SYNC_THROTTLE_MS) return false;
+    if (syncInFlight !== null) return syncInFlight;
+    lastSyncAt = now;
+    const task = (async () => {
+      let raw = "";
+      try {
+        raw = await handlers.readSystemText();
+      } catch (error: unknown) {
+        console.warn("RDP 读取系统剪贴板失败：", error);
+        return false;
+      }
+      if (disposed || !handlers.isActive()) return false;
+      const text = normalizeText(raw);
+      if (text.length === 0 || text === lastSyncedText) return false;
+      return pushLocal(text);
+    })().finally(() => {
+      if (syncInFlight === task) syncInFlight = null;
+    });
+    syncInFlight = task;
+    return task;
   };
 
   return {
+    syncLocalClipboard,
     async requestLocalPaste(): Promise<void> {
       if (disposed || !handlers.isActive()) {
         handlers.onPasteCancel?.();
@@ -130,22 +180,27 @@ export function installClipboardBridge(handlers: ClipboardBridgeHandlers): Clipb
         cancelPendingPaste();
         return;
       }
-      // 系统剪贴板没有文本时仍然补按键：远端可能自己就有可粘贴内容。
-      const pushed = await pushLocal(raw);
+      const text = normalizeText(raw);
+      // 系统剪贴板没有文本或早已同步到远端：直接补发 Ctrl+V，不必再等宽限。
+      if (text.length === 0) {
+        schedulePasteKeys(0);
+        return;
+      }
+      if (text === lastSyncedText) {
+        schedulePasteKeys(0);
+        return;
+      }
+      const pushed = await pushLocal(text);
       if (disposed || !handlers.isActive()) {
         cancelPendingPaste();
         return;
       }
       if (!pushed) {
-        if (normalizeText(raw).length === 0) {
-          schedulePasteKeys();
-        } else {
-          // 文本超长或推送失败：必须通知调用方清掉 pastePendingRef 并释放已吞修饰键。
-          cancelPendingPaste();
-        }
+        // 文本超长或推送失败：必须通知调用方清掉 pastePendingRef 并释放已吞修饰键。
+        cancelPendingPaste();
         return;
       }
-      schedulePasteKeys();
+      schedulePasteKeys(REMOTE_PASTE_GRACE_MS);
     },
     acceptRemoteText(raw: string): void {
       if (disposed || !handlers.isActive()) return;
@@ -155,6 +210,8 @@ export function installClipboardBridge(handlers: ClipboardBridgeHandlers): Clipb
         // 远端把刚推过去的内容又通告回来：本地剪贴板已经是它，不必再写一次。
         return;
       }
+      // 同步记录为最新已对齐文本：下次窗口聚焦不会把刚写回本地的文本反向推回远端。
+      lastSyncedText = text;
       void handlers.writeSystemText(text).catch((error: unknown) => {
         console.warn("RDP 写入系统剪贴板失败：", error);
       });
@@ -167,6 +224,7 @@ export function installClipboardBridge(handlers: ClipboardBridgeHandlers): Clipb
       }
       cancelPendingPaste();
       lastPushed = null;
+      lastSyncedText = null;
     },
   };
 }

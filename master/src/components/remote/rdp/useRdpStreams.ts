@@ -6,7 +6,7 @@ import { CMD } from "../../../lib/commands";
 import { isAudioMuted, subscribeAudioMuted } from "./audioMute";
 import { installClipboardBridge, type ClipboardBridge } from "./clipboard";
 import { parseFrameUpdate } from "./frameProtocol";
-import { createRdpAudioPlayer } from "./rdpAudio";
+import { createRdpAudioPlayer, type RdpAudioPlayer } from "./rdpAudio";
 import { createRdpFrameSink, type RdpFrameSink } from "./rdpRenderer";
 import type { FrameSize } from "./useRdpResize";
 
@@ -19,6 +19,7 @@ export interface UseRdpStreamsOptions {
   canvasRef: RefObject<HTMLCanvasElement | null>;
   frameSizeRef: MutableRefObject<FrameSize | null>;
   sinkRef: MutableRefObject<RdpFrameSink | null>;
+  audioPlayerRef: MutableRefObject<RdpAudioPlayer | null>;
   bridgeRef: MutableRefObject<ClipboardBridge | null>;
   aliveRef: MutableRefObject<boolean>;
   activeRef: MutableRefObject<boolean>;
@@ -40,6 +41,7 @@ export function useRdpStreams({
   canvasRef,
   frameSizeRef,
   sinkRef,
+  audioPlayerRef,
   bridgeRef,
   aliveRef,
   activeRef,
@@ -116,6 +118,7 @@ export function useRdpStreams({
     const player = createRdpAudioPlayer();
     if (player === null) return;
     let cancelled = false;
+    audioPlayerRef.current = player;
     player.setMuted(isAudioMuted());
 
     const unsubscribe = subscribeAudioMuted(() => player.setMuted(isAudioMuted()));
@@ -138,9 +141,10 @@ export function useRdpStreams({
       cancelled = true;
       channel.onmessage = () => {};
       unsubscribe();
+      if (audioPlayerRef.current === player) audioPlayerRef.current = null;
       player.dispose();
     };
-  }, [active, sessionId]);
+  }, [active, audioPlayerRef, sessionId]);
 
   // 3. 剪贴板通道（默认开启，单向故障静默降级；isActive 始终校验 aliveRef && activeRef，W7）。
   useEffect(() => {
@@ -172,8 +176,21 @@ export function useRdpStreams({
       },
     );
 
+    // 窗口获焦 / 切回前台时自动把本机最新剪贴板同步到远端，让右键粘贴与 Ctrl+V 一样即用。
+    const syncLocal = () => {
+      if (!cancelled) void bridge.syncLocalClipboard(true);
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") syncLocal();
+    };
+    syncLocal();
+    window.addEventListener("focus", syncLocal);
+    document.addEventListener("visibilitychange", handleVisibility);
+
     return () => {
       cancelled = true;
+      window.removeEventListener("focus", syncLocal);
+      document.removeEventListener("visibilitychange", handleVisibility);
       channel.onmessage = () => {};
       if (bridgeRef.current === bridge) bridgeRef.current = null;
       bridge.dispose();

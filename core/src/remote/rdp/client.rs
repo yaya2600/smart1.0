@@ -17,7 +17,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::{mpsc, watch};
@@ -27,7 +27,7 @@ use ironrdp_pdu::rdp::capability_sets::InputFlags;
 use ironrdp_rdpsnd::client::{Rdpsnd, RdpsndDvcState};
 
 use super::RdpConnectOptions;
-use super::audio::AudioBackend;
+use super::audio::{AudioBackend, AudioSvcChannel};
 use super::clipboard::ClipboardBackend;
 use super::error::{RDP_CLOSED, RDP_CONNECT_FAILED, RDP_INPUT_FAILED, RdpError};
 use super::frame::{FrameUpdate, clamp_desktop_size};
@@ -166,11 +166,17 @@ impl RdpConnection {
         let clipboard_backend = Box::new(ClipboardBackend::new(clipboard_tx));
         // 声音两条通道并行挂：Windows 8+ 只有多传输 UDP 隧道才开 `AUDIO_PLAYBACK_DVC`，
         // 没有隧道时服务端退回静态 `RDPSND`。只挂 DVC 会协商成功却一块 wave 都收不到。
+        // 两条通道都挂单调时钟，确保 WaveConfirm 回报准确的渲染延迟而非恒零。
         let (audio_tx, audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
-        let static_audio = Rdpsnd::new(Box::new(AudioBackend::new(audio_tx.clone(), "static")));
+        let audio_origin = Instant::now();
+        let static_audio = AudioSvcChannel::new(
+            Rdpsnd::new(Box::new(AudioBackend::new(audio_tx.clone(), "static")))
+                .with_clock(Box::new(move || audio_origin.elapsed())),
+        );
         // DVC 走共享 state：`AUDIO_PLAYBACK_DVC` 协商格式，`AUDIO_PLAYBACK_LOSSY_DVC`
-        // 复用同一份格式表接收 AAC 码流；只挂前者会在 lossy 通道上静默丢音。
-        let dvc_audio = RdpsndDvcState::new(Box::new(AudioBackend::new(audio_tx, "dvc")));
+        // 复用同一份格式表接收码流；只挂前者会在 lossy 通道上静默丢音。
+        let dvc_audio = RdpsndDvcState::new(Box::new(AudioBackend::new(audio_tx, "dvc")))
+            .with_clock(Box::new(move || audio_origin.elapsed()));
         let (connection, framed) = session::handshake(
             &options,
             &host,

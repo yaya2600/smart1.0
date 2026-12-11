@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 use ironrdp_cliprdr::CliprdrClient;
-use ironrdp_cliprdr::pdu::ClipboardFormatId;
 use ironrdp_session::ActiveStage;
 
 use super::super::clipboard::{ClipboardBackend, TEXT_FORMATS};
@@ -91,7 +90,7 @@ pub(super) fn flush_cliprdr_actions(
 
     // ① 读一次状态。所有排队的 `FormatDataResponse` 一次性按 FIFO 取走，
     //    避免连续收到多个 `FormatDataRequest` 时覆盖丢失应答。
-    let Some((want_format_list, has_pending_text, need_announce, responses, want_paste)) =
+    let Some((want_format_list, has_pending_text, need_announce, responses, want_paste_format)) =
         client.downcast_backend_mut::<ClipboardBackend>().map(|backend| {
             let responses = if ready {
                 std::mem::take(&mut backend.pending_responses)
@@ -103,7 +102,7 @@ pub(super) fn flush_cliprdr_actions(
                 backend.pending_text.is_some(),
                 backend.pending_text.is_some() && !backend.announced,
                 responses,
-                backend.want_paste,
+                backend.want_paste_format,
             )
         })
     else {
@@ -165,19 +164,28 @@ pub(super) fn flush_cliprdr_actions(
         }
     }
 
-    // ④ 拉取远端文本。没 Ready 就保留 `want_paste`，下一轮再试。
-    if want_paste && ready {
-        match client.initiate_paste(ClipboardFormatId::CF_UNICODETEXT) {
+    // ④ 拉取远端文本。没 Ready 就保留 `want_paste_format`，下一轮再试。
+    if let Some(format_id) = want_paste_format
+        && ready
+    {
+        match client.initiate_paste(format_id) {
             Ok(messages) => {
                 if let Some(backend) = client.downcast_backend_mut::<ClipboardBackend>() {
-                    backend.want_paste = false;
+                    backend.want_paste_format = None;
+                    backend.pending_paste_formats.push_back(format_id);
                 }
-                info!(target: REMOTE_LOG_TARGET, host = %host, "RDP 剪贴板已向远端请求文本");
+                info!(
+                    target: REMOTE_LOG_TARGET,
+                    host = %host,
+                    format_id = format_id.value(),
+                    "RDP 剪贴板已向远端请求文本"
+                );
                 batches.push(messages);
             }
             Err(error) => warn!(
                 target: REMOTE_LOG_TARGET,
                 host = %host,
+                format_id = format_id.value(),
                 %error,
                 "RDP 剪贴板拉取远端文本失败"
             ),
