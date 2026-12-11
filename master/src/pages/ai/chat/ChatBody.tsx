@@ -14,13 +14,7 @@
 //! 3. attachedContext 随启动请求发送到后端 ai_run；组件不自行拼请求字段。
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import {
-  IconChevronDown,
-  IconClose,
-  IconMenu,
-  IconPlus,
-  IconRefresh,
-} from "../../../components/icons";
+import { IconChevronDown, IconClose } from "../../../components/icons";
 import { Button } from "../../../components/ui/button";
 import {
   ensureAiChatStarted,
@@ -48,6 +42,10 @@ export interface ChatBodyProps {
   embedded?: boolean;
   /** 是否在宽屏常驻会话侧栏（整页态使用）。 */
   showSidebar?: boolean;
+  /** 受控会话抽屉开关（嵌入态由单行 Dock 按钮控制）。 */
+  sidebarOpen?: boolean;
+  /** 受控会话抽屉变更回调。 */
+  onSidebarOpenChange?: (open: boolean) => void;
 }
 
 /** 对话主体。 */
@@ -73,7 +71,16 @@ export function ChatBody(props: ChatBodyProps) {
     statusLoading,
   } = snapshot;
 
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [internalSidebarOpen, setInternalSidebarOpen] = useState(false);
+  const sidebarOpen = props.sidebarOpen ?? internalSidebarOpen;
+  const setSidebarOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === "function" ? next(sidebarOpen) : next;
+    if (props.onSidebarOpenChange) {
+      props.onSidebarOpenChange(resolved);
+    } else {
+      setInternalSidebarOpen(resolved);
+    }
+  };
 
   // 滚动锚定：贴底跟随、上翻不打扰、切换会话回底。
   const { containerRef, contentRef, handleScroll, scrollToBottom, showJumpToBottom, unseenCount } =
@@ -143,46 +150,8 @@ export function ChatBody(props: ChatBodyProps) {
         embedded ? "relative flex min-h-0 min-w-0 flex-1 flex-col" : "flex min-h-0 min-w-0 flex-1 flex-col"
       }
     >
-      {embedded ? (
-        // 嵌入态工具条：标题由面板 Dock 承担，这里只放会话级动作。
-        <div className="ai-chat-toolbar">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            type="button"
-            onClick={() => setSidebarOpen(true)}
-            aria-label="打开会话列表"
-            title="会话列表"
-          >
-            <IconMenu className="i-14" />
-          </Button>
-          <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-text-2" title={title}>
-            {title}
-          </span>
-          {/* 240px 下文字按钮会把标题挤没：同步 / 新会话一律收成图标按钮，标题独占剩余宽度。 */}
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            type="button"
-            onClick={handleRefresh}
-            disabled={statusLoading}
-            aria-label="同步状态"
-            title={statusLoading ? "读取中…" : "同步状态"}
-          >
-            <IconRefresh className="i-14" />
-          </Button>
-          <Button
-            variant="primary"
-            size="icon-sm"
-            type="button"
-            onClick={handleNewConversation}
-            aria-label="新会话"
-            title="新会话"
-          >
-            <IconPlus className="i-14" />
-          </Button>
-        </div>
-      ) : (
+      {/* 嵌入态已将会话动作合并进面板单行 Dock，此处不再重复渲染第二行工具条。 */}
+      {embedded ? null : (
         <ChatHeaderBar
           title={title}
           statusLoading={statusLoading}

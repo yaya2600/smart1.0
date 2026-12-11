@@ -234,7 +234,7 @@ export const MarkdownView = memo(function MarkdownView(props: { text: string; st
   const collapsed = overflowing && !expanded && props.streaming !== true;
 
   return (
-    <div className="mt-2 break-words text-[12.5px] leading-relaxed text-text">
+    <div className="mt-2 break-words text-[12.5px] leading-relaxed text-text first:mt-0">
       <div className="relative">
         <div
           ref={bodyRef}

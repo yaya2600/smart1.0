@@ -12,8 +12,7 @@ import { IconWarning } from "../../../components/icons";
 import { Button } from "../../../components/ui/button";
 import { clearResyncNotice, resumeSuspendedAiRun } from "../../../lib/aiChatStore";
 import type { ChatTurn } from "../../../lib/aiChatState";
-import type { RunStatus } from "../../../lib/aiRunTypes";
-import { isTerminal, statusLabel } from "../../../lib/aiRun";
+import { isTerminal } from "../../../lib/aiRun";
 import { MarkdownView } from "./MarkdownView";
 import { formatCost } from "./ContextMeter";
 import {
@@ -24,9 +23,7 @@ import {
   turnCostUsd,
 } from "./stopReason";
 import { MessageActions } from "./MessageActions";
-import { ReasoningBlock } from "./ReasoningBlock";
 import { ToolTrail } from "./ToolTrail";
-import { formatDuration, formatTime } from "./format.ts";
 
 /** 单轮入参。 */
 // 属性全部必填：调用方已经拿到完整快照，不需要可选兜底。
@@ -37,27 +34,6 @@ export interface TurnCardProps {
   activeId: string;
   /** 恢复请求是否在途。 */
   resuming: boolean;
-}
-
-/** run 状态 → 状态胶囊的配色。 */
-// 绿色=正常结束，红色=失败，蓝色=进行中，灰色=挂起/取消。
-// 联合类型已穷举；default 只给未来新增状态留安全兜底。
-function statusPillClass(status: RunStatus): string {
-  switch (status) {
-    case "queued":
-    case "running":
-      return "bg-accent-soft text-primary";
-    case "completed":
-    case "done":
-      return "bg-success-soft text-success";
-    case "failed":
-      return "bg-danger-soft text-danger-strong";
-    case "suspended":
-    case "cancelled":
-      return "bg-surface-3 text-text-3";
-    default:
-      return "bg-surface-3 text-text-3";
-  }
 }
 
 /** 单轮本体。 */
@@ -95,60 +71,30 @@ export function TurnCard(props: TurnCardProps) {
       </div>
 
       <div className="flex">
-        {/* 助手气泡内的顺序固定：状态头 → 工具轨迹 → 正文 → 错误 → 提示条。 */}
-        <div className="group min-w-0 max-w-full rounded-md rounded-bl-sm border border-line bg-surface-2 px-3.5 py-3 shadow-[var(--shadow-1)]">
-          <div className="flex items-center gap-2">
-            {/* 状态颜色由状态值映射，文案走 statusLabel 统一映射。 */}
-            <span
-              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold leading-none ${statusPillClass(turn.state.status)}`}
-            >
-              {statusLabel(turn.state.status)}
-            </span>
-            {/* 时间取轮次开始时刻而非当前时刻，流式输出期间保持不变。 */}
-            <span className="text-[11px] text-text-3">{formatTime(turn.startedAtMs)}</span>
-            {/* 用时只在终态显示：执行中没有结束时刻，写「已用」反而一直在跳。 */}
-            {isTerminal(turn.state.status) && turn.endedAtMs !== null ? (
-              <span className="text-[11px] text-text-3">
-                用时 {formatDuration(turn.endedAtMs - turn.startedAtMs) || "未知"}
-              </span>
-            ) : null}
-            {/* 非正常结束才补一枚原因胶囊：轮次上限、循环、供应商错误都要能一眼看到。 */}
-            {showStopReason ? (
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[11px] font-medium leading-none ${stopReasonClass(stopReasonTone(turn.state.stop_reason))}`}
-                title="本轮结束原因"
-              >
-                {stopReasonLabel(turn.state.stop_reason)}
-              </span>
-            ) : null}
-            {/* 费用角标：只有终态且确实花了钱才显示；$0 通常是没有配置单价。 */}
-            {costUsd !== null ? (
-              <span className="text-[11px] tabular-nums text-text-3" title="本轮估算成本">
-                {formatCost(costUsd)}
-              </span>
-            ) : null}
-            {/* 动作行靠右，与状态头同一行，不额外占一行高度。 */}
-            <div className="ml-auto flex items-center">
-              <MessageActions
-                role="assistant"
-                turnId={turn.id}
-                instruction={turn.instruction}
-                text={assistantText}
-                busy={turn.state.status === "running"}
-              />
+        {/* 助手气泡：去掉「已完成 / 时间 / 用时」顶栏与「思考」块，直接展示工具轨迹与正文。 */}
+        <div className="group min-w-0 max-w-full rounded-md rounded-bl-sm border border-line bg-surface-2 px-3.5 py-2.5 shadow-[var(--shadow-1)]">
+          {/* 仅在异常结束或存在费用时展示紧凑提示行，避免常规回复顶部多余留白。 */}
+          {showStopReason || costUsd !== null ? (
+            <div className="mb-1.5 flex flex-wrap items-center gap-2">
+              {showStopReason ? (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[11px] font-medium leading-none ${stopReasonClass(stopReasonTone(turn.state.stop_reason))}`}
+                  title="本轮结束原因"
+                >
+                  {stopReasonLabel(turn.state.stop_reason)}
+                </span>
+              ) : null}
+              {costUsd !== null ? (
+                <span className="text-[11px] tabular-nums text-text-3" title="本轮估算成本">
+                  {formatCost(costUsd)}
+                </span>
+              ) : null}
             </div>
-          </div>
+          ) : null}
 
           {/* 工具轨迹收进一个折叠块：长任务动辄十几步，平铺会把正文挤到屏幕外。
               步数、失败数与进度都在折叠标题上，要看细节再展开。 */}
           {turn.state.tools.length > 0 ? <ToolTrail tools={turn.state.tools} /> : null}
-
-          {/* 思考流放在工具轨迹之后、正文之前：先看模型怎么想，再看答案。 */}
-          <ReasoningBlock
-            turnId={turn.id}
-            text={turn.state.reasoning}
-            streaming={turn.state.status === "running"}
-          />
 
           {/* 有正文就渲染正文；没有正文且仍在执行才显示「处理中」，
               已结束但无正文的空轮次不占位。 */}
@@ -157,7 +103,7 @@ export function TurnCard(props: TurnCardProps) {
             <MarkdownView text={turn.state.text} streaming={turn.state.status === "running"} />
           ) : turn.state.status === "running" ? (
             // 占位文案只在执行中出现，收到第一个 token 后立刻被正文取代。
-            <p className="mt-2 animate-pulse text-[12px] text-text-3">AI 正在处理…</p>
+            <p className="animate-pulse text-[12px] text-text-3">AI 正在处理…</p>
           ) : null}
 
           {/* 运行错误用 alert 角色，屏幕阅读器会主动播报；
@@ -219,6 +165,17 @@ export function TurnCard(props: TurnCardProps) {
               </Button>
             </div>
           ) : null}
+
+          {/* 复制 / 重新生成 / 引用动作放在气泡底部靠右，悬停显形，不占用正文顶部高度。 */}
+          <div className="mt-1 -mb-1 flex items-center justify-end">
+            <MessageActions
+              role="assistant"
+              turnId={turn.id}
+              instruction={turn.instruction}
+              text={assistantText}
+              busy={turn.state.status === "running"}
+            />
+          </div>
         </div>
       </div>
     </div>

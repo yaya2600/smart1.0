@@ -18,7 +18,18 @@ export function AiChat() {
   );
 }
 
-/** 右侧面板嵌入态；标题由面板 Dock 提供。 */
-export default function AiChatEmbedded(props: { attachedContext?: AttachedContextItem[] }) {
-  return <ChatBody embedded attachedContext={props.attachedContext} />;
+/** 右侧面板嵌入态；单行顶栏由面板 Dock 承担，此处仅透传上下文与会话抽屉开关。 */
+export default function AiChatEmbedded(props: {
+  attachedContext?: AttachedContextItem[];
+  sidebarOpen?: boolean;
+  onSidebarOpenChange?: (open: boolean) => void;
+}) {
+  return (
+    <ChatBody
+      embedded
+      attachedContext={props.attachedContext}
+      sidebarOpen={props.sidebarOpen}
+      onSidebarOpenChange={props.onSidebarOpenChange}
+    />
+  );
 }

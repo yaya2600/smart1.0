@@ -53,31 +53,33 @@
   box-shadow: var(--shadow-pop);
 }
 
-/* 顶栏：标题 + 动作区；双击标题复位宽度。 */
+/* 单行顶栏：会话列表 + 标题 + 动作区；双击标题复位宽度。 */
 .ai-panel-dock {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
+  gap: 4px;
+  padding: 5px 6px;
   border-bottom: 1px solid var(--line);
   background: var(--surface);
 }
 .ai-panel-dock-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
+  flex: 1;
   min-width: 0;
-  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  font-size: 12px;
   font-weight: 650;
   color: var(--navy);
   user-select: none;
 }
 .ai-panel-dock-actions {
+  flex: none;
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
 }
 
 /* 全屏态页签：对话 / 概览 / 蒸馏 / 长期记忆。 */
@@ -204,17 +206,6 @@
 }
 .ai-activity-dot[data-state="failed"] {
   background: var(--red);
-}
-
-/* 嵌入态对话的紧凑工具条；标题由面板 Dock 承担，这里只放会话级动作。 */
-.ai-chat-toolbar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
 }
 
 /* 会话带上的上下文摘要：只展示，不进入运行入参。 */

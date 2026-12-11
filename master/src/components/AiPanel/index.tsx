@@ -13,7 +13,13 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import "./panel.css";
-import { ensureAiChatStarted } from "../../lib/aiChatStore";
+import {
+  ensureAiChatStarted,
+  getAiChatSnapshot,
+  refreshAiStatus,
+  startNewAiConversation,
+  subscribeAiChat,
+} from "../../lib/aiChatStore";
 import {
   AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED,
   AI_PANEL_ACTIVITY_HEIGHT_EXPANDED,
@@ -52,7 +58,10 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
   // 初始值只从持久化状态读一次；之后任何变更都先落盘再更新内存。
   const [state, setState] = useState(loadAiPanelState);
   const [activeTab, setActiveTab] = useState<PanelTab>("chat");
+  const [chatSidebarOpen, setChatSidebarOpen] = useState(false);
   const [contextItems, setContextItems] = useState<AttachedContextItem[]>([]);
+  // 订阅对话标题与刷新状态，供合并后的单行 Dock 直接展示。
+  const chatSnapshot = useSyncExternalStore(subscribeAiChat, getAiChatSnapshot, getAiChatSnapshot);
   // 订阅工作台当前焦点（WP-2.1）；用户手动叉掉当前焦点时按焦点键临时隐藏，切新焦点后自动恢复。
   const workbenchFocus = useSyncExternalStore(
     subscribeWorkbenchFocus,
@@ -159,7 +168,13 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
   } else if (effectiveTab === "memory") {
     tabContent = <MemoryPage />;
   } else {
-    tabContent = <AiChatEmbedded attachedContext={mergedContextItems} />;
+    tabContent = (
+      <AiChatEmbedded
+        attachedContext={mergedContextItems}
+        sidebarOpen={chatSidebarOpen}
+        onSidebarOpenChange={setChatSidebarOpen}
+      />
+    );
   }
 
   // 收起时用 display:none 隐藏而不卸载（WP-2.2）：保留草稿、滚动位置与已展开的工具轨迹。
@@ -211,6 +226,12 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
         fullscreen={state.fullscreen}
         width={state.width}
         activeTab={activeTab}
+        showChatActions={effectiveTab === "chat"}
+        chatTitle={chatSnapshot.title}
+        statusLoading={chatSnapshot.statusLoading}
+        onOpenSidebar={() => setChatSidebarOpen(true)}
+        onRefresh={() => void refreshAiStatus()}
+        onNewConversation={startNewAiConversation}
         onToggleWidthPreset={toggleWidthPreset}
         onFullscreen={toggleFullscreen}
         onCollapse={onCollapse}
