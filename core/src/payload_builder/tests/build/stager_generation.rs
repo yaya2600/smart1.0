@@ -35,7 +35,6 @@ async fn build_stager_passes_correct_defines_to_compiler() -> Result<(), Box<dyn
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
 
@@ -155,7 +154,6 @@ async fn build_stager_x86_uses_underscore_entry_point() -> Result<(), Box<dyn st
             trust_x_forwarded_for: false,
             trusted_proxy_peers: Vec::new(),
             heap_enc: true,
-            allow_legacy_ctr: false,
             job_execution: JobExecutionMode::Thread,
             stomp_dll: None,
         },
@@ -186,7 +184,6 @@ async fn build_stager_x86_uses_underscore_entry_point() -> Result<(), Box<dyn st
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
 

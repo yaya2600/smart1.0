@@ -65,7 +65,6 @@ fn listener_config_reports_name_and_protocol() {
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: false,
         suppress_opsec_warnings: false,
     });
 

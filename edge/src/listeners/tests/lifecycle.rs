@@ -624,7 +624,6 @@ fn operator_protocol_name_emits_havoc_compatible_title_case_labels() {
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     });
     assert_eq!(operator_protocol_name(&https), "Https");
@@ -648,8 +647,7 @@ async fn with_max_download_bytes_exposes_registry_and_shutdown_handles_and_drain
         events,
         sockets,
         1024 * 1024,
-    )
-    .with_demon_allow_legacy_ctr(true);
+    );
 
     // agent_registry() must return the same underlying handle: an insert via the returned
     // registry is visible through the original handle.
@@ -727,8 +725,7 @@ async fn cleanup_hook_installed_by_with_max_download_bytes_fires_on_agent_remova
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let manager =
-        ListenerManager::with_max_download_bytes(database, registry.clone(), events, sockets, 1024)
-            .with_demon_allow_legacy_ctr(true);
+        ListenerManager::with_max_download_bytes(database, registry.clone(), events, sockets, 1024);
 
     // Register a spy hook after construction to confirm the full cleanup chain fires.
     // Hooks run in registration order: the download-drain hook runs first, then the spy.
@@ -964,8 +961,7 @@ async fn stop_listener_closes_live_connections_and_marks_agents_offline()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
-        .with_demon_allow_legacy_ctr(true);
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets);
 
     // 绑定一个归属该监听器的会话，用于验证停止后会被立即摘除。
     let agent_id: u32 = 0x0BAD_F00D;

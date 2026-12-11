@@ -105,7 +105,7 @@ async fn builtin_filesystem_dir_normal_mode_broadcasts_formatted_listing()
 }
 
 #[tokio::test]
-async fn builtin_filesystem_dir_explorer_mode_broadcasts_base64_json()
+async fn builtin_filesystem_dir_explorer_mode_broadcasts_structured_json()
 -> Result<(), Box<dyn std::error::Error>> {
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
@@ -143,13 +143,9 @@ async fn builtin_filesystem_dir_explorer_mode_broadcasts_base64_json()
         panic!("expected AgentResponse for dir explorer");
     };
     assert_eq!(msg.info.extra.get("MiscType"), Some(&Value::String("FileExplorer".to_owned())));
-    // MiscData should be base64-encoded JSON with Path and Files
-    let misc_data = msg.info.extra.get("MiscData").expect("MiscData should exist");
-    let Value::String(b64) = misc_data else {
-        panic!("MiscData should be a string");
-    };
-    let decoded = BASE64_STANDARD.decode(b64)?;
-    let json: Value = serde_json::from_slice(&decoded)?;
+    // MiscData 直接是结构化 JSON 对象（含 Path 与 Files，零 Base64）。
+    let json = msg.info.extra.get("MiscData").expect("MiscData should exist");
+    assert!(json.is_object(), "MiscData should be a JSON object");
     assert_eq!(json["Path"], Value::String("C:\\Loot\\".to_owned()));
     let files = json["Files"].as_array().expect("Files should be an array");
     assert_eq!(files.len(), 1);

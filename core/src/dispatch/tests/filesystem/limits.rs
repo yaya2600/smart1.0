@@ -93,7 +93,6 @@ async fn builtin_filesystem_download_handler_surfaces_concurrent_limit_as_error_
         sockets,
         tracker,
         DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        false,
         DemonInitSecretConfig::None,
     );
 
@@ -163,7 +162,6 @@ async fn builtin_beacon_file_callbacks_surface_concurrent_limit_as_error_event()
         sockets,
         tracker,
         DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        false,
         DemonInitSecretConfig::None,
     );
 

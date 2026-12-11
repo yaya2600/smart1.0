@@ -85,7 +85,6 @@ fn setup_build_fixture(
             trust_x_forwarded_for: false,
             trusted_proxy_peers: Vec::new(),
             heap_enc: true,
-            allow_legacy_ctr: false,
             job_execution: JobExecutionMode::Thread,
             stomp_dll: None,
         },
@@ -124,7 +123,6 @@ fn setup_build_fixture(
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
 

@@ -30,7 +30,6 @@ pub(super) const EXTRA_RESPONSE_BODY: &str = "ResponseBody";
 pub(super) const EXTRA_KILL_DATE: &str = "KillDate";
 pub(super) const EXTRA_WORKING_HOURS: &str = "WorkingHours";
 pub(super) const EXTRA_JA3_RANDOMIZE: &str = "Ja3Randomize";
-pub(super) const EXTRA_LEGACY_MODE: &str = "LegacyMode";
 pub(super) const EXTRA_SUPPRESS_OPSEC_WARNINGS: &str = "SuppressOpsecWarnings";
 /// Havoc profile / operator extra field for ARC-08 DoH (`doh_domain` is also accepted).
 pub(super) const EXTRA_DOH_DOMAIN: &str = "DoHDomain";
@@ -84,7 +83,6 @@ pub fn listener_config_from_operator(
                 .or_else(|| optional_extra_string(info, "doh_domain")),
             doh_provider: optional_extra_string(info, EXTRA_DOH_PROVIDER)
                 .or_else(|| optional_extra_string(info, "doh_provider")),
-            legacy_mode: parse_extra_bool(info, EXTRA_LEGACY_MODE)?,
             suppress_opsec_warnings: parse_extra_bool(info, EXTRA_SUPPRESS_OPSEC_WARNINGS)?,
         })),
         Err(error) => Err(ListenerManagerError::InvalidConfig { message: error.to_string() }),
@@ -121,7 +119,6 @@ pub(crate) fn profile_listener_configs(
             ja3_randomize: config.ja3_randomize,
             doh_domain: config.doh_domain,
             doh_provider: config.doh_provider,
-            legacy_mode: config.legacy_mode,
             suppress_opsec_warnings: config.suppress_opsec_warnings,
         }));
     }
@@ -280,7 +277,7 @@ mod tests {
 
     use red_cell_common::operator::ListenerInfo;
 
-    use super::{EXTRA_LEGACY_MODE, parse_extra_bool, parse_optional_extra_bool};
+    use super::{EXTRA_SUPPRESS_OPSEC_WARNINGS, parse_extra_bool, parse_optional_extra_bool};
 
     fn info_with_extra(key: &str, value: serde_json::Value) -> ListenerInfo {
         let mut extra = BTreeMap::new();
@@ -290,61 +287,85 @@ mod tests {
 
     #[test]
     fn parse_extra_bool_json_bool_true() {
-        let info = info_with_extra(EXTRA_LEGACY_MODE, serde_json::Value::Bool(true));
-        assert!(parse_extra_bool(&info, EXTRA_LEGACY_MODE).unwrap());
+        let info = info_with_extra(EXTRA_SUPPRESS_OPSEC_WARNINGS, serde_json::Value::Bool(true));
+        assert!(parse_extra_bool(&info, EXTRA_SUPPRESS_OPSEC_WARNINGS).unwrap());
     }
 
     #[test]
     fn parse_extra_bool_json_bool_false() {
-        let info = info_with_extra(EXTRA_LEGACY_MODE, serde_json::Value::Bool(false));
-        assert!(!parse_extra_bool(&info, EXTRA_LEGACY_MODE).unwrap());
+        let info = info_with_extra(EXTRA_SUPPRESS_OPSEC_WARNINGS, serde_json::Value::Bool(false));
+        assert!(!parse_extra_bool(&info, EXTRA_SUPPRESS_OPSEC_WARNINGS).unwrap());
     }
 
     #[test]
     fn parse_extra_bool_json_string_true() {
-        let info = info_with_extra(EXTRA_LEGACY_MODE, serde_json::Value::String("true".into()));
-        assert!(parse_extra_bool(&info, EXTRA_LEGACY_MODE).unwrap());
+        let info = info_with_extra(
+            EXTRA_SUPPRESS_OPSEC_WARNINGS,
+            serde_json::Value::String("true".into()),
+        );
+        assert!(parse_extra_bool(&info, EXTRA_SUPPRESS_OPSEC_WARNINGS).unwrap());
     }
 
     #[test]
     fn parse_extra_bool_json_string_false() {
-        let info = info_with_extra(EXTRA_LEGACY_MODE, serde_json::Value::String("false".into()));
-        assert!(!parse_extra_bool(&info, EXTRA_LEGACY_MODE).unwrap());
+        let info = info_with_extra(
+            EXTRA_SUPPRESS_OPSEC_WARNINGS,
+            serde_json::Value::String("false".into()),
+        );
+        assert!(!parse_extra_bool(&info, EXTRA_SUPPRESS_OPSEC_WARNINGS).unwrap());
     }
 
     #[test]
     fn parse_extra_bool_missing_defaults_false() {
         let info = ListenerInfo { extra: BTreeMap::new(), ..Default::default() };
-        assert!(!parse_extra_bool(&info, EXTRA_LEGACY_MODE).unwrap());
+        assert!(!parse_extra_bool(&info, EXTRA_SUPPRESS_OPSEC_WARNINGS).unwrap());
     }
 
     #[test]
     fn parse_optional_extra_bool_json_bool_true() {
-        let info = info_with_extra(EXTRA_LEGACY_MODE, serde_json::Value::Bool(true));
-        assert_eq!(parse_optional_extra_bool(&info, EXTRA_LEGACY_MODE).unwrap(), Some(true));
+        let info = info_with_extra(EXTRA_SUPPRESS_OPSEC_WARNINGS, serde_json::Value::Bool(true));
+        assert_eq!(
+            parse_optional_extra_bool(&info, EXTRA_SUPPRESS_OPSEC_WARNINGS).unwrap(),
+            Some(true)
+        );
     }
 
     #[test]
     fn parse_optional_extra_bool_json_bool_false() {
-        let info = info_with_extra(EXTRA_LEGACY_MODE, serde_json::Value::Bool(false));
-        assert_eq!(parse_optional_extra_bool(&info, EXTRA_LEGACY_MODE).unwrap(), Some(false));
+        let info = info_with_extra(EXTRA_SUPPRESS_OPSEC_WARNINGS, serde_json::Value::Bool(false));
+        assert_eq!(
+            parse_optional_extra_bool(&info, EXTRA_SUPPRESS_OPSEC_WARNINGS).unwrap(),
+            Some(false)
+        );
     }
 
     #[test]
     fn parse_optional_extra_bool_missing_is_none() {
         let info = ListenerInfo { extra: BTreeMap::new(), ..Default::default() };
-        assert_eq!(parse_optional_extra_bool(&info, EXTRA_LEGACY_MODE).unwrap(), None);
+        assert_eq!(parse_optional_extra_bool(&info, EXTRA_SUPPRESS_OPSEC_WARNINGS).unwrap(), None);
     }
 
     #[test]
     fn parse_optional_extra_bool_json_string_true() {
-        let info = info_with_extra(EXTRA_LEGACY_MODE, serde_json::Value::String("true".into()));
-        assert_eq!(parse_optional_extra_bool(&info, EXTRA_LEGACY_MODE).unwrap(), Some(true));
+        let info = info_with_extra(
+            EXTRA_SUPPRESS_OPSEC_WARNINGS,
+            serde_json::Value::String("true".into()),
+        );
+        assert_eq!(
+            parse_optional_extra_bool(&info, EXTRA_SUPPRESS_OPSEC_WARNINGS).unwrap(),
+            Some(true)
+        );
     }
 
     #[test]
     fn parse_optional_extra_bool_json_string_false() {
-        let info = info_with_extra(EXTRA_LEGACY_MODE, serde_json::Value::String("false".into()));
-        assert_eq!(parse_optional_extra_bool(&info, EXTRA_LEGACY_MODE).unwrap(), Some(false));
+        let info = info_with_extra(
+            EXTRA_SUPPRESS_OPSEC_WARNINGS,
+            serde_json::Value::String("false".into()),
+        );
+        assert_eq!(
+            parse_optional_extra_bool(&info, EXTRA_SUPPRESS_OPSEC_WARNINGS).unwrap(),
+            Some(false)
+        );
     }
 }

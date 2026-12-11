@@ -143,9 +143,50 @@ impl CoreDispatch for Core {
                 CoreCommand::RdpProbe { session_id, reset, rect } => {
                     rdp_probe::rdp_probe(self, session_id, reset, rect)
                 }
+                CoreCommand::RemoteSftpList { session_id, path } => {
+                    remote_sftp::sftp_list_typed(self, session_id, &path).await
+                }
+                CoreCommand::RemoteSftpRead { session_id, path, offset, len } => {
+                    remote_sftp::sftp_read_typed(self, session_id, &path, offset, len).await
+                }
                 CoreCommand::RemoteSftpWrite { session_id, path, offset, truncate, data } => {
                     remote_sftp::sftp_write_bytes(self, session_id, &path, offset, truncate, &data)
                         .await
+                }
+                CoreCommand::RemoteSftpMkdir { session_id, path } => {
+                    remote_sftp::sftp_mkdir_typed(self, session_id, &path).await
+                }
+                CoreCommand::RemoteSftpRemove { session_id, path, is_dir } => {
+                    remote_sftp::sftp_remove_typed(self, session_id, &path, is_dir).await
+                }
+                CoreCommand::RemoteSftpRename { session_id, from, to } => {
+                    remote_sftp::sftp_rename_typed(self, session_id, &from, &to).await
+                }
+                CoreCommand::RemoteRdpFrame { session_id, quality } => {
+                    remote_rdp::rdp_frame_typed(self, session_id, quality).await
+                }
+                CoreCommand::RemoteListTargets => remote::list_targets(self).await,
+                CoreCommand::RemoteSessionList => remote::session_list(self),
+                CoreCommand::RemoteSshExec { target_id, command, timeout_secs } => {
+                    remote::ssh_exec_typed(self, target_id, &command, timeout_secs).await
+                }
+                CoreCommand::RemoteTargetDelete { target_id } => {
+                    remote::target_delete_typed(self, target_id).await
+                }
+                CoreCommand::RemoteSshRead { session_id, cursor, max_bytes } => {
+                    remote::ssh_read_typed(self, session_id, cursor, max_bytes).await
+                }
+                CoreCommand::RemoteSshWrite { session_id, data } => {
+                    remote::ssh_write_typed(self, session_id, &data).await
+                }
+                CoreCommand::RemoteSshResize { session_id, cols, rows } => {
+                    remote::ssh_resize_typed(self, session_id, cols, rows).await
+                }
+                CoreCommand::RemoteSshClose { session_id } => {
+                    remote::ssh_close_typed(self, session_id).await
+                }
+                CoreCommand::RemoteSessionClose { session_id } => {
+                    remote::session_close_typed(self, session_id).await
                 }
                 CoreCommand::SessionCommand { command, params } => {
                     session(self, &command, &params).await

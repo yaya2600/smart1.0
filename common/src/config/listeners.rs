@@ -82,9 +82,6 @@ pub struct ProfileHttpListenerConfig {
     /// ARC-08: DoH provider — `"cloudflare"` (default) or `"google"`.
     #[serde(rename = "DoHProvider", default)]
     pub doh_provider: Option<String>,
-    /// Legacy mode — accept Demon `0xDEADBEEF` packets (default `false`).
-    #[serde(rename = "LegacyMode", default)]
-    pub legacy_mode: bool,
     /// Suppress opsec-risk warnings at listener startup (default `false`).
     #[serde(rename = "SuppressOpsecWarnings", default)]
     pub suppress_opsec_warnings: bool,

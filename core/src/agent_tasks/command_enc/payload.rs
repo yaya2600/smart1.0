@@ -116,6 +116,48 @@ fn format_cmd_exe_tail(command_line: &str) -> String {
     format!("/c {}", inner.trim_end())
 }
 
+/// 按所选原生 Shell 路径格式化明文命令行（零 Base64）：
+///
+/// - `cmd.exe` → `/c <cmd>`（兼容 Archon / Specter / Phantom 默认路径）；
+/// - `powershell.exe` / `pwsh.exe` → `-NoProfile -NonInteractive -Command <cmd>`；
+/// - `/bin/sh` / `/bin/bash` → `-c <cmd>`；
+/// - 其它可执行路径原样透传参数。
+fn format_shell_args_for_program(program: &str, command_line: &str) -> String {
+    let lower = program.trim().to_ascii_lowercase();
+    if lower == WINDOWS_CMD_EXE_PATH.to_ascii_lowercase()
+        || lower == "cmd.exe"
+        || lower == "cmd"
+        || lower.ends_with("\\cmd.exe")
+    {
+        return format_cmd_exe_tail(command_line);
+    }
+    if lower == "powershell.exe"
+        || lower == "powershell"
+        || lower.ends_with("\\powershell.exe")
+        || lower == "pwsh.exe"
+        || lower == "pwsh"
+        || lower.ends_with("\\pwsh.exe")
+    {
+        let trimmed = command_line.trim();
+        let trimmed_lower = trimmed.to_ascii_lowercase();
+        if trimmed_lower.starts_with("-noprofile") || trimmed_lower.starts_with("-command ") {
+            return trimmed.to_owned();
+        }
+        return format!("-NoProfile -NonInteractive -Command {trimmed}");
+    }
+    if matches!(
+        program.trim(),
+        "/bin/sh" | "/bin/bash" | "/usr/bin/sh" | "/usr/bin/bash" | "sh" | "bash"
+    ) {
+        let trimmed = command_line.trim();
+        if trimmed.starts_with("-c ") {
+            return trimmed.to_owned();
+        }
+        return format!("-c {trimmed}");
+    }
+    command_line.to_owned()
+}
+
 pub fn encode_proc_command_payload(
     info: &red_cell_common::operator::AgentTaskInfo,
 ) -> Result<Vec<u8>, AgentCommandError> {
@@ -137,11 +179,7 @@ pub fn encode_proc_command_payload(
                     let piped = extra_bool(info, &["Piped"]).unwrap_or(true);
                     let program = flat_info_string_from_extra(&info.extra, &["Program"])
                         .unwrap_or_else(|| WINDOWS_CMD_EXE_PATH.to_owned());
-                    let process_args = if program.eq_ignore_ascii_case(WINDOWS_CMD_EXE_PATH) {
-                        format_cmd_exe_tail(&command)
-                    } else {
-                        command
-                    };
+                    let process_args = format_shell_args_for_program(&program, &command);
                     (state, verbose, piped, program, process_args)
                 } else {
                     let arguments = required_string(info, &["Args", "Arguments"], "Args")?;
@@ -1171,5 +1209,30 @@ mod tests {
         let payload = encode_spawn_dll_payload(&info).expect("spawn dll");
         let expected = cat(&[len_prefixed(b"loader"), len_prefixed(b"payload"), le32(0)]);
         assert_eq!(payload, expected);
+    }
+
+    #[test]
+    fn format_shell_args_supports_cmd_powershell_and_posix_shells() {
+        assert_eq!(
+            format_shell_args_for_program(WINDOWS_CMD_EXE_PATH, "whoami /all"),
+            "/c whoami /all"
+        );
+        assert_eq!(
+            format_shell_args_for_program(
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                "Get-Process | Select-Object -First 3",
+            ),
+            "-NoProfile -NonInteractive -Command Get-Process | Select-Object -First 3"
+        );
+        assert_eq!(
+            format_shell_args_for_program("pwsh.exe", "-NoProfile -Command $PSVersionTable"),
+            "-NoProfile -Command $PSVersionTable"
+        );
+        assert_eq!(
+            format_shell_args_for_program("/bin/bash", "id && uname -a"),
+            "-c id && uname -a"
+        );
+        assert_eq!(format_shell_args_for_program("/bin/sh", "-c id"), "-c id");
+        assert_eq!(format_shell_args_for_program("notepad.exe", "notes.txt"), "notes.txt");
     }
 }

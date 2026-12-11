@@ -7,6 +7,13 @@ use red_cell_common::crypto::{
 use tracing::{debug, info, warn};
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// 交互式突发窗口（秒）：收到非空任务后在该窗口内将心跳自动降为 `INTERACTIVE_SLEEP_MS`，
+/// 避免交互终端每次敲命令都要苦等默认 5s+ 休眠。
+pub(super) const INTERACTIVE_BURST_WINDOW: Duration = Duration::from_secs(30);
+/// 交互式突发窗口内的快速回连间隔（毫秒）。
+pub(super) const INTERACTIVE_SLEEP_MS: u64 = 300;
 
 use crate::metadata::{
     base_address, domain_name, hostname, is_elevated, local_ip, os_build, os_major, os_minor,
@@ -100,6 +107,8 @@ pub struct SpecterAgent {
     /// When `Some`, all post-registration traffic uses AES-256-GCM session
     /// packets instead of the legacy Demon AES-CTR wire format.
     pub(super) ecdh_session: Option<EcdhSession>,
+    /// 最近一次收到非空业务任务的单调时钟时刻；用于 30 秒交互式自适应加速。
+    pub(super) last_task_at: Option<Instant>,
 }
 
 impl SpecterAgent {
@@ -158,6 +167,7 @@ impl SpecterAgent {
             #[cfg(windows)]
             screen_udp: None,
             ecdh_session: None,
+            last_task_at: None,
         })
     }
 
@@ -295,6 +305,16 @@ impl SpecterAgent {
             }
             kcp_push::DrainStop::Drained
         }
+    }
+
+    /// 记录一次非空业务任务到达，开启或刷新 30 秒交互式快速心跳窗口。
+    pub(super) fn mark_interactive_activity(&mut self) {
+        self.last_task_at = Some(Instant::now());
+    }
+
+    /// 判断当前是否仍处于交互式快速心跳窗口内。
+    pub(super) fn is_interactive_burst_active(&self) -> bool {
+        self.last_task_at.is_some_and(|at| at.elapsed() < INTERACTIVE_BURST_WINDOW)
     }
 
     /// Return the agent ID.

@@ -4,7 +4,7 @@ mod init;
 
 #[allow(unused_imports)]
 pub use config::{LoggingGuard, LoggingInitError};
-pub use file_writer::default_log_directory;
+pub use file_writer::{LogFileNotification, default_log_directory, subscribe_log_notifications};
 pub use init::{active_log_directory, init_tracing, init_tracing_with_filter_override};
 
 #[cfg(test)]

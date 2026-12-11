@@ -68,7 +68,6 @@ async fn build_payload_uses_toolchain_and_returns_compiled_bytes()
             trust_x_forwarded_for: false,
             trusted_proxy_peers: Vec::new(),
             heap_enc: true,
-            allow_legacy_ctr: false,
             job_execution: JobExecutionMode::Thread,
             stomp_dll: None,
         },
@@ -105,7 +104,6 @@ async fn build_payload_uses_toolchain_and_returns_compiled_bytes()
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
 
@@ -197,7 +195,6 @@ async fn build_payload_x86_uses_x86_compiler_and_win32_nasm_format()
             trust_x_forwarded_for: false,
             trusted_proxy_peers: Vec::new(),
             heap_enc: true,
-            allow_legacy_ctr: false,
             job_execution: JobExecutionMode::Thread,
             stomp_dll: None,
         },
@@ -234,7 +231,6 @@ async fn build_payload_x86_uses_x86_compiler_and_win32_nasm_format()
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
 

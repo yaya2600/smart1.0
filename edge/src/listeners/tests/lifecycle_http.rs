@@ -73,7 +73,6 @@ fn http_listener_operator_round_trip_preserves_advanced_settings()
         ja3_randomize: None,
         doh_domain: Some("agent.example.com".to_owned()),
         doh_provider: Some("cloudflare".to_owned()),
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     });
     let summary = ListenerSummary {
@@ -177,7 +176,6 @@ fn operator_payload_redacts_http_proxy_password() {
             ja3_randomize: None,
             doh_domain: None,
             doh_provider: None,
-            legacy_mode: true,
             suppress_opsec_warnings: true,
         }),
     };

@@ -226,7 +226,6 @@ async fn with_builtin_handlers_and_downloads_registers_all_builtin_commands()
         sockets,
         tracker,
         crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        true,
         DemonInitSecretConfig::None,
     );
 
@@ -297,7 +296,6 @@ async fn with_builtin_handlers_and_downloads_dispatches_known_builtin_command()
         sockets,
         tracker,
         crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        true,
         DemonInitSecretConfig::None,
     );
 

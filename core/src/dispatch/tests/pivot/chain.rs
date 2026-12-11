@@ -77,7 +77,6 @@ async fn dispatch_builtin_packages_just_below_max_depth_succeeds()
         downloads: &downloads,
         pivot_dispatch_depth: DEFAULT_MAX_PIVOT_CHAIN_DEPTH - 1,
         max_pivot_chain_depth: DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        allow_legacy_ctr: true,
         init_secret_config: crate::DemonInitSecretConfig::None,
     };
 

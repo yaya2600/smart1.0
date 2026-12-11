@@ -483,7 +483,6 @@ async fn pivot_command_callback_non_callback_envelope_returns_invalid_callback()
         downloads: &downloads,
         pivot_dispatch_depth: 0,
         max_pivot_chain_depth: crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        allow_legacy_ctr: true,
         init_secret_config: crate::DemonInitSecretConfig::None,
     };
 
@@ -518,7 +517,6 @@ async fn pivot_command_callback_truncated_inner_returns_protocol_error()
         downloads: &downloads,
         pivot_dispatch_depth: 0,
         max_pivot_chain_depth: crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        allow_legacy_ctr: true,
         init_secret_config: crate::DemonInitSecretConfig::None,
     };
 
@@ -554,7 +552,6 @@ async fn dispatch_builtin_packages_at_max_depth_returns_ok_none()
         downloads: &downloads,
         pivot_dispatch_depth: DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
         max_pivot_chain_depth: DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        allow_legacy_ctr: true,
         init_secret_config: crate::DemonInitSecretConfig::None,
     };
 
@@ -603,7 +600,6 @@ async fn dispatch_builtin_packages_uses_configurable_depth_limit()
         downloads: &downloads,
         pivot_dispatch_depth: 3,
         max_pivot_chain_depth: 3,
-        allow_legacy_ctr: true,
         init_secret_config: crate::DemonInitSecretConfig::None,
     };
 
@@ -694,7 +690,6 @@ async fn pivot_connect_failure_broadcasts_error_low_level() -> Result<(), Box<dy
         parent_id,
         REQUEST_ID,
         &mut parser,
-        true,
         crate::DemonInitSecretConfig::None,
     )
     .await;
@@ -736,7 +731,6 @@ async fn pivot_connect_new_agent_with_invalid_init_returns_error()
         parent_id,
         REQUEST_ID,
         &mut parser,
-        true,
         crate::DemonInitSecretConfig::None,
     )
     .await;
@@ -777,7 +771,6 @@ async fn pivot_connect_non_demon_init_inner_command_returns_error()
         parent_id,
         REQUEST_ID,
         &mut parser,
-        true,
         crate::DemonInitSecretConfig::None,
     )
     .await;
@@ -814,7 +807,6 @@ async fn pivot_callback_unknown_subcommand_returns_invalid_callback_payload() {
         downloads: &downloads,
         pivot_dispatch_depth: 0,
         max_pivot_chain_depth: crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        allow_legacy_ctr: true,
         init_secret_config: crate::DemonInitSecretConfig::None,
     };
 
@@ -837,7 +829,6 @@ async fn pivot_callback_empty_payload_returns_invalid_callback_payload() {
         downloads: &downloads,
         pivot_dispatch_depth: 0,
         max_pivot_chain_depth: crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        allow_legacy_ctr: true,
         init_secret_config: crate::DemonInitSecretConfig::None,
     };
 
@@ -863,7 +854,6 @@ async fn pivot_callback_unknown_subcommand_does_not_broadcast_event() {
         downloads: &downloads,
         pivot_dispatch_depth: 0,
         max_pivot_chain_depth: crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        allow_legacy_ctr: true,
         init_secret_config: crate::DemonInitSecretConfig::None,
     };
 

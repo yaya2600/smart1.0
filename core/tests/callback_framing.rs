@@ -152,7 +152,7 @@ async fn batched_get_job_splits_multiple_sub_packages_at_packet_boundaries() {
         .await
         .expect("agent insert must succeed");
 
-    let parser = DemonPacketParser::new(registry).with_allow_legacy_ctr(true);
+    let parser = DemonPacketParser::new(registry);
 
     // Build three sub-packages in BE batched format.
     let pkg1 = batched_sub_package(DemonCommand::CommandOutput, 0x0001, b"first result");
@@ -300,7 +300,7 @@ async fn callback_command_id_wire_format_is_big_endian_matching_c_agent() {
         .await
         .expect("agent insert must succeed");
 
-    let parser = DemonPacketParser::new(registry).with_allow_legacy_ctr(true);
+    let parser = DemonPacketParser::new(registry);
 
     // Build a standard (non-batched) callback body.
     // format: [len BE u32][payload bytes]

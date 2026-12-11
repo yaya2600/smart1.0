@@ -4,6 +4,14 @@ import { Button } from "../../components/ui/button";
 import { IconTerminal } from "../../components/icons";
 import { QUICK_COMMANDS } from "./terminalText";
 
+/** 可选原生 Shell 项。 */
+export interface ShellOption {
+  /** 按钮展示名（如 CMD / PowerShell / sh / bash）。 */
+  label: string;
+  /** 下发给后端 `Program` 的原生 Shell 路径。 */
+  program: string;
+}
+
 /** 终端头部入参。 */
 export interface TerminalHeaderProps {
   /** 会话列表同步失败原因 */
@@ -12,6 +20,12 @@ export interface TerminalHeaderProps {
   canTask: boolean;
   /** 是否有一条命令正在执行 */
   pending: boolean;
+  /** 当前目标平台可选的原生 Shell 列表 */
+  shellOptions: readonly ShellOption[];
+  /** 当前选中的原生 Shell 路径 */
+  selectedShell: string;
+  /** 切换原生 Shell */
+  onSelectShell: (program: string) => void;
   /** 点快捷命令 */
   onQuickCommand: (command: string) => void;
   /** 复制全部输出 */
@@ -25,6 +39,9 @@ export function TerminalHeader({
   sessionsError,
   canTask,
   pending,
+  shellOptions,
+  selectedShell,
+  onSelectShell,
   onQuickCommand,
   onCopy,
   onClear,
@@ -35,6 +52,22 @@ export function TerminalHeader({
         <span className="panel-title">
           <IconTerminal className="i-14" /> 交互终端
         </span>
+        <div className="flex items-center gap-0.5 rounded-md border border-[var(--border)] p-0.5" role="group" aria-label="原生 Shell 选择">
+          {shellOptions.map((option) => (
+            <Button
+              key={option.program}
+              type="button"
+              size="sm"
+              variant={selectedShell === option.program ? "soft" : "ghost"}
+              className="h-5 px-2 text-[11px]"
+              disabled={!canTask}
+              onClick={() => onSelectShell(option.program)}
+              title={`切换原生 Shell 为 ${option.program}`}
+            >
+              {option.label}
+            </Button>
+          ))}
+        </div>
         {sessionsError ? (
           <span className="term-badge is-warn" title={sessionsError}>
             会话同步失败

@@ -43,7 +43,6 @@ fn crate_root_exports_round_trip_listener_config() -> Result<(), Box<dyn std::er
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: false,
         suppress_opsec_warnings: false,
     });
 
@@ -98,7 +97,6 @@ fn crate_root_exports_compile_without_private_module_paths() {
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: false,
         suppress_opsec_warnings: false,
     };
 

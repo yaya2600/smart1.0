@@ -3,11 +3,8 @@
 //! Covers the Dir, Mkdir, Cd, GetPwd, Remove, Copy and Move subcommands —
 //! happy paths, empty-path edge cases, and truncated-payload rejection.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
 use red_cell_common::operator::OperatorMessage;
-use serde_json::Value;
 use tokio::time::{Duration, timeout};
 
 use super::super::CommandDispatchError;
@@ -180,17 +177,9 @@ async fn dir_explorer_mode_broadcasts_file_explorer_misc_data() {
     let misc_type = msg.info.extra.get("MiscType").and_then(|v| v.as_str());
     assert_eq!(misc_type, Some("FileExplorer"), "expected FileExplorer MiscType");
 
-    // Decode MiscData from base64 → JSON
-    let misc_data_b64 = msg
-        .info
-        .extra
-        .get("MiscData")
-        .and_then(|v| v.as_str())
-        .expect("MiscData should be present");
-    let misc_data_bytes =
-        BASE64_STANDARD.decode(misc_data_b64).expect("MiscData should be valid base64");
-    let misc_data: Value =
-        serde_json::from_slice(&misc_data_bytes).expect("MiscData should be valid JSON");
+    // MiscData 直接是结构化 JSON 对象（零 Base64）。
+    let misc_data = msg.info.extra.get("MiscData").expect("MiscData should be present");
+    assert!(misc_data.is_object(), "MiscData should be structured JSON object");
 
     assert_eq!(
         misc_data["Path"].as_str(),

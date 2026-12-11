@@ -140,6 +140,11 @@ impl SpecterAgent {
                 }
             };
 
+            let no_job_id = u32::from(DemonCommand::CommandNoJob);
+            if message.packages.iter().any(|pkg| pkg.command_id != no_job_id) {
+                self.mark_interactive_activity();
+            }
+
             for package in &message.packages {
                 // 2590 必须先于 dispatch 拦截：dispatch 不认识它，会回错误响应。
                 if self.handle_screen_command(

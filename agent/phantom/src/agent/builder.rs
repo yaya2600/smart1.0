@@ -45,6 +45,7 @@ impl PhantomAgent {
             callback_seq: 1,
             state: PhantomState::default(),
             ecdh_session: None,
+            last_task_at: None,
         })
     }
 }

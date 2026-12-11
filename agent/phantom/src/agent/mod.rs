@@ -10,7 +10,14 @@ mod transport;
 #[cfg(test)]
 mod tests;
 
+use std::time::{Duration, Instant};
+
 use red_cell_common::crypto::AgentCryptoMaterial;
+
+/// 交互式突发窗口（秒）：收到非空任务后在该窗口内将心跳自动降为 `INTERACTIVE_SLEEP_MS`。
+pub(super) const INTERACTIVE_BURST_WINDOW: Duration = Duration::from_secs(30);
+/// 交互式突发窗口内的快速回连间隔（毫秒）。
+pub(super) const INTERACTIVE_SLEEP_MS: u64 = 300;
 
 use crate::command::PhantomState;
 use crate::config::PhantomConfig;
@@ -41,9 +48,21 @@ pub struct PhantomAgent {
     /// When `Some`, all post-registration traffic uses AES-256-GCM session
     /// packets instead of the legacy Demon AES-CTR wire format.
     pub(super) ecdh_session: Option<EcdhSession>,
+    /// 最近一次收到非空业务任务的单调时钟时刻；用于 30 秒交互式自适应加速。
+    pub(super) last_task_at: Option<Instant>,
 }
 
 impl PhantomAgent {
+    /// 记录一次非空业务任务到达，开启或刷新 30 秒交互式快速心跳窗口。
+    pub(super) fn mark_interactive_activity(&mut self) {
+        self.last_task_at = Some(Instant::now());
+    }
+
+    /// 判断当前是否仍处于交互式快速心跳窗口内。
+    pub(super) fn is_interactive_burst_active(&self) -> bool {
+        self.last_task_at.is_some_and(|at| at.elapsed() < INTERACTIVE_BURST_WINDOW)
+    }
+
     /// Return the current random agent identifier.
     #[must_use]
     #[cfg_attr(not(test), allow(dead_code))]

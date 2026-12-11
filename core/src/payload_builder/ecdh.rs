@@ -3,16 +3,9 @@ use red_cell_common::ListenerConfig;
 
 use crate::database::Database;
 
-/// Returns the ECDH public key that must be embedded in an Archon, Phantom, or
-/// Specter build, or `None` when the build does not require one (unsupported
-/// agent type or legacy HTTP listener).
+/// 为 Archon / Phantom / Specter 载荷返回需要注入的监听器 X25519 公钥。
 ///
-/// Archon/Phantom/Specter all use the same per-listener X25519 keypair: the
-/// agent performs ECDH against this public key during `DEMON_INIT` so session
-/// keys are never sent in plaintext.  Legacy Demon (C/ASM) and legacy-mode
-/// HTTP listeners do not support ECDH and return `None`.
-///
-/// Logs a debug message on success and an error message on failure.
+/// 所有 HTTP(S) 监听器统一启用 ECDH + AES-256-GCM 传输，不再区分旧版 Demon `legacy_mode`。
 pub async fn ecdh_pub_key_for_archon_build(
     agent_type: &str,
     listener_config: &ListenerConfig,
@@ -22,12 +15,9 @@ pub async fn ecdh_pub_key_for_archon_build(
     let needs_ecdh = agent_type.eq_ignore_ascii_case("Archon")
         || agent_type.eq_ignore_ascii_case("Phantom")
         || agent_type.eq_ignore_ascii_case("Specter");
-    let is_non_legacy_http = matches!(
-        listener_config,
-        ListenerConfig::Http(http) if !http.legacy_mode
-    );
+    let is_http = matches!(listener_config, ListenerConfig::Http(_));
 
-    if !needs_ecdh || !is_non_legacy_http {
+    if !needs_ecdh || !is_http {
         return Ok(None);
     }
 

@@ -60,7 +60,6 @@ fn http_listener(name: &str, port: u16) -> ListenerConfig {
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     })
 }
@@ -89,7 +88,6 @@ fn https_listener(name: &str, port: u16) -> ListenerConfig {
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     })
 }
@@ -122,7 +120,6 @@ fn http_listener_with_redirector(
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     })
 }
@@ -132,7 +129,7 @@ async fn manager() -> Result<ListenerManager, ListenerManagerError> {
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    Ok(ListenerManager::new(database, registry, events, sockets).with_demon_allow_legacy_ctr(true))
+    Ok(ListenerManager::new(database, registry, events, sockets))
 }
 
 /// Return a port that is free on 127.0.0.1 and is unique across all concurrent callers
@@ -330,6 +327,8 @@ fn valid_demon_init_body(
     metadata.extend_from_slice(&20_u32.to_be_bytes());
     metadata.extend_from_slice(&1_893_456_000_u64.to_be_bytes());
     metadata.extend_from_slice(&0b101010_u32.to_be_bytes());
+    // 强制单调 CTR 扩展标志（Archon / Specter / Phantom 均发送该标志）。
+    metadata.extend_from_slice(&smartlink_core::demon::INIT_EXT_MONOTONIC_CTR.to_be_bytes());
 
     let encrypted = red_cell_common::crypto::encrypt_agent_data(&key, &iv, &metadata)
         .expect("metadata encryption should succeed");
@@ -507,7 +506,6 @@ async fn manager_with_secret(
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let manager = ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets)
-        .with_demon_allow_legacy_ctr(true)
         .with_demon_init_secret(Some(secret));
     Ok((manager, registry, database, events))
 }

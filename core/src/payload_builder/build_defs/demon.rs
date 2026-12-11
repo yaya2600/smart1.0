@@ -60,7 +60,6 @@ mod tests {
             ja3_randomize: None,
             doh_domain: None,
             doh_provider: None,
-            legacy_mode: false,
             suppress_opsec_warnings: true,
         }))
     }
@@ -113,7 +112,6 @@ mod tests {
             ja3_randomize: None,
             doh_domain: Some("agent.example.com".to_owned()),
             doh_provider: Some("cloudflare".to_owned()),
-            legacy_mode: false,
             suppress_opsec_warnings: true,
         }));
         let defines = build_defines(&listener, &[0x01], false)?;

@@ -117,18 +117,19 @@ pub(super) async fn execute_process(
                 process
             };
 
+            let is_posix_shell = is_posix_shell_path(&binary);
             let mut command = Command::new(&binary);
             match translated {
                 Some(script) => {
                     command.arg("-c").arg(script);
                 }
                 None if process_args.is_empty() => {
-                    if binary == "/bin/sh" {
+                    if is_posix_shell {
                         command.arg("-c").arg("true");
                     }
                 }
-                None if binary == "/bin/sh" => {
-                    command.arg("-c").arg(process_args);
+                None if is_posix_shell => {
+                    command.arg("-c").arg(strip_posix_dash_c(&process_args));
                 }
                 None => {
                     command.args(split_args(&process_args));
@@ -423,6 +424,20 @@ pub(super) fn map_linux_memory_type(perms: &str, path: Option<&str>) -> u32 {
     }
 }
 
+/// 判断路径是否为 POSIX Shell（`/bin/sh`、`/bin/bash`、`/usr/bin/bash` 等）。
+fn is_posix_shell_path(binary: &str) -> bool {
+    matches!(
+        binary.trim(),
+        "/bin/sh" | "/bin/bash" | "/usr/bin/sh" | "/usr/bin/bash" | "sh" | "bash"
+    )
+}
+
+/// 剥除服务端已预拼的前导 `-c `，避免传给 `/bin/sh -c` 或 `/bin/bash -c` 时重复嵌套。
+fn strip_posix_dash_c(args: &str) -> &str {
+    let trimmed = args.trim_start();
+    trimmed.strip_prefix("-c ").map(str::trim_start).unwrap_or(trimmed)
+}
+
 pub(super) fn split_args(arguments: &str) -> Vec<OsString> {
     arguments.split_whitespace().filter(|value| !value.is_empty()).map(OsString::from).collect()
 }
@@ -467,5 +482,15 @@ mod havoc_shell_extract_tests {
     fn plain_sh_invoke_not_matched() {
         assert_eq!(extract_havoc_posix_shell_inner("", "echo hi"), None);
         assert_eq!(extract_havoc_posix_shell_inner("/bin/sh", "echo hi"), None);
+    }
+
+    #[test]
+    fn posix_shell_helper_handles_sh_and_bash_with_dash_c() {
+        assert!(super::is_posix_shell_path("/bin/sh"));
+        assert!(super::is_posix_shell_path("/bin/bash"));
+        assert!(super::is_posix_shell_path("/usr/bin/bash"));
+        assert!(!super::is_posix_shell_path("/usr/bin/id"));
+        assert_eq!(super::strip_posix_dash_c("-c echo hi | wc -c"), "echo hi | wc -c");
+        assert_eq!(super::strip_posix_dash_c("echo hi"), "echo hi");
     }
 }

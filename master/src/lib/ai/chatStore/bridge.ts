@@ -7,6 +7,7 @@
 //! 事件按 `run_id` 定位轮次，`seq` 去重由 `applyRunEvents` 负责。
 
 import type { RunEvent } from "../../aiRunTypes.ts";
+import { onAgentEvent, onAiToken } from "../../events.ts";
 import type { ChatTurn } from "../chatState/types.ts";
 import { applyRunEvents, isTerminal } from "../runEvents.ts";
 import { runNextQueued } from "./actions.ts";
@@ -138,7 +139,6 @@ export async function startAiEventBridge(): Promise<void> {
   if (bridgeStarted || !getStarted()) return;
   bridgeStarted = true;
   try {
-    const { onAiToken, onAgentEvent } = await import("../../events.ts");
     await onAiToken<unknown>(handleTokenPayload);
     await onAgentEvent<unknown>(handleAgentPayload);
   } catch {

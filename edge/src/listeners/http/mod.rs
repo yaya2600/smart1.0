@@ -99,7 +99,6 @@ impl HttpListenerState {
         shutdown: ShutdownController,
         init_secret_config: DemonInitSecretConfig,
         max_pivot_chain_depth: usize,
-        allow_legacy_ctr: bool,
         listener_keypair: Option<ListenerKeypair>,
     ) -> Result<Self, ListenerManagerError> {
         let method = parse_method(config)?;
@@ -131,8 +130,7 @@ impl HttpListenerState {
                 registry.clone(),
                 init_secret_config.clone(),
             )
-            .with_allow_legacy_ctr(allow_legacy_ctr)
-            .with_legacy_mode(config.legacy_mode),
+            .with_legacy_mode(false),
             dispatcher: CommandDispatcher::with_builtin_handlers_and_downloads(
                 registry.clone(),
                 events.clone(),
@@ -140,7 +138,6 @@ impl HttpListenerState {
                 sockets,
                 downloads,
                 max_pivot_chain_depth,
-                allow_legacy_ctr,
                 init_secret_config,
             ),
             events,
@@ -203,29 +200,23 @@ pub(super) async fn spawn_http_listener_runtime(
     shutdown: ShutdownController,
     max_pivot_chain_depth: usize,
     init_secret_config: DemonInitSecretConfig,
-    allow_legacy_ctr: bool,
     tls_configs: Arc<RwLock<HashMap<String, RustlsConfig>>>,
     watcher_handles: Arc<RwLock<HashMap<String, JoinHandle<()>>>>,
 ) -> Result<HttpListenerRuntime, ListenerManagerError> {
-    // For non-legacy listeners, load (or generate) the ECDH keypair so Phantom/Specter
-    // agents can use the new-protocol encrypted transport.
-    let listener_keypair = if !config.legacy_mode {
-        match database.ecdh().get_or_create_keypair(&config.name).await {
-            Ok(kp) => {
-                tracing::info!(
-                    listener = %config.name,
-                    public_key = %base64::engine::general_purpose::STANDARD.encode(kp.public_bytes),
-                    "ECDH listener keypair ready"
-                );
-                Some(kp)
-            }
-            Err(e) => {
-                tracing::warn!(listener = %config.name, error = %e, "failed to load ECDH keypair — new-protocol agents will be rejected");
-                None
-            }
+    // 所有 HTTP(S) 监听器统一加载/生成 X25519 密钥对，支持 Archon/Phantom/Specter ECDH 传输。
+    let listener_keypair = match database.ecdh().get_or_create_keypair(&config.name).await {
+        Ok(kp) => {
+            tracing::info!(
+                listener = %config.name,
+                public_key = %base64::engine::general_purpose::STANDARD.encode(kp.public_bytes),
+                "ECDH listener keypair ready"
+            );
+            Some(kp)
         }
-    } else {
-        None
+        Err(e) => {
+            tracing::warn!(listener = %config.name, error = %e, "failed to load ECDH keypair — ECDH agents will be rejected");
+            None
+        }
     };
 
     let state = Arc::new(HttpListenerState::build(
@@ -238,7 +229,6 @@ pub(super) async fn spawn_http_listener_runtime(
         shutdown,
         init_secret_config,
         max_pivot_chain_depth,
-        allow_legacy_ctr,
         listener_keypair,
     )?);
     let address = format!("{}:{}", config.host_bind, config.port_bind);

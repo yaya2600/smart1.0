@@ -14,8 +14,7 @@ async fn http_listener_serializes_all_queued_jobs_for_get_job()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
-        .with_demon_allow_legacy_ctr(true);
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets);
     let port = available_port()?;
     let key = test_key(0x61);
     let iv = test_iv(0x27);
@@ -101,8 +100,7 @@ async fn http_listener_checkin_refreshes_metadata_and_rejects_key_rotation()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets)
-        .with_demon_allow_legacy_ctr(true);
+    let manager = ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets);
     let mut event_receiver = events.subscribe();
     let key = test_key(0x71);
     let iv = test_iv(0x37);
@@ -294,8 +292,7 @@ async fn http_listener_without_init_secret_stores_raw_keys_and_accepts_raw_callb
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
-        .with_demon_allow_legacy_ctr(true);
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets);
     let port = available_port()?;
 
     manager.create(http_listener("edge-no-secret", port)).await?;

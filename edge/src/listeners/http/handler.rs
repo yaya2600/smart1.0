@@ -13,7 +13,7 @@ use crate::listeners::ListenerManagerError;
 use smartlink_core::MAX_AGENT_MESSAGE_LEN;
 
 use super::HttpListenerState;
-use super::body::{collect_body_with_magic_precheck_and_lease, is_valid_callback_request};
+use super::body::{collect_body_with_magic_precheck_and_lease, is_valid_archon_callback_request};
 use super::dispatch::{DemonHttpDisposition, process_demon_transport};
 use super::ecdh_dispatch::{EcdhOutcome, process_ecdh_packet};
 use super::proxy::extract_external_ip;
@@ -46,12 +46,11 @@ pub(super) async fn http_listener_handler(
         &request,
     );
     let (_, body) = request.into_parts();
-    let ecdh_db = if state.config.legacy_mode { None } else { Some(state.database.ecdh()) };
+    let ecdh_db = state.database.ecdh();
     let Some(collected) = collect_body_with_magic_precheck_and_lease(
         body,
         MAX_AGENT_MESSAGE_LEN,
-        state.config.legacy_mode,
-        ecdh_db.as_ref(),
+        Some(&ecdh_db),
         &state.registry,
     )
     .await
@@ -63,7 +62,7 @@ pub(super) async fn http_listener_handler(
     // 把代理判超时并删除会话行，导致本包到分类阶段无法解密。
     let _transfer_lease = collected.transfer_lease;
 
-    if !is_valid_callback_request(&body, state.config.legacy_mode) {
+    if !is_valid_archon_callback_request(&body) {
         return state.fake_404_response();
     }
 
@@ -71,45 +70,41 @@ pub(super) async fn http_listener_handler(
         return state.fake_404_response();
     };
 
-    // For non-legacy listeners, try ECDH (Phantom/Specter new-protocol) first.
-    if !state.config.legacy_mode {
-        match process_ecdh_packet(
-            &state.config.name,
-            state.listener_keypair.as_ref(),
-            &state.registry,
-            &state.database,
-            &state.events,
-            &state.dispatcher,
-            body.as_ref(),
-            external_ip,
-        )
-        .await
-        {
-            Ok(EcdhOutcome::Handled(ecdh_resp)) => {
-                let agent_id = ecdh_resp.agent_id;
-                state
-                    .registry
-                    .record_packet_ring_exchange(agent_id, body.as_ref(), &ecdh_resp.payload, None)
-                    .await;
-                return if ecdh_resp.payload.is_empty() {
-                    state.callback_empty_response()
-                } else {
-                    state.callback_bytes_response(&ecdh_resp.payload)
-                };
-            }
-            Ok(EcdhOutcome::NotEcdh) => {
-                // Not an ECDH packet — fall through to Archon handler below.
-            }
-            Ok(EcdhOutcome::HandledReject) => {
-                // Packet was positively identified as an ECDH registration but
-                // rejected (replay or DB error). Must not fall through to the
-                // Archon/Demon path — short-circuit with a fake 404.
-                return state.fake_404_response();
-            }
-            Err(error) => {
-                warn!(listener = %state.config.name, %error, "ECDH packet processing failed");
-                return state.fake_404_response();
-            }
+    // 统一先走 ECDH（Archon / Phantom / Specter 认证加密通道），未命中再落入 Archon 随机魔数路径。
+    match process_ecdh_packet(
+        &state.config.name,
+        state.listener_keypair.as_ref(),
+        &state.registry,
+        &state.database,
+        &state.events,
+        &state.dispatcher,
+        body.as_ref(),
+        external_ip,
+    )
+    .await
+    {
+        Ok(EcdhOutcome::Handled(ecdh_resp)) => {
+            let agent_id = ecdh_resp.agent_id;
+            state
+                .registry
+                .record_packet_ring_exchange(agent_id, body.as_ref(), &ecdh_resp.payload, None)
+                .await;
+            return if ecdh_resp.payload.is_empty() {
+                state.callback_empty_response()
+            } else {
+                state.callback_bytes_response(&ecdh_resp.payload)
+            };
+        }
+        Ok(EcdhOutcome::NotEcdh) => {
+            // 非 ECDH 载荷：继续交给 Archon 随机魔数解析路径。
+        }
+        Ok(EcdhOutcome::HandledReject) => {
+            // 已确认为 ECDH 注册但被重放或数据库错误拒绝：直接返回伪 404。
+            return state.fake_404_response();
+        }
+        Err(error) => {
+            warn!(listener = %state.config.name, %error, "ECDH packet processing failed");
+            return state.fake_404_response();
         }
     }
 

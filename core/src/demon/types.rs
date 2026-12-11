@@ -147,14 +147,9 @@ pub enum DemonParserError {
     /// The parser found malformed or incomplete metadata in a `DEMON_INIT` request.
     #[error("invalid demon init payload: {0}")]
     InvalidInit(&'static str),
-    /// The agent negotiated legacy CTR mode but the operator has not opted in.
-    ///
-    /// Set `AllowLegacyCtr = true` in the `Demon` section of your profile to accept
-    /// legacy Demon/Archon sessions, accepting the two-time-pad risk.
+    /// 拒绝未协商单调 CTR（`INIT_EXT_MONOTONIC_CTR`）的旧版注册包。
     #[error(
-        "DEMON_INIT rejected: agent requires legacy CTR mode (no INIT_EXT_MONOTONIC_CTR flag) \
-         and AllowLegacyCtr is not enabled in the profile — \
-         set AllowLegacyCtr = true in the Demon block to accept insecure sessions"
+        "DEMON_INIT rejected: agent requires legacy non-monotonic CTR mode (missing INIT_EXT_MONOTONIC_CTR flag), which is no longer supported"
     )]
     LegacyCtrNotAllowed,
     /// A `DEMON_INIT` re-registration was rejected because the supplied key material

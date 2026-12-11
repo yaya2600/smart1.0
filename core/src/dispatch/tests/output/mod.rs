@@ -17,8 +17,6 @@ use super::super::{
     looks_like_credential_line, looks_like_inline_secret, looks_like_pwdump_hash, loot_context,
 };
 use crate::{AgentRegistry, Database, EventBus, Job, SocketRelayManager, TeamserverError};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use red_cell_common::demon::{
     DemonCallback, DemonCallbackError, DemonCommand, DemonConfigKey, DemonInfoClass,
 };

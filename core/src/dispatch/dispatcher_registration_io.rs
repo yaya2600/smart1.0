@@ -20,7 +20,6 @@ impl CommandDispatcher {
         sockets: SocketRelayManager,
         pivot_dispatch_depth: usize,
         max_pivot_chain_depth: usize,
-        allow_legacy_ctr: bool,
         init_secret_config: DemonInitSecretConfig,
     ) {
         let fs_registry = registry.clone();
@@ -233,7 +232,6 @@ impl CommandDispatcher {
                         downloads: &downloads,
                         pivot_dispatch_depth,
                         max_pivot_chain_depth,
-                        allow_legacy_ctr,
                         init_secret_config,
                     };
                     pivot::handle_pivot_callback(context, agent_id, request_id, &payload).await

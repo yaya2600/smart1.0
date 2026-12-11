@@ -50,7 +50,6 @@ fn pack_config_matches_expected_http_layout() -> Result<(), Box<dyn std::error::
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
 
@@ -131,7 +130,6 @@ fn pack_config_http_without_proxy_ends_after_disabled_proxy_flag()
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
 
@@ -267,7 +265,6 @@ fn pack_config_ja3_randomize_defaults_to_false_for_plain_http()
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
     let http_false = ListenerConfig::Http(Box::new(HttpListenerConfig {
@@ -293,7 +290,6 @@ fn pack_config_ja3_randomize_defaults_to_false_for_plain_http()
         ja3_randomize: Some(false),
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
     let bytes_none = pack_config(&http_none, &minimal_config_json(), "demon")?;
@@ -358,7 +354,6 @@ fn pack_http_listener_packs_doh_domain_and_provider_cloudflare()
         ja3_randomize: Some(false),
         doh_domain: Some("agent.example.com".to_owned()),
         doh_provider: Some("cloudflare".to_owned()),
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
     let bytes = pack_config(&listener, &minimal_config_json(), "demon")?;
@@ -427,7 +422,6 @@ fn pack_http_listener_packs_doh_provider_google() -> Result<(), Box<dyn std::err
         ja3_randomize: Some(false),
         doh_domain: Some("agent.example.com".to_owned()),
         doh_provider: Some("google".to_owned()),
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
     let with_google = pack_config(&listener, &minimal_config_json(), "demon")?;

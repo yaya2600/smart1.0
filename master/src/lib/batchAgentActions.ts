@@ -11,7 +11,7 @@
 //! - `force`：下发 kill 后立即从注册表移除；
 //! - `deregister`：不下发命令，只删服务端记录。
 
-import type { AgentGateway } from "./agentApi.ts";
+import { defaultAgentGateway, type AgentGateway } from "./agentApi.ts";
 import type { AgentKillMode } from "./agentTypes.ts";
 import { isAgentNotFound, parseHttpError } from "./apiError.ts";
 
@@ -128,9 +128,12 @@ export function batchDeleteAgents(
   mode: BatchDeleteMode,
   onProgress?: BatchProgressHandler,
 ): Promise<BatchDeleteResult[]> {
-  // 动态导入：单测只调用 With 版本，不触发 Tauri 依赖链。
-  return import("./agentApi.ts").then(({ defaultAgentGateway }) =>
-    batchDeleteAgentsWith(defaultAgentGateway, agentIds, mode, DEFAULT_BATCH_CONCURRENCY, onProgress),
+  return batchDeleteAgentsWith(
+    defaultAgentGateway,
+    agentIds,
+    mode,
+    DEFAULT_BATCH_CONCURRENCY,
+    onProgress,
   );
 }
 

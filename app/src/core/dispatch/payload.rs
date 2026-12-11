@@ -6,12 +6,16 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use red_cell_common::operator::{
+    BuildPayloadMessageInfo, EventCode, Message, MessageHead, OperatorMessage,
+};
 use serde_json::{Map, Value, json};
 use smartlink_core::PayloadBuilderService;
 use smartlink_core::ai::types::ToolError;
 use smartlink_core::database::{
     ArtifactStore, Database, PayloadBuildRecord, PayloadBuildRepository,
 };
+use smartlink_core::events::EventBus;
 use smartlink_core::payload_builder::PayloadBuildError;
 use smartlink_core::payload_builder::ecdh::ecdh_pub_key_for_archon_build;
 use smartlink_core::payload_builder::phantom_build_supported_on_current_host;
@@ -265,9 +269,10 @@ async fn build(core: &Core, params: &Value) -> Result<Value, ToolError> {
         format: havoc_format.to_owned(),
         config: Value::Object(config_map).to_string(),
     };
-    // 后台编译：成功失败都写回任务记录；工具链缺失同样落 error，不 panic。
+    // 后台编译：成功失败都写回任务记录并通过事件总线即时通知前端；工具链缺失同样落 error，不 panic。
     tokio::spawn(run_build(
         core.db.clone(),
+        core.bus.clone(),
         core.payloads.clone(),
         summary.config,
         request,
@@ -279,9 +284,30 @@ async fn build(core: &Core, params: &Value) -> Result<Value, ToolError> {
     Ok(json!({ "job_id": job_id }))
 }
 
+/// 载荷构建事件发送方标签，供事件流与前端识别。
+const PAYLOAD_EVENT_USER: &str = "payload";
+
+/// 向进程内事件总线广播载荷状态变更（EventCode::Gate），供前端即时刷新构建状态与列表。
+fn emit_payload_event(bus: &EventBus, status: &str, job_id: &str) {
+    let message = OperatorMessage::BuildPayloadMessage(Message {
+        head: MessageHead {
+            event: EventCode::Gate,
+            user: PAYLOAD_EVENT_USER.to_owned(),
+            timestamp: now_rfc3339(),
+            one_time: String::new(),
+        },
+        info: BuildPayloadMessageInfo {
+            message_type: status.to_owned(),
+            message: job_id.to_owned(),
+        },
+    });
+    bus.broadcast(message);
+}
+
 /// 后台执行编译并落库；所有失败只写 error 字段，绝不 panic。
 async fn run_build(
     db: Database,
+    bus: EventBus,
     payloads: PayloadBuilderService,
     listener_config: red_cell_common::ListenerConfig,
     request: red_cell_common::operator::BuildPayloadRequestInfo,
@@ -296,6 +322,7 @@ async fn run_build(
     {
         warn!(job_id = %task_id, %error, "构建状态更新为 running 失败");
     }
+    emit_payload_event(&bus, "running", &task_id);
     match payloads.build_payload(&listener_config, &request, ecdh, |_| {}).await {
         Ok(artifact) => {
             let size = i64_from_u64(usize_to_u64(artifact.bytes.len()));
@@ -318,6 +345,7 @@ async fn run_build(
                     }
                     // 保留策略在落库之后执行；这里失败只影响磁盘占用，不影响本次构建结果。
                     prune_payload_artifacts(&db).await;
+                    emit_payload_event(&bus, "done", &task_id);
                 }
                 Err(error) => {
                     // 落盘失败必须显式写成 error，不能让界面一直停在 running。
@@ -337,6 +365,7 @@ async fn run_build(
                     {
                         warn!(job_id = %task_id, %inner, "构建状态更新为 error 失败");
                     }
+                    emit_payload_event(&bus, "error", &task_id);
                 }
             }
         }
@@ -358,6 +387,7 @@ async fn run_build(
             {
                 warn!(job_id = %task_id, %inner, "构建状态更新为 error 失败");
             }
+            emit_payload_event(&bus, "error", &task_id);
         }
     }
 }
@@ -534,6 +564,7 @@ async fn import(core: &Core, params: &Value) -> Result<Value, ToolError> {
         .await
         .map_err(|e| ToolError::api("PAYLOAD_IMPORT_FAILED", e.to_string()))?;
     info!(payload_id = %payload_id, %listener, size_bytes, "已导入 Phantom 载荷");
+    emit_payload_event(&core.bus, "imported", &payload_id);
     Ok(json!({ "payload_id": payload_id, "name": name, "size_bytes": size_bytes }))
 }
 
@@ -634,6 +665,7 @@ async fn delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
                     Err(error) => warn!(%path, %error, "统计载荷产物引用失败，保留文件"),
                 }
             }
+            emit_payload_event(&core.bus, "deleted", id);
             Ok(json!({ "deleted": true }))
         }
         // 查询与删除之间可能被并发删除，保持幂等 404。
@@ -809,5 +841,23 @@ mod tests {
         let caps = capabilities();
         assert_eq!(caps["platform"], json!(std::env::consts::OS));
         assert!(caps["phantom_buildable"].is_boolean());
+    }
+
+    /// 载荷状态广播必须走 EventCode::Gate 并携带状态标签与任务 ID，供前端即时刷新。
+    #[tokio::test]
+    async fn emit_payload_event_broadcasts_gate_status_message() {
+        let bus = EventBus::default();
+        let mut rx = bus.subscribe();
+        emit_payload_event(&bus, "done", "job-99");
+        let received = rx.recv().await.expect("must receive payload build event");
+        match received {
+            OperatorMessage::BuildPayloadMessage(msg) => {
+                assert_eq!(msg.head.event, EventCode::Gate);
+                assert_eq!(msg.head.user, PAYLOAD_EVENT_USER);
+                assert_eq!(msg.info.message_type, "done");
+                assert_eq!(msg.info.message, "job-99");
+            }
+            other => panic!("expected BuildPayloadMessage, got {other:?}"),
+        }
     }
 }

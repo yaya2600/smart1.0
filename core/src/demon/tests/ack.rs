@@ -4,10 +4,9 @@ use time::macros::datetime;
 use zeroize::Zeroizing;
 
 use super::{
-    agent_with_raw_crypto, build_init_packet, legacy_parser, temp_db_path, test_iv, test_key,
-    test_registry,
+    agent_with_raw_crypto, build_init_packet, temp_db_path, test_iv, test_key, test_registry,
 };
-use crate::demon::{DemonParserError, build_init_ack, build_reconnect_ack};
+use crate::demon::{DemonPacketParser, DemonParserError, build_init_ack, build_reconnect_ack};
 use crate::{AgentRegistry, Database};
 
 #[tokio::test]
@@ -18,7 +17,7 @@ async fn build_init_ack_encrypts_agent_identifier() {
     let agent_id: u32 = 0xAABB_CCDD;
 
     let init_packet = build_init_packet(agent_id, key, iv);
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     parser
         .parse_at(&init_packet, "10.0.0.1".to_owned(), datetime!(2026-03-09 19:40:00 UTC))
         .await
@@ -27,8 +26,8 @@ async fn build_init_ack_encrypts_agent_identifier() {
     let ack = build_init_ack(&registry, agent_id).await.expect("ack should build");
     let decrypted = decrypt_agent_data_at_offset(&key, &iv, 0, &ack).expect("ack should decrypt");
     assert_eq!(decrypted, agent_id.to_le_bytes());
-    // Legacy mode: CTR stays at 0.
-    assert_eq!(registry.ctr_offset(agent_id).await.expect("offset"), 0);
+    // 单调 CTR：加密 4 字节 ACK 后偏移推进 1 个 AES 块。
+    assert_eq!(registry.ctr_offset(agent_id).await.expect("offset"), 1);
 }
 
 #[tokio::test]
@@ -36,7 +35,7 @@ async fn build_init_ack_after_registry_reload_uses_persisted_crypto_material() {
     let database =
         Database::connect(temp_db_path()).await.expect("temp database should initialize");
     let registry = AgentRegistry::new(database.clone());
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     let key = test_key(0x55);
     let iv = test_iv(0x66);
     let agent_id: u32 = 0x1122_3344;
@@ -51,11 +50,11 @@ async fn build_init_ack_after_registry_reload_uses_persisted_crypto_material() {
 
     let reloaded = AgentRegistry::load(database).await.expect("registry should reload");
 
-    // Legacy mode: offset is still 0 after reload, so the ACK is byte-identical.
+    // 单调 CTR 偏移已持久化到库：重载后下一次 ACK 从偏移 1 加密，避免复用密钥流。
     let ack = build_init_ack(&reloaded, agent_id).await.expect("reconnect ack should build");
-    let decrypted = decrypt_agent_data_at_offset(&key, &iv, 0, &ack).expect("ack should decrypt");
+    let decrypted = decrypt_agent_data_at_offset(&key, &iv, 1, &ack).expect("ack should decrypt");
     assert_eq!(decrypted, agent_id.to_le_bytes());
-    assert_eq!(first_ack, ack, "legacy mode ACKs at offset 0 must be identical across reloads");
+    assert_ne!(first_ack, ack, "monotonic CTR ACKs across reloads must not reuse keystream");
 }
 
 #[tokio::test]
@@ -66,7 +65,7 @@ async fn build_reconnect_ack_uses_current_ctr_offset_without_advancing_registry_
     let agent_id: u32 = 0x5566_7788;
 
     let init_packet = build_init_packet(agent_id, key, iv);
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     parser
         .parse_at(&init_packet, "10.0.0.4".to_owned(), datetime!(2026-03-09 19:46:00 UTC))
         .await
@@ -84,9 +83,9 @@ async fn build_reconnect_ack_uses_current_ctr_offset_without_advancing_registry_
 }
 
 #[tokio::test]
-async fn successive_messages_use_same_keystream_in_legacy_mode() {
+async fn successive_messages_advance_keystream_in_monotonic_mode() {
     let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     let key = test_key(0x77);
     let iv = test_iv(0x88);
     let agent_id: u32 = 0xDEAD_BEEF;
@@ -97,12 +96,12 @@ async fn successive_messages_use_same_keystream_in_legacy_mode() {
         .await
         .expect("init should succeed");
 
-    // Legacy mode: successive encryptions produce identical ciphertext (offset 0).
+    // 单调 CTR 模式下连续加密相同明文必须产出不同密文，禁止密钥流复用。
     let msg = b"same-payload-bytes";
     let ct1 = registry.encrypt_for_agent(agent_id, msg).await.expect("enc1");
     let ct2 = registry.encrypt_for_agent(agent_id, msg).await.expect("enc2");
 
-    assert_eq!(ct1, ct2, "legacy mode must reuse the same keystream block");
+    assert_ne!(ct1, ct2, "monotonic mode must advance keystream between messages");
 
     let pt1 = decrypt_agent_data_at_offset(&key, &iv, 0, &ct1).expect("dec1");
     assert_eq!(pt1, msg);
@@ -173,7 +172,7 @@ async fn build_init_ack_wire_format_is_exactly_four_le_bytes_of_agent_id() {
     let agent_id: u32 = 0x1234_5678;
 
     let init_packet = build_init_packet(agent_id, key, iv);
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     parser
         .parse_at(&init_packet, "10.0.0.10".to_owned(), datetime!(2026-03-19 10:00:00 UTC))
         .await
@@ -203,70 +202,66 @@ async fn build_init_ack_wire_format_is_exactly_four_le_bytes_of_agent_id() {
 }
 
 #[tokio::test]
-async fn build_init_ack_successive_calls_produce_identical_ciphertext_in_legacy_mode() {
+async fn build_init_ack_successive_calls_advance_ctr_offset() {
     let registry = test_registry().await;
     let key = test_key(0xC3);
     let iv = test_iv(0xD4);
     let agent_id: u32 = 0xAAAA_BBBB;
 
     let init_packet = build_init_packet(agent_id, key, iv);
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     parser
         .parse_at(&init_packet, "10.0.0.11".to_owned(), datetime!(2026-03-19 10:01:00 UTC))
         .await
         .expect("init should succeed");
 
-    // DEMON_INIT registers with legacy_ctr = true.
-    assert!(registry.legacy_ctr(agent_id).await.expect("legacy_ctr"));
+    assert!(!registry.legacy_ctr(agent_id).await.expect("legacy_ctr"));
 
     let ack1 = build_init_ack(&registry, agent_id).await.expect("first ack");
     let ack2 = build_init_ack(&registry, agent_id).await.expect("second ack");
 
-    // Legacy mode: both decrypt at offset 0 to the same plaintext.
     let pt1 = decrypt_agent_data_at_offset(&key, &iv, 0, &ack1).expect("decrypt ack1");
-    let pt2 = decrypt_agent_data_at_offset(&key, &iv, 0, &ack2).expect("decrypt ack2");
+    let pt2 = decrypt_agent_data_at_offset(&key, &iv, 1, &ack2).expect("decrypt ack2");
     assert_eq!(pt1, agent_id.to_le_bytes());
     assert_eq!(pt2, agent_id.to_le_bytes());
 
-    // Legacy mode: ciphertext is identical (same offset 0 keystream, same plaintext).
-    assert_eq!(ack1, ack2, "legacy mode ACKs must be byte-identical");
-    assert_eq!(registry.ctr_offset(agent_id).await.expect("offset"), 0);
+    assert_ne!(ack1, ack2, "monotonic ACKs must advance keystream");
+    assert_eq!(registry.ctr_offset(agent_id).await.expect("offset"), 2);
 }
 
 #[tokio::test]
-async fn build_reconnect_ack_wire_format_legacy_mode() {
+async fn build_reconnect_ack_wire_format_preserves_current_offset() {
     let registry = test_registry().await;
     let key = test_key(0xE5);
     let iv = test_iv(0xF6);
     let agent_id: u32 = 0xCCDD_EEFF;
 
     let init_packet = build_init_packet(agent_id, key, iv);
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     parser
         .parse_at(&init_packet, "10.0.0.12".to_owned(), datetime!(2026-03-19 10:02:00 UTC))
         .await
         .expect("init should succeed");
 
-    // Legacy mode: CTR stays at 0 regardless of how many ACKs are sent.
     for _ in 0..3 {
         let _ = build_init_ack(&registry, agent_id).await.expect("ack should build");
     }
-    assert_eq!(registry.ctr_offset(agent_id).await.expect("offset"), 0);
+    assert_eq!(registry.ctr_offset(agent_id).await.expect("offset"), 3);
 
-    // Reconnect ACK encrypts at offset 0 in legacy mode.
+    // Reconnect ACK 复用当前偏移 3 且不推进计数器。
     let reconnect_ack = build_reconnect_ack(&registry, agent_id).await.expect("reconnect ack");
     assert_eq!(reconnect_ack.len(), 4);
 
-    let plaintext = decrypt_agent_data_at_offset(&key, &iv, 0, &reconnect_ack)
-        .expect("reconnect ack should decrypt at offset 0");
+    let plaintext = decrypt_agent_data_at_offset(&key, &iv, 3, &reconnect_ack)
+        .expect("reconnect ack should decrypt at offset 3");
     assert_eq!(plaintext, agent_id.to_le_bytes());
+    assert_eq!(registry.ctr_offset(agent_id).await.expect("offset"), 3);
 
-    // A second reconnect ACK must produce identical ciphertext (same offset, same plaintext).
     let reconnect_ack2 =
         build_reconnect_ack(&registry, agent_id).await.expect("second reconnect ack");
     assert_eq!(
         reconnect_ack, reconnect_ack2,
-        "repeated reconnect ACKs must be byte-identical in legacy mode"
+        "repeated reconnect ACKs at same offset must be byte-identical"
     );
 }
 
@@ -279,7 +274,7 @@ async fn build_reconnect_ack_decrypting_at_wrong_offset_yields_garbage() {
     let agent_id: u32 = 0x1111_2222;
 
     let init_packet = build_init_packet(agent_id, key, iv);
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     parser
         .parse_at(&init_packet, "10.0.0.13".to_owned(), datetime!(2026-03-19 10:03:00 UTC))
         .await

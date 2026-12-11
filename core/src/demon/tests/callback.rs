@@ -6,8 +6,7 @@ use time::macros::datetime;
 
 use super::{
     agent_with_raw_crypto, build_callback_packet, build_init_packet,
-    build_init_packet_with_ext_flags, legacy_parser, temp_db_path, test_iv, test_key,
-    test_registry, u32_be,
+    build_init_packet_with_ext_flags, temp_db_path, test_iv, test_key, test_registry, u32_be,
 };
 use crate::demon::callback::{parse_batched_callback_packages, parse_callback_packages};
 use crate::demon::{
@@ -19,7 +18,7 @@ use crate::{AgentRegistry, Database};
 #[tokio::test]
 async fn parse_decrypts_callback_packages_for_existing_agent() {
     let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     let key = test_key(0x41);
     let iv = test_iv(0x24);
     let init_packet = build_init_packet(0x0102_0304, key, iv);
@@ -29,8 +28,9 @@ async fn parse_decrypts_callback_packages_for_existing_agent() {
         .expect("init should succeed");
 
     let _ack = build_init_ack(&registry, 0x0102_0304).await.expect("ack should build");
-    // Legacy mode: CTR stays at 0 after init ACK.
-    let callback_packet = build_callback_packet(0x0102_0304, key, iv, 0);
+    // 单调 CTR：4 字节 ACK 消耗 1 个 AES 块，下一条回包从偏移 1 开始。
+    let callback_packet =
+        build_callback_packet(0x0102_0304, key, iv, ctr_blocks_for_len(std::mem::size_of::<u32>()));
     let parsed = parser
         .parse_at(&callback_packet, "198.51.100.5".to_owned(), datetime!(2026-03-09 19:32:00 UTC))
         .await
@@ -55,7 +55,7 @@ async fn callback_after_registry_reload_uses_persisted_crypto_material() {
     let database =
         Database::connect(temp_db_path()).await.expect("temp database should initialize");
     let registry = AgentRegistry::new(database.clone());
-    let parser = legacy_parser(registry);
+    let parser = DemonPacketParser::new(registry);
     let key = test_key(0x57);
     let iv = test_iv(0x68);
     let agent_id: u32 = 0x2233_4455;
@@ -121,7 +121,7 @@ async fn garbage_callback_does_not_advance_ctr_offset() {
     // would advance the CTR offset unconditionally, permanently breaking the legitimate
     // agent's next callback.
     let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     let agent_id = 0xDEAD_BEEF_u32;
     let key = test_key(0xAA);
     let iv = test_iv(0xBB);
@@ -405,7 +405,7 @@ fn build_checkin_packet_with_truncated_inner_payload(
 #[tokio::test]
 async fn parse_checkin_with_truncated_inner_payload_returns_parse_error() {
     let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     let key = test_key(0x41);
     let iv = test_iv(0x24);
     let agent_id: u32 = 0x0A0B_0C0D;
@@ -708,7 +708,7 @@ async fn non_seq_protected_callback_not_checked_for_seq() {
     let key = test_key(0xA5);
     let iv = test_iv(0xB5);
     let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
 
     let init = build_init_packet(agent_id, key, iv);
     parser
@@ -721,9 +721,10 @@ async fn non_seq_protected_callback_not_checked_for_seq() {
 
     // A normal (non-seq-prefixed) callback must still parse fine.
     let ack = build_init_ack(&registry, agent_id).await.expect("build_init_ack must succeed");
-    let _ = ack; // legacy mode doesn't advance CTR
+    let _ = ack;
 
-    let callback = build_callback_packet(agent_id, key, iv, 0);
+    let callback =
+        build_callback_packet(agent_id, key, iv, ctr_blocks_for_len(std::mem::size_of::<u32>()));
     parser
         .parse_at(&callback, "10.0.0.1".to_owned(), datetime!(2026-03-20 12:01:00 UTC))
         .await
@@ -924,7 +925,7 @@ fn build_demon_get_job_callback(
 #[tokio::test]
 async fn parser_handles_demon_get_job_with_output() {
     let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     let key = test_key(0x61);
     let iv = test_iv(0x62);
     let agent_id: u32 = 0xDEAD_0001;
@@ -941,7 +942,7 @@ async fn parser_handles_demon_get_job_with_output() {
         agent_id,
         key,
         iv,
-        0,
+        ctr_blocks_for_len(std::mem::size_of::<u32>()),
         &[
             (u32::from(DemonCommand::CommandOutput), 0x1234, b"whoami output"),
             (u32::from(DemonCommand::CommandError), 0x5678, b"err"),
@@ -969,7 +970,7 @@ async fn parser_handles_demon_get_job_with_output() {
 #[tokio::test]
 async fn parser_handles_demon_empty_heartbeat() {
     let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     let key = test_key(0x71);
     let iv = test_iv(0x72);
     let agent_id: u32 = 0xDEAD_0002;
@@ -982,7 +983,13 @@ async fn parser_handles_demon_empty_heartbeat() {
 
     let _ack = build_init_ack(&registry, agent_id).await.expect("ack");
 
-    let callback = build_demon_get_job_callback(agent_id, key, iv, 0, &[]);
+    let callback = build_demon_get_job_callback(
+        agent_id,
+        key,
+        iv,
+        ctr_blocks_for_len(std::mem::size_of::<u32>()),
+        &[],
+    );
     let parsed = parser
         .parse_at(&callback, "10.0.0.1".to_owned(), datetime!(2026-04-28 11:01:00 UTC))
         .await

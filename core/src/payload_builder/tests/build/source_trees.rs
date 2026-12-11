@@ -40,7 +40,6 @@ async fn build_payload_archon_rejects_missing_source_tree() -> Result<(), Box<dy
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
 
@@ -89,7 +88,6 @@ async fn build_payload_phantom_rejects_missing_source_tree()
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
 
@@ -138,7 +136,6 @@ async fn build_payload_specter_rejects_missing_source_tree()
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
 

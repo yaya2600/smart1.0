@@ -1,12 +1,10 @@
 //! 内置配置校验与日志子系统初始化。
 //!
 //! v2 不再读取 `.yaotl`：运行配置以数据库表 `ts_settings` / `ts_listeners`
-//! 为准。这里只负责校验内置默认值、初始化 tracing，并把已废弃的
-//! `AllowLegacyCtr` 以告警形式暴露出来。
+//! 为准。这里只负责校验内置默认值并初始化 tracing。
 
 use red_cell_common::config::Profile;
 use smartlink_core::logging::{LoggingGuard, init_tracing_with_filter_override};
-use tracing::warn;
 
 use super::{BootError, BootOptions};
 
@@ -39,18 +37,6 @@ pub(super) fn load(options: &BootOptions) -> Result<LoadedProfile, BootError> {
         .filter(|value| !value.is_empty());
     let level = filter.as_deref().unwrap_or(default_level);
     let logging = init_tracing_with_filter_override(None, options.debug, Some(level))?;
-
-    if profile.demon.allow_legacy_ctr {
-        warn!(
-            "DEPRECATION WARNING: AllowLegacyCtr = true is set in the built-in config. \
-             Legacy CTR mode resets the AES-CTR keystream to block offset 0 for every \
-             packet, creating a two-time-pad vulnerability (P1 ⊕ P2 = C1 ⊕ C2). \
-             Support for AllowLegacyCtr will be REMOVED on 2027-01-01. \
-             Migrate Demon/Archon agents to Specter (Windows) or Phantom (Linux) before \
-             that date — recompile with the new stager pointing to the same listener URL. \
-             See docs/refactor/PLAN-V2-COMPLETE.md §0 for the crypto profile."
-        );
-    }
 
     Ok(LoadedProfile { profile, logging })
 }

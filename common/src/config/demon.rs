@@ -156,30 +156,6 @@ pub struct DemonConfig {
     /// HCL profile key: `HeapEnc` (boolean, default `true`).
     #[serde(rename = "HeapEnc", default = "crate::config::serde_helpers::default_true")]
     pub heap_enc: bool,
-    /// Opt in to accepting legacy-CTR Demon/Archon sessions.
-    ///
-    /// Legacy CTR mode resets the AES-CTR keystream to block offset 0 for every packet,
-    /// creating a two-time-pad vulnerability: any passive observer who captures two
-    /// ciphertexts `C1` and `C2` can compute `C1 ⊕ C2 = P1 ⊕ P2` and — combined with
-    /// knowledge of the public Demon protocol structure — recover both plaintexts.
-    ///
-    /// When `false` (the default), the teamserver **rejects** any `DEMON_INIT` that does
-    /// not set the `INIT_EXT_MONOTONIC_CTR` extension flag.  Set to `true` only when you
-    /// need to support unmodified Havoc Demon or Archon builds that do not negotiate
-    /// monotonic CTR, and only in environments where traffic confidentiality is not a
-    /// requirement.
-    ///
-    /// # Deprecation
-    ///
-    /// **This field is deprecated.  Support will be removed on 2027-01-01.**
-    /// Migrate Demon/Archon agents to Specter (Windows) or Phantom (Linux) before that
-    /// date.  The two-time-pad risk and migration path are documented in `common/src/crypto/agent_transport.rs`.
-    /// The teamserver logs a `WARN`-level deprecation notice at startup when this flag
-    /// is `true`.
-    ///
-    /// HCL profile key: `AllowLegacyCtr` (boolean, default `false`).
-    #[serde(rename = "AllowLegacyCtr", default)]
-    pub allow_legacy_ctr: bool,
     /// Job execution mode for post-exploitation commands (ARC-09).
     ///
     /// HCL profile key: `JobExecution` (accepted values: `"thread"`, `"threadpool"`).
@@ -219,7 +195,6 @@ impl Default for DemonConfig {
             trust_x_forwarded_for: false,
             trusted_proxy_peers: Vec::new(),
             heap_enc: true,
-            allow_legacy_ctr: true,
             job_execution: JobExecutionMode::Thread,
             stomp_dll: None,
         }
@@ -247,7 +222,6 @@ impl fmt::Debug for DemonConfig {
             .field("trust_x_forwarded_for", &self.trust_x_forwarded_for)
             .field("trusted_proxy_peers", &self.trusted_proxy_peers)
             .field("heap_enc", &self.heap_enc)
-            .field("allow_legacy_ctr", &self.allow_legacy_ctr)
             .field("job_execution", &self.job_execution)
             .field("stomp_dll", &self.stomp_dll)
             .finish()

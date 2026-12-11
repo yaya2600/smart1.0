@@ -15,9 +15,9 @@ use serde_json::{Value, json};
 use super::super::types::{ToolError, ToolOutcome};
 use super::Args;
 use super::remote::{
-    ARG_CREDENTIAL_REF, ARG_HOST, ARG_ID, ARG_PASSWORD, ARG_PORT, ARG_SESSION_ID, ARG_TARGET_ID,
-    ARG_USERNAME, FIELD_SESSION_ID, MAX_PORT, MIN_PORT, SOURCE_ADHOC, SOURCE_TARGET,
-    optional_raw_string, optional_target_id, required_session_id, with_source,
+    ARG_CREDENTIAL_REF, ARG_HOST, ARG_ID, ARG_PASSWORD, ARG_PORT, ARG_TARGET_ID, ARG_USERNAME,
+    FIELD_SESSION_ID, MAX_PORT, MIN_PORT, SOURCE_ADHOC, SOURCE_TARGET, optional_raw_string,
+    optional_target_id, required_session_id, with_source,
 };
 use super::runtime::{CoreCommand, CoreDispatch};
 
@@ -32,12 +32,10 @@ const ARG_QUALITY: &str = "quality";
 /// 参数名：键鼠事件数组，按顺序执行。
 const ARG_EVENTS: &str = "events";
 
+use crate::remote::input::RdpInputEvent;
+
 /// 会话命令名：打开 RDP 会话。
 const COMMAND_RDP_OPEN: &str = "remote.rdp_open";
-/// 会话命令名：取最新一帧（peek）。
-const COMMAND_RDP_FRAME: &str = "remote.rdp_frame";
-/// 会话命令名：批量投递键鼠事件。
-const COMMAND_RDP_INPUT: &str = "remote.rdp_input";
 
 /// 桌面尺寸下界：0 让远端建不出桌面。
 const MIN_DIMENSION: u64 = 1;
@@ -155,12 +153,9 @@ pub async fn run_frame(
         )?
         .unwrap_or(u64::from(crate::image_encode::DEFAULT_JPEG_QUALITY));
 
-    let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_RDP_FRAME.to_owned(),
-            params: json!({ ARG_SESSION_ID: session_id, ARG_QUALITY: quality }),
-        })
-        .await?;
+    let quality_u8 = u8::try_from(quality).unwrap_or(75);
+    let data =
+        core.dispatch(CoreCommand::RemoteRdpFrame { session_id, quality: quality_u8 }).await?;
 
     let mime = data.get("mime").and_then(Value::as_str).unwrap_or("image/jpeg").to_owned();
     let encoded = data.get("base64").and_then(Value::as_str).ok_or_else(|| {
@@ -211,7 +206,7 @@ pub async fn run_frame(
 /// 字段漂移在入口就报错，不会把半截点击发到远端桌面。
 pub async fn run_input(core: &dyn CoreDispatch, args: &Value) -> Result<ToolOutcome, ToolError> {
     let session_id = required_session_id(args)?;
-    let events = match args.get(ARG_EVENTS) {
+    let raw_events = match args.get(ARG_EVENTS) {
         Some(Value::Array(items)) if !items.is_empty() => Value::Array(items.clone()),
         Some(Value::Array(_)) => {
             return Err(ToolError::invalid(format!("`{ARG_EVENTS}` 不能为空数组")));
@@ -223,13 +218,11 @@ pub async fn run_input(core: &dyn CoreDispatch, args: &Value) -> Result<ToolOutc
         }
         None => return Err(ToolError::invalid(format!("缺少数组参数 `{ARG_EVENTS}`"))),
     };
+    let events: Vec<RdpInputEvent> = serde_json::from_value(raw_events).map_err(|error| {
+        ToolError::invalid(format!("参数 `{ARG_EVENTS}` 事件格式非法：{error}"))
+    })?;
 
-    let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_RDP_INPUT.to_owned(),
-            params: json!({ ARG_SESSION_ID: session_id, ARG_EVENTS: events }),
-        })
-        .await?;
+    let data = core.dispatch(CoreCommand::RdpInput { session_id, events }).await?;
 
     tracing::info!(
         target: crate::remote::REMOTE_LOG_TARGET,
@@ -371,14 +364,10 @@ mod tests {
         }
         assert_eq!(outcome.structured["sequence"], 42);
         assert_eq!(outcome.structured["sizeBytes"], image.len());
-        match core.take_seen().as_slice() {
-            [CoreCommand::SessionCommand { command, params }] => {
-                assert_eq!(command, COMMAND_RDP_FRAME);
-                assert_eq!(params["sessionId"], 5);
-                assert_eq!(params["quality"], 75);
-            }
-            other => panic!("命令不符：{other:?}"),
-        }
+        assert_eq!(
+            core.take_seen(),
+            vec![CoreCommand::RemoteRdpFrame { session_id: 5, quality: 75 }]
+        );
     }
 
     /// 无视觉能力：只回 JSON，不内联巨型 base64，并且带上可选提示。
@@ -445,10 +434,10 @@ mod tests {
 
         assert_eq!(outcome.structured["sent"], 2);
         match core.take_seen().as_slice() {
-            [CoreCommand::SessionCommand { command, params }] => {
-                assert_eq!(command, COMMAND_RDP_INPUT);
-                assert_eq!(params["events"].as_array().map(Vec::len), Some(2));
-                assert_eq!(params["events"][1]["kind"], "mouseButton");
+            [CoreCommand::RdpInput { session_id, events }] => {
+                assert_eq!(*session_id, 6);
+                assert_eq!(events.len(), 2);
+                assert!(matches!(events[1], RdpInputEvent::MouseButton { .. }));
             }
             other => panic!("命令不符：{other:?}"),
         }

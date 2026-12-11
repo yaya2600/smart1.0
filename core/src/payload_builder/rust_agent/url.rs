@@ -53,7 +53,6 @@ mod tests {
             ja3_randomize: None,
             doh_domain: None,
             doh_provider: None,
-            legacy_mode: false,
             suppress_opsec_warnings: true,
         }));
         let url = rust_agent_callback_url(&listener);
@@ -87,7 +86,6 @@ mod tests {
             ja3_randomize: None,
             doh_domain: None,
             doh_provider: None,
-            legacy_mode: false,
             suppress_opsec_warnings: true,
         }));
         let url = rust_agent_callback_url(&listener);
@@ -123,7 +121,6 @@ mod tests {
             ja3_randomize: None,
             doh_domain: None,
             doh_provider: None,
-            legacy_mode: true,
             suppress_opsec_warnings: true,
         }));
         assert_eq!(rust_agent_callback_url(&listener), "http://47.109.103.59:50001/api/v1/checkin");
@@ -156,7 +153,6 @@ mod tests {
             ja3_randomize: None,
             doh_domain: None,
             doh_provider: None,
-            legacy_mode: false,
             suppress_opsec_warnings: true,
         }));
         assert_eq!(rust_agent_callback_url(&listener), "http://10.0.0.2:8080/beacon");
@@ -189,7 +185,6 @@ mod tests {
             ja3_randomize: None,
             doh_domain: None,
             doh_provider: None,
-            legacy_mode: false,
             suppress_opsec_warnings: true,
         }));
         let url = rust_agent_callback_url(&listener);

@@ -182,7 +182,6 @@ mod tests {
             ja3_randomize: None,
             doh_domain: None,
             doh_provider: None,
-            legacy_mode: false,
             suppress_opsec_warnings: true,
         }))
     }
@@ -204,7 +203,6 @@ mod tests {
             trust_x_forwarded_for: false,
             trusted_proxy_peers: Vec::new(),
             heap_enc: true,
-            allow_legacy_ctr: false,
             job_execution: red_cell_common::config::JobExecutionMode::Thread,
             stomp_dll: None,
         }
@@ -419,7 +417,6 @@ mod tests {
             ja3_randomize: None,
             doh_domain: None,
             doh_provider: None,
-            legacy_mode: false,
             suppress_opsec_warnings: true,
         }))
     }
@@ -490,7 +487,6 @@ mod tests {
             ja3_randomize: None,
             doh_domain: doh_domain.map(str::to_owned),
             doh_provider: doh_provider.map(str::to_owned),
-            legacy_mode: false,
             suppress_opsec_warnings: true,
         }))
     }
@@ -555,7 +551,6 @@ mod tests {
             ja3_randomize: None,
             doh_domain: None,
             doh_provider: None,
-            legacy_mode: false,
             suppress_opsec_warnings: true,
         }));
 
@@ -592,7 +587,6 @@ mod tests {
             ja3_randomize: None,
             doh_domain: None,
             doh_provider: None,
-            legacy_mode: false,
             suppress_opsec_warnings: true,
         }));
 

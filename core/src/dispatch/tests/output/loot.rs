@@ -317,10 +317,8 @@ async fn builtin_screenshot_handler_persists_loot_and_broadcasts_misc_fields()
         panic!("expected screenshot agent response event");
     };
     assert_eq!(message.info.extra.get("MiscType"), Some(&Value::String("screenshot".to_owned())));
-    assert_eq!(
-        message.info.extra.get("MiscData"),
-        Some(&Value::String(BASE64_STANDARD.encode(&png)))
-    );
+    assert!(!message.info.extra.contains_key("MiscData"), "screenshot event must not embed base64");
+    assert_eq!(message.info.extra.get("SizeBytes").and_then(Value::as_u64), Some(png.len() as u64));
     Ok(())
 }
 

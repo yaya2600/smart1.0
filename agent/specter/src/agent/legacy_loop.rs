@@ -160,6 +160,11 @@ impl SpecterAgent {
                 }
             };
 
+            let no_job_id = u32::from(DemonCommand::CommandNoJob);
+            if message.packages.iter().any(|pkg| pkg.command_id != no_job_id) {
+                self.mark_interactive_activity();
+            }
+
             for package in &message.packages {
                 // 2590 必须先于 dispatch 拦截：dispatch 不认识它，会回错误响应。
                 if self.handle_screen_command(
@@ -495,9 +500,13 @@ impl SpecterAgent {
             .collect()
     }
 
-    /// Compute the sleep delay in milliseconds, applying jitter if configured.
+    /// Compute the sleep delay in milliseconds, applying adaptive interactive
+    /// burst clamping (300 ms for 30 s after any real task) and jitter.
     pub(super) fn compute_sleep_delay(&self) -> u64 {
         let base = u64::from(self.config.sleep_delay_ms);
+        if self.is_interactive_burst_active() && base > super::INTERACTIVE_SLEEP_MS {
+            return super::INTERACTIVE_SLEEP_MS;
+        }
         if self.config.sleep_jitter == 0 || base == 0 {
             return base;
         }
@@ -577,6 +586,29 @@ mod tests {
     use super::*;
     use crate::config::SpecterConfig;
     use red_cell_common::demon::DemonPackage;
+
+    #[test]
+    fn compute_sleep_delay_clamps_during_interactive_burst_and_restores_after_window() {
+        let config =
+            SpecterConfig { sleep_delay_ms: 5_000, sleep_jitter: 20, ..Default::default() };
+        let mut agent = SpecterAgent::new(config).expect("agent");
+
+        // 刚收到真实任务：自动降至 300ms 快速交互模式。
+        agent.mark_interactive_activity();
+        assert_eq!(agent.compute_sleep_delay(), super::super::INTERACTIVE_SLEEP_MS);
+
+        // 窗口过期后恢复正常基线（含 jitter）。
+        agent.last_task_at = Some(
+            std::time::Instant::now()
+                - super::super::INTERACTIVE_BURST_WINDOW
+                - std::time::Duration::from_secs(1),
+        );
+        let restored = agent.compute_sleep_delay();
+        assert!(
+            (4_000..=6_000).contains(&restored),
+            "restored delay {restored} out of [4000, 6000]"
+        );
+    }
 
     #[test]
     fn compute_sleep_delay_no_jitter() {

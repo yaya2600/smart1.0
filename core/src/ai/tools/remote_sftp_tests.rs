@@ -40,44 +40,48 @@ impl CoreDispatch for ScriptedCore {
     }
 }
 
-/// 取出唯一一条会话命令的命令名与参数。
-fn one_command(core: &ScriptedCore) -> (String, Value) {
-    match core.take_seen().as_slice() {
-        [CoreCommand::SessionCommand { command, params }] => (command.clone(), params.clone()),
-        other => panic!("应恰好一条会话命令：{other:?}"),
-    }
-}
-
-/// list / mkdir / remove / rename 四条命令名与参数形状逐一对上。
+/// list / mkdir / remove / rename 四条命令全部走强类型 CoreCommand（零 JSON 反射）。
 #[tokio::test]
 async fn simple_actions_dispatch_expected_commands() {
     let core = ScriptedCore::new(Ok(json!({ "entries": [] })));
     run_list(&core, &json!({ "sessionId": 3, "path": "/tmp" }), 4096).await.expect("列目录成功");
-    let (command, params) = one_command(&core);
-    assert_eq!(command, COMMAND_LIST);
-    assert_eq!(params["sessionId"], 3);
-    assert_eq!(params["path"], "/tmp");
+    assert_eq!(
+        core.take_seen(),
+        vec![CoreCommand::RemoteSftpList { session_id: 3, path: "/tmp".to_owned() }]
+    );
 
     let core = ScriptedCore::new(Ok(json!({})));
     run_mkdir(&core, &json!({ "sessionId": 4, "path": "/tmp/a" })).await.expect("建目录成功");
-    assert_eq!(one_command(&core).0, COMMAND_MKDIR);
+    assert_eq!(
+        core.take_seen(),
+        vec![CoreCommand::RemoteSftpMkdir { session_id: 4, path: "/tmp/a".to_owned() }]
+    );
 
     let core = ScriptedCore::new(Ok(json!({})));
     run_remove(&core, &json!({ "sessionId": 5, "path": "/tmp/a", "isDir": true }))
         .await
         .expect("删除成功");
-    let (command, params) = one_command(&core);
-    assert_eq!(command, COMMAND_REMOVE);
-    assert_eq!(params["isDir"], true);
+    assert_eq!(
+        core.take_seen(),
+        vec![CoreCommand::RemoteSftpRemove {
+            session_id: 5,
+            path: "/tmp/a".to_owned(),
+            is_dir: true,
+        }]
+    );
 
     let core = ScriptedCore::new(Ok(json!({})));
     run_rename(&core, &json!({ "sessionId": 6, "from": "/a", "to": "/b" }))
         .await
         .expect("重命名成功");
-    let (command, params) = one_command(&core);
-    assert_eq!(command, COMMAND_RENAME);
-    assert_eq!(params["from"], "/a");
-    assert_eq!(params["to"], "/b");
+    assert_eq!(
+        core.take_seen(),
+        vec![CoreCommand::RemoteSftpRename {
+            session_id: 6,
+            from: "/a".to_owned(),
+            to: "/b".to_owned(),
+        }]
+    );
 }
 
 /// read 把派发层的 base64 / bytes / offset 带回来，并按预算裁剪文本预览。
@@ -102,10 +106,15 @@ async fn read_truncates_text_preview_and_keeps_base64() {
     assert_eq!(outcome.structured["dataBase64"], BASE64.encode(raw.as_bytes()));
     assert_eq!(outcome.structured["sessionId"], 2);
     assert_eq!(outcome.structured["source"], "adhoc");
-    let (command, params) = one_command(&core);
-    assert_eq!(command, COMMAND_READ);
-    assert_eq!(params["len"], MAX_LEN);
-    assert_eq!(params["offset"], 0);
+    assert_eq!(
+        core.take_seen(),
+        vec![CoreCommand::RemoteSftpRead {
+            session_id: 2,
+            path: "/a.txt".to_owned(),
+            offset: 0,
+            len: MAX_LEN_U32,
+        }]
+    );
 }
 
 /// write 的明文 `text` 直接以原始字节发往 `CoreCommand::RemoteSftpWrite`（零 Base64）。

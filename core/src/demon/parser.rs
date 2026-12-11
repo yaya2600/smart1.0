@@ -21,18 +21,11 @@ pub struct DemonPacketParser {
     /// Server-secret configuration for HKDF-based session key derivation.
     ///
     /// See [`DemonInitSecretConfig`] for the three modes.  When `None`, raw
-    /// agent keys are stored directly (Havoc Demon compatibility).
+    /// agent keys are stored directly.
     init_secret_config: DemonInitSecretConfig,
-    /// Whether to accept DEMON_INIT registrations that negotiate legacy CTR mode.
+    /// Whether this parser handles legacy header layout (true) or Archon (false) agents.
     ///
-    /// When `false` (the default), any `DEMON_INIT` that does not set the
-    /// `INIT_EXT_MONOTONIC_CTR` extension flag is rejected with
-    /// [`DemonParserError::LegacyCtrNotAllowed`].  Set to `true` only after the
-    /// operator has explicitly opted in via `AllowLegacyCtr = true` in the profile.
-    allow_legacy_ctr: bool,
-    /// Whether this parser handles legacy Demon (true) or Archon (false) agents.
-    ///
-    /// `true` — Demon header layout: `size(4) | magic=0xDEADBEEF(4) | agent_id(4)`.
+    /// `true` — header layout: `size(4) | magic=0xDEADBEEF(4) | agent_id(4)`.
     /// `false` — Archon header layout: `size(4) | agent_id(4) | magic=random(4)`;
     ///   per-agent magic is validated against the value stored at first check-in.
     legacy_mode: bool,
@@ -41,16 +34,10 @@ pub struct DemonPacketParser {
 impl DemonPacketParser {
     /// Create a packet parser that resolves agent session keys from the provided registry.
     ///
-    /// Legacy CTR mode is **disabled** by default; DEMON_INIT packets that do not
-    /// negotiate monotonic CTR are rejected.
+    /// 非单调 CTR 的旧版 Demon 注册包一律拒绝，不再提供降级开关。
     #[must_use]
     pub fn new(registry: AgentRegistry) -> Self {
-        Self {
-            registry,
-            init_secret_config: DemonInitSecretConfig::None,
-            allow_legacy_ctr: false,
-            legacy_mode: true,
-        }
+        Self { registry, init_secret_config: DemonInitSecretConfig::None, legacy_mode: true }
     }
 
     /// Create a packet parser with unversioned HKDF-based session key derivation.
@@ -61,16 +48,13 @@ impl DemonPacketParser {
     /// built against the old single-secret `InitSecret` profile field.
     ///
     /// For zero-downtime rotation support use [`with_init_secrets`](Self::with_init_secrets).
-    ///
-    /// Legacy CTR mode is **disabled** by default; use
-    /// [`with_allow_legacy_ctr`](Self::with_allow_legacy_ctr) to opt in.
     #[must_use]
     pub fn with_init_secret(registry: AgentRegistry, init_secret: Option<Vec<u8>>) -> Self {
         let config = match init_secret {
             Some(s) => DemonInitSecretConfig::Unversioned(Zeroizing::new(s)),
             None => DemonInitSecretConfig::None,
         };
-        Self { registry, init_secret_config: config, allow_legacy_ctr: false, legacy_mode: true }
+        Self { registry, init_secret_config: config, legacy_mode: true }
     }
 
     /// Create a packet parser from an already-constructed [`DemonInitSecretConfig`].
@@ -80,7 +64,7 @@ impl DemonPacketParser {
     /// [`with_init_secrets`](Self::with_init_secrets) for explicit configuration.
     #[must_use]
     pub fn with_init_secret_config(registry: AgentRegistry, config: DemonInitSecretConfig) -> Self {
-        Self { registry, init_secret_config: config, allow_legacy_ctr: false, legacy_mode: true }
+        Self { registry, init_secret_config: config, legacy_mode: true }
     }
 
     /// Create a packet parser with versioned HKDF-based session key derivation.
@@ -91,9 +75,6 @@ impl DemonPacketParser {
     /// bytes are rejected.
     ///
     /// If `secrets` is empty this is equivalent to [`new`](Self::new) (no HKDF).
-    ///
-    /// Legacy CTR mode is **disabled** by default; use
-    /// [`with_allow_legacy_ctr`](Self::with_allow_legacy_ctr) to opt in.
     #[must_use]
     pub fn with_init_secrets(registry: AgentRegistry, secrets: Vec<(u8, Vec<u8>)>) -> Self {
         let config = if secrets.is_empty() {
@@ -103,19 +84,7 @@ impl DemonPacketParser {
                 secrets.into_iter().map(|(v, s)| (v, Zeroizing::new(s))).collect(),
             )
         };
-        Self { registry, init_secret_config: config, allow_legacy_ctr: false, legacy_mode: true }
-    }
-
-    /// Enable or disable acceptance of legacy-CTR DEMON_INIT registrations.
-    ///
-    /// When `false` (the default), any DEMON_INIT that does not set the
-    /// `INIT_EXT_MONOTONIC_CTR` flag is rejected immediately.  Set to `true`
-    /// only when the operator has explicitly opted in via `AllowLegacyCtr = true`
-    /// in the profile `Demon` block.
-    #[must_use]
-    pub fn with_allow_legacy_ctr(mut self, allow: bool) -> Self {
-        self.allow_legacy_ctr = allow;
-        self
+        Self { registry, init_secret_config: config, legacy_mode: true }
     }
 
     /// Set the listener mode for this parser.
@@ -224,12 +193,10 @@ impl DemonPacketParser {
                     });
                 }
 
-                if legacy_ctr && !self.allow_legacy_ctr {
+                if legacy_ctr {
                     warn!(
                         agent_id = format_args!("0x{:08X}", envelope.header.agent_id),
-                        listener_name,
-                        "rejecting DEMON_INIT re-registration: agent negotiated legacy CTR \
-                         mode and AllowLegacyCtr is not enabled"
+                        listener_name, "拒绝未协商单调 CTR 的旧版重注册包"
                     );
                     return Err(DemonParserError::LegacyCtrNotAllowed);
                 }
@@ -240,7 +207,7 @@ impl DemonPacketParser {
                     "DEMON_INIT re-registration: updating existing agent record (CTR reset to 0)"
                 );
                 self.registry
-                    .reregister_full(agent.clone(), listener_name, legacy_ctr, seq_protected)
+                    .reregister_full(agent.clone(), listener_name, false, seq_protected)
                     .await?;
 
                 return Ok(ParsedDemonPacket::ReInit(Box::new(ParsedDemonInit {
@@ -260,19 +227,16 @@ impl DemonPacketParser {
             // Stamp the per-build Archon magic into the agent record on first registration.
             agent.archon_magic = archon_magic_from_packet;
 
-            if legacy_ctr && !self.allow_legacy_ctr {
+            if legacy_ctr {
                 warn!(
                     agent_id = format_args!("0x{:08X}", envelope.header.agent_id),
-                    listener_name,
-                    "rejecting DEMON_INIT: agent negotiated legacy CTR mode and \
-                     AllowLegacyCtr is not enabled — set AllowLegacyCtr = true in \
-                     the Demon profile block to accept insecure sessions"
+                    listener_name, "拒绝未协商单调 CTR 的旧版注册包"
                 );
                 return Err(DemonParserError::LegacyCtrNotAllowed);
             }
 
             self.registry
-                .insert_full(agent.clone(), listener_name, 0, legacy_ctr, false, seq_protected)
+                .insert_full(agent.clone(), listener_name, 0, false, false, seq_protected)
                 .await?;
 
             return Ok(ParsedDemonPacket::Init(Box::new(ParsedDemonInit {

@@ -64,8 +64,7 @@ pub(super) fn build_listeners(
         base_listeners.with_demon_init_secret(
             profile.demon.init_secret.as_deref().map(|secret| secret.as_bytes().to_vec()),
         )
-    }
-    .with_demon_allow_legacy_ctr(profile.demon.allow_legacy_ctr);
+    };
 
     if let Some(limit) = profile.teamserver.max_concurrent_downloads_per_agent {
         listeners = listeners.with_max_concurrent_downloads_per_agent(limit);

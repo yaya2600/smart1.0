@@ -59,7 +59,6 @@ impl CommandDispatcher {
             sockets,
             DownloadTracker::from_max_download_bytes(max_download_bytes),
             DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-            false,
             DemonInitSecretConfig::None,
         )
     }
@@ -72,7 +71,6 @@ impl CommandDispatcher {
         sockets: SocketRelayManager,
         downloads: DownloadTracker,
         max_pivot_chain_depth: usize,
-        allow_legacy_ctr: bool,
         init_secret_config: DemonInitSecretConfig,
     ) -> Self {
         let mut dispatcher = Self::with_downloads(downloads);
@@ -85,7 +83,6 @@ impl CommandDispatcher {
                 downloads: dispatcher.downloads.clone(),
                 pivot_dispatch_depth: 0,
                 max_pivot_chain_depth,
-                allow_legacy_ctr,
                 init_secret_config,
             },
             true,

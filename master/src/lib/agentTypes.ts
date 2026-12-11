@@ -86,6 +86,8 @@ export interface AgentTaskRequest {
   SubCommand?: string;
   /** `CommandProc` create 的明文 UTF-8 命令行（零 Base64）。 */
   Command?: string;
+  /** `CommandProc` create 可选的原生 Shell 程序路径（如 `powershell.exe` / `/bin/bash`）。 */
+  Program?: string;
   /** `CommandProc` create 是否接管管道回显；缺省 true。 */
   Piped?: boolean;
   /** 可选参数字段（仅 `kill` / `modules` / `grep` 等非 create 子命令使用）。 */

@@ -19,6 +19,9 @@ export const AI_TOKEN_EVENT = "ai:token";
 /** 远程会话列表快照的事件名（SSH / RDP 变更时后端实时推送，替代前端 1s 轮询）。 */
 export const REMOTE_SESSIONS_EVENT = "remote:sessions";
 
+/** 运行日志文件更新事件名（后端写日志时按 250ms 合并推送，替代日志页定时轮询）。 */
+export const LOG_UPDATED_EVENT = "log:updated";
+
 /** Tauri listen 的签名别名：事件名 + 回调。 */
 type TauriListen = <T>(event: string, handler: (event: { payload: T }) => void) => Promise<Unlisten>;
 
@@ -72,4 +75,23 @@ export async function onAiToken<T = unknown>(handler: (payload: T) => void): Pro
 export async function onRemoteSessions<T = unknown>(handler: (payload: T) => void): Promise<Unlisten> {
   const listen = await resolveListen();
   return listen<T>(REMOTE_SESSIONS_EVENT, (event) => handler(event.payload));
+}
+
+/** 运行日志写入/滚动推送载荷。 */
+export interface LogUpdatedPayload {
+  /** 刚刚写入的日志文件名；空串表示高频合并后的全量刷新提示 */
+  fileName: string;
+  /** 是否发生了滚动换新文件（需刷新文件列表） */
+  rolled: boolean;
+}
+
+/**
+ * 订阅运行日志写入与滚动通知（`log:updated`）。
+ *
+ * @param handler 收到写入/滚动信号时回调
+ * @returns 取消订阅函数
+ */
+export async function onLogUpdated(handler: (payload: LogUpdatedPayload) => void): Promise<Unlisten> {
+  const listen = await resolveListen();
+  return listen<LogUpdatedPayload>(LOG_UPDATED_EVENT, (event) => handler(event.payload));
 }

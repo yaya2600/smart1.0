@@ -33,7 +33,6 @@ async fn build_payload_rejects_unsupported_agent_type() -> Result<(), Box<dyn st
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
 
@@ -84,7 +83,6 @@ async fn build_payload_rejects_unsupported_architecture() -> Result<(), Box<dyn 
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
 
@@ -135,7 +133,6 @@ async fn build_payload_rejects_unsupported_output_format() -> Result<(), Box<dyn
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
 

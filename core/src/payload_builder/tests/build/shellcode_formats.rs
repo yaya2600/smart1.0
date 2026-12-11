@@ -33,7 +33,6 @@ async fn build_payload_raw_shellcode_rejects_x86() -> Result<(), Box<dyn std::er
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }));
 

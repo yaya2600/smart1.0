@@ -29,6 +29,12 @@ const AGENT_EVENT: &str = "agent:event";
 /// 远程会话快照事件名；必须与 `master/src/lib/events.ts` 的 `REMOTE_SESSIONS_EVENT` 一致。
 const REMOTE_SESSIONS_EVENT: &str = "remote:sessions";
 
+/// 运行日志文件更新事件名；必须与 `master/src/lib/events.ts` 的 `LOG_UPDATED_EVENT` 一致。
+const LOG_UPDATED_EVENT: &str = "log:updated";
+
+/// 日志写入事件合并防抖窗口（毫秒）：高频落盘时合并推送，避免刷爆 WebView。
+const LOG_NOTIFY_COALESCE_MS: u64 = 250;
+
 /// 后台被动掉线与终态回收的对账周期（秒）；仅在存在远程会话时才运行，空闲零开销。
 const REMOTE_RECONCILE_INTERVAL_SECS: u64 = 5;
 
@@ -135,7 +141,53 @@ pub(crate) fn spawn_event_bridge<R: tauri::Runtime>(app: tauri::AppHandle<R>, co
         }
     });
 
-    spawn_remote_sessions_bridge(app, core);
+    spawn_remote_sessions_bridge(app.clone(), core);
+    spawn_log_update_bridge(app);
+}
+
+/// 运行日志写入事件桥：订阅 `SizeRollingWriter` 的落盘广播，按 250ms 合并后推送 `log:updated`。
+fn spawn_log_update_bridge<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    let mut rx = smartlink_core::logging::subscribe_log_notifications();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let first = match rx.recv().await {
+                Ok(note) => note,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    // 高频写日志导致丢帧：直接发一条通用滚动刷新信号让日志页自同步。
+                    let _ = app.emit(LOG_UPDATED_EVENT, json!({ "fileName": "", "rolled": true }));
+                    continue;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+
+            let mut latest_file = first.file_name;
+            let mut rolled = first.rolled;
+            // 在短窗口内合并后续日志写入，既保持实时性又避免每条 tracing 都发一次 IPC。
+            let deadline =
+                tokio::time::Instant::now() + Duration::from_millis(LOG_NOTIFY_COALESCE_MS);
+            loop {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                match tokio::time::timeout(remaining, rx.recv()).await {
+                    Ok(Ok(next)) => {
+                        latest_file = next.file_name;
+                        rolled |= next.rolled;
+                    }
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                        rolled = true;
+                        break;
+                    }
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
+                    Err(_) => break,
+                }
+            }
+
+            let _ =
+                app.emit(LOG_UPDATED_EVENT, json!({ "fileName": latest_file, "rolled": rolled }));
+        }
+    });
 }
 
 /// 远程会话快照推送桥：状态表变更即刻推送，兼顾每 5 秒对账被动掉线与终态回收（无变化不发）。

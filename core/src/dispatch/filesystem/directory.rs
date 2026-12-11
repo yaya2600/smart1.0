@@ -6,8 +6,6 @@
 
 use std::collections::BTreeMap;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
 use serde_json::Value;
 
@@ -115,25 +113,16 @@ pub(super) async fn handle_dir(
     let mut extra = BTreeMap::new();
     if explorer {
         extra.insert("MiscType".to_owned(), Value::String("FileExplorer".to_owned()));
+        // 直接传结构化 JSON 对象，省去整份目录清单的 Base64 编解码往返。
         extra.insert(
             "MiscData".to_owned(),
-            Value::String(
-                BASE64_STANDARD.encode(
-                    serde_json::to_vec(&Value::Object(
-                        [
-                            ("Path".to_owned(), Value::String(root_path)),
-                            ("Files".to_owned(), Value::Array(explorer_rows)),
-                        ]
-                        .into_iter()
-                        .collect(),
-                    ))
-                    .map_err(|error| {
-                        CommandDispatchError::InvalidCallbackPayload {
-                            command_id: u32::from(DemonCommand::CommandFs),
-                            message: error.to_string(),
-                        }
-                    })?,
-                ),
+            Value::Object(
+                [
+                    ("Path".to_owned(), Value::String(root_path)),
+                    ("Files".to_owned(), Value::Array(explorer_rows)),
+                ]
+                .into_iter()
+                .collect(),
             ),
         );
     }

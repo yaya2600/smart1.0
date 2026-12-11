@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use red_cell_common::demon::DemonCommand;
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -168,6 +166,8 @@ pub(super) async fn handle_screenshot_callback(
     )
     .await?;
 
+    // 截图已落盘成 loot，广播只带 LootID / 字节数 / 文件名，不再把几十 MB PNG 编成 Base64 塞进事件总线；
+    // 前端通过 `loot_get_bytes` 零 Base64 直读原始字节。
     events.broadcast(agent_response_event_with_extra(
         agent_id,
         u32::from(DemonCommand::CommandScreenshot),
@@ -176,7 +176,8 @@ pub(super) async fn handle_screenshot_callback(
         "Successful took screenshot",
         BTreeMap::from([
             ("MiscType".to_owned(), Value::String("screenshot".to_owned())),
-            ("MiscData".to_owned(), Value::String(BASE64_STANDARD.encode(&bytes))),
+            ("LootID".to_owned(), Value::String(record.id.unwrap_or_default().to_string())),
+            ("SizeBytes".to_owned(), Value::Number((bytes.len() as u64).into())),
             ("MiscData2".to_owned(), Value::String(name)),
         ]),
         String::new(),
@@ -186,7 +187,6 @@ pub(super) async fn handle_screenshot_callback(
 
 #[cfg(test)]
 mod tests {
-    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
     use red_cell_common::operator::OperatorMessage;
     use serde_json::Value;
     use zeroize::Zeroizing;
@@ -310,10 +310,19 @@ mod tests {
         assert_eq!(resp.info.extra.get("Type").and_then(Value::as_str), Some("Good"),);
         assert_eq!(resp.info.extra.get("MiscType").and_then(Value::as_str), Some("screenshot"),);
 
-        // Verify base64-encoded MiscData round-trips to original bytes.
-        let misc_data = resp.info.extra.get("MiscData").and_then(Value::as_str).expect("unwrap");
-        let decoded = BASE64_STANDARD.decode(misc_data).expect("valid base64");
-        assert_eq!(decoded, png);
+        // 截图事件不再携带整张图 Base64，只携带 LootID / SizeBytes / 文件名。
+        assert!(
+            !resp.info.extra.contains_key("MiscData"),
+            "screenshot event must not embed base64"
+        );
+        assert!(
+            resp.info.extra.get("LootID").and_then(Value::as_str).is_some_and(|s| !s.is_empty()),
+            "screenshot event must carry LootID"
+        );
+        assert_eq!(
+            resp.info.extra.get("SizeBytes").and_then(Value::as_u64),
+            Some(png.len() as u64)
+        );
 
         // Verify MiscData2 is a Desktop_*.png filename.
         let misc_data2 = resp.info.extra.get("MiscData2").and_then(Value::as_str).expect("unwrap");

@@ -9,6 +9,7 @@ import { DeletePayloadDialog } from "../components/DeletePayloadDialog";
 import { PayloadBuildDialog } from "../components/PayloadBuildDialog";
 import { PayloadRow } from "../components/PayloadRow";
 import { useToast } from "../components/ui/toast";
+import { onAgentEvent, type Unlisten } from "../lib/events";
 import {
   deletePayload,
   downloadPayload,
@@ -16,6 +17,7 @@ import {
   payloadErrorMessage,
   submitPayloadBuild,
 } from "../lib/payloadActions";
+import { parsePayloadBuildEvent } from "../lib/payloadEvent";
 import { AGENT_LABELS, formatBytes, jobStatusLabel } from "../lib/payloadFormat";
 import type {
   ApiPayloadJobStatus,
@@ -75,8 +77,8 @@ const HEADER_COLUMNS: { className: string; label: string }[] = [
   { className: "col-actions", label: "操作" },
 ];
 
-/** 构建任务轮询间隔，单位毫秒。编译通常要数十秒，2.5 秒足够及时又不刷屏。 */
-const JOB_POLL_INTERVAL_MS = 2_500;
+/** 构建任务兜底对账间隔（毫秒）；常规跃迁由后端事件即时推送，此定时器仅防漏推。 */
+const JOB_RECONCILE_INTERVAL_MS = 15_000;
 
 /** 页面内跟踪的构建任务：提交时的参数 + 最近一次轮询结果。 */
 interface ActiveJob {
@@ -163,7 +165,7 @@ export function Payloads() {
     return () => clearInterval(timer);
   }, [job]);
 
-  // 轮询构建任务：pending/running 每 2.5 秒查一次，done/error 立即停表
+  // 监听构建任务状态：后端事件到达即刻拉取，15 秒低频对账兜底，done/error 立即停止
   useEffect(() => {
     if (job === null) return;
     const current = job.status?.status;
@@ -173,6 +175,7 @@ export function Payloads() {
     let cancelled = false;
     let settled = false;
     let timer: ReturnType<typeof setInterval> | undefined;
+    let unlisten: Unlisten | undefined;
 
     const tick = async () => {
       if (settled) return;
@@ -187,16 +190,18 @@ export function Payloads() {
         if (next.status === "done") {
           settled = true;
           if (timer !== undefined) clearInterval(timer);
+          unlisten?.();
           toast(`${AGENT_LABELS[job.agent]} 载荷构建完成`, "success");
           void refresh();
         } else if (next.status === "error") {
           settled = true;
           if (timer !== undefined) clearInterval(timer);
+          unlisten?.();
           toast(`构建失败：${next.error ?? "未知原因"}`, "error");
         }
       } catch (err) {
         if (cancelled || settled) return;
-        // 轮询失败不终止任务：网络抖动后下一轮会继续
+        // 查询失败不终止任务：收到下条事件或兜底对账时继续
         setJob((previous) =>
           previous !== null && previous.id === jobId
             ? { ...previous, pollError: payloadErrorMessage(err) }
@@ -206,13 +211,30 @@ export function Payloads() {
     };
 
     void tick();
-    timer = setInterval(() => void tick(), JOB_POLL_INTERVAL_MS);
+    void onAgentEvent((payload) => {
+      const event = parsePayloadBuildEvent(payload);
+      if (event !== null && event.jobId === jobId) {
+        void tick();
+      }
+    })
+      .then((fn) => {
+        if (cancelled || settled) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // 非 Tauri 环境回退到低频对账
+      });
+    timer = setInterval(() => void tick(), JOB_RECONCILE_INTERVAL_MS);
 
     return () => {
       cancelled = true;
+      unlisten?.();
       if (timer !== undefined) clearInterval(timer);
     };
-    // job.status.status 变化时重建定时器：done/error 会命中顶部 guard 直接退出
+    // job.status.status 变化时重建监听：done/error 会命中顶部 guard 直接退出
   }, [job?.id, job?.status?.status, refresh, toast]);
 
   /** 提交构建：成功后才关闭弹窗，失败时保留用户输入。 */

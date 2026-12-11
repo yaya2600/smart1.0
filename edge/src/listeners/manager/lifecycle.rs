@@ -232,7 +232,6 @@ impl ListenerManager {
                     self.shutdown.clone(),
                     self.max_pivot_chain_depth,
                     self.init_secret_config(),
-                    self.demon_allow_legacy_ctr,
                     self.tls_configs.clone(),
                     self.watcher_handles.clone(),
                 )

@@ -572,7 +572,6 @@ async fn pivot_command_callback_happy_path_updates_last_call_in_and_dispatches()
         downloads: &downloads,
         pivot_dispatch_depth: 0,
         max_pivot_chain_depth: crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        allow_legacy_ctr: true,
         init_secret_config: crate::DemonInitSecretConfig::None,
     };
 
@@ -631,7 +630,6 @@ async fn dispatch_builtin_packages_with_command_output_emits_event()
         downloads: &downloads,
         pivot_dispatch_depth: 0,
         max_pivot_chain_depth: crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        allow_legacy_ctr: true,
         init_secret_config: crate::DemonInitSecretConfig::None,
     };
 
@@ -752,7 +750,6 @@ async fn pivot_connect_reconnect_reuses_existing_agent_and_emits_mark_event()
         parent_id,
         REQUEST_ID,
         &mut parser,
-        true,
         crate::DemonInitSecretConfig::None,
     )
     .await;
@@ -809,7 +806,6 @@ async fn pivot_connect_reconnect_active_agent_emits_mark_event()
         parent_id,
         REQUEST_ID,
         &mut parser,
-        true,
         crate::DemonInitSecretConfig::None,
     )
     .await;
@@ -849,7 +845,6 @@ async fn pivot_connect_new_agent_registers_child_and_emits_agent_new()
         parent_id,
         REQUEST_ID,
         &mut parser,
-        true,
         crate::DemonInitSecretConfig::None,
     )
     .await;
@@ -905,7 +900,6 @@ async fn pivot_connect_new_agent_uses_parent_listener_name()
         parent_id,
         REQUEST_ID,
         &mut parser,
-        true,
         crate::DemonInitSecretConfig::None,
     )
     .await;
@@ -941,7 +935,6 @@ async fn pivot_connect_new_agent_applies_hkdf_when_init_secret_configured()
         parent_id,
         REQUEST_ID,
         &mut parser,
-        true,
         crate::DemonInitSecretConfig::Unversioned(Zeroizing::new(server_secret.clone())),
     )
     .await;

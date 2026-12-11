@@ -112,6 +112,10 @@ impl PhantomAgent {
             return sleep_until_working_hours(working_hours, now);
         }
 
+        if self.is_interactive_burst_active() && base > super::INTERACTIVE_SLEEP_MS {
+            return super::INTERACTIVE_SLEEP_MS;
+        }
+
         if self.config.sleep_jitter == 0 || base == 0 {
             return base;
         }

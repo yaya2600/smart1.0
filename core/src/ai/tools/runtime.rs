@@ -107,6 +107,24 @@ pub enum CoreCommand {
         /// 启动或停止。
         action: ListenerAction,
     },
+    /// 列出 SFTP 远端目录（强类型，零 JSON 反射）。
+    RemoteSftpList {
+        /// 远程会话 ID。
+        session_id: u64,
+        /// 远端目录路径。
+        path: String,
+    },
+    /// 按偏移读取 SFTP 远端文件片段（强类型，零 JSON 反射）。
+    RemoteSftpRead {
+        /// 远程会话 ID。
+        session_id: u64,
+        /// 远端绝对路径。
+        path: String,
+        /// 起始偏移（字节）。
+        offset: u64,
+        /// 读取长度上限（字节）。
+        len: u32,
+    },
     /// 向 SFTP 远端文件按偏移写入原始字节（零 Base64、零 JSON 反射）。
     RemoteSftpWrite {
         /// 远程会话 ID。
@@ -119,6 +137,91 @@ pub enum CoreCommand {
         truncate: bool,
         /// 待写入的原始字节。
         data: Vec<u8>,
+    },
+    /// 新建 SFTP 远端目录（强类型，零 JSON 反射）。
+    RemoteSftpMkdir {
+        /// 远程会话 ID。
+        session_id: u64,
+        /// 远端目录路径。
+        path: String,
+    },
+    /// 删除 SFTP 远端文件或目录（强类型，零 JSON 反射）。
+    RemoteSftpRemove {
+        /// 远程会话 ID。
+        session_id: u64,
+        /// 远端对象路径。
+        path: String,
+        /// true 表示目录，false 表示普通文件。
+        is_dir: bool,
+    },
+    /// 重命名 / 移动 SFTP 远端对象（强类型，零 JSON 反射）。
+    RemoteSftpRename {
+        /// 远程会话 ID。
+        session_id: u64,
+        /// 源路径。
+        from: String,
+        /// 目标路径。
+        to: String,
+    },
+    /// 取 RDP 最新一帧（peek 语义，强类型零 JSON 参数反射）。
+    RemoteRdpFrame {
+        /// 远程会话 ID。
+        session_id: u64,
+        /// JPEG 编码质量（30..=95）。
+        quality: u8,
+    },
+    /// 列出已保存的远程目标（强类型，绕过 JSON 反射）。
+    RemoteListTargets,
+    /// 列出进程内已打开的远程会话快照（强类型，绕过 JSON 反射）。
+    RemoteSessionList,
+    /// 在指定 SSH 目标上执行一条命令并等待完成（强类型）。
+    RemoteSshExec {
+        /// 远程目标主键。
+        target_id: i64,
+        /// 要执行的原始命令文本。
+        command: String,
+        /// 执行超时（秒）。
+        timeout_secs: u64,
+    },
+    /// 删除一个已保存的远程目标（强类型）。
+    RemoteTargetDelete {
+        /// 远程目标主键。
+        target_id: i64,
+    },
+    /// 按绝对游标读取 SSH PTY 输出增量（强类型）。
+    RemoteSshRead {
+        /// 目标远程会话号。
+        session_id: u64,
+        /// 绝对字节游标。
+        cursor: u64,
+        /// 本次最多返回的字节数。
+        max_bytes: usize,
+    },
+    /// 向 SSH PTY 写入原始文本（强类型）。
+    RemoteSshWrite {
+        /// 目标远程会话号。
+        session_id: u64,
+        /// 要写入终端的原始内容（含已拼接的换行符）。
+        data: String,
+    },
+    /// 调整 SSH PTY 窗口尺寸（强类型）。
+    RemoteSshResize {
+        /// 目标远程会话号。
+        session_id: u64,
+        /// 终端列数。
+        cols: u16,
+        /// 终端行数。
+        rows: u16,
+    },
+    /// 关闭 SSH PTY 会话（强类型）。
+    RemoteSshClose {
+        /// 目标远程会话号。
+        session_id: u64,
+    },
+    /// 关闭任意协议的远程会话并从内存表移除（强类型）。
+    RemoteSessionClose {
+        /// 目标远程会话号。
+        session_id: u64,
     },
     /// 通用会话命令：命令名 + 已归一化的 JSON 参数。
     ///

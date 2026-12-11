@@ -113,12 +113,12 @@ export function targetMeta(listener: ApiListenerSummary): string {
   return "--";
 }
 
-/** 运行参数主文案：HTTP 标准 / 兼容模式。 */
+/** 运行参数主文案：HTTP/HTTPS 统一使用标准 ECDH 加密模式。 */
 export function runtimeMode(listener: ApiListenerSummary): string {
   if (listener.protocol.toLowerCase() !== "http") {
     return "--";
   }
-  return runtimeConfig(listener).legacy_mode ? "兼容模式" : "标准模式";
+  return "标准模式";
 }
 
 /** 运行参数附加文案：HTTP URI 数。 */

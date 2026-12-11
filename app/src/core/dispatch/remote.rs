@@ -261,9 +261,17 @@ async fn target_upsert(core: &Core, params: &Value) -> Result<Value, ToolError> 
 async fn target_delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
     // `targetId` 以无符号取参，下限与目标 id 同源（1）。
     let target_id = req_u64(params, "targetId", MIN_TARGET_ID as u64)?;
-    tracing::info!(target: REMOTE_LOG_TARGET, target_id, "处理远程目标删除命令");
     let target_id = i64::try_from(target_id)
         .map_err(|_| ToolError::invalid("参数 `targetId` 超出 64 位有符号整数范围"))?;
+    target_delete_typed(core, target_id).await
+}
+
+/// 强类型删除远程目标，供 `CoreCommand::RemoteTargetDelete` 与 JSON 包装层复用。
+pub(super) async fn target_delete_typed(core: &Core, target_id: i64) -> Result<Value, ToolError> {
+    if target_id < MIN_TARGET_ID {
+        return Err(ToolError::invalid(format!("参数 `targetId` 必须 ≥ {MIN_TARGET_ID}")));
+    }
+    tracing::info!(target: REMOTE_LOG_TARGET, target_id, "处理远程目标删除命令");
     core.remote_targets
         .get(target_id)
         .await
@@ -368,6 +376,20 @@ async fn ssh_read(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let session_id = req_u64(params, "sessionId", MIN_SESSION_ID)?;
     let cursor = req_u64(params, "cursor", 0)?;
     let max_bytes = req_usize(params, "maxBytes", MIN_READ_BYTES, MAX_READ_BYTES)?;
+    ssh_read_typed(core, session_id, cursor, max_bytes).await
+}
+
+/// 强类型按游标读取 SSH PTY 增量。
+pub(super) async fn ssh_read_typed(
+    core: &Core,
+    session_id: u64,
+    cursor: u64,
+    max_bytes: usize,
+) -> Result<Value, ToolError> {
+    if session_id < MIN_SESSION_ID {
+        return Err(ToolError::invalid(format!("参数 `sessionId` 必须 ≥ {MIN_SESSION_ID}")));
+    }
+    let max_bytes = max_bytes.clamp(MIN_READ_BYTES, MAX_READ_BYTES);
     let (bytes, end_cursor) = core
         .remote_pty
         .read(session_id, cursor)
@@ -387,6 +409,18 @@ async fn ssh_read(core: &Core, params: &Value) -> Result<Value, ToolError> {
 async fn ssh_write(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let session_id = req_u64(params, "sessionId", MIN_SESSION_ID)?;
     let data = req_str(params, "data")?;
+    ssh_write_typed(core, session_id, data).await
+}
+
+/// 强类型向 SSH PTY 写入原始数据。
+pub(super) async fn ssh_write_typed(
+    core: &Core,
+    session_id: u64,
+    data: &str,
+) -> Result<Value, ToolError> {
+    if session_id < MIN_SESSION_ID {
+        return Err(ToolError::invalid(format!("参数 `sessionId` 必须 ≥ {MIN_SESSION_ID}")));
+    }
     tracing::info!(target: REMOTE_LOG_TARGET, session_id, bytes = data.len(), "写入 SSH PTY");
     core.remote_pty
         .write(session_id, data.as_bytes())
@@ -400,6 +434,29 @@ async fn ssh_resize(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let session_id = req_u64(params, "sessionId", MIN_SESSION_ID)?;
     let cols = req_u16(params, "cols", MIN_PTY_COLS, MAX_PTY_COLS)?;
     let rows = req_u16(params, "rows", MIN_PTY_ROWS, MAX_PTY_ROWS)?;
+    ssh_resize_typed(core, session_id, cols, rows).await
+}
+
+/// 强类型调整 SSH PTY 窗口尺寸。
+pub(super) async fn ssh_resize_typed(
+    core: &Core,
+    session_id: u64,
+    cols: u16,
+    rows: u16,
+) -> Result<Value, ToolError> {
+    if session_id < MIN_SESSION_ID {
+        return Err(ToolError::invalid(format!("参数 `sessionId` 必须 ≥ {MIN_SESSION_ID}")));
+    }
+    if !(MIN_PTY_COLS..=MAX_PTY_COLS).contains(&cols) {
+        return Err(ToolError::invalid(format!(
+            "参数 `cols` 必须在 {MIN_PTY_COLS}..={MAX_PTY_COLS} 之间"
+        )));
+    }
+    if !(MIN_PTY_ROWS..=MAX_PTY_ROWS).contains(&rows) {
+        return Err(ToolError::invalid(format!(
+            "参数 `rows` 必须在 {MIN_PTY_ROWS}..={MAX_PTY_ROWS} 之间"
+        )));
+    }
     tracing::info!(target: REMOTE_LOG_TARGET, session_id, cols, rows, "调整 SSH PTY 尺寸");
     core.remote_pty
         .resize(session_id, u32::from(rows), u32::from(cols))
@@ -411,6 +468,14 @@ async fn ssh_resize(core: &Core, params: &Value) -> Result<Value, ToolError> {
 /// 关闭 SSH PTY；重复关闭按成功处理，会话表状态同步推到 Closed。
 async fn ssh_close(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let session_id = req_u64(params, "sessionId", MIN_SESSION_ID)?;
+    ssh_close_typed(core, session_id).await
+}
+
+/// 强类型关闭 SSH PTY 会话。
+pub(super) async fn ssh_close_typed(core: &Core, session_id: u64) -> Result<Value, ToolError> {
+    if session_id < MIN_SESSION_ID {
+        return Err(ToolError::invalid(format!("参数 `sessionId` 必须 ≥ {MIN_SESSION_ID}")));
+    }
     tracing::info!(target: REMOTE_LOG_TARGET, session_id, "关闭 SSH PTY 会话");
     if let Err(error) = core.remote_pty.close(session_id).await {
         // 已断开 / 不存在都按已关闭处理，不把幂等操作报成失败。
@@ -428,6 +493,14 @@ async fn ssh_close(core: &Core, params: &Value) -> Result<Value, ToolError> {
 /// 按会话协议关闭底层连接，再从内存会话表移除记录。
 async fn session_close(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let session_id = req_u64(params, "sessionId", MIN_SESSION_ID)?;
+    session_close_typed(core, session_id).await
+}
+
+/// 强类型关闭任意协议的远程会话并从内存表移除。
+pub(super) async fn session_close_typed(core: &Core, session_id: u64) -> Result<Value, ToolError> {
+    if session_id < MIN_SESSION_ID {
+        return Err(ToolError::invalid(format!("参数 `sessionId` 必须 ≥ {MIN_SESSION_ID}")));
+    }
     tracing::info!(target: REMOTE_LOG_TARGET, session_id, "处理远程会话关闭命令");
     let id = RemoteSessionId(session_id);
     let info = core
@@ -456,7 +529,7 @@ async fn session_close(core: &Core, params: &Value) -> Result<Value, ToolError> 
 
 /// 列出全部已保存的远程目标，并标注口令是否还在保险箱里；`credential_ref` 只是引用，
 /// 口令可能已被单独删除，探测失败按「没有口令」算，让模型能区分「有引用但跑不起来」和「根本没有口令」。
-async fn list_targets(core: &Core) -> Result<Value, ToolError> {
+pub(super) async fn list_targets(core: &Core) -> Result<Value, ToolError> {
     let targets = core.remote_targets.list().await.map_err(|e| db_error("读取远程目标列表", e))?;
     let mut items = Vec::with_capacity(targets.len());
     for target in targets {
@@ -482,15 +555,25 @@ async fn ssh_exec(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let target_id = opt_i64(params, "targetId", MIN_TARGET_ID)?
         .ok_or_else(|| ToolError::invalid("缺少正整数参数 `targetId`"))?;
     let command = req_str(params, "command")?;
+    let secs = params.get("timeoutSecs").and_then(Value::as_u64).unwrap_or(DEFAULT_TIMEOUT_SECS);
+    ssh_exec_typed(core, target_id, command, secs).await
+}
+
+/// 强类型在指定 SSH 目标上执行单条命令。
+pub(super) async fn ssh_exec_typed(
+    core: &Core,
+    target_id: i64,
+    command: &str,
+    timeout_secs: u64,
+) -> Result<Value, ToolError> {
+    if target_id < MIN_TARGET_ID {
+        return Err(ToolError::invalid(format!("参数 `targetId` 必须 ≥ {MIN_TARGET_ID}")));
+    }
     if command.trim().is_empty() {
         return Err(ToolError::invalid("`command` 不能为空"));
     }
     // 工具层已做过 1..300 校验；这里再夹一次是防御 GUI 直调时漏校验。
-    let secs = params
-        .get("timeoutSecs")
-        .and_then(Value::as_u64)
-        .unwrap_or(DEFAULT_TIMEOUT_SECS)
-        .clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS);
+    let secs = timeout_secs.clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS);
 
     let target = core
         .remote_targets
@@ -541,7 +624,7 @@ async fn ssh_exec(core: &Core, params: &Value) -> Result<Value, ToolError> {
 ///
 /// 走 [`Core::remote_session_snapshot`]：先对账传输层已死的僵尸会话，
 /// 再按终态保留期过滤，AI 与前端看到同一份集合。
-fn session_list(core: &Core) -> Result<Value, ToolError> {
+pub(super) fn session_list(core: &Core) -> Result<Value, ToolError> {
     let sessions: Vec<Value> = core
         .remote_session_snapshot()
         .into_iter()

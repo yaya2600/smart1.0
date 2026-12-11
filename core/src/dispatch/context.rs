@@ -28,9 +28,6 @@ pub(super) struct BuiltinDispatchContext<'a> {
     /// operators. Sourced from the profile `Teamserver.MaxPivotChainDepth`
     /// field; defaults to [`DEFAULT_MAX_PIVOT_CHAIN_DEPTH`] when absent.
     pub(super) max_pivot_chain_depth: usize,
-    /// Whether to accept pivot-child DEMON_INIT packets that use legacy AES-CTR
-    /// (no `INIT_EXT_MONOTONIC_CTR` flag).  Mirrors `DemonConfig::allow_legacy_ctr`.
-    pub(super) allow_legacy_ctr: bool,
     /// HKDF init-secret configuration to enforce on pivot-child DEMON_INIT packets.
     /// Mirrors the listener's `DemonInitSecretConfig` so SMB pivot registration is
     /// subject to the same server-secret check as direct HTTP/DNS/SMB connections.
@@ -49,9 +46,6 @@ pub struct BuiltinHandlerDependencies {
     pub(super) pivot_dispatch_depth: usize,
     /// Configured maximum allowed pivot dispatch nesting depth.
     pub(super) max_pivot_chain_depth: usize,
-    /// Mirrors `DemonConfig::allow_legacy_ctr` — controls whether child-agent
-    /// pivot registrations may use legacy (non-monotonic) AES-CTR.
-    pub(super) allow_legacy_ctr: bool,
     /// HKDF init-secret configuration for pivot-child DEMON_INIT packets.
     pub(super) init_secret_config: DemonInitSecretConfig,
 }

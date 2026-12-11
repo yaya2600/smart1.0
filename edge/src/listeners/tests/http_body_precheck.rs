@@ -2,127 +2,52 @@ use super::super::{MAX_AGENT_MESSAGE_LEN, collect_body_with_magic_precheck};
 use super::*;
 use axum::body::Body;
 use axum::http::StatusCode;
-use red_cell_common::demon::DEMON_MAGIC_VALUE;
 
-// ── legacy_mode = true (Demon listeners) ────────────────────────────────────
+// ── Archon / ECDH 统一预检 ────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn collect_body_with_magic_precheck_accepts_valid_demon_body() {
+async fn precheck_accepts_body_with_deadbeef_at_bytes_4_7() {
     let body = valid_demon_request_body(0x1234_5678);
-    let result = collect_body_with_magic_precheck(
-        Body::from(body.clone()),
-        MAX_AGENT_MESSAGE_LEN,
-        true,
-        None,
-    )
-    .await;
-    assert_eq!(result.as_deref(), Some(body.as_slice()));
-}
-
-#[tokio::test]
-async fn collect_body_with_magic_precheck_rejects_wrong_magic() {
-    let mut body = valid_demon_request_body(0x1234_5678);
-    body[4..8].copy_from_slice(&0xFEED_FACE_u32.to_be_bytes());
     let result =
-        collect_body_with_magic_precheck(Body::from(body), MAX_AGENT_MESSAGE_LEN, true, None).await;
-    assert!(result.is_none(), "wrong magic must be rejected before full body is buffered");
-}
-
-#[tokio::test]
-async fn collect_body_with_magic_precheck_rejects_body_shorter_than_8_bytes() {
-    let short = vec![0xDE, 0xAD, 0xBE, 0xEF, 0xDE, 0xAD, 0xBE];
-    let result =
-        collect_body_with_magic_precheck(Body::from(short), MAX_AGENT_MESSAGE_LEN, true, None)
+        collect_body_with_magic_precheck(Body::from(body.clone()), MAX_AGENT_MESSAGE_LEN, None)
             .await;
-    assert!(result.is_none(), "body shorter than 8 bytes must be rejected");
+    assert!(result.is_some(), "precheck must not reject bodies with 0xDEADBEEF at bytes 4-7");
 }
 
 #[tokio::test]
-async fn collect_body_with_magic_precheck_rejects_body_exceeding_max_len() {
-    // Construct a body that starts with a valid magic value but exceeds max_len.
-    let mut body = vec![0u8; 9];
-    body[4..8].copy_from_slice(&DEMON_MAGIC_VALUE.to_be_bytes());
-    body.extend(vec![0u8; 10]);
-    let result = collect_body_with_magic_precheck(Body::from(body), 8, true, None).await;
-    assert!(result.is_none(), "body exceeding max_len must be rejected");
-}
-
-#[tokio::test]
-async fn collect_body_with_magic_precheck_rejects_empty_body() {
-    let result =
-        collect_body_with_magic_precheck(Body::empty(), MAX_AGENT_MESSAGE_LEN, true, None).await;
-    assert!(result.is_none(), "empty body must be rejected");
-}
-
-// ── legacy_mode = false (new-protocol listeners) ─────────────────────────────
-
-#[tokio::test]
-async fn non_legacy_precheck_accepts_body_with_deadbeef_at_bytes_4_7() {
-    // Non-legacy listeners must NOT reject bodies with 0xDEADBEEF at bytes 4–7.
-    // For Archon packets bytes 4–7 are agent_id, and for ECDH packets they are part of
-    // the random connection_id — neither is a magic field.  See hxg94.
-    let body = valid_demon_request_body(0x1234_5678);
-    let result = collect_body_with_magic_precheck(
-        Body::from(body.clone()),
-        MAX_AGENT_MESSAGE_LEN,
-        false,
-        None,
-    )
-    .await;
-    assert!(
-        result.is_some(),
-        "non-legacy precheck must not reject bodies with 0xDEADBEEF at bytes 4-7"
-    );
-}
-
-#[tokio::test]
-async fn non_legacy_precheck_accepts_body_without_demon_magic() {
-    // A body without 0xDEADBEEF at bytes 4–7 is accepted by a non-legacy listener.
+async fn precheck_accepts_body_without_demon_magic() {
     let mut body = vec![0u8; 16];
     body[4..8].copy_from_slice(&0xFEED_FACE_u32.to_be_bytes());
-    let result = collect_body_with_magic_precheck(
-        Body::from(body.clone()),
-        MAX_AGENT_MESSAGE_LEN,
-        false,
-        None,
-    )
-    .await;
+    let result =
+        collect_body_with_magic_precheck(Body::from(body.clone()), MAX_AGENT_MESSAGE_LEN, None)
+            .await;
     assert_eq!(result.as_deref(), Some(body.as_slice()), "non-Demon body must pass the precheck");
 }
 
 #[tokio::test]
-async fn non_legacy_precheck_rejects_empty_body() {
-    let result =
-        collect_body_with_magic_precheck(Body::empty(), MAX_AGENT_MESSAGE_LEN, false, None).await;
-    assert!(result.is_none(), "empty body must be rejected regardless of legacy_mode");
+async fn precheck_rejects_empty_body() {
+    let result = collect_body_with_magic_precheck(Body::empty(), MAX_AGENT_MESSAGE_LEN, None).await;
+    assert!(result.is_none(), "empty body must be rejected");
 }
 
 #[tokio::test]
-async fn non_legacy_precheck_rejects_body_shorter_than_8_bytes() {
+async fn precheck_rejects_body_shorter_than_12_bytes() {
     let short = vec![0u8; 7];
     let result =
-        collect_body_with_magic_precheck(Body::from(short), MAX_AGENT_MESSAGE_LEN, false, None)
-            .await;
-    assert!(
-        result.is_none(),
-        "body shorter than 8 bytes must be rejected regardless of legacy_mode"
-    );
+        collect_body_with_magic_precheck(Body::from(short), MAX_AGENT_MESSAGE_LEN, None).await;
+    assert!(result.is_none(), "body shorter than 12 bytes must be rejected");
 }
 
-// ── non-legacy listener integration test ─────────────────────────────────────
+// ── listener integration test ─────────────────────────────────────────────────
 
 #[tokio::test]
-async fn non_legacy_http_listener_rejects_demon_packet_at_pre_filter()
--> Result<(), Box<dyn std::error::Error>> {
-    // Spin up a non-legacy listener (legacy_mode = false) and verify it returns
-    // a 404 (fake) for any Demon packet bearing the 0xDEADBEEF magic, before
-    // any DB look-up is attempted.
+async fn http_listener_rejects_demon_packet_at_pre_filter() -> Result<(), Box<dyn std::error::Error>>
+{
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets)
-        .with_demon_allow_legacy_ctr(true);
+    let manager = ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets);
     let port = available_port()?;
 
     let config = ListenerConfig::from(HttpListenerConfig {
@@ -148,7 +73,6 @@ async fn non_legacy_http_listener_rejects_demon_packet_at_pre_filter()
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: false,
         suppress_opsec_warnings: true,
     });
     manager.create(config).await?;

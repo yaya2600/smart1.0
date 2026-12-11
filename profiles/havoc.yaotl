@@ -18,7 +18,6 @@ Listeners {
         PortBind     = 443
         PortConn     = 443
         Secure       = false
-        LegacyMode   = true
     }
 }
 
@@ -42,12 +41,6 @@ Demon {
     # 载荷握手解密失败（decrypted agent id does not match header）。
     # 固定后载荷与监听器跨重启保持一致。仅开发环境使用固定值。
     InitSecret = "smartlink-dev-0a4f8c2e9b7d4136a5e8c0f2d1b39a47"
-
-    # Set AllowLegacyCtr = true ONLY when using unmodified Havoc Demon or Archon
-    # builds that do not negotiate INIT_EXT_MONOTONIC_CTR.  Legacy CTR mode resets
-    # the AES-CTR keystream to offset 0 every packet (two-time-pad risk).
-    # Default: false (rejects legacy-mode agents).
-    AllowLegacyCtr = true
 
     Injection {
         Spawn64 = "C:\\Windows\\System32\\notepad.exe"

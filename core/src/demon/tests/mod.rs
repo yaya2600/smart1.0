@@ -13,18 +13,8 @@ use red_cell_common::{AgentEncryptionInfo, AgentRecord};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::DemonPacketParser;
+use super::INIT_EXT_MONOTONIC_CTR;
 use crate::{AgentRegistry, Database};
-
-/// Create a packet parser that accepts legacy-CTR registrations.
-///
-/// Use this in tests that send `build_init_packet` (no `INIT_EXT_MONOTONIC_CTR`
-/// flag) and expect the registration to succeed.  The production default is
-/// `allow_legacy_ctr = false`; tests that exercise the rejection path should use
-/// `DemonPacketParser::new(registry)` directly.
-fn legacy_parser(registry: AgentRegistry) -> DemonPacketParser {
-    DemonPacketParser::new(registry).with_allow_legacy_ctr(true)
-}
 
 /// Generate a non-degenerate test key from a seed byte.
 /// Each byte differs, so no repeating-pattern check will flag it.
@@ -72,9 +62,14 @@ fn build_init_metadata(agent_id: u32) -> Vec<u8> {
     build_init_metadata_with_kill_date_and_working_hours(agent_id, 1_893_456_000, 0b101010)
 }
 
-/// Build init metadata with trailing extension flags (Specter-style).
+/// 构造不带扩展标志的旧版 Demon 注册元数据，仅用于验证服务端拒绝非单调 CTR 降级包。
+fn build_init_metadata_legacy(agent_id: u32) -> Vec<u8> {
+    build_init_metadata_raw(agent_id, 1_893_456_000, 0b101010)
+}
+
+/// Build init metadata with explicit trailing extension flags.
 fn build_init_metadata_with_ext_flags(agent_id: u32, ext_flags: u32) -> Vec<u8> {
-    let mut metadata = build_init_metadata(agent_id);
+    let mut metadata = build_init_metadata_legacy(agent_id);
     metadata.extend_from_slice(&u32_be(ext_flags));
     metadata
 }
@@ -88,6 +83,12 @@ fn build_init_metadata_with_kill_date_and_working_hours(
     kill_date: u64,
     working_hours: i32,
 ) -> Vec<u8> {
+    let mut metadata = build_init_metadata_raw(agent_id, kill_date, working_hours);
+    metadata.extend_from_slice(&u32_be(INIT_EXT_MONOTONIC_CTR));
+    metadata
+}
+
+fn build_init_metadata_raw(agent_id: u32, kill_date: u64, working_hours: i32) -> Vec<u8> {
     let mut metadata = Vec::new();
     metadata.extend_from_slice(&u32_be(agent_id));
     add_str(&mut metadata, "wkstn-01");
@@ -120,6 +121,25 @@ fn build_init_packet(
     iv: [u8; AGENT_IV_LENGTH],
 ) -> Vec<u8> {
     build_init_packet_with_working_hours(agent_id, key, iv, 0b101010)
+}
+
+/// 构造不带扩展标志的旧版 Demon 注册包，用于负向用例验证 `LegacyCtrNotAllowed`。
+fn build_legacy_init_packet(
+    agent_id: u32,
+    key: [u8; AGENT_KEY_LENGTH],
+    iv: [u8; AGENT_IV_LENGTH],
+) -> Vec<u8> {
+    let metadata = build_init_metadata_legacy(agent_id);
+    let encrypted =
+        encrypt_agent_data(&key, &iv, &metadata).expect("metadata encryption should succeed");
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&u32_be(u32::from(DemonCommand::DemonInit)));
+    payload.extend_from_slice(&u32_be(7));
+    payload.extend_from_slice(&key);
+    payload.extend_from_slice(&iv);
+    payload.extend_from_slice(&encrypted);
+
+    DemonEnvelope::new(agent_id, payload).expect("init envelope should be valid").to_bytes()
 }
 
 /// Build an init packet with trailing extension flags (Specter-style).

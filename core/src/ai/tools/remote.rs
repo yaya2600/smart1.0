@@ -38,13 +38,6 @@ const MAX_TIMEOUT_SECS: u64 = 300;
 /// 未指定超时时的默认值（秒），与 GUI 命令层口径一致。
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
 
-/// 会话命令名：列出已保存的远程目标。
-const COMMAND_LIST_TARGETS: &str = "remote.list_targets";
-/// 会话命令名：在 SSH 目标上执行一条命令。
-const COMMAND_SSH_EXEC: &str = "remote.ssh_exec";
-/// 会话命令名：列出进程内的远程会话快照。
-const COMMAND_SESSION_LIST: &str = "remote.session_list";
-
 /// 返回字段名：远端退出码。
 const FIELD_EXIT_STATUS: &str = "exitStatus";
 /// 返回字段名：标准输出。
@@ -118,20 +111,8 @@ const PROTOCOL_RDP: &str = "rdp";
 
 /// 会话命令名：新增或更新远程目标。
 const COMMAND_TARGET_UPSERT: &str = "remote.target_upsert";
-/// 会话命令名：删除远程目标。
-const COMMAND_TARGET_DELETE: &str = "remote.target_delete";
 /// 会话命令名：开启 SSH 交互式 PTY 会话。
 const COMMAND_SSH_OPEN: &str = "remote.ssh_open";
-/// 会话命令名：从 PTY 输出缓冲读增量。
-const COMMAND_SSH_READ: &str = "remote.ssh_read";
-/// 会话命令名：向 PTY 写入数据。
-const COMMAND_SSH_WRITE: &str = "remote.ssh_write";
-/// 会话命令名：调整 PTY 窗口尺寸。
-const COMMAND_SSH_RESIZE: &str = "remote.ssh_resize";
-/// 会话命令名：关闭 SSH PTY 会话。
-const COMMAND_SSH_CLOSE: &str = "remote.ssh_close";
-/// 会话命令名：关闭任意协议的远程会话。
-const COMMAND_SESSION_CLOSE: &str = "remote.session_close";
 
 /// 返回字段名：会话所属协议（`ssh` / `rdp`）。
 const FIELD_PROTOCOL: &str = "protocol";
@@ -198,12 +179,7 @@ const MAX_SESSION_ID: u64 = u64::MAX;
 ///
 /// 结果统一带 `source: "target"`：这里列的就是目标簿本身。
 pub async fn run_list(core: &dyn CoreDispatch) -> Result<ToolOutcome, ToolError> {
-    let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_LIST_TARGETS.to_owned(),
-            params: json!({}),
-        })
-        .await?;
+    let data = core.dispatch(CoreCommand::RemoteListTargets).await?;
     Ok(ToolOutcome::text(with_source(data, SOURCE_TARGET, &[])))
 }
 
@@ -212,12 +188,7 @@ pub async fn run_list(core: &dyn CoreDispatch) -> Result<ToolOutcome, ToolError>
 /// 会话快照里没有 `targetId`，无法反推是目标开会话还是内联连接，
 /// 因此统一标 `source: "adhoc"`（「不来自目标簿」的唯一诚实取值）。
 pub async fn run_session_list(core: &dyn CoreDispatch) -> Result<ToolOutcome, ToolError> {
-    let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_SESSION_LIST.to_owned(),
-            params: json!({}),
-        })
-        .await?;
+    let data = core.dispatch(CoreCommand::RemoteSessionList).await?;
     Ok(ToolOutcome::text(with_source(data, SOURCE_ADHOC, &[])))
 }
 
@@ -243,16 +214,14 @@ pub async fn run_ssh_exec(
         .optional_u64(ARG_TIMEOUT_SECS, MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS)?
         .unwrap_or(DEFAULT_TIMEOUT_SECS);
 
-    // 用 Map 显式构造，保证下发的键就是模型看到的 camelCase 名称。
-    let mut params = serde_json::Map::new();
-    params.insert(ARG_TARGET_ID.to_owned(), json!(target_id));
-    params.insert(ARG_COMMAND.to_owned(), json!(command));
-    params.insert(ARG_TIMEOUT_SECS.to_owned(), json!(timeout_secs));
+    let target_id_i64 = i64::try_from(target_id)
+        .map_err(|_| ToolError::invalid(format!("参数 `{ARG_TARGET_ID}` 超出范围")))?;
 
     let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_SSH_EXEC.to_owned(),
-            params: Value::Object(params),
+        .dispatch(CoreCommand::RemoteSshExec {
+            target_id: target_id_i64,
+            command: command.to_owned(),
+            timeout_secs,
         })
         .await?;
 
@@ -423,22 +392,17 @@ pub async fn run_target_delete(
 ) -> Result<ToolOutcome, ToolError> {
     let target_id = required_target_id(args)?;
 
-    let mut params = serde_json::Map::new();
-    params.insert(ARG_TARGET_ID.to_owned(), json!(target_id));
+    let target_id_i64 = i64::try_from(target_id)
+        .map_err(|_| ToolError::invalid(format!("参数 `{ARG_TARGET_ID}` 超出范围")))?;
 
-    let removed = match core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_TARGET_DELETE.to_owned(),
-            params: Value::Object(params),
-        })
-        .await
-    {
-        Ok(_) => true,
-        // 派发层对缺行先判 NOT_FOUND；删除本身幂等，工具层把它兜成 removed:false。
-        // 为什么不改派发层：GUI 与 AI 共用那段代码，改它会连带改变 GUI 的报错口径。
-        Err(error) if error.code == CODE_NOT_FOUND => false,
-        Err(error) => return Err(error),
-    };
+    let removed =
+        match core.dispatch(CoreCommand::RemoteTargetDelete { target_id: target_id_i64 }).await {
+            Ok(_) => true,
+            // 派发层对缺行先判 NOT_FOUND；删除本身幂等，工具层把它兜成 removed:false。
+            // 为什么不改派发层：GUI 与 AI 共用那段代码，改它会连带改变 GUI 的报错口径。
+            Err(error) if error.code == CODE_NOT_FOUND => false,
+            Err(error) => return Err(error),
+        };
 
     tracing::info!(
         target: crate::remote::REMOTE_LOG_TARGET,
@@ -562,19 +526,11 @@ pub async fn run_ssh_read(
         Some(limit) => limit.min(result_page_bytes as u64),
         None => result_page_bytes as u64,
     };
-    // 预算为 0 时仍向下发 1 字节，避免派发层把 0 当成非法参数；截断仍按 0 执行。
-    let dispatch_budget = budget.max(MIN_READ_BYTES);
-
-    let mut params = serde_json::Map::new();
-    params.insert(ARG_SESSION_ID.to_owned(), json!(session_id));
-    params.insert(ARG_CURSOR.to_owned(), json!(cursor));
-    params.insert(ARG_MAX_BYTES.to_owned(), json!(dispatch_budget));
+    let dispatch_budget =
+        usize::try_from(budget.max(MIN_READ_BYTES)).unwrap_or(MAX_READ_BYTES as usize);
 
     let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_SSH_READ.to_owned(),
-            params: Value::Object(params),
-        })
+        .dispatch(CoreCommand::RemoteSshRead { session_id, cursor, max_bytes: dispatch_budget })
         .await?;
 
     let raw_text = data.get(FIELD_TEXT).and_then(Value::as_str).unwrap_or_default();
@@ -632,16 +588,7 @@ pub async fn run_ssh_write(
     // `bytes` 只算用户给的内容，不含工具层自动补的换行；补没补看 appendedNewline。
     let bytes = data_text.len();
 
-    let mut params = serde_json::Map::new();
-    params.insert(ARG_SESSION_ID.to_owned(), json!(session_id));
-    params.insert(ARG_DATA.to_owned(), Value::String(payload));
-
-    let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_SSH_WRITE.to_owned(),
-            params: Value::Object(params),
-        })
-        .await?;
+    let data = core.dispatch(CoreCommand::RemoteSshWrite { session_id, data: payload }).await?;
 
     tracing::info!(
         target: crate::remote::REMOTE_LOG_TARGET,
@@ -675,16 +622,13 @@ pub async fn run_ssh_resize(
         .optional_u64(ARG_ROWS, MIN_PTY_ROWS, MAX_PTY_ROWS)?
         .ok_or_else(|| ToolError::invalid(format!("缺少必填参数 `{ARG_ROWS}`")))?;
 
-    let mut params = serde_json::Map::new();
-    params.insert(ARG_SESSION_ID.to_owned(), json!(session_id));
-    params.insert(ARG_COLS.to_owned(), json!(cols));
-    params.insert(ARG_ROWS.to_owned(), json!(rows));
+    let cols_u16 = u16::try_from(cols)
+        .map_err(|_| ToolError::invalid(format!("参数 `{ARG_COLS}` 超出范围")))?;
+    let rows_u16 = u16::try_from(rows)
+        .map_err(|_| ToolError::invalid(format!("参数 `{ARG_ROWS}` 超出范围")))?;
 
     let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_SSH_RESIZE.to_owned(),
-            params: Value::Object(params),
-        })
+        .dispatch(CoreCommand::RemoteSshResize { session_id, cols: cols_u16, rows: rows_u16 })
         .await?;
 
     tracing::info!(
@@ -705,15 +649,7 @@ pub async fn run_ssh_close(
 ) -> Result<ToolOutcome, ToolError> {
     let session_id = required_session_id(args)?;
 
-    let mut params = serde_json::Map::new();
-    params.insert(ARG_SESSION_ID.to_owned(), json!(session_id));
-
-    let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_SSH_CLOSE.to_owned(),
-            params: Value::Object(params),
-        })
-        .await?;
+    let data = core.dispatch(CoreCommand::RemoteSshClose { session_id }).await?;
 
     tracing::info!(
         target: crate::remote::REMOTE_LOG_TARGET,
@@ -735,18 +671,9 @@ pub async fn run_session_close(
 ) -> Result<ToolOutcome, ToolError> {
     let session_id = required_session_id(args)?;
 
-    let mut params = serde_json::Map::new();
-    params.insert(ARG_SESSION_ID.to_owned(), json!(session_id));
-
     // 关闭是幂等动作：会话本来就不在（NOT_FOUND）也算完成，只是 closed:false。
     // 与 remote_ssh_close 对齐，重复调用不该让模型以为失败。
-    let data = match core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_SESSION_CLOSE.to_owned(),
-            params: Value::Object(params),
-        })
-        .await
-    {
+    let data = match core.dispatch(CoreCommand::RemoteSessionClose { session_id }).await {
         Ok(data) => Some(data),
         Err(error) if error.code == CODE_NOT_FOUND => None,
         Err(error) => return Err(error),
@@ -850,13 +777,7 @@ mod tests {
         let error = run_list(&core).await.expect_err("数据库不可用");
 
         assert_eq!(error.code, "DB_ERROR");
-        assert_eq!(
-            core.take_seen(),
-            vec![CoreCommand::SessionCommand {
-                command: COMMAND_LIST_TARGETS.to_owned(),
-                params: json!({}),
-            }]
-        );
+        assert_eq!(core.take_seen(), vec![CoreCommand::RemoteListTargets]);
     }
 
     /// 恰好等于预算不截断；多一个字节才截断，字节数按原始长度上报。
@@ -926,16 +847,14 @@ mod tests {
         run_ssh_exec(&core, &json!({ "targetId": 7, "command": "whoami" }), 64)
             .await
             .expect("执行成功");
-        let seen = core.take_seen();
-        match &seen[0] {
-            CoreCommand::SessionCommand { command, params } => {
-                assert_eq!(command, COMMAND_SSH_EXEC);
-                assert_eq!(params["targetId"], 7);
-                assert_eq!(params["command"], "whoami");
-                assert_eq!(params["timeoutSecs"], DEFAULT_TIMEOUT_SECS);
-            }
-            other => panic!("期望 SessionCommand，收到 {other:?}"),
-        }
+        assert_eq!(
+            core.take_seen(),
+            vec![CoreCommand::RemoteSshExec {
+                target_id: 7,
+                command: "whoami".to_owned(),
+                timeout_secs: DEFAULT_TIMEOUT_SECS,
+            }]
+        );
 
         let core = ScriptedCore::new(Ok(json!({})));
         let error = run_ssh_exec(
@@ -1004,13 +923,7 @@ mod tests {
         let outcome = run_target_delete(&core, &json!({ "targetId": 9 })).await.expect("删除成功");
         assert_eq!(outcome.structured["removed"], true);
         assert_eq!(outcome.structured["source"], SOURCE_TARGET);
-        match &core.take_seen()[0] {
-            CoreCommand::SessionCommand { command, params } => {
-                assert_eq!(command, COMMAND_TARGET_DELETE);
-                assert_eq!(params["targetId"], 9);
-            }
-            other => panic!("期望 SessionCommand，收到 {other:?}"),
-        }
+        assert_eq!(core.take_seen(), vec![CoreCommand::RemoteTargetDelete { target_id: 9 }]);
 
         let core = ScriptedCore::new(Ok(json!({})));
         let error = run_target_delete(&core, &json!({})).await.expect_err("缺少目标 id");
@@ -1064,15 +977,10 @@ mod tests {
         assert_eq!(outcome.structured["totalBytes"], Value::Null);
         assert_eq!(outcome.structured["cursor"], 12);
         assert_eq!(outcome.structured["source"], SOURCE_ADHOC);
-        match &core.take_seen()[0] {
-            CoreCommand::SessionCommand { command, params } => {
-                assert_eq!(command, COMMAND_SSH_READ);
-                assert_eq!(params["sessionId"], 2);
-                assert_eq!(params["cursor"], 5);
-                assert_eq!(params["maxBytes"], 7);
-            }
-            other => panic!("期望 SessionCommand，收到 {other:?}"),
-        }
+        assert_eq!(
+            core.take_seen(),
+            vec![CoreCommand::RemoteSshRead { session_id: 2, cursor: 5, max_bytes: 7 }]
+        );
     }
 
     /// 游标别名 sinceOffset 生效，cursor 缺省时用它。
@@ -1082,12 +990,10 @@ mod tests {
         run_ssh_read(&core, &json!({ "sessionId": 2, "sinceOffset": 42 }), 64)
             .await
             .expect("读取成功");
-        match &core.take_seen()[0] {
-            CoreCommand::SessionCommand { params, .. } => {
-                assert_eq!(params["cursor"], 42);
-            }
-            other => panic!("期望 SessionCommand，收到 {other:?}"),
-        }
+        assert_eq!(
+            core.take_seen(),
+            vec![CoreCommand::RemoteSshRead { session_id: 2, cursor: 42, max_bytes: 64 }]
+        );
     }
 
     /// 写入：newline=true 自动补换行；bytes 不含补出的换行，appendedNewline 说明补了。
@@ -1101,13 +1007,10 @@ mod tests {
         assert_eq!(outcome.structured["bytes"], 2);
         assert_eq!(outcome.structured["appendedNewline"], true);
         assert_eq!(outcome.structured["source"], SOURCE_ADHOC);
-        match &core.take_seen()[0] {
-            CoreCommand::SessionCommand { command, params } => {
-                assert_eq!(command, COMMAND_SSH_WRITE);
-                assert_eq!(params["data"], "ls\n");
-            }
-            other => panic!("期望 SessionCommand，收到 {other:?}"),
-        }
+        assert_eq!(
+            core.take_seen(),
+            vec![CoreCommand::RemoteSshWrite { session_id: 2, data: "ls\n".to_owned() }]
+        );
     }
 
     /// 改窗口：列或行越界在工具层拒绝。
@@ -1127,15 +1030,13 @@ mod tests {
         let core = ScriptedCore::new(Ok(json!({})));
         run_ssh_close(&core, &json!({ "sessionId": 5 })).await.expect("关闭 PTY");
         run_session_close(&core, &json!({ "sessionId": 5 })).await.expect("关闭会话");
-        let seen = core.take_seen();
-        let commands: Vec<&str> = seen
-            .iter()
-            .map(|command| match command {
-                CoreCommand::SessionCommand { command, .. } => command.as_str(),
-                other => panic!("期望 SessionCommand，收到 {other:?}"),
-            })
-            .collect();
-        assert_eq!(commands, vec![COMMAND_SSH_CLOSE, COMMAND_SESSION_CLOSE]);
+        assert_eq!(
+            core.take_seen(),
+            vec![
+                CoreCommand::RemoteSshClose { session_id: 5 },
+                CoreCommand::RemoteSessionClose { session_id: 5 },
+            ]
+        );
     }
 
     /// 删除不存在的目标按幂等成功返回：removed:false，不是错误。
@@ -1174,12 +1075,12 @@ mod tests {
         run_ssh_exec(&core, &json!({ "targetId": 10, "command": "true" }), 64)
             .await
             .expect("targetId 可用");
-        let sent: Vec<u64> = core
+        let sent: Vec<i64> = core
             .take_seen()
             .iter()
             .map(|command| match command {
-                CoreCommand::SessionCommand { params, .. } => params["targetId"].as_u64().unwrap(),
-                other => panic!("期望 SessionCommand，收到 {other:?}"),
+                CoreCommand::RemoteSshExec { target_id, .. } => *target_id,
+                other => panic!("期望 RemoteSshExec，收到 {other:?}"),
             })
             .collect();
         assert_eq!(sent, vec![9, 10]);

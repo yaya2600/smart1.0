@@ -21,13 +21,12 @@ mod zig;
 // ── Shared test helpers ──────────────────────────────────────────────────
 
 pub(super) fn create_payload_assets(repo_root: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let payload_root = repo_root.join("agent/demon/payloads");
-    std::fs::create_dir_all(payload_root.join("Demon"))?;
-    std::fs::write(payload_root.join("Shellcode.x64.bin"), [0x90, 0x90])?;
-    std::fs::write(payload_root.join("Shellcode.x86.bin"), [0x90, 0x90])?;
-    std::fs::write(payload_root.join("DllLdr.x64.bin"), [0x55, 0x48])?;
+    std::fs::create_dir_all(repo_root.join("agent/archon"))?;
     let templates_dir = repo_root.join("payloads/templates");
     std::fs::create_dir_all(&templates_dir)?;
+    std::fs::write(templates_dir.join("Shellcode.x64.bin"), [0x90, 0x90])?;
+    std::fs::write(templates_dir.join("Shellcode.x86.bin"), [0x90, 0x90])?;
+    std::fs::write(templates_dir.join("DllLdr.x64.bin"), [0x55, 0x48])?;
     std::fs::write(templates_dir.join("MainStager.c"), "int main(void){return 0;}")?;
     Ok(())
 }

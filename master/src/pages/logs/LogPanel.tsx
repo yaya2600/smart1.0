@@ -14,15 +14,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { IconSearch } from "../../components/icons";
 import { useToast } from "../../components/ui/toast";
 import { logsList, logsTail } from "../../lib/commands";
+import { onLogUpdated, type Unlisten } from "../../lib/events";
 import { formatClock } from "../../lib/listenerFormat";
 import { LogStream } from "./LogStream";
 import {
-  FILE_REFRESH_MS,
   LEVEL_TABS,
   MAX_BUFFER_LINES,
   MAX_DRAIN_ROUNDS,
   NEAR_BOTTOM_PX,
-  POLL_INTERVAL_MS,
   errorText,
 } from "./logsView";
 import {
@@ -91,30 +90,24 @@ export function LogPanel() {
     setAutoFollow(true);
   }, [fileName]);
 
-  // 文件列表：首屏拉一次，之后每 10 秒刷新；当前文件被环形覆盖删除时自动切到最新文件。
+  // 文件列表：首屏拉取 + 收到滚动/切回前台事件时刷新（零定时轮询）。
+  const loadFiles = useCallback(async () => {
+    try {
+      const list = await logsList<LogFileEntry[]>();
+      setFiles(list);
+      setListError(null);
+      setFileName((previous) => {
+        if (previous && list.some((entry) => entry.name === previous)) return previous;
+        return list[0]?.name ?? "";
+      });
+    } catch (error) {
+      setListError(errorText(error));
+    }
+  }, []);
+
   useEffect(() => {
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const list = await logsList<LogFileEntry[]>();
-        if (cancelled) return;
-        setFiles(list);
-        setListError(null);
-        setFileName((previous) => {
-          if (previous && list.some((entry) => entry.name === previous)) return previous;
-          return list[0]?.name ?? "";
-        });
-      } catch (error) {
-        if (!cancelled) setListError(errorText(error));
-      }
-    };
-    void load();
-    const timer = window.setInterval(() => void load(), FILE_REFRESH_MS);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [reloadKey]);
+    void loadFiles();
+  }, [reloadKey, loadFiles]);
 
   // 拉一轮增量；reset 时清屏重读，truncated 时最多再追 MAX_DRAIN_ROUNDS 轮。
   const readOnce = useCallback(async () => {
@@ -159,13 +152,36 @@ export function LogPanel() {
     }
   }, [fileName]);
 
-  // 轮询：文件选中且未暂停时立即拉一轮，随后按固定间隔增量读取。
+  // 事件驱动增量读取：选中文件立即拉一轮，之后仅在收到后端 `log:updated` 推送时增量拉取（零轮询）。
   useEffect(() => {
     if (!fileName || paused) return;
+    let cancelled = false;
+    let unlisten: Unlisten | undefined;
     void readOnce();
-    const timer = window.setInterval(() => void readOnce(), POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [fileName, paused, readOnce]);
+    void onLogUpdated((event) => {
+      if (cancelled) return;
+      if (event.rolled) {
+        void loadFiles();
+      }
+      if (!event.fileName || event.fileName === fileNameRef.current) {
+        void readOnce();
+      }
+    })
+      .then((fn) => {
+        if (cancelled) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {
+        // 非 Tauri 预览环境忽略订阅失败
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [fileName, paused, readOnce, loadFiles]);
 
   // 过滤后的行；级别与关键词都为空时就是整个缓冲。
   const viewLines = useMemo(() => filterLines(lines, { query, level }), [lines, query, level]);
@@ -315,7 +331,7 @@ export function LogPanel() {
           <span className="foot-sep" aria-hidden="true" />
           <span>最后刷新 {formatClock(lastRefresh)}</span>
           <span className="foot-sep" aria-hidden="true" />
-          <span>{paused ? "已暂停" : `每 ${POLL_INTERVAL_MS / 1000} 秒增量读取`}</span>
+          <span>{paused ? "已暂停" : "实时事件推送"}</span>
         </div>
       </footer>
     </div>

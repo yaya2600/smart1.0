@@ -15,9 +15,41 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
+use tokio::sync::broadcast;
 use tracing_subscriber::fmt::MakeWriter;
+
+/// 日志文件写入通知通道容量：日志高频写入时允许慢订阅方丢弃中间帧，只按最新信号增量拉取。
+const LOG_NOTIFY_CHANNEL_CAPACITY: usize = 64;
+
+/// 日志文件落盘通知：供 UI 日志页按事件即时增量读取，替代定时轮询。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogFileNotification {
+    /// 刚刚发生写入或滚动的日志文件名（纯文件名，不含目录）。
+    pub file_name: String,
+    /// 本次写入是否触发了滚动换新文件（`true` 时前端需刷新文件列表）。
+    pub rolled: bool,
+}
+
+/// 进程级日志写入通知广播器（懒初始化；无订阅方时 `send` 直接丢弃，零额外开销）。
+fn log_notify_sender() -> &'static broadcast::Sender<LogFileNotification> {
+    static SENDER: OnceLock<broadcast::Sender<LogFileNotification>> = OnceLock::new();
+    SENDER.get_or_init(|| {
+        let (tx, _) = broadcast::channel(LOG_NOTIFY_CHANNEL_CAPACITY);
+        tx
+    })
+}
+
+/// 订阅进程内文件日志的写入/滚动通知。
+pub fn subscribe_log_notifications() -> broadcast::Receiver<LogFileNotification> {
+    log_notify_sender().subscribe()
+}
+
+/// 发送一次非阻塞日志写入通知；没有任何订阅方时静默忽略。
+fn notify_log_written(file_name: String, rolled: bool) {
+    let _ = log_notify_sender().send(LogFileNotification { file_name, rolled });
+}
 
 /// 单个日志文件的大小上限：50 MB（与 AGENTS.md 日志规范一致）。
 pub(super) const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
@@ -91,10 +123,15 @@ impl SizeRollingWriter {
 impl SizeRollingWriter {
     /// 追加一段字节；`tracing` 的 `fmt` layer 与单测都走这里。
     fn write_bytes(&self, buf: &[u8]) -> io::Result<usize> {
-        let mut inner = self.lock_inner();
-        inner.ensure_room(buf.len() as u64)?;
-        inner.file.write_all(buf)?;
-        inner.written = inner.written.saturating_add(buf.len() as u64);
+        let (file_name, rolled) = {
+            let mut inner = self.lock_inner();
+            let rolled = inner.ensure_room(buf.len() as u64)?;
+            inner.file.write_all(buf)?;
+            inner.written = inner.written.saturating_add(buf.len() as u64);
+            (inner.current_file_name(), rolled)
+        };
+        // 释放文件互斥锁后再发广播，避免与订阅端或其它日志线程形成锁竞争。
+        notify_log_written(file_name, rolled);
         Ok(buf.len())
     }
 
@@ -125,15 +162,25 @@ impl Write for &SizeRollingWriter {
 }
 
 impl Inner {
+    /// 当前正在写入的纯文件名（如 `SmartLink-20261211-01234.01.log`）。
+    fn current_file_name(&self) -> String {
+        format!(
+            "{}{FILE_SUFFIX_SEPARATOR}{:02}{FILE_SUFFIX_SEPARATOR}{FILE_EXTENSION}",
+            self.prefix, self.index
+        )
+    }
+
     /// 确认当前文件还能容纳 `incoming` 字节；放不下就先滚动。
     ///
+    /// 返回 `true` 表示本次发生了滚动换文件。
     /// `written == 0` 时即使单条记录超限也照写，避免「一条巨长日志
     /// 把滚动逻辑打成死循环」。
-    fn ensure_room(&mut self, incoming: u64) -> io::Result<()> {
+    fn ensure_room(&mut self, incoming: u64) -> io::Result<bool> {
         if self.written == 0 || self.written.saturating_add(incoming) <= self.limit {
-            return Ok(());
+            return Ok(false);
         }
-        self.rotate()
+        self.rotate()?;
+        Ok(true)
     }
 
     /// 切到下一个序号文件；20 之后回卷到 01 并截断旧内容。

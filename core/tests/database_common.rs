@@ -105,7 +105,6 @@ pub fn sample_listener() -> ListenerConfig {
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     })
 }

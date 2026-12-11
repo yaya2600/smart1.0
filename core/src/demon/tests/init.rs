@@ -3,11 +3,11 @@ use red_cell_common::demon::{DEMON_MAGIC_VALUE, DemonCommand, DemonEnvelope};
 use time::macros::datetime;
 
 use super::{
-    build_init_metadata, build_init_metadata_with_ext_flags, build_init_packet,
-    build_init_packet_with_ext_flags, build_init_packet_with_kill_date_and_working_hours,
-    build_init_packet_with_working_hours, build_plaintext_zero_iv_init_packet,
-    build_plaintext_zero_key_init_packet, legacy_parser, temp_db_path, test_iv, test_key,
-    test_registry, u32_be,
+    build_init_metadata, build_init_metadata_legacy, build_init_metadata_with_ext_flags,
+    build_init_packet, build_init_packet_with_ext_flags,
+    build_init_packet_with_kill_date_and_working_hours, build_init_packet_with_working_hours,
+    build_legacy_init_packet, build_plaintext_zero_iv_init_packet,
+    build_plaintext_zero_key_init_packet, temp_db_path, test_iv, test_key, test_registry, u32_be,
 };
 use crate::demon::{
     DemonPacketParser, DemonParserError, INIT_EXT_ARCHON_BODY_BE, INIT_EXT_MONOTONIC_CTR,
@@ -18,7 +18,7 @@ use crate::{AgentRegistry, Database};
 #[tokio::test]
 async fn parse_registers_new_agent_from_demon_init() {
     let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     let key = test_key(0x41);
     let iv = test_iv(0x24);
     let packet = build_init_packet(0x1234_5678, key, iv);
@@ -52,7 +52,7 @@ async fn parse_registers_new_agent_from_demon_init() {
 #[tokio::test]
 async fn parse_preserves_signed_working_hours_bitmask_from_demon_init() {
     let registry = test_registry().await;
-    let parser = legacy_parser(registry);
+    let parser = DemonPacketParser::new(registry);
     let key = test_key(0x41);
     let iv = test_iv(0x24);
     let working_hours = i32::MIN | 0x2A;
@@ -73,7 +73,7 @@ async fn parse_preserves_signed_working_hours_bitmask_from_demon_init() {
 #[tokio::test]
 async fn parse_stores_no_kill_date_when_init_kill_date_is_zero() {
     let registry = test_registry().await;
-    let parser = legacy_parser(registry);
+    let parser = DemonPacketParser::new(registry);
     let key = test_key(0x51);
     let iv = test_iv(0x34);
     let packet =
@@ -94,7 +94,7 @@ async fn parse_stores_no_kill_date_when_init_kill_date_is_zero() {
 #[tokio::test]
 async fn parse_for_listener_persists_accepting_listener_name() {
     let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     let packet = build_init_packet(0x2233_4455, test_key(0x31), test_iv(0x42));
 
     parser
@@ -108,7 +108,7 @@ async fn parse_for_listener_persists_accepting_listener_name() {
 #[tokio::test]
 async fn parse_returns_reconnect_for_existing_agent_init_probe() {
     let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     let key = test_key(0x41);
     let iv = test_iv(0x24);
     let init_packet = build_init_packet(0x1111_2222, key, iv);
@@ -144,7 +144,7 @@ async fn parse_returns_reconnect_for_existing_agent_init_probe() {
 #[tokio::test]
 async fn parse_reinit_updates_existing_agent_and_returns_reinit_packet() {
     let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     let agent_id = 0x1111_2222;
     let first_key = test_key(0x41);
     let first_iv = test_iv(0x24);
@@ -194,7 +194,7 @@ async fn parse_reinit_updates_existing_agent_and_returns_reinit_packet() {
 #[tokio::test]
 async fn parse_reinit_preserves_operator_note() {
     let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     let agent_id = 0x3344_5566;
     let key = test_key(0x10);
     let iv = test_iv(0x20);
@@ -222,7 +222,7 @@ async fn parse_reinit_preserves_operator_note() {
 #[tokio::test]
 async fn parse_reinit_reactivates_dead_agent() {
     let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     let agent_id = 0xDEAD_0001;
     let key = test_key(0x30);
     let iv = test_iv(0x40);
@@ -257,7 +257,7 @@ async fn parse_reinit_reactivates_dead_agent() {
 #[tokio::test]
 async fn parse_reinit_rejects_mismatched_key_material() {
     let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     let agent_id = 0xBEEF_0001;
     let init_packet = build_init_packet(agent_id, test_key(0xAA), test_iv(0xBB));
     parser
@@ -290,7 +290,7 @@ async fn parse_reinit_rejects_mismatched_key_material() {
 #[tokio::test]
 async fn parse_reinit_rejects_mismatched_iv_only() {
     let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     let agent_id = 0xBEEF_0002;
     let key = test_key(0xAA);
     let init_packet = build_init_packet(agent_id, key, test_iv(0xBB));
@@ -415,7 +415,7 @@ async fn parse_rejects_init_when_registry_limit_is_reached() {
     let database =
         Database::connect(temp_db_path()).await.expect("temp database should initialize");
     let registry = AgentRegistry::with_max_registered_agents(database, 1);
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
 
     parser
         .parse_at(
@@ -593,8 +593,7 @@ async fn parse_returns_buffer_too_short_for_truncated_demon_init_payload() {
 async fn parse_init_with_init_secret_derives_different_session_keys() {
     let registry = test_registry().await;
     let secret = b"test-server-secret-value".to_vec();
-    let parser = DemonPacketParser::with_init_secret(registry.clone(), Some(secret))
-        .with_allow_legacy_ctr(true);
+    let parser = DemonPacketParser::with_init_secret(registry.clone(), Some(secret));
     let key = test_key(0x41);
     let iv = test_iv(0x24);
     let packet = build_init_packet(0xAABB_CCDD, key, iv);
@@ -628,7 +627,7 @@ async fn parse_init_with_init_secret_derives_different_session_keys() {
 #[tokio::test]
 async fn parse_init_without_init_secret_stores_raw_keys() {
     let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
+    let parser = DemonPacketParser::new(registry.clone());
     let key = test_key(0x41);
     let iv = test_iv(0x24);
     let packet = build_init_packet(0xDDCC_BBAA, key, iv);
@@ -689,8 +688,7 @@ async fn parse_init_with_versioned_secrets_derives_correct_keys() {
     let secret1 = b"versioned-secret-v1".to_vec();
     let secret2 = b"versioned-secret-v2".to_vec();
     let secrets = vec![(1u8, secret1.clone()), (2u8, secret2.clone())];
-    let parser =
-        DemonPacketParser::with_init_secrets(registry.clone(), secrets).with_allow_legacy_ctr(true);
+    let parser = DemonPacketParser::with_init_secrets(registry.clone(), secrets);
 
     let key = test_key(0x51);
     let iv = test_iv(0x62);
@@ -724,8 +722,7 @@ async fn parse_init_with_versioned_secrets_derives_correct_keys() {
 async fn parse_init_with_versioned_secrets_unknown_version_rejected() {
     let registry = test_registry().await;
     let secrets = vec![(1u8, b"versioned-secret-v1".to_vec())];
-    let parser =
-        DemonPacketParser::with_init_secrets(registry.clone(), secrets).with_allow_legacy_ctr(true);
+    let parser = DemonPacketParser::with_init_secrets(registry.clone(), secrets);
 
     let key = test_key(0x71);
     let iv = test_iv(0x82);
@@ -746,8 +743,7 @@ async fn parse_init_with_versioned_secrets_unknown_version_rejected() {
 async fn parse_init_versioned_without_version_byte_rejected() {
     let registry = test_registry().await;
     let secrets = vec![(1u8, b"versioned-secret-v1".to_vec())];
-    let parser =
-        DemonPacketParser::with_init_secrets(registry.clone(), secrets).with_allow_legacy_ctr(true);
+    let parser = DemonPacketParser::with_init_secrets(registry.clone(), secrets);
 
     let key = test_key(0x81);
     let iv = test_iv(0x92);
@@ -765,31 +761,6 @@ async fn parse_init_versioned_without_version_byte_rejected() {
 }
 
 // ── ext_flags / legacy-CTR tests ────────────────────────────────────────────
-
-#[tokio::test]
-async fn parse_legacy_init_without_ext_flags_registers_legacy_ctr() {
-    let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
-    let agent_id = 0xAAAA_1111;
-    let key = test_key(0xC1);
-    let iv = test_iv(0xD2);
-    let packet = build_init_packet(agent_id, key, iv);
-
-    let parsed = parser
-        .parse_at(&packet, "10.0.0.50".to_owned(), datetime!(2026-03-20 12:00:00 UTC))
-        .await
-        .expect("legacy init should succeed");
-
-    let ParsedDemonPacket::Init(init) = parsed else {
-        panic!("expected init packet");
-    };
-    assert_eq!(init.agent.agent_id, agent_id);
-
-    assert!(
-        registry.legacy_ctr(agent_id).await.expect("legacy_ctr should be queryable"),
-        "legacy Demon init (no ext flags) must register with legacy_ctr = true"
-    );
-}
 
 #[tokio::test]
 async fn parse_specter_init_with_monotonic_ctr_flag_registers_non_legacy() {
@@ -817,46 +788,19 @@ async fn parse_specter_init_with_monotonic_ctr_flag_registers_non_legacy() {
 }
 
 #[tokio::test]
-async fn parse_init_with_zero_ext_flags_registers_legacy_ctr() {
-    let registry = test_registry().await;
-    let parser = legacy_parser(registry.clone());
-    let agent_id = 0xCCCC_3333;
-    let key = test_key(0xA5);
-    let iv = test_iv(0xB6);
-    // Extension flags present but all zero — no monotonic CTR requested.
-    let packet = build_init_packet_with_ext_flags(agent_id, key, iv, 0);
-
-    let parsed = parser
-        .parse_at(&packet, "10.0.0.52".to_owned(), datetime!(2026-03-20 12:02:00 UTC))
-        .await
-        .expect("init with zero ext flags should succeed");
-
-    let ParsedDemonPacket::Init(init) = parsed else {
-        panic!("expected init packet");
-    };
-    assert_eq!(init.agent.agent_id, agent_id);
-
-    assert!(
-        registry.legacy_ctr(agent_id).await.expect("legacy_ctr should be queryable"),
-        "init with ext_flags=0 must register with legacy_ctr = true"
-    );
-}
-
-#[tokio::test]
-async fn parse_legacy_init_rejected_when_allow_legacy_ctr_disabled() {
-    // Default parser has allow_legacy_ctr = false — must reject Demon/Archon agents
-    // that do not set INIT_EXT_MONOTONIC_CTR.
+async fn parse_legacy_init_without_ext_flags_is_always_rejected() {
+    // 非单调 CTR 的旧版 Demon 注册包一律拒绝，不再提供降级开关。
     let registry = test_registry().await;
     let parser = DemonPacketParser::new(registry.clone());
     let agent_id = 0xEEEE_0001;
     let key = test_key(0xA1);
     let iv = test_iv(0xB1);
-    let packet = build_init_packet(agent_id, key, iv);
+    let packet = build_legacy_init_packet(agent_id, key, iv);
 
     let err = parser
         .parse_at(&packet, "10.0.0.60".to_owned(), datetime!(2026-03-30 00:00:00 UTC))
         .await
-        .expect_err("legacy CTR init must be rejected when allow_legacy_ctr = false");
+        .expect_err("legacy CTR init must always be rejected");
 
     assert!(
         matches!(err, DemonParserError::LegacyCtrNotAllowed),
@@ -866,9 +810,8 @@ async fn parse_legacy_init_rejected_when_allow_legacy_ctr_disabled() {
 }
 
 #[tokio::test]
-async fn parse_zero_ext_flags_init_rejected_when_allow_legacy_ctr_disabled() {
-    // Extension flags present but zero — still counts as legacy mode and must be
-    // rejected when allow_legacy_ctr = false.
+async fn parse_zero_ext_flags_init_is_always_rejected() {
+    // 扩展标志存在但未设置单调 CTR 同样一律拒绝。
     let registry = test_registry().await;
     let parser = DemonPacketParser::new(registry.clone());
     let agent_id = 0xEEEE_0002;
@@ -879,7 +822,7 @@ async fn parse_zero_ext_flags_init_rejected_when_allow_legacy_ctr_disabled() {
     let err = parser
         .parse_at(&packet, "10.0.0.61".to_owned(), datetime!(2026-03-30 00:00:00 UTC))
         .await
-        .expect_err("zero ext_flags init must be rejected when allow_legacy_ctr = false");
+        .expect_err("zero ext_flags init must always be rejected");
 
     assert!(
         matches!(err, DemonParserError::LegacyCtrNotAllowed),
@@ -889,10 +832,9 @@ async fn parse_zero_ext_flags_init_rejected_when_allow_legacy_ctr_disabled() {
 }
 
 #[tokio::test]
-async fn parse_monotonic_ctr_init_succeeds_regardless_of_allow_legacy_ctr() {
-    // INIT_EXT_MONOTONIC_CTR → not legacy → succeeds even when allow_legacy_ctr = false.
+async fn parse_monotonic_ctr_init_succeeds() {
     let registry = test_registry().await;
-    let parser = DemonPacketParser::new(registry.clone()); // allow_legacy_ctr = false
+    let parser = DemonPacketParser::new(registry.clone());
     let agent_id = 0xEEEE_0003;
     let key = test_key(0xA3);
     let iv = test_iv(0xB3);
@@ -901,7 +843,7 @@ async fn parse_monotonic_ctr_init_succeeds_regardless_of_allow_legacy_ctr() {
     parser
         .parse_at(&packet, "10.0.0.62".to_owned(), datetime!(2026-03-30 00:00:00 UTC))
         .await
-        .expect("monotonic CTR init must succeed regardless of allow_legacy_ctr setting");
+        .expect("monotonic CTR init must succeed");
 
     assert!(registry.get(agent_id).await.is_some(), "monotonic CTR agent must be registered");
     assert!(
@@ -1179,7 +1121,7 @@ fn ecdh_metadata_archon_body_be_sets_family_marker() {
 
 #[test]
 fn ecdh_metadata_accepts_valid_fields_without_ext_flags() {
-    let metadata = build_init_metadata(0xDEAD_BEEF);
+    let metadata = build_init_metadata_legacy(0xDEAD_BEEF);
     let result =
         parse_ecdh_agent_metadata(&metadata, "203.0.113.5", datetime!(2026-01-01 00:00:00 UTC));
     let (record, legacy_ctr, seq_protected) =

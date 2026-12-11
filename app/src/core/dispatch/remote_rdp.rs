@@ -231,17 +231,16 @@ fn plan_reuse(sessions: Vec<RemoteSessionInfo>, is_alive: impl Fn(u64) -> bool) 
     }
     (reusable, stale)
 }
-/// 取最新一帧并编成 JPEG base64。
-///
-/// 用 `peek_frame` 而不是 `frame`：GUI 的取帧游标归前端轮询所有，AI 只看
-/// 当前画面，不能把前端该拿的那一帧吃掉。还没收到第一帧时原样透出
-/// `RDP_FRAME_PENDING`，调用方应当稍后重试而不是把步骤判死。
-pub(super) async fn rdp_frame(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let session_id = req_u64(params, "sessionId", MIN_SESSION_ID)?;
-    let quality =
-        opt_u16(params, "quality", u16::from(MIN_JPEG_QUALITY), u16::from(MAX_JPEG_QUALITY))?
-            .map(|value| u8::try_from(value).unwrap_or(DEFAULT_JPEG_QUALITY))
-            .unwrap_or(DEFAULT_JPEG_QUALITY);
+/// 取最新一帧并编成 JPEG base64（强类型直调，零 JSON 参数反射）。
+pub(super) async fn rdp_frame_typed(
+    core: &Core,
+    session_id: u64,
+    quality: u8,
+) -> Result<Value, ToolError> {
+    if session_id < MIN_SESSION_ID {
+        return Err(ToolError::invalid("参数 `sessionId` 必须是正整数"));
+    }
+    let quality = quality.clamp(MIN_JPEG_QUALITY, MAX_JPEG_QUALITY);
     let info = core
         .remote
         .get(RemoteSessionId(session_id))
@@ -285,6 +284,16 @@ pub(super) async fn rdp_frame(core: &Core, params: &Value) -> Result<Value, Tool
         "height": height,
         "sequence": sequence,
     }))
+}
+
+/// 取最新一帧并编成 JPEG base64。
+pub(super) async fn rdp_frame(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let session_id = req_u64(params, "sessionId", MIN_SESSION_ID)?;
+    let quality =
+        opt_u16(params, "quality", u16::from(MIN_JPEG_QUALITY), u16::from(MAX_JPEG_QUALITY))?
+            .map(|value| u8::try_from(value).unwrap_or(DEFAULT_JPEG_QUALITY))
+            .unwrap_or(DEFAULT_JPEG_QUALITY);
+    rdp_frame_typed(core, session_id, quality).await
 }
 
 /// 向已打开的 RDP 会话批量投递键鼠事件。

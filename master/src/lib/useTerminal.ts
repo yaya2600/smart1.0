@@ -5,7 +5,7 @@
 //! - 删掉旧 1500ms 高频轮询，只保留 15s 低频对账（页面切后台时暂停），既省 CPU 又防漏包；
 //! - 游标只增不减，`clear()` 仅清空本地视野不重置游标，避免清屏后重放历史刷屏。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchAgentOutput, taskAgent, type AgentTaskKind } from "./agentApi";
+import { fetchAgentOutput, taskAgent, type AgentTaskKind, type TaskAgentOptions } from "./agentApi";
 import type { AgentOutputEntry } from "./agentTypes";
 import { onAgentEvent, type Unlisten } from "./events";
 import { matchesAgentOutputEvent } from "./terminalEventMatch";
@@ -40,7 +40,7 @@ export interface UseTerminalResult {
    * @param commandLine 命令行，如 `whoami`
    * @param kind 命令类别：`shell`（默认）或 `screenshot`
    */
-  run: (commandLine: string, kind?: AgentTaskKind) => Promise<void>;
+  run: (commandLine: string, kind?: AgentTaskKind, options?: TaskAgentOptions) => Promise<void>;
 }
 
 /** 带超时的 Promise 竞赛，与 useSessions 保持一致的处理方式。 */
@@ -118,13 +118,13 @@ export function useTerminal(agentId: string, active = true): UseTerminalResult {
   }, [agentId, appendEntries]);
 
   const run = useCallback(
-    async (commandLine: string, kind: AgentTaskKind = "shell") => {
+    async (commandLine: string, kind: AgentTaskKind = "shell", options: TaskAgentOptions = {}) => {
       const trimmed = commandLine.trim();
       if (!trimmed || !agentId) return;
       setPending(true);
       setError(null);
       try {
-        await withTimeout(taskAgent(agentId, trimmed, kind), REQUEST_TIMEOUT_MS);
+        await withTimeout(taskAgent(agentId, trimmed, kind, options), REQUEST_TIMEOUT_MS);
         await pollOnce();
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));

@@ -27,7 +27,6 @@ impl CommandDispatcher {
             downloads,
             pivot_dispatch_depth,
             max_pivot_chain_depth,
-            allow_legacy_ctr,
             init_secret_config,
         } = dependencies;
 
@@ -59,7 +58,6 @@ impl CommandDispatcher {
             sockets,
             pivot_dispatch_depth,
             max_pivot_chain_depth,
-            allow_legacy_ctr,
             init_secret_config,
         );
     }

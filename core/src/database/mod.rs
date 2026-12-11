@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::SqlitePool;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use tracing::instrument;
 
 pub mod agents;
@@ -245,9 +245,20 @@ impl Database {
         // WAL mode enables concurrent readers, is required by `VACUUM INTO` hot
         // backups, and provides better crash-recovery guarantees than the default
         // delete-journal mode. busy_timeout 让并发写在锁上排队而不是立即报错。
+        //
+        // WAL 模式下官方推荐 `synchronous = NORMAL`（只在 checkpoint 时 fsync，避免每次提交卡盘），
+        // 同时放大页缓存至 32 MiB、临时表驻内存、启用 256 MiB mmap，加速高频回执与 AI 检索。
+        const DB_CACHE_SIZE_KIB: &str = "-32768";
+        const DB_MMAP_SIZE_BYTES: &str = "268435456";
+        const DB_WAL_AUTOCHECKPOINT_PAGES: &str = "1000";
         let options = options
             .journal_mode(SqliteJournalMode::Wal)
-            .busy_timeout(Duration::from_secs(DB_BUSY_TIMEOUT_SECS));
+            .synchronous(SqliteSynchronous::Normal)
+            .busy_timeout(Duration::from_secs(DB_BUSY_TIMEOUT_SECS))
+            .pragma("cache_size", DB_CACHE_SIZE_KIB)
+            .pragma("temp_store", "MEMORY")
+            .pragma("mmap_size", DB_MMAP_SIZE_BYTES)
+            .pragma("wal_autocheckpoint", DB_WAL_AUTOCHECKPOINT_PAGES);
         let pool =
             SqlitePoolOptions::new().max_connections(max_connections).connect_with(options).await?;
         MIGRATOR.run(&pool).await?;

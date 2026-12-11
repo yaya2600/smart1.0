@@ -45,8 +45,6 @@ export interface ApiListenerRuntimeConfig {
   secure?: boolean;
   /** HTTP：TLS 证书与私钥路径；缺省时由 Core 生成运行时自签证书 */
   cert?: ApiListenerTlsPaths | null;
-  /** HTTP：是否兼容旧版协议 */
-  legacy_mode?: boolean;
   /** HTTP：是否抑制 OPSEC 警告 */
   suppress_opsec_warnings?: boolean;
   /** 预留：服务端新增字段不导致类型错误 */

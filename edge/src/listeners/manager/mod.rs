@@ -140,12 +140,6 @@ pub struct ListenerManager {
     /// Stored as `(versioned: bool, secrets: Vec<(u8, Vec<u8>)>)` so the
     /// manager can reconstruct the correct [`DemonInitSecretConfig`] variant.
     pub(super) demon_init_secrets: Option<(bool, Vec<(u8, Vec<u8>)>)>,
-    /// Whether to accept DEMON_INIT registrations that negotiate legacy CTR mode.
-    ///
-    /// Mirrors `DemonConfig.allow_legacy_ctr` from the HCL profile.  Defaults to
-    /// `false`; must be explicitly enabled by the operator before the teamserver
-    /// will accept agents that do not set `INIT_EXT_MONOTONIC_CTR`.
-    pub(super) demon_allow_legacy_ctr: bool,
     /// Maximum pivot-chain dispatch nesting depth passed to all dispatchers.
     ///
     /// Sourced from `TeamserverConfig.max_pivot_chain_depth`; defaults to
@@ -215,7 +209,6 @@ impl ListenerManager {
             tls_configs: Arc::new(RwLock::new(HashMap::new())),
             watcher_handles: Arc::new(RwLock::new(HashMap::new())),
             demon_init_secrets: None,
-            demon_allow_legacy_ctr: false,
             max_pivot_chain_depth: smartlink_core::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
         }
     }
@@ -297,17 +290,6 @@ impl ListenerManager {
                 secrets.iter().map(|(v, s)| (*v, Zeroizing::new(s.clone()))).collect(),
             ),
         }
-    }
-
-    /// Control whether listener parsers accept DEMON_INIT registrations in legacy CTR mode.
-    ///
-    /// When `false` (the default), any agent that does not negotiate
-    /// `INIT_EXT_MONOTONIC_CTR` is rejected.  Set to `true` only when the operator has
-    /// explicitly opted in via `AllowLegacyCtr = true` in the profile `Demon` block.
-    #[must_use]
-    pub fn with_demon_allow_legacy_ctr(mut self, allow: bool) -> Self {
-        self.demon_allow_legacy_ctr = allow;
-        self
     }
 
     /// Return the listener persistence repository used by the manager.

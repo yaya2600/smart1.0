@@ -12,8 +12,7 @@ async fn http_listener_registers_demon_init_and_broadcasts_agent_event()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets)
-        .with_demon_allow_legacy_ctr(true);
+    let manager = ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets);
     let mut event_receiver = events.subscribe();
     let port = available_port()?;
 
@@ -58,8 +57,7 @@ async fn http_listener_uses_peer_ip_when_not_behind_redirector()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
-        .with_demon_allow_legacy_ctr(true);
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets);
     let port = available_port()?;
 
     manager.create(http_listener("edge-http-peer-ip", port)).await?;
@@ -89,8 +87,7 @@ async fn http_listener_trusts_forwarded_ip_from_trusted_redirector()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets)
-        .with_demon_allow_legacy_ctr(true);
+    let manager = ListenerManager::new(database, registry.clone(), events, sockets);
     let port = available_port()?;
 
     manager

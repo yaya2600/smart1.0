@@ -14,8 +14,7 @@ async fn build_payload_archon_with_ecdh_key_injects_ecdh_defines()
     create_archon_source_tree(&archon_root)?;
 
     // ListenerConfig 现在只有 Http 一个变体，直接解构即可。
-    let ListenerConfig::Http(mut http) = listener_template;
-    http.legacy_mode = false;
+    let ListenerConfig::Http(http) = listener_template;
     let listener = ListenerConfig::Http(http);
 
     let request = BuildPayloadRequestInfo {
@@ -98,8 +97,7 @@ async fn build_payload_archon_with_ecdh_key_links_bcrypt() -> Result<(), Box<dyn
     create_archon_source_tree(&archon_root)?;
 
     // ListenerConfig 现在只有 Http 一个变体，直接解构即可。
-    let ListenerConfig::Http(mut http) = listener_template;
-    http.legacy_mode = false;
+    let ListenerConfig::Http(http) = listener_template;
     let listener = ListenerConfig::Http(http);
 
     let request = BuildPayloadRequestInfo {

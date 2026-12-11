@@ -29,7 +29,6 @@ pub(super) async fn handle_pivot_callback(
                 agent_id,
                 request_id,
                 &mut parser,
-                context.allow_legacy_ctr,
                 context.init_secret_config,
             )
             .await
@@ -98,7 +97,6 @@ pub(super) async fn handle_pivot_connect_callback(
     parent_agent_id: u32,
     request_id: u32,
     parser: &mut CallbackParser<'_>,
-    allow_legacy_ctr: bool,
     init_secret_config: DemonInitSecretConfig,
 ) -> Result<Option<Vec<u8>>, CommandDispatchError> {
     let success = parser.read_u32("pivot connect success")?;
@@ -165,7 +163,6 @@ pub(super) async fn handle_pivot_connect_callback(
             registry.get(parent_agent_id).await.map(|agent| agent.external_ip).unwrap_or_default();
         let parsed =
             DemonPacketParser::with_init_secret_config(registry.clone(), init_secret_config)
-                .with_allow_legacy_ctr(allow_legacy_ctr)
                 .parse_for_listener(&inner, external_ip, &listener_name)
                 .await;
         let agent = match parsed {
@@ -321,7 +318,6 @@ pub(super) async fn dispatch_builtin_packages(
             downloads: context.downloads.clone(),
             pivot_dispatch_depth: context.pivot_dispatch_depth + 1,
             max_pivot_chain_depth: context.max_pivot_chain_depth,
-            allow_legacy_ctr: context.allow_legacy_ctr,
             init_secret_config: context.init_secret_config.clone(),
         },
         false,

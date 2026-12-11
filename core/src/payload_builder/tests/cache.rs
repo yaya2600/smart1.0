@@ -78,7 +78,6 @@ async fn cache_accessor_observes_external_mutations() {
             trust_x_forwarded_for: false,
             trusted_proxy_peers: Vec::new(),
             heap_enc: true,
-            allow_legacy_ctr: false,
             job_execution: JobExecutionMode::Thread,
             stomp_dll: None,
         },

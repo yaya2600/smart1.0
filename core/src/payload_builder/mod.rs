@@ -470,13 +470,15 @@ impl PayloadBuilderService {
 
         let source_root = repo_root.join("agent/demon");
         let archon_source_root = repo_root.join("agent/archon");
-        let shellcode_x64_template = repo_root.join("agent/demon/payloads/Shellcode.x64.bin");
-        let shellcode_x86_template = repo_root.join("agent/demon/payloads/Shellcode.x86.bin");
-        let dllldr_x64_template = repo_root.join("agent/demon/payloads/DllLdr.x64.bin");
+        // Shellcode / DllLdr 模板已独立沉淀到 payloads/templates/，
+        // Archon 构建不再依赖 agent/demon/ 目录。
+        let shellcode_x64_template = repo_root.join("payloads/templates/Shellcode.x64.bin");
+        let shellcode_x86_template = repo_root.join("payloads/templates/Shellcode.x86.bin");
+        let dllldr_x64_template = repo_root.join("payloads/templates/DllLdr.x64.bin");
         let stager_template = repo_root.join("payloads/templates/MainStager.c");
 
         for required_path in [
-            &source_root,
+            &archon_source_root,
             &shellcode_x64_template,
             &shellcode_x86_template,
             &dllldr_x64_template,
@@ -763,9 +765,9 @@ impl PayloadBuilderService {
                 archon_source_root: PathBuf::from("/nonexistent/agent/archon"),
                 phantom_source_root: PathBuf::from("/nonexistent/agent/phantom"),
                 specter_source_root: PathBuf::from("/nonexistent/agent/specter"),
-                shellcode_x64_template: root.join("agent/demon/payloads/Shellcode.x64.bin"),
-                shellcode_x86_template: root.join("agent/demon/payloads/Shellcode.x86.bin"),
-                dllldr_x64_template: root.join("agent/demon/payloads/DllLdr.x64.bin"),
+                shellcode_x64_template: root.join("payloads/templates/Shellcode.x64.bin"),
+                shellcode_x86_template: root.join("payloads/templates/Shellcode.x86.bin"),
+                dllldr_x64_template: root.join("payloads/templates/DllLdr.x64.bin"),
                 stager_template: root.join("payloads/templates/MainStager.c"),
                 default_demon: DemonConfig {
                     sleep: None,
@@ -783,7 +785,6 @@ impl PayloadBuilderService {
                     trust_x_forwarded_for: false,
                     trusted_proxy_peers: Vec::new(),
                     heap_enc: true,
-                    allow_legacy_ctr: false,
                     job_execution: JobExecutionMode::Thread,
                     stomp_dll: None,
                 },

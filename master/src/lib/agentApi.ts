@@ -16,7 +16,13 @@ import type {
   AgentShowRecord,
   AgentTaskQueued,
   AgentTaskRequest,
-} from "./agentTypes";
+} from "./agentTypes.ts";
+import {
+  CLIPBOARD_OP_GET,
+  CLIPBOARD_OP_SET,
+  encodeClipboardRequest,
+} from "./clipboardCodec.ts";
+import { agentKill, agentOutput, agentSendRaw, agentShow, agentTask } from "./commands.ts";
 
 /**
  * agent 操作的最小通道接口。
@@ -45,31 +51,24 @@ export interface AgentGateway {
 /**
  * 默认 gateway：直接调用 Tauri command。
  *
- * 导入方式说明（重要）：commands 模块在真正 invoke 时会加载
- * `@tauri-apps/api/core`，node 单测环境没有 Tauri 运行时。
- * 因此这里改成函数体内的动态 import：只有真正调用命令时才加载，
- * 单测只注入假 gateway，永远不会触达这条链。
+ * `commands.ts` 内部已对 `@tauri-apps/api/core` 做惰性加载，静态导入在
+ * Node 单测环境同样安全，同时避免 Vite 静态/动态混用告警。
  */
 export const defaultAgentGateway: AgentGateway = {
   async task(_agentId, body) {
     // 命令体原样透传：`agent_task` 只校验它是 JSON 对象。
-    const { agentTask } = await import("./commands");
     return agentTask<AgentTaskQueued>(body);
   },
   async sendRaw(agentId, commandId, payload, commandLine) {
-    const { agentSendRaw } = await import("./commands");
     return agentSendRaw<AgentTaskQueued>(agentId, commandId, payload, commandLine);
   },
   async output(agentId, since) {
-    const { agentOutput } = await import("./commands");
     return agentOutput<AgentOutputPage>(agentId, since);
   },
   async kill(agentId, mode) {
-    const { agentKill } = await import("./commands");
     return agentKill<AgentKillResult>({ agentId, mode });
   },
   async show(agentId) {
-    const { agentShow } = await import("./commands");
     return agentShow<AgentShowRecord>(agentId);
   },
 };
@@ -119,6 +118,7 @@ export async function taskAgentWith(
           DemonID: agentId.toUpperCase(),
           SubCommand: "create",
           Command: commandLine,
+          ...(options.program ? { Program: options.program } : {}),
           Piped: options.piped ?? true,
         };
   return sendAgentTaskWith(gateway, agentId, body);
@@ -162,6 +162,8 @@ export interface TaskAgentOptions {
    * 把它 TerminateProcess。Demon 卸载走 CommandExit，不使用该参数。
    */
   piped?: boolean;
+  /** 可选原生 Shell 程序路径（如 `powershell.exe`、`/bin/bash`），省略时由后端按平台回退。 */
+  program?: string;
 }
 
 /**
@@ -185,8 +187,9 @@ export function taskAgent(
   agentId: string,
   commandLine: string,
   kind: AgentTaskKind = "shell",
+  options: TaskAgentOptions = {},
 ): Promise<AgentTaskQueued> {
-  return taskAgentWith(defaultAgentGateway, agentId, commandLine, kind);
+  return taskAgentWith(defaultAgentGateway, agentId, commandLine, kind, options);
 }
 
 /** 生产环境封装：用默认 gateway 拉取 agent 输出。 */
@@ -208,9 +211,6 @@ export const COMMAND_INPUT_ID = "2600";
  * @returns 入队结果（任务 id 与实际作业条数）
  */
 export async function sendScreenInput(agentId: string, batchBytes: Uint8Array): Promise<AgentTaskQueued> {
-  // commands 模块在真正 invoke 时才加载 `@tauri-apps/api/core`，
-  // node 单测环境没有 Tauri 运行时，因此必须函数体内动态 import。
-  const { agentSendRaw } = await import("./commands");
   return agentSendRaw<AgentTaskQueued>(agentId, Number(COMMAND_INPUT_ID), batchBytes, "screen-input");
 }
 
@@ -234,8 +234,6 @@ export const CLIPBOARD_COMMAND_ID = "2610";
  * @throws RangeError 文本超过 256 KiB，或 `get` 携带了文本
  */
 export async function sendClipboard(agentId: string, op: "get" | "set", text = ""): Promise<AgentTaskQueued> {
-  const { agentSendRaw } = await import("./commands");
-  const { encodeClipboardRequest, CLIPBOARD_OP_GET, CLIPBOARD_OP_SET } = await import("./clipboardCodec");
   const bytes = encodeClipboardRequest(op === "get" ? CLIPBOARD_OP_GET : CLIPBOARD_OP_SET, text);
   return agentSendRaw<AgentTaskQueued>(
     agentId,

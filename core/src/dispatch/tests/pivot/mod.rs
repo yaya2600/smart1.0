@@ -178,6 +178,7 @@ pub(super) fn build_init_metadata(agent_id: u32) -> Vec<u8> {
     m.extend_from_slice(&20_u32.to_be_bytes()); // sleep_jitter
     m.extend_from_slice(&1_893_456_000_u64.to_be_bytes()); // kill_date
     m.extend_from_slice(&0b101010_i32.to_be_bytes()); // working_hours
+    m.extend_from_slice(&crate::demon::INIT_EXT_MONOTONIC_CTR.to_be_bytes()); // monotonic CTR
     m
 }
 

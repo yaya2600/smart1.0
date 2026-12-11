@@ -44,7 +44,6 @@ fn constructor_test_profile(compiler_x64: &Path, compiler_x86: &Path, nasm: &Pat
             trust_x_forwarded_for: false,
             trusted_proxy_peers: Vec::new(),
             heap_enc: true,
-            allow_legacy_ctr: false,
             job_execution: JobExecutionMode::Thread,
             stomp_dll: None,
         },
@@ -84,11 +83,11 @@ fn from_profile_resolves_workspace_root_and_toolchain() -> Result<(), Box<dyn st
     assert_eq!(service.inner.source_root, repo_root.join("agent/demon"));
     assert_eq!(
         service.inner.shellcode_x64_template,
-        repo_root.join("agent/demon/payloads/Shellcode.x64.bin")
+        repo_root.join("payloads/templates/Shellcode.x64.bin")
     );
     assert_eq!(
         service.inner.shellcode_x86_template,
-        repo_root.join("agent/demon/payloads/Shellcode.x86.bin")
+        repo_root.join("payloads/templates/Shellcode.x86.bin")
     );
     assert_eq!(service.inner.default_demon, profile.demon);
     Ok(())
@@ -137,15 +136,15 @@ fn from_profile_with_repo_root_resolves_toolchain_and_havoc_assets()
     assert_eq!(service.inner.source_root, temp.path().join("agent/demon"));
     assert_eq!(
         service.inner.shellcode_x64_template,
-        temp.path().join("agent/demon/payloads/Shellcode.x64.bin")
+        temp.path().join("payloads/templates/Shellcode.x64.bin")
     );
     assert_eq!(
         service.inner.shellcode_x86_template,
-        temp.path().join("agent/demon/payloads/Shellcode.x86.bin")
+        temp.path().join("payloads/templates/Shellcode.x86.bin")
     );
     assert_eq!(
         service.inner.dllldr_x64_template,
-        temp.path().join("agent/demon/payloads/DllLdr.x64.bin")
+        temp.path().join("payloads/templates/DllLdr.x64.bin")
     );
     assert_eq!(service.inner.stager_template, temp.path().join("payloads/templates/MainStager.c"));
     assert_eq!(service.inner.default_demon, profile.demon);
@@ -242,7 +241,7 @@ fn from_profile_rejects_missing_payload_assets() -> Result<(), Box<dyn std::erro
     let compiler_x86 = write_fake_gcc(&temp.path().join("bin/x86-gcc"))?;
     let nasm = write_fake_nasm(&temp.path().join("bin/nasm"))?;
     create_payload_assets(temp.path())?;
-    std::fs::remove_file(temp.path().join("agent/demon/payloads/Shellcode.x86.bin"))?;
+    std::fs::remove_file(temp.path().join("payloads/templates/Shellcode.x86.bin"))?;
     let profile = constructor_test_profile(&compiler_x64, &compiler_x86, &nasm);
 
     let error = PayloadBuilderService::from_profile_with_repo_root_impl(

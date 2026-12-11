@@ -116,7 +116,6 @@ export function buildListenerPayload(
     headers: base?.headers ?? [],
     uris: base?.uris ?? [],
     secure: protocol === "https",
-    legacy_mode: base?.legacy_mode ?? true,
     suppress_opsec_warnings: base?.suppress_opsec_warnings ?? false,
   };
 

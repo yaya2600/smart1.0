@@ -557,7 +557,6 @@ fn demon_config_with_secret(secret: Option<&str>) -> DemonConfig {
         trust_x_forwarded_for: false,
         trusted_proxy_peers: vec![],
         heap_enc: true,
-        allow_legacy_ctr: false,
         job_execution: JobExecutionMode::Thread,
         stomp_dll: None,
     }

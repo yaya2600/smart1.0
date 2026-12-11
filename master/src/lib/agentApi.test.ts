@@ -92,6 +92,15 @@ test("taskAgentWith 支持 piped=false 透传", async () => {
   assert.equal(calls[0].body?.Piped, false);
 });
 
+test("taskAgentWith 支持原生 Shell program 透传", async () => {
+  const { gateway, calls } = fakeGateway([{ agent_id: "X", task_id: "t", queued_jobs: 1 }]);
+  await taskAgentWith(gateway, "deadbeef", "Get-Process", "shell", {
+    program: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+  });
+  assert.equal(calls[0].body?.Command, "Get-Process");
+  assert.equal(calls[0].body?.Program, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+});
+
 test("taskAgentWith 对截图命令改用 CommandScreenshot 且不带 SubCommand/Command", async () => {
   const { gateway, calls } = fakeGateway([{ agent_id: "X", task_id: "t", queued_jobs: 1 }]);
   await taskAgentWith(gateway, "deadbeef", "screenshot", "screenshot");

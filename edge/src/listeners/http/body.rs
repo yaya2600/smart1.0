@@ -126,12 +126,9 @@ pub(crate) struct CollectedBody {
 pub(crate) async fn collect_body_with_magic_precheck(
     body: Body,
     max_len: usize,
-    legacy_mode: bool,
     ecdh_db: Option<&EcdhRepository>,
 ) -> Option<Bytes> {
-    collect_body_inner(body, max_len, legacy_mode, ecdh_db, None)
-        .await
-        .map(|collected| collected.bytes)
+    collect_body_inner(body, max_len, ecdh_db, None).await.map(|collected| collected.bytes)
 }
 
 /// 与 [`collect_body_with_magic_precheck`] 相同，但为已知 ECDH 会话的大包
@@ -139,24 +136,21 @@ pub(crate) async fn collect_body_with_magic_precheck(
 pub(crate) async fn collect_body_with_magic_precheck_and_lease(
     body: Body,
     max_len: usize,
-    legacy_mode: bool,
     ecdh_db: Option<&EcdhRepository>,
     registry: &smartlink_core::AgentRegistry,
 ) -> Option<CollectedBody> {
-    collect_body_inner(body, max_len, legacy_mode, ecdh_db, Some(registry)).await
+    collect_body_inner(body, max_len, ecdh_db, Some(registry)).await
 }
 
 async fn collect_body_inner(
     body: Body,
     max_len: usize,
-    legacy_mode: bool,
     ecdh_db: Option<&EcdhRepository>,
     registry: Option<&smartlink_core::AgentRegistry>,
 ) -> Option<CollectedBody> {
     collect_body_with_limits(
         body,
         max_len,
-        legacy_mode,
         ecdh_db,
         registry,
         BODY_IDLE_TIMEOUT,
@@ -167,11 +161,9 @@ async fn collect_body_inner(
 
 /// [`collect_body_inner`] 的实际实现：显式接收空闲与整包期限，便于用毫秒级
 /// 参数做“半开连接会释放租约”的单元测试。
-#[allow(clippy::too_many_arguments)]
 async fn collect_body_with_limits(
     mut body: Body,
     max_len: usize,
-    legacy_mode: bool,
     ecdh_db: Option<&EcdhRepository>,
     registry: Option<&smartlink_core::AgentRegistry>,
     idle_timeout: Duration,
@@ -179,9 +171,8 @@ async fn collect_body_with_limits(
 ) -> Option<CollectedBody> {
     use http_body_util::BodyExt as _;
 
-    // Precheck fires after this many bytes: 8 for legacy (bytes 4–7),
-    // 12 for non-legacy (full Archon header).
-    let precheck_threshold = if legacy_mode { 8 } else { NONLEGACY_PRECHECK_HEADER_LEN };
+    // 统一按 12 字节 Archon/ECDH 头部阈值触发预检，不再支持旧版 Demon 8 字节 `0xDEADBEEF` 分支。
+    let precheck_threshold = NONLEGACY_PRECHECK_HEADER_LEN;
 
     let mut buf: Vec<u8> = Vec::new();
     let mut magic_checked = false;
@@ -250,76 +241,67 @@ async fn collect_body_with_limits(
             let hdr_tail = hdr.get_mut(buf.len()..precheck_threshold)?;
             hdr_tail.copy_from_slice(data.get(..from_data)?);
 
-            if legacy_mode {
-                if hdr[4..8] != DEMON_MAGIC_VALUE.to_be_bytes() {
-                    return None;
-                }
-            } else {
-                let declared = u32::from_be_bytes(hdr[0..4].try_into().ok()?);
-                let archon_claim = 4usize.checked_add(declared as usize)?;
-                effective_max = if archon_claim < NONLEGACY_PRECHECK_HEADER_LEN
-                    || archon_claim > max_len
-                {
-                    // ECDH-shaped traffic: first 4 bytes are random key/id
-                    // material, not an Archon declared-length.  For known
-                    // sessions (connection_id in DB) allow up to max_len so
-                    // large screenshots/file-transfers pass through.  For
-                    // unauthenticated traffic, cap at the pre-auth DoS limit.
-                    if let Some(db) = ecdh_db {
-                        // Extract 16-byte connection_id candidate from the
-                        // buffered header (12 bytes) plus the start of `data`.
-                        let mut cid = [0u8; CONNECTION_ID_LEN];
-                        cid[..NONLEGACY_PRECHECK_HEADER_LEN]
-                            .copy_from_slice(&hdr[..NONLEGACY_PRECHECK_HEADER_LEN]);
-                        let extra = CONNECTION_ID_LEN - NONLEGACY_PRECHECK_HEADER_LEN;
-                        if let Some(tail) = data.get(from_data..from_data + extra) {
-                            cid[NONLEGACY_PRECHECK_HEADER_LEN..].copy_from_slice(tail);
-                            let mut known_agent_id = None;
-                            let mut authenticated = false;
-                            if registry.is_some() {
-                                // 一次查询同时拿到 agent_id 和会话密钥，既完成
-                                // 认证判定，也为在途大包申请活性租约。
-                                match timeout(ECDH_SESSION_LOOKUP_TIMEOUT, db.lookup_session(&cid))
-                                    .await
-                                {
-                                    Ok(Ok(Some((agent_id, _session_key)))) => {
-                                        known_agent_id = Some(agent_id);
-                                        authenticated = true;
-                                    }
-                                    Ok(Ok(None)) => {}
-                                    Ok(Err(error)) => {
-                                        debug!(%error, "ECDH session lookup failed during body precheck");
-                                    }
-                                    Err(_) => {
-                                        debug!(
-                                            timeout = ?ECDH_SESSION_LOOKUP_TIMEOUT,
-                                            "ECDH session lookup timed out during body precheck"
-                                        );
-                                    }
+            let declared = u32::from_be_bytes(hdr[0..4].try_into().ok()?);
+            let archon_claim = 4usize.checked_add(declared as usize)?;
+            effective_max = if archon_claim < NONLEGACY_PRECHECK_HEADER_LEN
+                || archon_claim > max_len
+            {
+                // ECDH-shaped traffic: first 4 bytes are random key/id
+                // material, not an Archon declared-length.  For known
+                // sessions (connection_id in DB) allow up to max_len so
+                // large screenshots/file-transfers pass through.  For
+                // unauthenticated traffic, cap at the pre-auth DoS limit.
+                if let Some(db) = ecdh_db {
+                    // Extract 16-byte connection_id candidate from the
+                    // buffered header (12 bytes) plus the start of `data`.
+                    let mut cid = [0u8; CONNECTION_ID_LEN];
+                    cid[..NONLEGACY_PRECHECK_HEADER_LEN]
+                        .copy_from_slice(&hdr[..NONLEGACY_PRECHECK_HEADER_LEN]);
+                    let extra = CONNECTION_ID_LEN - NONLEGACY_PRECHECK_HEADER_LEN;
+                    if let Some(tail) = data.get(from_data..from_data + extra) {
+                        cid[NONLEGACY_PRECHECK_HEADER_LEN..].copy_from_slice(tail);
+                        let mut known_agent_id = None;
+                        let mut authenticated = false;
+                        if registry.is_some() {
+                            // 一次查询同时拿到 agent_id 和会话密钥，既完成
+                            // 认证判定，也为在途大包申请活性租约。
+                            match timeout(ECDH_SESSION_LOOKUP_TIMEOUT, db.lookup_session(&cid))
+                                .await
+                            {
+                                Ok(Ok(Some((agent_id, _session_key)))) => {
+                                    known_agent_id = Some(agent_id);
+                                    authenticated = true;
                                 }
-                            } else {
-                                match timeout(ECDH_SESSION_LOOKUP_TIMEOUT, db.session_exists(&cid))
-                                    .await
-                                {
-                                    Ok(true) => authenticated = true,
-                                    Ok(false) => {}
-                                    Err(_) => {
-                                        debug!(
-                                            timeout = ?ECDH_SESSION_LOOKUP_TIMEOUT,
-                                            "ECDH session existence check timed out during body precheck"
-                                        );
-                                    }
+                                Ok(Ok(None)) => {}
+                                Ok(Err(error)) => {
+                                    debug!(%error, "ECDH session lookup failed during body precheck");
+                                }
+                                Err(_) => {
+                                    debug!(
+                                        timeout = ?ECDH_SESSION_LOOKUP_TIMEOUT,
+                                        "ECDH session lookup timed out during body precheck"
+                                    );
                                 }
                             }
-                            if authenticated {
-                                if let (Some(registry), Some(agent_id)) = (registry, known_agent_id)
-                                {
-                                    transfer_lease = Some(registry.begin_transfer(agent_id));
+                        } else {
+                            match timeout(ECDH_SESSION_LOOKUP_TIMEOUT, db.session_exists(&cid))
+                                .await
+                            {
+                                Ok(true) => authenticated = true,
+                                Ok(false) => {}
+                                Err(_) => {
+                                    debug!(
+                                        timeout = ?ECDH_SESSION_LOOKUP_TIMEOUT,
+                                        "ECDH session existence check timed out during body precheck"
+                                    );
                                 }
-                                max_len
-                            } else {
-                                MAX_NONLEGACY_PREAUTH_BODY_LEN.min(max_len)
                             }
+                        }
+                        if authenticated {
+                            if let (Some(registry), Some(agent_id)) = (registry, known_agent_id) {
+                                transfer_lease = Some(registry.begin_transfer(agent_id));
+                            }
+                            max_len
                         } else {
                             MAX_NONLEGACY_PREAUTH_BODY_LEN.min(max_len)
                         }
@@ -327,9 +309,11 @@ async fn collect_body_with_limits(
                         MAX_NONLEGACY_PREAUTH_BODY_LEN.min(max_len)
                     }
                 } else {
-                    archon_claim
-                };
-            }
+                    MAX_NONLEGACY_PREAUTH_BODY_LEN.min(max_len)
+                }
+            } else {
+                archon_claim
+            };
 
             if next_len > effective_max || next_len > max_len {
                 return None;
@@ -352,25 +336,10 @@ async fn collect_body_with_limits(
     Some(CollectedBody { bytes: Bytes::from(buf), transfer_lease })
 }
 
-/// Validate a legacy Demon callback body (header layout: size | magic=0xDEADBEEF | agent_id).
-pub(crate) fn is_valid_demon_callback_request(body: &[u8]) -> bool {
-    if body.len() < MINIMUM_DEMON_CALLBACK_BYTES {
-        return false;
-    }
-
-    if body[4..8] != DEMON_MAGIC_VALUE.to_be_bytes() {
-        return false;
-    }
-
-    DemonHeader::from_bytes(body).is_ok()
-}
-
-/// Validate an Archon callback body (header layout: size | agent_id | magic=random).
+/// Validate an Archon/ECDH callback body (header layout: size | agent_id | magic=random).
 ///
-/// For Archon packets, bytes 4–7 are the agent_id (not magic), and bytes 8–11 are the
-/// per-build random magic.  We can only check minimum length and that the magic is not
-/// `0xDEADBEEF` (which would indicate a mis-routed Demon packet).  Per-agent magic
-/// validation happens later in [`DemonPacketParser`] before AES decryption.
+/// Rejects any body shorter than the minimum callback envelope or carrying the
+/// legacy Demon `0xDEADBEEF` fingerprint at the Archon magic position (bytes 8–11).
 pub(crate) fn is_valid_archon_callback_request(body: &[u8]) -> bool {
     if body.len() < MINIMUM_DEMON_CALLBACK_BYTES {
         return false;
@@ -379,21 +348,12 @@ pub(crate) fn is_valid_archon_callback_request(body: &[u8]) -> bool {
     body[8..12] != DEMON_MAGIC_VALUE.to_be_bytes()
 }
 
-/// Validate a callback body using the appropriate check for the listener mode.
-pub(crate) fn is_valid_callback_request(body: &[u8], legacy_mode: bool) -> bool {
-    if legacy_mode {
-        is_valid_demon_callback_request(body)
-    } else {
-        is_valid_archon_callback_request(body)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use red_cell_common::crypto::ecdh::{
         ECDH_REG_MIN_LEN, ListenerKeypair, build_registration_packet_from_parts,
     };
-    use red_cell_common::demon::{ArchonEnvelope, DemonCommand, DemonEnvelope};
+    use red_cell_common::demon::{ArchonEnvelope, DemonCommand};
 
     use super::*;
     use smartlink_core::MAX_AGENT_MESSAGE_LEN;
@@ -408,150 +368,67 @@ mod tests {
         p
     }
 
-    fn make_legacy_init_packet() -> Vec<u8> {
-        DemonEnvelope::new(1, demon_init_payload()).unwrap().to_bytes()
-    }
-
     // ── collect_body_with_magic_precheck — DEADBEEF collision regression ───
 
     fn make_body(bytes: Vec<u8>) -> Body {
         Body::from(Bytes::from(bytes))
     }
 
-    /// Archon packet whose agent_id == 0xDEADBEEF must NOT be rejected by a
-    /// non-legacy listener's precheck (regression for the bug fixed in hxg94).
+    /// Archon packet whose agent_id == 0xDEADBEEF must NOT be rejected by the precheck.
     #[tokio::test]
-    async fn archon_agent_id_deadbeef_passes_non_legacy_precheck() {
+    async fn archon_agent_id_deadbeef_passes_precheck() {
         let envelope = ArchonEnvelope::new(0xDEAD_BEEF, 0xCAFE_BABE, demon_init_payload()).unwrap();
         let raw = envelope.to_bytes();
         assert_eq!(&raw[4..8], &0xDEAD_BEEFu32.to_be_bytes());
 
-        let result =
-            collect_body_with_magic_precheck(make_body(raw), usize::MAX, false, None).await;
-        assert!(
-            result.is_some(),
-            "Archon packet with agent_id=0xDEADBEEF must pass the non-legacy precheck"
-        );
+        let result = collect_body_with_magic_precheck(make_body(raw), usize::MAX, None).await;
+        assert!(result.is_some(), "Archon packet with agent_id=0xDEADBEEF must pass the precheck");
     }
 
-    /// Legacy listener must still reject an Archon packet (bytes 4-7 != 0xDEADBEEF).
+    /// ECDH packet whose connection_id bytes equal 0xDEADBEEF must pass the precheck.
     #[tokio::test]
-    async fn archon_packet_rejected_by_legacy_precheck() {
-        let envelope = ArchonEnvelope::new(0x0000_0001, 0xCAFE_BABE, demon_init_payload()).unwrap();
-        let raw = envelope.to_bytes();
-        let result = collect_body_with_magic_precheck(make_body(raw), usize::MAX, true, None).await;
-        assert!(result.is_none(), "legacy precheck must reject Archon packets");
-    }
-
-    /// ECDH packet whose connection_id bytes equal 0xDEADBEEF must pass the
-    /// non-legacy precheck — those bytes are random key/id material, not magic.
-    #[tokio::test]
-    async fn ecdh_packet_deadbeef_collision_passes_non_legacy_precheck() {
-        // bytes 4-7 == 0xDEADBEEF (was never caught, but verify it still passes)
+    async fn ecdh_packet_deadbeef_collision_passes_precheck() {
         let mut raw = vec![0u8; 32];
         raw[4..8].copy_from_slice(&0xDEAD_BEEFu32.to_be_bytes());
-        let result =
-            collect_body_with_magic_precheck(make_body(raw), usize::MAX, false, None).await;
+        let result = collect_body_with_magic_precheck(make_body(raw), usize::MAX, None).await;
         assert!(
             result.is_some(),
-            "ECDH packet with connection_id[4..8]=0xDEADBEEF must pass the non-legacy precheck"
+            "ECDH packet with connection_id[4..8]=0xDEADBEEF must pass the precheck"
         );
 
-        // bytes 8-11 == 0xDEADBEEF (the actual regression from smartlink-5rd8q)
         let mut raw2 = vec![0u8; 32];
         raw2[8..12].copy_from_slice(&0xDEAD_BEEFu32.to_be_bytes());
-        let result2 =
-            collect_body_with_magic_precheck(make_body(raw2), usize::MAX, false, None).await;
+        let result2 = collect_body_with_magic_precheck(make_body(raw2), usize::MAX, None).await;
         assert!(
             result2.is_some(),
-            "ECDH packet with connection_id[8..12]=0xDEADBEEF must pass the non-legacy precheck"
+            "ECDH packet with connection_id[8..12]=0xDEADBEEF must pass the precheck"
         );
     }
 
-    /// A real legacy Demon packet must still be accepted by the legacy precheck.
-    #[tokio::test]
-    async fn legacy_demon_packet_accepted_by_legacy_precheck() {
-        let raw = make_legacy_init_packet();
-        let result = collect_body_with_magic_precheck(make_body(raw), usize::MAX, true, None).await;
-        assert!(result.is_some(), "legacy Demon packet must pass the legacy precheck");
-    }
-
-    /// A body shorter than 8 bytes must be rejected regardless of mode.
+    /// Bodies shorter than 12 bytes must be rejected.
     #[tokio::test]
     async fn short_body_rejected() {
-        for legacy_mode in [true, false] {
-            let result = collect_body_with_magic_precheck(
-                make_body(vec![0u8; 7]),
-                usize::MAX,
-                legacy_mode,
-                None,
-            )
-            .await;
-            assert!(
-                result.is_none(),
-                "body < 8 bytes must be rejected (legacy_mode={legacy_mode})"
-            );
+        for len in [0, 7, 8, 9, 10, 11] {
+            let result =
+                collect_body_with_magic_precheck(make_body(vec![0u8; len]), usize::MAX, None).await;
+            assert!(result.is_none(), "body of {len} bytes must be rejected");
         }
     }
 
-    // ── non-legacy early precheck — minimum-length gate ──
-
-    /// Bodies of 8–11 bytes must be rejected in non-legacy mode because the
-    /// non-legacy precheck fires at NONLEGACY_PRECHECK_HEADER_LEN (12) bytes.
-    #[tokio::test]
-    async fn nonlegacy_body_8_to_11_bytes_rejected() {
-        for len in 8..=11 {
-            let result = collect_body_with_magic_precheck(
-                make_body(vec![0u8; len]),
-                usize::MAX,
-                false,
-                None,
-            )
-            .await;
-            assert!(result.is_none(), "non-legacy body of {len} bytes must be rejected");
-        }
-    }
-
-    /// A non-legacy body whose bytes 8–11 equal DEMON_MAGIC_VALUE must be
-    /// accepted by the precheck — the precheck does not inspect magic for
-    /// non-legacy packets; downstream parsers classify by packet type.
+    /// A body whose bytes 8–11 equal DEMON_MAGIC_VALUE passes precheck (downstream classifies).
     #[tokio::test]
     async fn nonlegacy_deadbeef_at_archon_magic_position_passes_precheck() {
         let mut raw = vec![0u8; 1024];
         raw[8..12].copy_from_slice(&DEMON_MAGIC_VALUE.to_be_bytes());
 
-        let result =
-            collect_body_with_magic_precheck(make_body(raw), usize::MAX, false, None).await;
+        let result = collect_body_with_magic_precheck(make_body(raw), usize::MAX, None).await;
         assert!(
             result.is_some(),
-            "non-legacy precheck must not reject on bytes 8–11; downstream handles classification"
+            "precheck must not reject on bytes 8–11; downstream handles classification"
         );
     }
 
-    /// A body that passes the legacy precheck (bytes 4–7 = 0xDEADBEEF) must
-    /// also pass the non-legacy precheck — non-legacy has no magic gate.
-    #[tokio::test]
-    async fn legacy_magic_body_passes_nonlegacy_precheck() {
-        let mut raw = vec![0u8; 32];
-        raw[4..8].copy_from_slice(&DEMON_MAGIC_VALUE.to_be_bytes());
-        raw[8..12].copy_from_slice(&DEMON_MAGIC_VALUE.to_be_bytes());
-
-        // Legacy precheck: bytes 4–7 = 0xDEADBEEF → passes.
-        let legacy_result =
-            collect_body_with_magic_precheck(make_body(raw.clone()), usize::MAX, true, None).await;
-        assert!(legacy_result.is_some(), "body with DEADBEEF at bytes 4–7 must pass legacy check");
-
-        // Non-legacy precheck: no magic gate → also passes.
-        let nonlegacy_result =
-            collect_body_with_magic_precheck(make_body(raw), usize::MAX, false, None).await;
-        assert!(
-            nonlegacy_result.is_some(),
-            "non-legacy precheck must not gate on bytes 8–11 (ECDH/Archon magic position)"
-        );
-    }
-
-    /// max_len is the only early-termination mechanism for non-legacy bodies;
-    /// a body exceeding it must be rejected regardless of magic bytes.
+    /// max_len is enforced during streaming precheck.
     #[tokio::test]
     async fn nonlegacy_body_exceeding_max_len_rejected() {
         use axum::body::Body;
@@ -566,21 +443,17 @@ mod tests {
         ]);
         let body = Body::from_stream(stream);
 
-        // max_len = 12 (exactly the first frame) — second frame pushes past it.
         let result =
-            collect_body_with_magic_precheck(body, NONLEGACY_PRECHECK_HEADER_LEN, false, None)
-                .await;
-        assert!(result.is_none(), "non-legacy body exceeding max_len must be rejected");
+            collect_body_with_magic_precheck(body, NONLEGACY_PRECHECK_HEADER_LEN, None).await;
+        assert!(result.is_none(), "body exceeding max_len must be rejected");
     }
 
-    /// Regression (smartlink-8mp6v): declared Archon frame length is smaller than
-    /// the bytes the client sends — reject without buffering to `max_len`.
+    /// Regression: declared Archon frame length smaller than streamed bytes must be rejected.
     #[tokio::test]
     async fn nonlegacy_rejects_oversize_stream_against_archon_declared_total() {
         use axum::body::Body;
         use futures_util::stream;
 
-        // `4 + u32_be(size_field) == 100` → size field = 96.
         let mut hdr = vec![0u8; 12];
         hdr[0..4].copy_from_slice(&96u32.to_be_bytes());
         let stream = stream::iter([
@@ -588,28 +461,20 @@ mod tests {
             Ok::<Bytes, std::convert::Infallible>(Bytes::from(vec![0xABu8; 500])),
         ]);
         let result =
-            collect_body_with_magic_precheck(Body::from_stream(stream), usize::MAX, false, None)
-                .await;
+            collect_body_with_magic_precheck(Body::from_stream(stream), usize::MAX, None).await;
         assert!(result.is_none());
     }
 
-    /// Regression (smartlink-4001m): bodies whose first four bytes claim an Archon size
-    /// exceeding `max_len` (ECDH-shaped traffic — random X25519 key/connection-id bytes as
-    /// the leading octets) must be buffered only up to `MAX_NONLEGACY_PREAUTH_BODY_LEN`, not
-    /// up to the caller's `max_len` (100 MiB). Without this cap, unauthenticated clients
-    /// can force a 100 MiB allocation per request.
+    /// Unauthenticated ECDH-shaped bodies exceeding MAX_NONLEGACY_PREAUTH_BODY_LEN are capped.
     #[tokio::test]
     async fn nonlegacy_ecdh_shaped_body_rejected_when_over_preauth_limit() {
         use axum::body::Body;
         use futures_util::stream;
 
-        // First 4 bytes claim archon_claim = MAX_AGENT_MESSAGE_LEN + 4 > max_len.
         let mut hdr = vec![0u8; NONLEGACY_PRECHECK_HEADER_LEN];
-        let declared = MAX_AGENT_MESSAGE_LEN as u32; // archon_claim = MAX_AGENT_MESSAGE_LEN + 4
+        let declared = MAX_AGENT_MESSAGE_LEN as u32;
         hdr[0..4].copy_from_slice(&declared.to_be_bytes());
 
-        // Total = header (12 B) + MAX_NONLEGACY_PREAUTH_BODY_LEN.
-        // next_len at frame 2 = 12 + MAX_NONLEGACY_PREAUTH_BODY_LEN > effective_max (4 MiB).
         let stream = stream::iter([
             Ok::<Bytes, std::convert::Infallible>(Bytes::from(hdr)),
             Ok::<Bytes, std::convert::Infallible>(Bytes::from(vec![
@@ -621,14 +486,12 @@ mod tests {
         let result = collect_body_with_magic_precheck(
             Body::from_stream(stream),
             MAX_AGENT_MESSAGE_LEN,
-            false,
             None,
         )
         .await;
         assert!(
             result.is_none(),
-            "ECDH-shaped body exceeding MAX_NONLEGACY_PREAUTH_BODY_LEN must be rejected \
-             before auth (pre-auth DoS cap)"
+            "ECDH-shaped body exceeding MAX_NONLEGACY_PREAUTH_BODY_LEN must be rejected before auth"
         );
     }
 
@@ -675,8 +538,7 @@ mod tests {
         );
 
         let result =
-            collect_body_with_magic_precheck(make_body(packet), MAX_AGENT_MESSAGE_LEN, false, None)
-                .await;
+            collect_body_with_magic_precheck(make_body(packet), MAX_AGENT_MESSAGE_LEN, None).await;
         assert!(
             result.is_some(),
             "ECDH registration must not be rejected during body precheck when Archon length heuristic is ambiguous"
@@ -711,7 +573,6 @@ mod tests {
         let result = collect_body_with_magic_precheck(
             make_body(raw.clone()),
             MAX_AGENT_MESSAGE_LEN,
-            false,
             Some(&ecdh_repo),
         )
         .await;
@@ -745,7 +606,6 @@ mod tests {
         let collected = collect_body_with_magic_precheck_and_lease(
             make_body(raw),
             MAX_AGENT_MESSAGE_LEN,
-            false,
             Some(&ecdh_repo),
             &registry,
         )
@@ -778,7 +638,6 @@ mod tests {
         let result = collect_body_with_magic_precheck(
             make_body(raw),
             MAX_AGENT_MESSAGE_LEN,
-            false,
             Some(&ecdh_repo),
         )
         .await;
@@ -813,7 +672,6 @@ mod tests {
         let result = collect_body_with_magic_precheck(
             make_body(raw.clone()),
             MAX_AGENT_MESSAGE_LEN,
-            false,
             Some(&ecdh_repo),
         )
         .await;
@@ -832,8 +690,7 @@ mod tests {
         let raw = vec![0xFFu8; body_len];
 
         let result =
-            collect_body_with_magic_precheck(make_body(raw), MAX_AGENT_MESSAGE_LEN, false, None)
-                .await;
+            collect_body_with_magic_precheck(make_body(raw), MAX_AGENT_MESSAGE_LEN, None).await;
         assert!(result.is_none(), "body >4 MiB without ecdh_db must be rejected at pre-auth cap");
     }
 
@@ -862,7 +719,6 @@ mod tests {
         let collected = collect_body_with_limits(
             body,
             MAX_AGENT_MESSAGE_LEN,
-            false,
             None,
             None,
             Duration::from_millis(20),

@@ -79,6 +79,10 @@ impl PhantomAgent {
 
         // Fetch queued tasks with a separate COMMAND_GET_JOB request.
         let packages = self.get_job().await?;
+        let no_job_id = u32::from(DemonCommand::CommandNoJob);
+        if packages.iter().any(|pkg| pkg.command_id != no_job_id) {
+            self.mark_interactive_activity();
+        }
 
         let mut exit_requested = false;
         for package in packages {
@@ -145,6 +149,11 @@ impl PhantomAgent {
         }
         let job_message = DemonMessage::from_bytes(&response)
             .map_err(|e| PhantomError::Transport(format!("ECDH job parse: {e}")))?;
+
+        let no_job_id = u32::from(DemonCommand::CommandNoJob);
+        if job_message.packages.iter().any(|pkg| pkg.command_id != no_job_id) {
+            self.mark_interactive_activity();
+        }
 
         let mut exit_requested = false;
         for package in job_message.packages {

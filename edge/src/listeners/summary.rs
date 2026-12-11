@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use super::config::{
     EXTRA_BEHIND_REDIRECTOR, EXTRA_CERT_PATH, EXTRA_DOH_DOMAIN, EXTRA_DOH_PROVIDER,
-    EXTRA_JA3_RANDOMIZE, EXTRA_KEY_PATH, EXTRA_KILL_DATE, EXTRA_LEGACY_MODE, EXTRA_METHOD,
-    EXTRA_RESPONSE_BODY, EXTRA_SUPPRESS_OPSEC_WARNINGS, EXTRA_TRUSTED_PROXY_PEERS,
-    EXTRA_WORKING_HOURS, insert_optional_extra_string,
+    EXTRA_JA3_RANDOMIZE, EXTRA_KEY_PATH, EXTRA_KILL_DATE, EXTRA_METHOD, EXTRA_RESPONSE_BODY,
+    EXTRA_SUPPRESS_OPSEC_WARNINGS, EXTRA_TRUSTED_PROXY_PEERS, EXTRA_WORKING_HOURS,
+    insert_optional_extra_string,
 };
 use super::events::{operator_protocol_name, operator_status};
 use smartlink_core::database::PersistedListener;
@@ -162,10 +162,6 @@ impl ListenerSummary {
                     &mut info.extra,
                     EXTRA_DOH_PROVIDER,
                     config.doh_provider.as_deref(),
-                );
-                info.extra.insert(
-                    EXTRA_LEGACY_MODE.to_owned(),
-                    serde_json::Value::String(config.legacy_mode.to_string()),
                 );
                 info.extra.insert(
                     EXTRA_SUPPRESS_OPSEC_WARNINGS.to_owned(),

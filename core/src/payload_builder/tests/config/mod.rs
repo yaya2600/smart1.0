@@ -112,7 +112,6 @@ pub(super) fn http_listener_with_method(method: Option<&str>) -> ListenerConfig 
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }))
 }
@@ -142,7 +141,6 @@ pub(super) fn https_listener_with_ja3(ja3_randomize: Option<bool>) -> ListenerCo
         ja3_randomize,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     }))
 }

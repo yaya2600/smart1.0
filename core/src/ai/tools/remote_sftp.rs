@@ -2,7 +2,7 @@
 //!
 //! 协议层 `core/src/remote/sftp.rs` 与前端六个 Tauri 命令已经能用，本文件只补
 //! 一条 AI 通路：参数归一化与结果裁剪留在这里，真正的 SFTP 动作统一走
-//! `CoreCommand::SessionCommand` 落到 `app/src/core/dispatch/remote_sftp.rs`。
+//! 强类型 `CoreCommand::RemoteSftp*` 落到 `app/src/core/dispatch/remote_sftp.rs`。
 //! GUI 命令与 AI 工具共用同一段业务，规则只有一份，没有第二套实现。
 //!
 //! SFTP 会话随 `remote_ssh_open` 一并登记并打开，`remote_session_close` 完整收尾，
@@ -17,8 +17,7 @@ use serde_json::{Value, json};
 use super::super::types::{ToolError, ToolOutcome};
 use super::Args;
 use super::remote::{
-    ARG_SESSION_ID, FIELD_SESSION_ID, SOURCE_ADHOC, optional_raw_string, required_session_id,
-    with_source,
+    FIELD_SESSION_ID, SOURCE_ADHOC, optional_raw_string, required_session_id, with_source,
 };
 use super::runtime::{CoreCommand, CoreDispatch};
 
@@ -40,17 +39,6 @@ const ARG_IS_DIR: &str = "isDir";
 const ARG_FROM: &str = "from";
 /// 参数名：重命名 / 移动的目标路径。
 const ARG_TO: &str = "to";
-
-/// 会话命令名：列目录。
-const COMMAND_LIST: &str = "remote.sftp_list";
-/// 会话命令名：按偏移读一段。
-const COMMAND_READ: &str = "remote.sftp_read";
-/// 会话命令名：新建目录。
-const COMMAND_MKDIR: &str = "remote.sftp_mkdir";
-/// 会话命令名：删除文件或目录。
-const COMMAND_REMOVE: &str = "remote.sftp_remove";
-/// 会话命令名：重命名 / 移动。
-const COMMAND_RENAME: &str = "remote.sftp_rename";
 
 /// 返回字段名：远端绝对路径。
 const FIELD_PATH: &str = "path";
@@ -95,12 +83,8 @@ pub async fn run_list(
     let session_id = required_session_id(args)?;
     let path = Args::new(args).required_str(ARG_PATH)?;
 
-    let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_LIST.to_owned(),
-            params: json!({ ARG_SESSION_ID: session_id, ARG_PATH: path }),
-        })
-        .await?;
+    let data =
+        core.dispatch(CoreCommand::RemoteSftpList { session_id, path: path.to_owned() }).await?;
 
     tracing::info!(
         target: crate::remote::REMOTE_LOG_TARGET,
@@ -132,15 +116,13 @@ pub async fn run_read(
     let offset = reader.optional_u64(ARG_OFFSET, 0, u64::MAX)?.unwrap_or(DEFAULT_OFFSET);
     let len = reader.optional_u64(ARG_LEN, MIN_LEN, MAX_LEN)?.unwrap_or(MAX_LEN);
 
+    let len_u32 = u32::try_from(len).unwrap_or(MAX_LEN_U32);
     let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_READ.to_owned(),
-            params: json!({
-                ARG_SESSION_ID: session_id,
-                ARG_PATH: path,
-                ARG_OFFSET: offset,
-                ARG_LEN: len,
-            }),
+        .dispatch(CoreCommand::RemoteSftpRead {
+            session_id,
+            path: path.to_owned(),
+            offset,
+            len: len_u32,
         })
         .await?;
 
@@ -252,12 +234,8 @@ pub async fn run_mkdir(core: &dyn CoreDispatch, args: &Value) -> Result<ToolOutc
     let session_id = required_session_id(args)?;
     let path = Args::new(args).required_str(ARG_PATH)?;
 
-    let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_MKDIR.to_owned(),
-            params: json!({ ARG_SESSION_ID: session_id, ARG_PATH: path }),
-        })
-        .await?;
+    let data =
+        core.dispatch(CoreCommand::RemoteSftpMkdir { session_id, path: path.to_owned() }).await?;
 
     tracing::info!(
         target: crate::remote::REMOTE_LOG_TARGET,
@@ -283,14 +261,7 @@ pub async fn run_remove(core: &dyn CoreDispatch, args: &Value) -> Result<ToolOut
         .ok_or_else(|| ToolError::invalid(format!("缺少必填参数 `{ARG_IS_DIR}`")))?;
 
     let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_REMOVE.to_owned(),
-            params: json!({
-                ARG_SESSION_ID: session_id,
-                ARG_PATH: path,
-                ARG_IS_DIR: is_dir,
-            }),
-        })
+        .dispatch(CoreCommand::RemoteSftpRemove { session_id, path: path.to_owned(), is_dir })
         .await?;
 
     tracing::info!(
@@ -320,9 +291,10 @@ pub async fn run_rename(core: &dyn CoreDispatch, args: &Value) -> Result<ToolOut
     let to = reader.required_str(ARG_TO)?;
 
     let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_RENAME.to_owned(),
-            params: json!({ ARG_SESSION_ID: session_id, ARG_FROM: from, ARG_TO: to }),
+        .dispatch(CoreCommand::RemoteSftpRename {
+            session_id,
+            from: from.to_owned(),
+            to: to.to_owned(),
         })
         .await?;
 

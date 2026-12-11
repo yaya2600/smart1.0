@@ -18,7 +18,7 @@ import {
   shouldCollapseOutput,
   suggestAgentCommands,
 } from "../lib/agentTerminalAssist";
-import { TerminalHeader } from "./terminal/TerminalHeader";
+import { TerminalHeader, type ShellOption } from "./terminal/TerminalHeader";
 import { TerminalFooter } from "./terminal/TerminalFooter";
 import {
   HISTORY_LIMIT,
@@ -60,6 +60,18 @@ function saveAgentHistory(agentId: string, history: readonly string[]): void {
   }
 }
 
+/** Windows 原生 Shell 列表（直调，不再用 cmd.exe 嵌套 PowerShell）。 */
+const WINDOWS_SHELL_OPTIONS: readonly ShellOption[] = [
+  { label: "CMD", program: "C:\\Windows\\System32\\cmd.exe" },
+  { label: "PowerShell", program: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" },
+];
+
+/** Linux 原生 Shell 列表（Phantom 支持 /bin/sh 与 /bin/bash 直调）。 */
+const LINUX_SHELL_OPTIONS: readonly ShellOption[] = [
+  { label: "sh", program: "/bin/sh" },
+  { label: "bash", program: "/bin/bash" },
+];
+
 /** 交互终端视图组件。 */
 export function Terminal({ agentId, active = true }: TerminalProps) {
   const toast = useToast();
@@ -83,6 +95,17 @@ export function Terminal({ agentId, active = true }: TerminalProps) {
     () => detectAgentPlatform(currentSession?.agent, currentSession?.os),
     [currentSession?.agent, currentSession?.os],
   );
+  const shellOptions = useMemo(
+    () => (platform === "linux" ? LINUX_SHELL_OPTIONS : WINDOWS_SHELL_OPTIONS),
+    [platform],
+  );
+  const [selectedShell, setSelectedShell] = useState<string>(() => shellOptions[0].program);
+
+  useEffect(() => {
+    if (!shellOptions.some((item) => item.program === selectedShell)) {
+      setSelectedShell(shellOptions[0].program);
+    }
+  }, [shellOptions, selectedShell]);
 
   useEffect(() => {
     setHistory(loadAgentHistory(agentId));
@@ -155,8 +178,8 @@ export function Terminal({ agentId, active = true }: TerminalProps) {
       return next;
     });
     setHistoryCursor(null);
-    await run(line);
-  }, [agentId, input, run]);
+    await run(line, "shell", { program: selectedShell });
+  }, [agentId, input, run, selectedShell]);
 
   const pickSuggestion = useCallback((command: string) => {
     setInput(command);
@@ -269,7 +292,10 @@ export function Terminal({ agentId, active = true }: TerminalProps) {
         sessionsError={sessionsError}
         canTask={canTask}
         pending={pending}
-        onQuickCommand={(command) => void run(command)}
+        shellOptions={shellOptions}
+        selectedShell={selectedShell}
+        onSelectShell={setSelectedShell}
+        onQuickCommand={(command) => void run(command, "shell", { program: selectedShell })}
         onCopy={onCopyAll}
         onClear={clear}
       />

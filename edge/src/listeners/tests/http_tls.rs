@@ -76,7 +76,6 @@ async fn reload_tls_cert_returns_tls_cert_error_for_invalid_pem() {
         ja3_randomize: None,
         doh_domain: None,
         doh_provider: None,
-        legacy_mode: true,
         suppress_opsec_warnings: true,
     });
 
