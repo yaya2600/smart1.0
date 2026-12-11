@@ -453,7 +453,7 @@ def _windows_schtask_script(exe_path: str, arguments: str = "") -> str:
     user's existing interactive-session token, which carries full network credentials.
     S4U tokens (the original approach) lack network credentials, causing WinHTTP to
     make no outbound TCP connections even when raw TCP is reachable from PowerShell
-    (scenario 17 symptom: process alive, netstat shows zero rows for the C2 port).
+    (scenario 17 symptom: process alive, netstat shows zero rows for the listener port).
 
     Falls back to ``S4U`` if Interactive registration fails (no interactive session
     available on headless VMs) or if the task stays in ``Queued`` state after 2 s
@@ -657,7 +657,7 @@ def firewall_allow_outbound_tcp(target: TargetConfig, remote_addr: str, port: in
 
     Args:
         target:      Windows SSH target.
-        remote_addr: Destination IP address to allow (C2 callback host).
+        remote_addr: Destination IP address to allow (agent callback host).
         port:        Destination TCP port (listener port).
     """
     if target.platform != "windows":
@@ -1648,7 +1648,7 @@ def wfp_preflight_cleanup(
     只有**连续多次**复测都越线时才附加 ``wfp_critical: True``。测不到数据时返回
     ``None`` —— 调用方不得把 ``None`` 当成池耗尽。
 
-    与旧实现的区别（对应 issue red-cell-c2-c0hig）：
+    与旧实现的区别（对应 issue smartlink-c0hig）：
 
     1. 单次探测失败（SSH 抖动 / PowerShell 非零退出）会重试，不再直接判死。
     2. mpssvc 重启失败不再等同于"池耗尽"：先复测，由实测数据决定。

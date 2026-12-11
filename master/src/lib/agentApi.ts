@@ -27,6 +27,13 @@ import type {
 export interface AgentGateway {
   /** 下发一条完整任务体，返回入队结果。 */
   task(agentId: string, body: AgentTaskRequest): Promise<AgentTaskQueued>;
+  /** 下发一条原始二进制载荷命令（2590/2600/2610/3000/3010，零 Base64）。 */
+  sendRaw(
+    agentId: string,
+    commandId: number,
+    payload: Uint8Array,
+    commandLine?: string,
+  ): Promise<AgentTaskQueued>;
   /** 按游标读取输出；`since` 省略时全量返回（0 是合法游标，必须原样传）。 */
   output(agentId: string, since?: number): Promise<AgentOutputPage>;
   /** 按三种语义之一结束会话。 */
@@ -48,6 +55,10 @@ export const defaultAgentGateway: AgentGateway = {
     // 命令体原样透传：`agent_task` 只校验它是 JSON 对象。
     const { agentTask } = await import("./commands");
     return agentTask<AgentTaskQueued>(body);
+  },
+  async sendRaw(agentId, commandId, payload, commandLine) {
+    const { agentSendRaw } = await import("./commands");
+    return agentSendRaw<AgentTaskQueued>(agentId, commandId, payload, commandLine);
   },
   async output(agentId, since) {
     const { agentOutput } = await import("./commands");
@@ -233,31 +244,17 @@ export function fetchAgentOutput(agentId: string, since?: number): Promise<Agent
 export const COMMAND_INPUT_ID = "2600";
 
 /**
- * 向指定 agent 下发一批已编码的 2600 输入事件。
- *
- * 复用 `agent_exec` 的扩展路径（`commandId` + `payloadBase64`），
- * 不新增 Tauri 命令：Master 侧只是把 base64 原样塞进任务体，
- * 由 core 的 `command_enc` 校验批次长度与事件条数后入队。
- *
- * 为什么不是 `agent_task`：`agent_exec` 已经做了「有扩展键才走会话命令」
- * 的分流，且允许空 `command`；走它可以让输入通道与屏幕流保持同一入口。
+ * 向指定 agent 下发一批已编码的 2600 输入事件（Tauri 2 原始二进制 IPC，零 Base64）。
  *
  * @param agentId 目标 agent id（8 位十六进制，大小写均可）
- * @param batchBase64 `encodeInputBatch` 产出的整批字节的 base64
+ * @param batchBytes `encodeInputBatch` 产出的整批原始字节
  * @returns 入队结果（任务 id 与实际作业条数）
  */
-export async function sendScreenInput(agentId: string, batchBase64: string): Promise<AgentTaskQueued> {
+export async function sendScreenInput(agentId: string, batchBytes: Uint8Array): Promise<AgentTaskQueued> {
   // commands 模块在真正 invoke 时才加载 `@tauri-apps/api/core`，
   // node 单测环境没有 Tauri 运行时，因此必须函数体内动态 import。
-  const { agentExec } = await import("./commands");
-  return agentExec<AgentTaskQueued>({
-    agentId,
-    // 命令行只用于日志与任务列表展示，agent 侧按 CommandID 分派
-    command: "screen-input",
-    commandId: COMMAND_INPUT_ID,
-    payloadBase64: batchBase64,
-    wait: false,
-  });
+  const { agentSendRaw } = await import("./commands");
+  return agentSendRaw<AgentTaskQueued>(agentId, Number(COMMAND_INPUT_ID), batchBytes, "screen-input");
 }
 
 /**
@@ -267,12 +264,9 @@ export async function sendScreenInput(agentId: string, batchBase64: string): Pro
 export const CLIPBOARD_COMMAND_ID = "2610";
 
 /**
- * 向指定 agent 下发一次 2610 剪切板操作。
+ * 向指定 agent 下发一次 2610 剪切板操作（Tauri 2 原始二进制 IPC，零 Base64）。
  *
- * 与 2600 输入通道共用 `agent_exec` 的扩展路径：命令体不是命令行，而是
- * `[op u8][len u32 BE][utf8]` 原始字节的 base64。core 的 `command_enc`
- * 会解码并严格复核后再入队，前端不做二次校验之外的裁剪。
- *
+ * 命令体是 `[op u8][len u32 BE][utf8]` 原始字节，由 Rust 侧校验后再入队。
  * 回执不进本函数的返回值：结果按游标从 `agent_output` 里取，
  * 由 `pickClipboardResponse` + 页面轮询拼装（见 useScreenClipboard）。
  *
@@ -283,18 +277,13 @@ export const CLIPBOARD_COMMAND_ID = "2610";
  * @throws RangeError 文本超过 256 KiB，或 `get` 携带了文本
  */
 export async function sendClipboard(agentId: string, op: "get" | "set", text = ""): Promise<AgentTaskQueued> {
-  // 三个模块都按需加载：单测环境没有 Tauri 运行时，静态 import 会把
-  // `@tauri-apps/api/core` 一起拖进 node 进程。
-  const { agentExec } = await import("./commands");
-  const { base64FromBytes } = await import("./screenInput");
+  const { agentSendRaw } = await import("./commands");
   const { encodeClipboardRequest, CLIPBOARD_OP_GET, CLIPBOARD_OP_SET } = await import("./clipboardCodec");
   const bytes = encodeClipboardRequest(op === "get" ? CLIPBOARD_OP_GET : CLIPBOARD_OP_SET, text);
-  return agentExec<AgentTaskQueued>({
+  return agentSendRaw<AgentTaskQueued>(
     agentId,
-    // 命令行只用于任务列表展示，agent 侧按 CommandID 分派
-    command: op === "get" ? "clipboard-get" : "clipboard-set",
-    commandId: CLIPBOARD_COMMAND_ID,
-    payloadBase64: base64FromBytes(bytes),
-    wait: false,
-  });
+    Number(CLIPBOARD_COMMAND_ID),
+    bytes,
+    op === "get" ? "clipboard-get" : "clipboard-set",
+  );
 }

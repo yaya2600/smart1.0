@@ -3,12 +3,12 @@
  * @brief Staged shellcode downloader stager for the Demon agent.
  *
  * This template is compiled as the Windows Shellcode Staged payload format.
- * It is a minimal Windows EXE that connects to the C2 listener at run time,
+ * It is a minimal Windows EXE that connects to the listener at run time,
  * downloads the full Demon shellcode payload over HTTP(S), allocates executable
  * memory, copies the shellcode into it, and transfers control to it.
  *
  * The builder injects the following preprocessor defines at compile time:
- *   STAGER_HOST      = {0xNN, ...}  — null-terminated C string: C2 hostname
+ *   STAGER_HOST      = {0xNN, ...}  — null-terminated C string: listener hostname
  *   STAGER_HOST_LEN  = N            — byte length of host string, excluding NUL
  *   STAGER_PORT      = NNNN         — TCP port (INTERNET_PORT)
  *   STAGER_URI       = {0xNN, ...}  — null-terminated C string: request URI path
@@ -29,7 +29,7 @@
 /* Maximum number of bytes to download (16 MiB). */
 #define STAGER_MAX_PAYLOAD_BYTES (16UL * 1024UL * 1024UL)
 
-/* C2 connection parameters injected by the builder.
+/* Listener connection parameters injected by the builder.
  *
  * 注意：变量名必须带 g_stager_ 前缀。windows.h 会间接包含 winsock.h，而
  * winsock.h 把 s_host / s_net / s_port 等老 BSD 兼容字段名定义成宏
@@ -42,7 +42,7 @@ static const CHAR g_stager_uri[]  = STAGER_URI;
 /**
  * WinMain — entry point.
  *
- * Opens an internet session, connects to the C2 host, issues a GET request
+ * Opens an internet session, connects to the listener host, issues a GET request
  * for the stage-1 shellcode payload, downloads it into an RW allocation,
  * then changes the region to RX and executes it.
  */

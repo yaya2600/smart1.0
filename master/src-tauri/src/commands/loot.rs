@@ -1,18 +1,11 @@
-//! loot 域命令：抓取结果（截图 / 文件 / 凭据）的列表、取图与落盘。
+//! loot 域命令：抓取结果（截图 / 文件 / 凭据）的列表、原始字节预览与落盘。
 //!
-//! 前端契约来自 `master/src/lib/commands.ts`：
-//! - `loot_list` 对应旧 REST 的 `GET /loot`（分页 + 类型 / agent 过滤）；
-//! - `loot_get_base64` 对应 `GET /loot/{id}`，返回 base64 文本给 WebView 预览；
-//! - `loot_save_to_download` 在进程内解信封并落盘，只把绝对路径交给前端。
-//!
-//! 本层不直接读数据库：三条命令全部折成会话命令交给 `CoreDispatch`，
-//! 过滤语义（子串匹配、分页 clamp、十六进制 agent id 解析）留在 app / core。
-//! 这样截图页与 AI 工具看到的是一份规则，不会出现「页面查到的和工具查到的不一样」。
+//! - `loot_list`：分页 + 类型 / agent 过滤（走 `CoreDispatch`）；
+//! - `loot_get_bytes`：直调 `Core::read_loot_bytes` 并以 Tauri 2 `ipc::Response` 返回原始字节（零 Base64）；
+//! - `loot_save_to_download` / `loot_save_to_dir`：进程内直读字节落盘，只把绝对路径交给前端。
 
 use std::sync::Arc;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Map, Value};
 use smartlink_app::Core;
 use tauri::{AppHandle, State};
@@ -23,28 +16,16 @@ use super::{dispatcher, session_command, to_command_error};
 
 /// 会话命令名：分页列出 loot。
 const SESSION_LOOT_LIST: &str = "loot.list";
-/// 会话命令名：读取单条 loot 正文（base64 信封）。
-pub(super) const SESSION_LOOT_SHOW: &str = "loot.show";
 
-/// 信封印记；上游改了编码方式时必须显式报错，不能把非 base64 当 base64 解。
-const ENCODING_BASE64: &str = "base64";
-
-/// 读取失败的错误码：信封结构不对、编码不符或内容为空。
+/// 读取失败的错误码：内容为空或读取异常。
 const ERROR_LOOT_READ_FAILED: &str = "LOOT_READ_FAILED";
-/// 落盘失败的错误码：解码、目录解析或写文件失败。
+/// 落盘失败的错误码：目录解析或写文件失败。
 const ERROR_LOOT_DOWNLOAD_FAILED: &str = "LOOT_DOWNLOAD_FAILED";
 
 /// 前端没给文件名时的兜底名。
-///
-/// 截图多为 BMP / PNG，但扩展名由服务端文件名决定；兜底值只在调用方
-/// 明确不提供名字时使用，`fs_util` 还会再做一次清洗与同名去重。
 const DEFAULT_SAVE_NAME: &str = "screenshot.bin";
 
 /// 分页列出 loot。
-///
-/// `kind` / `agent_id` 是可选过滤：空白串一律当作「不过滤」丢弃，否则
-/// dispatch 侧会把空串当成有效条件，把结果收窄成全空。
-/// `limit` / `offset` 缺省不落键，由 core 用默认页大小与 0 偏移。
 #[tauri::command]
 pub async fn loot_list(
     state: State<'_, Arc<Core>>,
@@ -58,28 +39,20 @@ pub async fn loot_list(
     dispatch.dispatch(session_command(SESSION_LOOT_LIST, params)).await.map_err(to_command_error)
 }
 
-/// 读取单条 loot 的 base64 正文。
-///
-/// 返回纯 base64 字符串而不是整个信封：前端只做 `atob` + `Blob`，
-/// 多传一层 `{ encoding, data }` 只会让调用方多写一次解包。
+/// 读取单条 loot 的原始字节，通过 Tauri 2 `ipc::Response` 直传 `ArrayBuffer`（零 Base64）。
 #[tauri::command]
-pub async fn loot_get_base64(state: State<'_, Arc<Core>>, id: i64) -> Result<String, String> {
-    let dispatch = dispatcher(state.inner());
-    let envelope = dispatch
-        .dispatch(session_command(SESSION_LOOT_SHOW, id_params(id)))
-        .await
-        .map_err(to_command_error)?;
-    let data = read_base64(&envelope, ERROR_LOOT_READ_FAILED, &format!("loot {id}"))?;
-    if data.is_empty() {
+pub async fn loot_get_bytes(
+    state: State<'_, Arc<Core>>,
+    id: i64,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = state.read_loot_bytes(id).await.map_err(to_command_error)?;
+    if bytes.is_empty() {
         return Err(format!("{ERROR_LOOT_READ_FAILED}: loot {id} 内容为空"));
     }
-    Ok(data)
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
-/// 把单条 loot 落盘到系统下载目录，返回最终绝对路径。
-///
-/// 目录由 Rust 侧固定解析，前端只能影响文件名；文件名还要经过
-/// `fs_util` 的非法字符清洗，避免 `../x` 这类输入穿出下载目录。
+/// 把单条 loot 落盘到系统下载目录，返回最终绝对路径（进程内零 Base64）。
 #[tauri::command]
 pub async fn loot_save_to_download(
     app: AppHandle,
@@ -87,15 +60,7 @@ pub async fn loot_save_to_download(
     id: i64,
     filename: Option<String>,
 ) -> Result<String, String> {
-    let dispatch = dispatcher(state.inner());
-    let envelope = dispatch
-        .dispatch(session_command(SESSION_LOOT_SHOW, id_params(id)))
-        .await
-        .map_err(to_command_error)?;
-    let encoded = read_base64(&envelope, ERROR_LOOT_DOWNLOAD_FAILED, &format!("loot {id}"))?;
-    let bytes = BASE64.decode(encoded.as_str()).map_err(|error| {
-        format!("{ERROR_LOOT_DOWNLOAD_FAILED}: loot {id} base64 解码失败：{error}")
-    })?;
+    let bytes = state.read_loot_bytes(id).await.map_err(to_command_error)?;
     if bytes.is_empty() {
         return Err(format!("{ERROR_LOOT_DOWNLOAD_FAILED}: loot {id} 内容为空"));
     }
@@ -107,7 +72,29 @@ pub async fn loot_save_to_download(
         loot_id = id,
         size_bytes = bytes.len(),
         path = %target.display(),
-        "loot 已保存到本地"
+        "loot 已保存到本地下载目录"
+    );
+    Ok(target.display().to_string())
+}
+
+/// 把单条 loot 直接落盘到指定本地目录，返回最终绝对路径（Agent 文件下载直落盘，零 Base64）。
+#[tauri::command]
+pub async fn loot_save_to_dir(
+    app: AppHandle,
+    state: State<'_, Arc<Core>>,
+    id: i64,
+    dir: String,
+    filename: Option<String>,
+) -> Result<String, String> {
+    let dir_path = crate::local_fs::resolve_allowed_dir(app, dir).await?;
+    let bytes = state.read_loot_bytes(id).await.map_err(to_command_error)?;
+    let name = resolve_save_name(filename);
+    let target = save_bytes_to_dir(&dir_path, &name, &bytes)?;
+    tracing::info!(
+        loot_id = id,
+        size_bytes = bytes.len(),
+        path = %target.display(),
+        "loot 已保存到指定目录"
     );
     Ok(target.display().to_string())
 }
@@ -149,27 +136,6 @@ pub(super) fn id_params(id: i64) -> Map<String, Value> {
 /// 过滤串归一：trim 后为空返回 `None`，否则返回去掉首尾空白的值。
 fn trim_filter(value: Option<String>) -> Option<String> {
     value.map(|raw| raw.trim().to_owned()).filter(|trimmed| !trimmed.is_empty())
-}
-
-/// 从 base64 信封里取正文；编码不符或字段缺失时按给定错误码报错。
-///
-/// `label` 只用于错误文案（例如 `loot 42`），不参与判定。
-pub(super) fn read_base64(
-    envelope: &Value,
-    error_code: &str,
-    label: &str,
-) -> Result<String, String> {
-    let encoding = envelope.get("encoding").and_then(Value::as_str);
-    if encoding != Some(ENCODING_BASE64) {
-        return Err(format!(
-            "{error_code}: {label} 信封编码不是 {ENCODING_BASE64}（收到 {encoding:?}）"
-        ));
-    }
-    envelope
-        .get("data")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| format!("{error_code}: {label} 信封缺少 data 字段"))
 }
 
 /// 前端没给名字或只给空白时回落固定名，避免用空字符串做落盘名。
@@ -219,19 +185,6 @@ mod tests {
         let params = id_params(4_294_967_296);
         assert_eq!(params.get("id").and_then(Value::as_i64), Some(4_294_967_296));
         assert_eq!(params.len(), 1);
-    }
-
-    /// 编码标记不符或缺少 data 时必须报错，不能把空串当成功。
-    #[test]
-    fn read_base64_rejects_bad_envelopes() {
-        let wrong_encoding = serde_json::json!({ "encoding": "raw", "data": "AAAA" });
-        assert!(read_base64(&wrong_encoding, ERROR_LOOT_READ_FAILED, "loot 1").is_err());
-
-        let missing_data = serde_json::json!({ "encoding": ENCODING_BASE64 });
-        assert!(read_base64(&missing_data, ERROR_LOOT_READ_FAILED, "loot 1").is_err());
-
-        let ok = serde_json::json!({ "encoding": ENCODING_BASE64, "data": "QkM=" });
-        assert_eq!(read_base64(&ok, ERROR_LOOT_READ_FAILED, "loot 1").expect("应成功"), "QkM=");
     }
 
     /// 文件名缺省、空白与两侧空白三种输入都要得到可用的落盘名。

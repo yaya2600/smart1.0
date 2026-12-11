@@ -10,7 +10,7 @@ equivalent.
 
 ```
 src/asm/       — Assembly stubs (return-address stack spoofing)
-src/core/      — Core C2 logic (transport, commands, tokens, pivots, …)
+src/core/      — Core agent logic (transport, commands, tokens, pivots, …)
 src/crypt/     — AES encryption helpers
 src/inject/    — Injection utilities
 src/main/      — PE/DLL/service entry points
@@ -45,7 +45,7 @@ The `makefile` mirrors the one in `agent/demon/`.  The compiled output lands in
 `Build/` with the name `Archon` (instead of `Demon`).
 
 The teamserver uses the same build pipeline for Archon as it does for Demon —
-it cross-compiles the source tree with the embedded C2 configuration injected
+it cross-compiles the source tree with the embedded agent configuration injected
 as preprocessor defines.  You do not normally build Archon by hand; the
 teamserver builds it on demand when an operator requests an Archon payload.
 

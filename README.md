@@ -1,7 +1,7 @@
 # SmartLink
 
-单进程、单用户、单二进制的 C2 + 远程桌面工作台。Rust 重写
-[Havoc C2 framework](https://github.com/HavocFramework/Havoc)，保留 Demon 二进制协议兼容，
+单进程、单用户、单二进制的远程管理与桌面控制工作台。Rust 重写
+[Havoc 框架](https://github.com/HavocFramework/Havoc) 通信层，保留 Demon 二进制协议兼容，
 把 teamserver、UI、AI 副驾驶收进同一个 `SmartLink.exe`。
 
 > **This is a vibe-coded hobby project.** 代码由 AI agent 在人给方向的前提下编写，
@@ -40,7 +40,7 @@ Havoc 来源与许可见 [HAVOC_ATTRIBUTION.md](HAVOC_ATTRIBUTION.md)。
 
 v2 的三条不变量（违反任一条即回退到计划文档重新决策）：
 
-1. **一个进程、一个二进制**：UI、C2 业务、agent 传输共享同一地址空间，没有内嵌 teamserver，也没有旁路进程。
+1. **一个进程、一个二进制**：UI、Agent 业务、agent 传输共享同一地址空间，没有内嵌 teamserver，也没有旁路进程。
 2. **内部零 HTTP、零 WebSocket**：Tauri command 直接调 `Arc<Core>` 方法；前端只订阅 `app.emit` 事件。
 3. **单机单用户**：无登录页、无 operator 切换、无 RBAC、无团队审计、无限流。
 
@@ -50,11 +50,11 @@ v2 的三条不变量（违反任一条即回退到计划文档重新决策）�
 |---|---|---|
 | L5 界面 | `master/` + `master/src-tauri/` | React 四视图（会话 / 终端 / 文件 / 屏幕）、Tauri command 薄壳 |
 | L4 AI 编排 | `core/src/ai/` + `ai-core/` | provider 池、工具表、会话循环、知识库检索、危险动作确认 |
-| L3 C2 业务 | `core/src/{agents,dispatch,listeners,payload_builder,sockets,screen,jobs,audit}` | agent 登记、任务队列、命令分发、载荷构建、投屏 |
+| L3 Agent 业务 | `core/src/{agents,dispatch,listeners,payload_builder,sockets,screen,jobs,audit}` | agent 登记、任务队列、命令分发、载荷构建、投屏 |
 | L2 基础设施 | `core/src/{database,logging,config,events,crypto}` | SQLite(WAL)、日志、配置、`broadcast` 事件总线、密钥 |
 | L1 传输 | `edge/` | HTTP(S) listener、Demon 编解码、ECDH 握手、UDP 媒体帧通道 |
 
-保留的 C2 特征：Demon 协议（`0xDEADBEEF` / AES-256-CTR / ECDH / 单调 CTR）、HTTP listener、
+保留的核心特性：Demon 协议（`0xDEADBEEF` / AES-256-CTR / ECDH / 单调 CTR）、HTTP listener、
 `PayloadBuilder`（`mingw-w64` + `nasm`）、socket pivot、job 队列、多 agent 生命周期。
 
 屏幕通道：UDP 独立 lane，`UdpChannelMux` + FEC（P 帧 RS(11,2)/RS(11,3)，I 帧 RS(104,21)/RS(104,31)，按丢包率自适应）+ NACK 可靠 lane +

@@ -31,7 +31,7 @@ RustDesk 客户端的关键特征，v2 直接照搬：
 | 媒体通道独立 UDP lane + FEC | 屏幕 UDP 通道保留，独立 Tokio task | `master/src-tauri/src/screen_ws.rs` WSS 代理层 |
 | 外部端口只在 peer 之间 | `edge` 只绑 agent 回连端口 | 内部 loopback REST 端口 + WS 端口 |
 
-**必须保留的 C2 特征**（RustDesk 没有，但单用户 C2 不能砍）：
+**必须保留的核心特征**（RustDesk 没有，但单用户远程控制引擎不能砍）：
 
 - Demon 二进制协议：`0xDEADBEEF` magic / AES-256-CTR / ECDH 握手 / 单调 CTR，**一个字节都不改**。
 - `ListenerManager`：只保留 HTTP（用户自备证书时启用 HTTPS）。DNS(53) / SMB(named pipe) / external 转发全砍。
@@ -54,7 +54,7 @@ RustDesk 客户端的关键特征，v2 直接照搬：
 │    HTTP(S) listener / Demon 编解码 / ECDH 握手 / UDP 帧通道        │
 │    只做协议翻译：外部字节 ↔ Core 调用，不做业务判定                │
 ├───────────────────────────────────────────────────────────────────┤
-│ L2 C2 业务     core/src/{ai,agents,dispatch,payload_builder,       │
+│ L2 Agent 业务  core/src/{ai,agents,dispatch,payload_builder,       │
 │                sockets,screen,kb,jobs,audit}                      │
 │    AI 编排 / 登记 / 任务队列 / 命令分发 / 构建 / 投屏 / 知识库      │
 ├───────────────────────────────────────────────────────────────────┤

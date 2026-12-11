@@ -34,7 +34,7 @@ mod tests {
             name: "https-listener".to_owned(),
             kill_date: None,
             working_hours: None,
-            hosts: vec!["c2.example.com:8443".to_owned()],
+            hosts: vec!["agent.example.com:8443".to_owned()],
             host_bind: "0.0.0.0".to_owned(),
             host_rotation: "round-robin".to_owned(),
             port_bind: 443,
@@ -57,7 +57,7 @@ mod tests {
             suppress_opsec_warnings: true,
         }));
         let url = rust_agent_callback_url(&listener);
-        assert_eq!(url, "https://c2.example.com:8443/");
+        assert_eq!(url, "https://agent.example.com:8443/");
         Ok(())
     }
 

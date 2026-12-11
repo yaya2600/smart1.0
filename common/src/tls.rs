@@ -190,8 +190,7 @@ pub fn generate_self_signed_tls_identity(
     params.distinguished_name.push(rcgen::DnType::CommonName, common_name.as_str());
     let now = OffsetDateTime::now_utc();
     params.not_before = now;
-    // Randomize validity between 60 and 120 days to avoid the static 365-day fingerprint
-    // that certificate scanners (Censys, Shodan) flag as a C2 indicator.
+    // Randomize validity between 60 and 120 days to avoid a static 365-day certificate pattern.
     let validity_days = {
         let mut buf = [0u8; 1];
         getrandom::fill(&mut buf).map_err(|_| TlsError::CertGeneration)?;

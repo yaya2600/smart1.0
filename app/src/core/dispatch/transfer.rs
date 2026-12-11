@@ -81,6 +81,73 @@ async fn enqueue_task(core: &Core, info: AgentTaskInfo) -> Result<usize, ToolErr
     .map_err(|error| ToolError::api(AGENT_TASK_FAILED, error.to_string()))
 }
 
+/// 直接按原始字节把文件上传到 agent 侧路径（零 Base64 编解码）。
+pub(crate) async fn upload_bytes(
+    core: &Core,
+    agent_id: &str,
+    remote_path: &str,
+    content: &[u8],
+) -> Result<Value, ToolError> {
+    let parsed_agent_id = parse_agent_id(agent_id)
+        .map_err(|error| ToolError::invalid(format!("agent_id 不合法：{error}")))?;
+    let trimmed_remote = remote_path.trim();
+    if trimmed_remote.is_empty() {
+        return Err(ToolError::invalid("远端目标路径不能为空"));
+    }
+    if content.is_empty() {
+        return Err(ToolError::invalid("上传内容为空"));
+    }
+    let _agent = core
+        .agents
+        .get(parsed_agent_id)
+        .await
+        .ok_or_else(|| ToolError::not_found(format!("agent `{agent_id}` 不存在")))?;
+
+    let task_id = next_task_id();
+    let created_at = now_rfc3339();
+    let command_line = format!("upload {trimmed_remote}");
+    let jobs = smartlink_core::agent_tasks::upload::build_upload_jobs_from_bytes(
+        trimmed_remote,
+        content,
+        &task_id,
+        &created_at,
+        LOCAL_ACTOR,
+        &command_line,
+    )
+    .map_err(|error| ToolError::api(AGENT_TASK_FAILED, error.to_string()))?;
+
+    let queued_jobs = jobs.len();
+    for job in jobs {
+        core.agents
+            .enqueue_job(parsed_agent_id, job)
+            .await
+            .map_err(|error| ToolError::api(AGENT_TASK_FAILED, error.to_string()))?;
+    }
+
+    let task = AgentTaskInfo {
+        task_id: task_id.clone(),
+        command_line,
+        demon_id: format!("{parsed_agent_id:0width$X}", width = DEMON_ID_HEX_WIDTH),
+        command_id: u32::from(DemonCommand::CommandFs).to_string(),
+        sub_command: Some(UPLOAD_SUB_COMMAND.to_owned()),
+        ..AgentTaskInfo::default()
+    };
+    core.bus.broadcast(red_cell_common::operator::OperatorMessage::AgentTask(Message {
+        head: task_head(),
+        info: task,
+    }));
+
+    info!(
+        agent_id = %agent_id,
+        task_id = %task_id,
+        bytes = content.len(),
+        queued_jobs,
+        "agent 原始字节上传任务已入队"
+    );
+
+    Ok(json!({ "task_id": task_id, "queued_jobs": queued_jobs }))
+}
+
 /// 把 base64 内容上传到 agent 侧路径。
 ///
 /// 参数形状与 `core/src/agent_tasks/upload.rs` 的解析逻辑一一对应：

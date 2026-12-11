@@ -1,4 +1,4 @@
-//! C2 远端栏视图（WP-4.2）：迁移复用统一 `RemoteFileExplorer`，保留路径跳转表单、多选与分页。
+//! Agent 远端栏视图（WP-4.2）：迁移复用统一 `RemoteFileExplorer`，保留路径跳转表单、多选与分页。
 //!
 //! 只接收 `useRemotePane` 的状态；命令下发与事件等待都在 hook 里，
 //! 视图与 SFTP 共享同一套面包屑、排序表头与过滤交互。

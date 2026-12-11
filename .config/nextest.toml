@@ -5,7 +5,7 @@
 # the same integration test binary concurrently (artifact lock / race). Per-binary
 # groups with `max-threads = 1` avoid concurrent exec of that binary.
 #
-# Add binaries here if they show the same intermittent ENOENT (see red-cell-c2-b6i4g).
+# Add binaries here if they show the same intermittent ENOENT (see smartlink-b6i4g).
 #
 # NOTE: use `package(name) & binary(rust_name)` (underscores), NOT `binary_id(name)` (hyphens).
 # Nextest derives lib binary IDs from the compiled artifact name which uses underscores.

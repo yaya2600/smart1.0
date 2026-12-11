@@ -42,6 +42,9 @@ function fakeGateway(responses: unknown[]): { gateway: AgentGateway; calls: Gate
       calls.push({ kind: "task", agentId, body });
       return next() as never;
     },
+    async sendRaw() {
+      throw new Error("unused");
+    },
     async output(agentId, since) {
       calls.push({ kind: "output", agentId, since });
       return next() as never;
@@ -137,6 +140,9 @@ test("taskAgentWith 透传后端错误（不吞异常）", async () => {
   const gateway: AgentGateway = {
     task: async () => {
       throw new Error("NOT_FOUND: agent DEADBEEF 不存在");
+    },
+    sendRaw: async () => {
+      throw new Error("unused");
     },
     output: async () => {
       throw new Error("unused");

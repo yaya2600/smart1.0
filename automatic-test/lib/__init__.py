@@ -1,5 +1,5 @@
 """
-Shared utilities for the Red Cell C2 automated test harness.
+Shared utilities for the SmartLink automated test harness.
 """
 
 

@@ -1,7 +1,7 @@
 //! COM 劫持用的极薄 in-proc 服务器（DLL）。
 //!
 //! 为什么需要它：COM 劫持的 `InprocServer32` 只能指向 DLL，而本项目的载荷是 exe，
-//! 不能直接当 DLL 用。这个 DLL 不含任何 C2 业务，只做两件事：
+//! 不能直接当 DLL 用。这个 DLL 不含任何业务逻辑，只做两件事：
 //!   1. 被 Explorer 加载时，读同目录 `com_stub.ini` 的第一条命令行，把真正的载荷拉起来；
 //!   2. 把 `DllGetClassObject` 转发给系统原本注册的实现（HKLM 下的同名 CLSID），
 //!      让被劫持的组件功能不退化。

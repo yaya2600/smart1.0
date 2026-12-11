@@ -29,7 +29,7 @@ default-members = [
 [workspace.package]
 edition = "2024"
 license = "GPL-3.0-only"
-repository = "https://github.com/michel/Red-Cell-C2"
+repository = "https://github.com/michel/SmartLink"
 # 1.89：std::fs::File::lock / unlock 的稳定起点；审批库跨进程锁依赖它。
 # 1.94：ironrdp-tokio 0.12 / ironrdp-input 0.9 / ironrdp-tls 0.3 的 MSRV；远程 RDP 底座无法在 1.89 上编译。
 rust-version = "1.94"

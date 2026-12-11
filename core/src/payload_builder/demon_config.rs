@@ -15,7 +15,7 @@ use super::config_values::{
     required_object, required_string, required_u32, sleep_jump_bypass, sleep_obfuscation_value,
 };
 
-/// HTTP methods that the Demon implant supports for C2 callbacks.
+/// HTTP methods that the Demon agent supports for listener callbacks.
 ///
 /// Demon callbacks carry an encrypted body, so only methods that allow a
 /// request body are valid.  The Havoc reference implementation uses POST

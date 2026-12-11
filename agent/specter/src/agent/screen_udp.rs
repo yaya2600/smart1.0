@@ -604,12 +604,12 @@ mod tests {
     #[test]
     fn parse_endpoint_reads_host() {
         let mut payload = port_only(TEST_PORT);
-        payload.push(11);
-        payload.extend_from_slice(b"c2.example.");
-        // 长度字段 11 与后面 11 字节恰好对齐，无需再截断。
+        payload.push(14);
+        payload.extend_from_slice(b"agent.example.");
+        // 长度字段 14 与后面 14 字节恰好对齐，无需再截断。
         assert_eq!(
             parse_screen_endpoint(&payload),
-            Some((Some(String::from("c2.example.")), TEST_PORT))
+            Some((Some(String::from("agent.example.")), TEST_PORT))
         );
     }
 

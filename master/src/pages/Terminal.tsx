@@ -16,8 +16,8 @@ import {
   fuzzySearchHistory,
   pushTerminalHistory,
   shouldCollapseOutput,
-  suggestC2Commands,
-} from "../lib/c2TerminalAssist";
+  suggestAgentCommands,
+} from "../lib/agentTerminalAssist";
 import { TerminalHeader } from "./terminal/TerminalHeader";
 import { TerminalFooter } from "./terminal/TerminalFooter";
 import {
@@ -40,7 +40,7 @@ export interface TerminalProps {
 function loadAgentHistory(agentId: string): string[] {
   if (!agentId) return [];
   try {
-    const raw = localStorage.getItem(`smartlink:c2-term-history:${agentId}`);
+    const raw = localStorage.getItem(`smartlink:agent-term-history:${agentId}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -54,7 +54,7 @@ function loadAgentHistory(agentId: string): string[] {
 function saveAgentHistory(agentId: string, history: readonly string[]): void {
   if (!agentId) return;
   try {
-    localStorage.setItem(`smartlink:c2-term-history:${agentId}`, JSON.stringify(history));
+    localStorage.setItem(`smartlink:agent-term-history:${agentId}`, JSON.stringify(history));
   } catch {
     // localStorage 受限时静默降级为仅内存历史。
   }
@@ -102,7 +102,7 @@ export function Terminal({ agentId, active = true }: TerminalProps) {
   }, [error]);
 
   const suggestions = useMemo(
-    () => (suggestionsDismissed ? [] : suggestC2Commands(input, platform, history)),
+    () => (suggestionsDismissed ? [] : suggestAgentCommands(input, platform, history)),
     [history, input, platform, suggestionsDismissed],
   );
 

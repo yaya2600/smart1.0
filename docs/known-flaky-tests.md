@@ -67,7 +67,7 @@ same process.
 **Symptom**: Fails when the per-agent reconnect rate limiter from a previous test leaks into
 this test's window, causing it to be rate-limited before the expected reconnect cycle completes.
 
-**Tracking**: red-cell-c2-dy2ld (open — rate limiter state isolation not yet fixed)
+**Tracking**: smartlink-dy2ld (open — rate limiter state isolation not yet fixed)
 
 **Workaround**: Run in isolation. Do not treat a failure here as a regression unless you
 changed rate-limiter code.

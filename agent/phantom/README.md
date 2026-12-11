@@ -1,6 +1,6 @@
 # Phantom — Linux Rust Agent
 
-Phantom is a Linux implant for Red Cell C2. It implements the Havoc Demon binary protocol
+Phantom is a Linux agent for SmartLink. It implements the Havoc Demon binary protocol
 over HTTP, allowing it to check in to a running Red Cell teamserver and receive tasks.
 
 ## Protocol compatibility

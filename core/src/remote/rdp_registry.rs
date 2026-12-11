@@ -67,7 +67,7 @@ const CHANGED_RATIO_THRESHOLD: f32 = 0.001;
 /// 调用方看到这个码应当继续等，而不是把步骤判死。
 pub const RDP_FRAME_PENDING: &str = "RDP_FRAME_PENDING";
 
-/// RDP 会话对外推送的三类单活流通道，用于新附着替换旧任务及会话关闭时统一取消。
+/// RDP 会话对外推送的四类单活流通道，用于新附着替换旧任务及会话关闭时统一取消。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RdpStreamKind {
     /// 脏矩形画面推送流（`remote_rdp_attach`）。
@@ -76,6 +76,8 @@ pub enum RdpStreamKind {
     Audio,
     /// 远端剪贴板文本回流（`remote_rdp_clipboard_attach`）。
     Clipboard,
+    /// 远端光标位图/可见性推送流（`remote_rdp_pointer_attach`）。
+    Pointer,
 }
 
 /// 一个画面窗口的订阅句柄。
@@ -187,9 +189,10 @@ struct RdpSlot {
     /// 与 `latest` 分开存，判定不能消费帧，否则前端轮询会丢画面。
     /// 与 `latest` 一样用 `Arc` 共享同一份帧缓冲：记基准只是再加一个引用。
     probe_baseline: Mutex<Option<Arc<RdpFrame>>>,
-    /// 最新一次远端光标状态；由帧泵写入，命令层 `take` 一次即清空。
-    /// 不放进 `latest`：帧有严格序号去重语义，光标是「覆盖式」的瞬时状态。
+    /// 最新一次远端光标状态；由帧泵写入，供消费式 `pointer()` 与实时推送共用。
     pointer: Mutex<Option<RdpPointer>>,
+    /// 光标状态实时广播槽；帧泵收到新光标时立即写入，驱动二进制 Channel 零轮询推送。
+    pointer_tx: watch::Sender<Option<RdpPointer>>,
     /// 脏矩形推送订阅者；每个打开的画面窗口一个，通道满即丢帧不阻塞帧泵。
     ///
     /// 与 `latest` 并存：`latest` 给 AI / 轮询读整屏，订阅者拿增量矩形自己合成；
@@ -201,6 +204,8 @@ struct RdpSlot {
     audio_gen: watch::Sender<u64>,
     /// 剪贴板附着代次：防止僵尸任务抢走远端文本并滞留 `Arc<RdpConnection>`。
     clipboard_gen: watch::Sender<u64>,
+    /// 光标附着代次：新附着或关闭会话时递增，立刻结束旧推送任务。
+    pointer_gen: watch::Sender<u64>,
 }
 
 /// 一次画面判定的结果。
@@ -257,10 +262,12 @@ impl RdpRegistry {
             pump: Mutex::new(None),
             probe_baseline: Mutex::new(None),
             pointer: Mutex::new(None),
+            pointer_tx: watch::channel(None).0,
             subs: Mutex::new(Vec::new()),
             frame_gen: watch::channel(0).0,
             audio_gen: watch::channel(0).0,
             clipboard_gen: watch::channel(0).0,
+            pointer_gen: watch::channel(0).0,
         });
 
         // 先把帧泵句柄装进槽，再把槽插入表：反过来的话 `close` 可能抢在
@@ -356,13 +363,15 @@ impl RdpRegistry {
     }
 
     /// 取走最新一次光标状态；没有新状态返回 `None`。
-    ///
-    /// 消费式语义与 [`RdpRegistry::frame`] 一致：前端每轮只该看到一次新光标，
-    /// 重复返回同一个光标没有意义。这里不校验 `alive`——会话刚断开时把
-    /// 最后一个光标交出去，比让前端停在旧形状上更自然。
     pub fn pointer(&self, id: u64) -> Option<RdpPointer> {
         let slot = self.slot(id)?;
         slot.pointer.lock().unwrap_or_else(|poison| poison.into_inner()).take()
+    }
+
+    /// 订阅远端光标实时变化（零轮询推送）；会话不存在返回 `None`。
+    pub fn subscribe_pointer(&self, id: u64) -> Option<watch::Receiver<Option<RdpPointer>>> {
+        let slot = self.slot(id)?;
+        Some(slot.pointer_tx.subscribe())
     }
 
     /// 订阅脏矩形推送；会话不存在时返回 `None`。
@@ -407,6 +416,7 @@ impl RdpRegistry {
             RdpStreamKind::Frame => &slot.frame_gen,
             RdpStreamKind::Audio => &slot.audio_gen,
             RdpStreamKind::Clipboard => &slot.clipboard_gen,
+            RdpStreamKind::Pointer => &slot.pointer_gen,
         };
         tx.send_modify(|generation| *generation = generation.wrapping_add(1));
         Some(tx.subscribe())
@@ -701,6 +711,7 @@ fn cancel_stream_attachments(slot: &RdpSlot) {
     slot.frame_gen.send_modify(|generation| *generation = generation.wrapping_add(1));
     slot.audio_gen.send_modify(|generation| *generation = generation.wrapping_add(1));
     slot.clipboard_gen.send_modify(|generation| *generation = generation.wrapping_add(1));
+    slot.pointer_gen.send_modify(|generation| *generation = generation.wrapping_add(1));
 }
 
 /// 停掉一个槽位的帧泵并标记失效；不关闭连接（连接随 `RdpConnection` 的 Drop 释放）。
@@ -869,6 +880,7 @@ async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
                 while !pointer_closed {
                     match connection.try_next_pointer() {
                         Ok(Some(pointer)) => {
+                            let _ = slot.pointer_tx.send_replace(Some(pointer.clone()));
                             *slot.pointer.lock().unwrap_or_else(|poison| poison.into_inner()) =
                                 Some(pointer);
                         }
@@ -900,6 +912,7 @@ async fn run_frame_pump(id: u64, slot: Arc<RdpSlot>) {
                 );
             }
             PumpEvent::Pointer(Ok(pointer)) => {
+                let _ = slot.pointer_tx.send_replace(Some(pointer.clone()));
                 *slot.pointer.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(pointer);
             }
             PumpEvent::Pointer(Err(_)) => {
@@ -955,10 +968,12 @@ impl RdpSlot {
             pump: Mutex::new(None),
             probe_baseline: Mutex::new(None),
             pointer: Mutex::new(None),
+            pointer_tx: watch::channel(None).0,
             subs: Mutex::new(Vec::new()),
             frame_gen: watch::channel(0).0,
             audio_gen: watch::channel(0).0,
             clipboard_gen: watch::channel(0).0,
+            pointer_gen: watch::channel(0).0,
         }
     }
 

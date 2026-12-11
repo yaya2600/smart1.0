@@ -1,4 +1,4 @@
-//! Shared types and protocol primitives for Red Cell C2.
+//! Shared types and protocol primitives for SmartLink.
 
 pub mod agent_protocol;
 pub mod callback_seq;

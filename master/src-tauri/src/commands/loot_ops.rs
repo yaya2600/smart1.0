@@ -1,26 +1,18 @@
 //! loot 批量操作与排序查询：删除、批量另存、按抓取时间排序的分页列表。
 //!
-//! 三个命令都折成会话命令交给 `CoreDispatch`，本层不碰数据库：
-//! - `loot_delete` → `loot.delete`
-//! - `loot_query_ordered` → `loot.query`（`loot.list` 的字段 + `order`）
-//! - `loot_save_many_to_download` → 逐条 `loot.show` 后在本进程解码落盘
-//!
-//! 批量另存刻意不整体失败：一条坏记录（内容为空、路径被占用）不应让
-//! 用户已经选中的其余条目白跑一趟，回包用 `saved` / `failed` 两张表分开报。
+//! 列表与删除走 `CoreDispatch`，批量另存直调 `Core::read_loot_bytes` 取原始字节
+//! 并落盘（零 Base64 编解码），失败项按条目独立回报不阻断其余条目。
 
 use std::path::Path;
 use std::sync::Arc;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Map, Value, json};
 use smartlink_app::Core;
-use smartlink_core::ai::tools::runtime::CoreDispatch;
 use tauri::{AppHandle, State};
 
 use crate::fs_util::{resolve_download_dir, save_bytes_to_dir};
 
-use super::loot::{SESSION_LOOT_SHOW, id_params, list_params, read_base64, resolve_save_name};
+use super::loot::{id_params, list_params, resolve_save_name};
 use super::{dispatcher, session_command, to_command_error};
 
 /// 会话命令名：删除单条 loot。
@@ -28,9 +20,7 @@ const SESSION_LOOT_DELETE: &str = "loot.delete";
 /// 会话命令名：带排序的分页查询。
 const SESSION_LOOT_QUERY: &str = "loot.query";
 
-/// 批量另存读取正文失败时的错误码前缀。
-const ERROR_LOOT_READ_FAILED: &str = "LOOT_READ_FAILED";
-/// 批量另存解码或落盘失败时的错误码前缀。
+/// 批量另存落盘失败时的错误码前缀。
 const ERROR_LOOT_SAVE_FAILED: &str = "LOOT_DOWNLOAD_FAILED";
 
 /// 删除单条抓取记录（库记录 + 产物目录内的落盘文件）。
@@ -78,13 +68,12 @@ pub async fn loot_save_many_to_download(
     }
 
     let dir = resolve_download_dir(&app)?;
-    let dispatch = dispatcher(state.inner());
     let mut saved = Vec::with_capacity(ids.len());
     let mut failed = Vec::new();
 
     for (index, id) in ids.iter().copied().enumerate() {
         let name = name_at(names.as_deref(), index);
-        match save_one(&dispatch, &dir, id, name).await {
+        match save_one(state.inner(), &dir, id, name).await {
             Ok(path) => saved.push(json!({ "id": id, "path": path })),
             // 失败项保留原始中文错误，前端直接进 Toast 的 warn 文案。
             Err(error) => failed.push(json!({ "id": id, "error": error })),
@@ -116,22 +105,15 @@ fn name_at(names: Option<&[String]>, index: usize) -> Option<String> {
     names.and_then(|list| list.get(index)).cloned()
 }
 
-/// 单条另存：取 base64 信封 → 解码 → 写入下载目录，返回最终绝对路径。
+/// 单条另存：进程内直读原始字节 → 写入下载目录，返回最终绝对路径（零 Base64）。
 async fn save_one(
-    dispatch: &Arc<dyn CoreDispatch>,
+    core: &Core,
     dir: &Path,
     id: i64,
     name: Option<String>,
 ) -> Result<String, String> {
-    let envelope = dispatch
-        .dispatch(session_command(SESSION_LOOT_SHOW, id_params(id)))
-        .await
-        .map_err(to_command_error)?;
+    let bytes = core.read_loot_bytes(id).await.map_err(to_command_error)?;
     let label = format!("loot {id}");
-    let encoded = read_base64(&envelope, ERROR_LOOT_READ_FAILED, &label)?;
-    let bytes = BASE64
-        .decode(encoded.as_str())
-        .map_err(|error| format!("{ERROR_LOOT_SAVE_FAILED}: {label} base64 解码失败：{error}"))?;
     if bytes.is_empty() {
         return Err(format!("{ERROR_LOOT_SAVE_FAILED}: {label} 内容为空"));
     }

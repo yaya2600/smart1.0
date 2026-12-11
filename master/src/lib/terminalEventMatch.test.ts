@@ -1,4 +1,4 @@
-//! C2 终端事件匹配单测（WP-1.3）。
+//! Agent 终端事件匹配单测（WP-1.3）。
 //! 运行：node --experimental-strip-types --test src/lib/terminalEventMatch.test.ts
 
 import test from "node:test";

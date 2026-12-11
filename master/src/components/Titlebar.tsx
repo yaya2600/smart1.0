@@ -92,7 +92,7 @@ export function Titlebar({
           <div className="brand-line">
             <span className="brand-name" data-tauri-drag-region>
               <span data-tauri-drag-region>Smart</span>
-              <span className="brand-c2" data-tauri-drag-region>
+              <span className="brand-accent" data-tauri-drag-region>
                 Link
               </span>
             </span>

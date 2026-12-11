@@ -133,7 +133,7 @@ fn profile_validation_error_display_empty_error_format() {
 #[test]
 fn is_valid_fqdn_accepts_valid_domains() {
     assert!(is_valid_fqdn("example.com"));
-    assert!(is_valid_fqdn("c2.example.com"));
+    assert!(is_valid_fqdn("agent.example.com"));
     assert!(is_valid_fqdn("sub.domain.example.com"));
     assert!(is_valid_fqdn("example.com."));
     assert!(is_valid_fqdn("my-domain.example.com"));

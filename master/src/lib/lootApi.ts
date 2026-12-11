@@ -1,11 +1,11 @@
 // loot（抓取结果）页的纯函数与类型层。
 //
-// 数据来自 Tauri 命令 `loot_list` / `loot_get_base64` / `loot_save_to_download`，
+// 数据来自 Tauri 命令 `loot_list` / `loot_get_bytes` / `loot_save_to_download`，
 // 服务端回执是 snake_case 的 JSON（`agent_id`、`file_path`、`size_bytes` 等），
 // 页面内部统一转成 camelCase，渲染代码不再关心传输形状。
 //
 // 本模块不碰 DOM、不碰 Tauri：查询归一、回执容错、类型标签、文件名清洗、
-// base64 体积换算、文本 / 十六进制预览全部是可单测的纯函数，
+// 文本 / 十六进制预览全部是可单测的纯函数，
 // 用 `node --experimental-strip-types --test` 直接跑。
 
 /** 分页默认条数：与 core 的 DEFAULT_PAGE_LIMIT（50）保持一致。 */
@@ -25,12 +25,6 @@ export const DEFAULT_HEX_PREVIEW_BYTES = 512;
 
 /** 每行十六进制展示的字节数。 */
 const HEX_BYTES_PER_LINE = 16;
-
-/** base64 每个分组的字符数。 */
-const BASE64_GROUP_CHARS = 4;
-
-/** base64 每个分组解码后的字节数。 */
-const BASE64_GROUP_BYTES = 3;
 
 /** 文件名允许的最大字符数：过长的名字在表格与下载目录里都难处理。 */
 const MAX_FILE_NAME_CHARS = 120;
@@ -286,20 +280,6 @@ export function isTextLike(item: LootItem): boolean {
 export function isImageLike(item: LootItem): boolean {
   if (IMAGE_KINDS.includes(item.kind.toLowerCase())) return true;
   return IMAGE_EXTENSIONS.includes(extensionOf(item.name));
-}
-
-/**
- * 按 base64 长度估算解码后的字节数。
- *
- * 公式：`len / 4 * 3` 再减掉尾部 `=` 的数量；空白字符先剔除。
- * 非法字符不报错，只按长度估算，用于表格「大小」列。
- */
-export function base64SizeBytes(base64: string): number {
-  const clean = base64.replace(/\s+/g, "");
-  if (clean.length === 0) return 0;
-  const padding = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
-  const size = Math.floor((clean.length * BASE64_GROUP_BYTES) / BASE64_GROUP_CHARS) - padding;
-  return Math.max(0, size);
 }
 
 /**

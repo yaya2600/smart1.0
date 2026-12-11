@@ -1,7 +1,7 @@
 # Specter Gap Analysis — Demon Protocol Parity
 
 **Date:** 2026-04-03
-**Issue:** red-cell-c2-lmgs5
+**Issue:** smartlink-lmgs5
 
 ## Summary
 
@@ -171,7 +171,7 @@ Note: CommandPivot is intercepted by the agent run-loop (`agent.rs`) before
 
 | Command | ID | Sub-cmd | Status | Notes |
 |---------|---:|---------|--------|-------|
-| CommandSocket | 2540 | RPortFwd Add (0) | ✅ Implemented | Bind listener, relay through C2 |
+| CommandSocket | 2540 | RPortFwd Add (0) | ✅ Implemented | Bind listener, relay through server |
 | CommandSocket | 2540 | RPortFwd AddLocal (1) | ✅ Implemented | Bind listener, forward locally |
 | CommandSocket | 2540 | RPortFwd List (2) | ✅ Implemented | List active port forwards |
 | CommandSocket | 2540 | RPortFwd Clear (3) | ✅ Implemented | Clear all listeners |
@@ -248,7 +248,7 @@ Note: CommandSocket is intercepted by the agent run-loop (`agent.rs`) before
 - Threaded and non-threaded execution modes (configurable via `COMMAND_CONFIG`)
 - VEH (Vectored Exception Handler) crash protection
 - Background BOF threads feed output via `Arc<Mutex<Vec>>` queue
-- BOF spawn context correctly propagated to worker threads (fixed in red-cell-c2-7nmhu)
+- BOF spawn context correctly propagated to worker threads (fixed in smartlink-7nmhu)
 
 ### Process Injection Techniques
 
@@ -328,9 +328,9 @@ have been closed:
 
 | Former Issue | Description | Resolution |
 |---|---|---|
-| red-cell-c2-5la4k | NetComputer/NetDcList stubs | Closed — implemented via NetServerEnum |
-| red-cell-c2-9aq7r | PE stomp + heap encryption | Closed — pe_stomp.rs + sleep technique 2 |
-| red-cell-c2-s79pa | DoH fallback transport | Closed — doh_transport.rs |
-| red-cell-c2-7nmhu | BOF spawn context | Closed — spawn_ctx propagated to worker threads |
+| smartlink-5la4k | NetComputer/NetDcList stubs | Closed — implemented via NetServerEnum |
+| smartlink-9aq7r | PE stomp + heap encryption | Closed — pe_stomp.rs + sleep technique 2 |
+| smartlink-s79pa | DoH fallback transport | Closed — doh_transport.rs |
+| smartlink-7nmhu | BOF spawn context | Closed — spawn_ctx propagated to worker threads |
 
 **No new issues to file.**

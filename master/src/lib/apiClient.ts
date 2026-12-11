@@ -87,16 +87,6 @@ export interface LocalListing {
   entries: LocalEntry[];
 }
 
-/** 本地文件读取结果：内容为 base64，供上传接口直接使用。 */
-export interface LocalFilePayload {
-  /** 文件名（不含路径）。 */
-  name: string;
-  /** 文件字节数。 */
-  size: number;
-  /** 文件内容的 base64 编码。 */
-  content: string;
-}
-
 /** 列出本地目录；path 为空时由 Rust 侧回落到用户主目录。 */
 export async function localList(path?: string): Promise<LocalListing> {
   return tauriInvoke<LocalListing>("local_list", { path: path ?? null });
@@ -112,43 +102,7 @@ export interface LocalFileStat {
   size: number;
 }
 
-/** 本地文件的一个分块：Rust 侧 `LocalFileChunk`（serde camelCase）。 */
-export interface LocalFileChunk {
-  /** 本块在文件中的起始偏移（字节）。 */
-  offset: number;
-  /** 本块内容的 base64 文本。 */
-  data: string;
-  /** true = 已读到文件末尾，后续不应再请求下一块。 */
-  eof: boolean;
-}
-
-/**
- * 读取本地文件元信息（只读 metadata，不载入内容）。
- *
- * 流式上传的第一步：必须知道总字节数才能算进度、算分块数。
- * 旧实现用 `localReadBase64` 顺带拿 size，代价是把整个文件读进内存。
- */
+/** 读取本地文件元信息（只读 metadata，不载入内容）。 */
 export async function localFileStat(path: string): Promise<LocalFileStat> {
   return tauriInvoke<LocalFileStat>("local_file_stat", { path });
-}
-
-/**
- * 按偏移读取本地文件的一块内容（base64）。
- *
- * @param path 本地文件绝对路径
- * @param offset 起始偏移，单位字节
- * @param length 本块长度，单位字节；不得超过 Rust 侧 `UPLOAD_CHUNK_BYTES`
- */
-export async function localReadChunk(path: string, offset: number, length: number): Promise<LocalFileChunk> {
-  return tauriInvoke<LocalFileChunk>("local_read_chunk", { path, offset, length });
-}
-
-/** 读取本地文件并编码为 base64。 */
-export async function localReadBase64(path: string): Promise<LocalFilePayload> {
-  return tauriInvoke<LocalFilePayload>("local_read_base64", { path });
-}
-
-/** 把 base64 内容写入本地目录，返回实际落盘路径。 */
-export async function localWriteBase64(dir: string, filename: string, content: string): Promise<string> {
-  return tauriInvoke<string>("local_write_base64", { dir, filename, content });
 }

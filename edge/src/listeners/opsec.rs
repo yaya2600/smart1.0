@@ -6,7 +6,7 @@
 
 use red_cell_common::{HttpListenerConfig, ListenerConfig};
 
-/// The Red Cell C2 default listener port, which is becoming a known signature.
+/// The legacy default listener port, which is a known static default.
 pub(super) const FINGERPRINT_PORT: u16 = 40056;
 
 /// Known-bad User-Agent substrings that indicate a stale or default UA filter.
@@ -35,7 +35,7 @@ fn http_warnings(config: &HttpListenerConfig) -> Vec<&'static str> {
 
     if config.port_bind == FINGERPRINT_PORT {
         warnings.push(
-            "opsec: listener bound to port 40056 — this port is a known Red Cell C2 \
+            "opsec: listener bound to port 40056 — this port is a known legacy default \
              fingerprint; change PortBind for live engagements",
         );
     }

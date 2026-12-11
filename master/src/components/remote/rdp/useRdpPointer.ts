@@ -1,10 +1,14 @@
-// RDP 远端光标低频轮询与 LRU 位图缓存（WP-5.1 / W14）。
-// 修复 W14：加 inFlightRef 守卫避免 IPC 积压；加 32 条 LRU 缓存避免频繁切光标重复编码 PNG。
+// RDP 远端光标 Tauri 2 二进制 Channel 推流与 LRU 位图缓存（零轮询、零 Base64）。
 import { useEffect, useRef, type RefObject } from "react";
-import { remoteApi, type PointerView } from "../../../lib/remoteApi";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { CMD } from "../../../lib/commands";
 
-/** 光标状态轮询间隔（毫秒）。 */
-const POINTER_POLL_MS = 150;
+/** 二进制光标帧头字节数：kind(1) + pad(1) + x/y/w/h/hotX/hotY(12)。 */
+const POINTER_HEADER_BYTES = 14;
+/** 光标类型线编码（与 Rust `remote_pointer.rs` 一致）。 */
+const KIND_DEFAULT = 0;
+const KIND_HIDDEN = 1;
+const KIND_BITMAP = 3;
 /** 默认系统光标；无法自绘时回落。 */
 const CURSOR_DEFAULT = "default";
 /** 远端隐藏光标时的 CSS 值。 */
@@ -17,42 +21,39 @@ const FNV_PRIME_32 = 0x01000193;
 /** 光标位图 LRU 缓存上限：足够覆盖常规箭头/手型/文本/缩放光标，又不泄漏内存。 */
 const CURSOR_LRU_LIMIT = 32;
 
-function cursorCacheKey(pointer: PointerView): string {
-  const base64 = pointer.rgbaBase64 ?? "";
-  let hash = FNV_OFFSET_BASIS_32;
-  for (let index = 0; index < base64.length; index += 1) {
-    hash ^= base64.charCodeAt(index);
-    hash = Math.imul(hash, FNV_PRIME_32) >>> 0;
-  }
-  return `${pointer.width ?? 0}x${pointer.height ?? 0}@${pointer.hotspotX ?? 0},${pointer.hotspotY ?? 0}#${base64.length}#${hash}`;
+interface DecodedBitmapPointer {
+  width: number;
+  height: number;
+  hotspotX: number;
+  hotspotY: number;
+  rgba: Uint8Array;
 }
 
-function buildCursorCss(pointer: PointerView): string | null {
-  const width = pointer.width ?? 0;
-  const height = pointer.height ?? 0;
-  if (width <= 0 || height <= 0 || pointer.rgbaBase64 === null) return null;
-  let binary: string;
-  try {
-    binary = atob(pointer.rgbaBase64);
-  } catch {
-    return null;
+function cursorCacheKey(pointer: DecodedBitmapPointer): string {
+  let hash = FNV_OFFSET_BASIS_32;
+  for (let index = 0; index < pointer.rgba.length; index += 1) {
+    hash ^= pointer.rgba[index];
+    hash = Math.imul(hash, FNV_PRIME_32) >>> 0;
   }
-  if (binary.length !== width * height * RGBA_BYTES_PER_PIXEL) return null;
-  const pixels = new Uint8ClampedArray(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    pixels[index] = binary.charCodeAt(index);
+  return `${pointer.width}x${pointer.height}@${pointer.hotspotX},${pointer.hotspotY}#${pointer.rgba.length}#${hash}`;
+}
+
+function buildCursorCss(pointer: DecodedBitmapPointer): string | null {
+  const { width, height, hotspotX, hotspotY, rgba } = pointer;
+  if (width <= 0 || height <= 0 || rgba.length !== width * height * RGBA_BYTES_PER_PIXEL) {
+    return null;
   }
   const offscreen = document.createElement("canvas");
   offscreen.width = width;
   offscreen.height = height;
   const context = offscreen.getContext("2d");
   if (context === null) return null;
-  context.putImageData(new ImageData(pixels, width, height), 0, 0);
+  context.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
   const url = offscreen.toDataURL("image/png");
-  return `url(${url}) ${pointer.hotspotX ?? 0} ${pointer.hotspotY ?? 0}, ${CURSOR_DEFAULT}`;
+  return `url(${url}) ${hotspotX} ${hotspotY}, ${CURSOR_DEFAULT}`;
 }
 
-/** 订阅并更新远端位图光标。 */
+/** 订阅并实时更新远端位图光标（Tauri 2 二进制 Channel 推流）。 */
 export function useRdpPointer(
   sessionId: number,
   active: boolean,
@@ -71,25 +72,33 @@ export function useRdpPointer(
   useEffect(() => {
     if (!active) return;
     let stopped = false;
-    let inFlight = false;
 
-    const applyCursor = (canvas: HTMLCanvasElement, pointer: PointerView) => {
-      if (pointer.kind === "hidden") {
+    const applyWire = (canvas: HTMLCanvasElement, bytes: Uint8Array) => {
+      if (bytes.length < POINTER_HEADER_BYTES) return;
+      const view = new DataView(bytes.buffer, bytes.byteOffset, POINTER_HEADER_BYTES);
+      const kind = view.getUint8(0);
+      if (kind === KIND_HIDDEN) {
         canvas.style.cursor = CURSOR_HIDDEN;
         return;
       }
-      if (pointer.kind === "default") {
+      if (kind === KIND_DEFAULT) {
         canvas.style.cursor = CURSOR_DEFAULT;
         return;
       }
-      if (pointer.kind !== "bitmap") return;
+      if (kind !== KIND_BITMAP) return;
 
+      const pointer: DecodedBitmapPointer = {
+        width: view.getUint16(6, true),
+        height: view.getUint16(8, true),
+        hotspotX: view.getUint16(10, true),
+        hotspotY: view.getUint16(12, true),
+        rgba: bytes.subarray(POINTER_HEADER_BYTES),
+      };
       const key = cursorCacheKey(pointer);
       const cache = lruRef.current;
       let css: string | null;
       if (cache.has(key)) {
         css = cache.get(key) ?? null;
-        // LRU 触碰刷新顺序。
         cache.delete(key);
         cache.set(key, css);
       } else {
@@ -103,29 +112,20 @@ export function useRdpPointer(
       canvas.style.cursor = css ?? CURSOR_DEFAULT;
     };
 
-    const poll = () => {
-      // W14：上一轮 IPC 尚未回来时跳过，防止慢主机场景堆积并发请求。
-      if (stopped || inFlight) return;
-      inFlight = true;
-      void remoteApi
-        .rdpPointer(sessionId)
-        .then((pointer) => {
-          if (stopped || pointer === null || canvasRef.current === null) return;
-          applyCursor(canvasRef.current, pointer);
-        })
-        .catch(() => {
-          // 光标是装饰性状态，取不到就维持上一张，不上报错误。
-        })
-        .finally(() => {
-          inFlight = false;
-        });
+    const onPointer = new Channel<ArrayBuffer | Uint8Array>();
+    onPointer.onmessage = (payload) => {
+      if (stopped || canvasRef.current === null) return;
+      const bytes = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
+      applyWire(canvasRef.current, bytes);
     };
 
-    poll();
-    const timer = window.setInterval(poll, POINTER_POLL_MS);
+    void invoke<void>(CMD.remoteRdpPointerAttach, { sessionId, onPointer }).catch(() => {
+      // 光标是装饰性状态，通道挂载失败时维持系统默认光标，不影响主画面。
+    });
+
     return () => {
       stopped = true;
-      window.clearInterval(timer);
+      onPointer.onmessage = () => {};
     };
   }, [active, canvasRef, sessionId]);
 }

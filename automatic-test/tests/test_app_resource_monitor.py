@@ -49,8 +49,8 @@ class TestResolveAppHost(unittest.TestCase):
         self.assertEqual(resolve_app_host(env), "app-host")
 
     def test_from_server_url(self) -> None:
-        env = {"server": {"url": "https://c2.example.com:40156"}}
-        self.assertEqual(resolve_app_host(env), "c2.example.com")
+        env = {"server": {"url": "https://agent.example.com:40156"}}
+        self.assertEqual(resolve_app_host(env), "agent.example.com")
 
     def test_default_when_nothing_set(self) -> None:
         self.assertEqual(resolve_app_host({"server": {"url": ""}}), "127.0.0.1")
@@ -65,7 +65,7 @@ class TestIsLoopback(unittest.TestCase):
 
     def test_non_loopback(self) -> None:
         self.assertFalse(is_loopback_host("192.168.1.10"))
-        self.assertFalse(is_loopback_host("c2.example.com"))
+        self.assertFalse(is_loopback_host("agent.example.com"))
 
 
 class TestParsePsLine(unittest.TestCase):

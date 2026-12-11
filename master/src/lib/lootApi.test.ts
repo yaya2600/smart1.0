@@ -6,7 +6,6 @@ import assert from "node:assert/strict";
 import {
   DEFAULT_LOOT_PAGE_SIZE,
   MAX_LOOT_PAGE_SIZE,
-  base64SizeBytes,
   bytesLookLikeText,
   hexPreview,
   isImageLike,
@@ -127,15 +126,6 @@ test("下载文件名优先 name，再回退路径末段与 id", () => {
 
   const none = sampleItem({ id: 42, name: "   ", filePath: "" });
   assert.equal(lootFileName(none), "loot-42.bin");
-});
-
-test("base64 体积按分组换算并扣除 padding", () => {
-  assert.equal(base64SizeBytes(""), 0);
-  assert.equal(base64SizeBytes("QQ=="), 1);
-  assert.equal(base64SizeBytes("QUI="), 2);
-  assert.equal(base64SizeBytes("QUJD"), 3);
-  // 空白字符先剔除，换行不影响结果。
-  assert.equal(base64SizeBytes("QUJD\nRA=="), 4);
 });
 
 test("文本 / 图片判定看 kind 与扩展名", () => {

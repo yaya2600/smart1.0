@@ -16,7 +16,6 @@ import {
   INPUT_COORD_MAX,
   INPUT_TEXT_MAX_BYTES,
   INPUT_WIRE,
-  base64FromBytes,
   chunkInputEvents,
   encodeInputBatch,
   protocolButtonFromDom,
@@ -138,16 +137,6 @@ test("DOM 按钮号显式映射到协议号（中键与右键不同号）", () =
   assert.equal(protocolButtonFromDom(4), 5);
   // 浏览器可能报 5 以上（厂商自定义键），一律忽略
   assert.equal(protocolButtonFromDom(5), null);
-});
-
-test("base64FromBytes 逐字节编码，不做 UTF-8 解释", () => {
-  // 0x00 0xff 0x80 不是合法 UTF-8 文本，必须原样按字节编码
-  const bytes = Uint8Array.from([0x00, 0xff, 0x80]);
-  assert.equal(base64FromBytes(bytes), "AP+A");
-  assert.equal(base64FromBytes(new Uint8Array(0)), "");
-  // 与已知批次字节对拍：seq=1 单条移动的 base64
-  const batch = encodeInputBatch(1, [{ kind: "move-abs", x: 0x1234, y: 0x5678 }]);
-  assert.equal(atob(base64FromBytes(batch)).length, batch.length);
 });
 
 test("线上常量与 Rust 解码器保持一致", () => {

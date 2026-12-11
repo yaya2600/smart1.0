@@ -1,35 +1,15 @@
-//! 本地文件系统命令：为「文件传输」页提供本地目录浏览、读取上传内容、写入下载内容。
+//! 本地文件系统命令：为「文件传输」页提供本地目录浏览、文件元信息查询与安全白名单校验。
 //!
-//! 为什么放在 Rust 侧：Tauri 前端没有浏览器文件系统权限，且上传/下载需要在
-//! 用户选定的绝对路径上落盘，不能依赖 <input type="file"> 的沙箱句柄。
-//! 这里只暴露三个窄接口（列目录 / 读文件为 base64 / 写 base64 为文件），
-//! 不做递归遍历，也不接受通配符，避免误操作范围扩散。
-//!
-//! 安全边界：所有路径都来自用户在界面里显式输入或点击的目录项；
-//! 文件名统一经过 `sanitize_download_name` 清洗，同名文件自动追加序号，
-//! 绝不覆盖已有文件。
-use std::io::{Read, Seek, SeekFrom};
+//! 文件上传与下载已改为 Rust 进程内直接流式读写原始字节（零 Base64、文件字节不经过 WebView）；
+//! 本模块保留目录列举与 `local_file_stat`，并向同进程命令提供白名单校验后的直接读盘与目录解析。
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-use crate::fs_util::{dedupe_path, sanitize_download_name};
-
 /// 单次上传读取上限：32 MiB。
-///
-/// 上传内容要经 base64 塞进 JSON 再走 IPC，过大的文件会让 WebView2 与
-/// teamserver 的请求体同时膨胀；超过上限时明确报错，提示用户改用其它通道。
 const MAX_UPLOAD_BYTES: u64 = 32 * 1024 * 1024;
-
-/// 流式上传单块大小：4 MiB。
-///
-/// 分块上传不再受 MAX_UPLOAD_BYTES 限制，但单块仍要控制体积：
-/// 4 MiB 原文经 base64 后约 5.3 MiB，WebView2 IPC 与 teamserver 请求体都能从容处理。
-pub const UPLOAD_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 
 /// 字节到 MiB 的换算基数，仅用于错误文案。
 const BYTES_PER_MIB: u64 = 1024 * 1024;
@@ -38,8 +18,8 @@ const BYTES_PER_MIB: u64 = 1024 * 1024;
 ///
 /// 为什么用「用户手工维护的白名单」而不是前端可调用的「添加根目录」命令：
 /// 后者等于把边界交给 WebView，任何前端注入都能先加一个根再读文件，
-/// 白名单就形同虚设。配置文件位于应用数据目录，`local_write_base64`
-/// 又没有该目录的写权限，因此前端无法自行扩大范围。
+/// 白名单就形同虚设。配置文件位于应用数据目录，前端没有该目录写权限，
+/// 因此前端无法自行扩大范围。
 const ALLOWED_ROOTS_FILE_NAME: &str = "local_fs_roots.json";
 
 /// 配置文件结构：`{"roots": ["C:\\Users\\me\\Downloads"]}`。
@@ -155,18 +135,6 @@ pub struct LocalListing {
     pub entries: Vec<LocalEntry>,
 }
 
-/// 本地文件读取结果，供上传接口使用。
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalFilePayload {
-    /// 文件名（不含路径）。
-    pub name: String,
-    /// 原始字节数。
-    pub size: u64,
-    /// 文件内容的 base64 文本。
-    pub content: String,
-}
-
 /// 去掉 Windows 规范化路径前缀 `\\?\`，让界面显示成用户熟悉的 `C:\...`。
 fn display_path(path: &Path) -> String {
     let text = path.display().to_string();
@@ -225,7 +193,7 @@ fn modified_millis(metadata: &std::fs::Metadata) -> Option<u64> {
     Some(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// 将阻塞的本地文件 I/O 与 Base64 编解码移入 Tokio blocking 线程池（P2-2），
+/// 将阻塞的本地文件 I/O 移入 Tokio blocking 线程池（P2-2），
 /// 防止大文件或慢盘卡住主异步运行时。
 async fn run_blocking_fs<T, F>(task: F) -> Result<T, String>
 where
@@ -280,9 +248,16 @@ pub async fn local_list(app: AppHandle, path: Option<String>) -> Result<LocalLis
     .await
 }
 
-/// 读取本地文件并编码为 base64，供 `POST /agents/{id}/upload` 使用。
-#[tauri::command]
-pub async fn local_read_base64(app: AppHandle, path: String) -> Result<LocalFilePayload, String> {
+/// 供进程内命令校验目标目录是否落在白名单根目录内并返回规范化路径。
+pub(crate) async fn resolve_allowed_dir(app: AppHandle, dir: String) -> Result<PathBuf, String> {
+    run_blocking_fs(move || resolve_dir(&app, &dir)).await
+}
+
+/// 供进程内上传命令在白名单校验后直接读取本地文件原始字节（零 Base64）。
+pub(crate) async fn read_allowed_file_bytes(
+    app: AppHandle,
+    path: String,
+) -> Result<Vec<u8>, String> {
     run_blocking_fs(move || {
         let candidate = std::fs::canonicalize(path.trim())
             .map_err(|error| format!("无法访问文件 {}：{error}", path.trim()))?;
@@ -299,46 +274,13 @@ pub async fn local_read_base64(app: AppHandle, path: String) -> Result<LocalFile
                 MAX_UPLOAD_BYTES / BYTES_PER_MIB
             ));
         }
-        let bytes = std::fs::read(&candidate)
-            .map_err(|error| format!("读取文件失败 {}：{error}", display_path(&candidate)))?;
-        let name = candidate
-            .file_name()
-            .map(|value| value.to_string_lossy().to_string())
-            .unwrap_or_else(|| "upload.bin".to_string());
-        Ok(LocalFilePayload {
-            name,
-            size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-            content: BASE64.encode(bytes),
-        })
+        std::fs::read(&candidate)
+            .map_err(|error| format!("读取文件失败 {}：{error}", display_path(&candidate)))
     })
     .await
 }
 
-/// 把 base64 内容写入本地目录，返回实际落盘的绝对路径。
-///
-/// 文件名会清洗非法字符；同名文件自动变成 `name (1).ext`，不覆盖用户文件。
-#[tauri::command]
-pub async fn local_write_base64(
-    app: AppHandle,
-    dir: String,
-    filename: String,
-    content: String,
-) -> Result<String, String> {
-    run_blocking_fs(move || {
-        let directory = resolve_dir(&app, &dir)?;
-        let bytes = BASE64
-            .decode(content.as_bytes())
-            .map_err(|error| format!("下载内容不是合法 base64：{error}"))?;
-        let safe_name = sanitize_download_name(&filename);
-        let target = dedupe_path(&directory, &safe_name)?;
-        std::fs::write(&target, &bytes)
-            .map_err(|error| format!("写入文件失败 {}：{error}", display_path(&target)))?;
-        Ok(display_path(&target))
-    })
-    .await
-}
-
-/// 本地文件元信息，供流式上传开始前确认大小与文件名。
+/// 本地文件元信息，供上传前确认大小与文件名。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalFileStat {
@@ -350,22 +292,7 @@ pub struct LocalFileStat {
     pub size: u64,
 }
 
-/// 一次分块读取的结果。
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalFileChunk {
-    /// 本块在文件中的起始偏移（字节）。
-    pub offset: u64,
-    /// 本块内容的 base64 文本。
-    pub data: String,
-    /// true=已读到文件末尾，后续不应再请求下一块。
-    pub eof: bool,
-}
-
-/// 读取本地文件元信息（大小 / 名称 / 路径）。
-///
-/// 流式上传需要先知道总字节数，才能计算分块数量并展示总进度；
-/// 这里只读 metadata，不把文件内容载入内存。
+/// 读取本地文件元信息（大小 / 名称 / 路径），不把文件内容载入内存。
 #[tauri::command]
 pub async fn local_file_stat(app: AppHandle, path: String) -> Result<LocalFileStat, String> {
     run_blocking_fs(move || {
@@ -382,55 +309,6 @@ pub async fn local_file_stat(app: AppHandle, path: String) -> Result<LocalFileSt
             .map(|value| value.to_string_lossy().to_string())
             .unwrap_or_else(|| "upload.bin".to_string());
         Ok(LocalFileStat { name, path: display_path(&candidate), size: metadata.len() })
-    })
-    .await
-}
-
-/// 按偏移读取本地文件的一块内容，供流式上传使用。
-///
-/// 约束：
-/// - `offset` 不得超过文件长度；
-/// - `length` 必须在 1..=`UPLOAD_CHUNK_BYTES` 之间，避免单次 IPC 体积失控；
-/// - 返回的 `eof` 表示本块是否已覆盖到文件末尾。
-#[tauri::command]
-pub async fn local_read_chunk(
-    app: AppHandle,
-    path: String,
-    offset: u64,
-    length: u64,
-) -> Result<LocalFileChunk, String> {
-    if length == 0 || length > UPLOAD_CHUNK_BYTES {
-        return Err(format!("分块长度必须在 1..={} 字节之间，实际 {length}", UPLOAD_CHUNK_BYTES));
-    }
-    run_blocking_fs(move || {
-        let candidate = std::fs::canonicalize(path.trim())
-            .map_err(|error| format!("无法访问文件 {}：{error}", path.trim()))?;
-        ensure_allowed(&app, &candidate)?;
-        let metadata = std::fs::metadata(&candidate)
-            .map_err(|error| format!("无法读取文件 {}：{error}", display_path(&candidate)))?;
-        if !metadata.is_file() {
-            return Err(format!("{} 不是普通文件", display_path(&candidate)));
-        }
-        let total = metadata.len();
-        if offset > total {
-            return Err(format!("分块偏移 {offset} 超过文件长度 {total}"));
-        }
-        let mut file = std::fs::File::open(&candidate)
-            .map_err(|error| format!("打开文件失败 {}：{error}", display_path(&candidate)))?;
-        file.seek(SeekFrom::Start(offset))
-            .map_err(|error| format!("定位文件偏移失败 {}：{error}", display_path(&candidate)))?;
-        let remaining = total.saturating_sub(offset);
-        let want = remaining.min(length);
-        let mut buffer = Vec::with_capacity(usize::try_from(want).unwrap_or(0));
-        file.take(want)
-            .read_to_end(&mut buffer)
-            .map_err(|error| format!("读取文件失败 {}：{error}", display_path(&candidate)))?;
-        let read = u64::try_from(buffer.len()).unwrap_or(u64::MAX);
-        Ok(LocalFileChunk {
-            offset,
-            data: BASE64.encode(buffer),
-            eof: offset.saturating_add(read) >= total,
-        })
     })
     .await
 }

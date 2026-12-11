@@ -111,7 +111,7 @@ mod tests {
             response: None,
             proxy: None,
             ja3_randomize: None,
-            doh_domain: Some("c2.example.com".to_owned()),
+            doh_domain: Some("agent.example.com".to_owned()),
             doh_provider: Some("cloudflare".to_owned()),
             legacy_mode: false,
             suppress_opsec_warnings: true,

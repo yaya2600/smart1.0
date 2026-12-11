@@ -445,7 +445,7 @@ async fn parse_rejects_init_when_registry_limit_is_reached() {
     assert!(registry.get(0x2468_ACED).await.is_none(), "rejected init must not register");
 }
 
-/// Regression test for red-cell-c2-1a5: a header `agent_id = 0` must NOT
+/// Regression test for smartlink-1a5: a header `agent_id = 0` must NOT
 /// bypass the identity mismatch check.
 #[tokio::test]
 async fn parse_rejects_init_with_zero_header_id_and_different_payload_id() {
@@ -479,7 +479,7 @@ async fn parse_rejects_init_with_zero_header_id_and_different_payload_id() {
     );
 }
 
-/// Regression test for red-cell-c2-4rsi: a DEMON_INIT where both the
+/// Regression test for smartlink-4rsi: a DEMON_INIT where both the
 /// transport header `agent_id` *and* the encrypted metadata `agent_id` are
 /// zero must be rejected.  Previously the header/payload mismatch check
 /// passed (both equal) and the zero-id agent was registered.

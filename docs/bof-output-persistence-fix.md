@@ -103,5 +103,5 @@ whoami user/SID/groups, ARP tables, IP config, DNS cache, firewall rules
 
 Test setup:
 - Agent: Specter `A354477B` on Windows test VM (192.168.50.15, Windows 10 x64 build 26200)
-- C2: Red-Cell-C2 teamserver (192.168.50.48:40056 API + :19100 HTTP listener)
+- Server: SmartLink server (192.168.50.48:40056 API + :19100 HTTP listener)
 - 16 no-arg BOFs tested, 15/16 produced real output (notepad is a test stub)

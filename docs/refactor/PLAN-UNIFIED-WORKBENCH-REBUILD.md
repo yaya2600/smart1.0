@@ -7,7 +7,7 @@
 ## 0. 已锁定原则与排期总览
 
 ### 硬性约束
-1. **产品范围**：C2 / SSH / RDP / AI 四线全留；浅色灰蓝视觉基调不变（`--canvas: #edf2f9` / `--surface: #ffffff` / `--accent: #1f6fd9`）。
+1. **产品范围**：Agent / SSH / RDP / AI 四线全留；浅色灰蓝视觉基调不变（`--canvas: #edf2f9` / `--surface: #ffffff` / `--accent: #1f6fd9`）。
 2. **先止血、再清场、后重构**：先把 12 条 P0 致命问题（密码明文落日志、远端拉本机剪贴板、切页签画面永久假死、工作台无法切回、AI 会话永久 400 等）在 **阶段 0** 清零，再推清垃圾与四线改造。
 3. **切片红线**：全计划共 **24 刀**，每刀严格控制 **≤ 300 非空行**、配对应单测、过完整质量门后 `git push`。
 4. **RDP 音视频与剪贴板**：默认开启、单路故障静默降级、绝不阻塞或拖垮主画面与键鼠。
@@ -19,10 +19,10 @@
 |---|---:|---|---:|---:|---|
 | **阶段 0 · P0 紧急止血** | **4 刀** | 清零全部 12 条 P0（`R1–R5/W1–W6/C1–C2/R14`） | **2.5–3.5 小时**（约 0.5 天） | 1.5–2 天 | **M0**：安全隐患清零、切页签不假死不粘键、工作台可正常切换 |
 | **阶段 1 · WP-0 全仓清场** | **3 刀** | 清 ~56 MB 物理垃圾、6 个僵尸命令、死前端文件、拔除 `kb/` 4,329 行死代码 | **1.5–2.5 小时**（约 0.5 天） | 1–1.5 天 | **M1**：仓库彻底瘦身、`index.css` 冻结、零死路由/僵尸命令 |
-| **阶段 2 · WP-1 实时推送底座** | **4 刀** | 干掉 SSH/会话/C2终端/C2屏幕 4 处高频轮询 + `T1/W11/W13/W15/C3` | **3–4 小时**（约 0.5–1 天） | 2–2.5 天 | **M2**：全栈事件/推流驱动，低延迟零空转 |
+| **阶段 2 · WP-1 实时推送底座** | **4 刀** | 干掉 SSH/会话/Agent终端/Agent屏幕 4 处高频轮询 + `T1/W11/W13/W15/C3` | **3–4 小时**（约 0.5–1 天） | 2–2.5 天 | **M2**：全栈事件/推流驱动，低延迟零空转 |
 | **阶段 3 · WP-2 AI 焦点打通** | **3 刀** | 焦点 Store + AI 不卸载与切档 + 动态工具裁剪 + `W17/T3` | **2–3 小时**（约 0.5 天） | 1.5 天 | **M3**：AI 实时感知当前主机，工具噪音减半 |
 | **阶段 4 · WP-3 打穿 SSH** | **3 刀** | 终端搜索/缩放/重连 + 统一文件浏览器 SFTP + `W16/T2/P2-6` | **2.5–3.5 小时**（约 0.5–1 天） | 1.5–2 天 | **M4**：SSH 终端 + SFTP 达到日常主力可用度 |
-| **阶段 5 · WP-4 打穿 C2** | **3 刀** | C2 终端补全/历史搜 + 迁移统一文件浏览器 + `W18/C4/P2-2` | **2.5–3.5 小时**（约 0.5–1 天） | 1.5–2 天 | **M5**：C2 控制台与 SSH 视觉/交互完全统一 |
+| **阶段 5 · WP-4 打穿 Agent** | **3 刀** | Agent 终端补全/历史搜 + 迁移统一文件浏览器 + `W18/C4/P2-2` | **2.5–3.5 小时**（约 0.5–1 天） | 1.5–2 天 | **M5**：Agent 控制台与 SSH 视觉/交互完全统一 |
 | **阶段 6 · WP-5 拆瘦与锁死** | **4 刀** | 拆瘦 `RdpCanvas` / `session.rs` / `run.rs` + 收清剩余 P1（`R6–R13/W7–W14/C5–C7`）+ 六项真机回归 | **3.5–5 小时**（约 1 天） | 2.5–3 天 | **M6**：无上帝文件、RDP 六项真机门禁全绿、产 Release 包 |
 | **合计** | **24 刀** | **12 P0 + 24 P1 + 10 P2 + WP-0~WP-5 全闭环** | **约 17–25 小时（3–5 个工作日）** | **11–14 个工作日** | 完整交付 `SmartLink.exe` |
 
@@ -101,9 +101,9 @@
 2. **WP-1.2 · ✅ 已完成（2026-11-30）· 远程会话 `remote:sessions` 事件推送**（吸收 `W11`, `W13`, `P2-7(seenIdsRef)`）
    - `RemoteManager` 已加 `watch::Sender<u64>` 变更版本号与 `subscribe_changes()`；`events.rs` 新增 `remote:sessions` 推送桥（状态跃迁即刻推送 + 有会话时每 5s 被动掉线/终态回收对账，无变化不发）；
    - 前端 `events.ts` / `useRemoteSessions.ts` / `Workbench.tsx` / `workbenchTabs.ts` 已删除 1s 轮询、`hadTabRef`、`seenIdsRef`，改用事件驱动 + 乐观关闭防闪回（`W13`）+ `pendingSelectId` 锁定新建会话选中态（`W11`）。
-3. **WP-1.3 · ✅ 已完成（2026-11-30）· C2 终端改 `agent:event` 事件驱动**
+3. **WP-1.3 · ✅ 已完成（2026-11-30）· Agent 终端改 `agent:event` 事件驱动**
    - `useTerminal.ts` 已订阅 `agent:event`（配合 `terminalEventMatch.ts` 按 `demon_id` 精确匹配 + 80ms 防抖 + 在途补拉标记），删除 1500ms 高频轮询，只留 15s 低频对账（后台自动暂停）。
-4. **WP-1.4 · ✅ 已完成（2026-11-30 · 达成里程碑 M2）· C2 屏幕流 `Channel` 推流 + KCP 队列背压**（吸收 `C3`, `P2-4`）
+4. **WP-1.4 · ✅ 已完成（2026-11-30 · 达成里程碑 M2）· Agent 屏幕流 `Channel` 推流 + KCP 队列背压**（吸收 `C3`, `P2-4`）
    - `FrameSink` 已加单槽 `watch` 订阅与重复挂接代次取消；L5 新增 `screen_stream_attach`；前端 `useScreenStream.ts` 删除 33ms/150ms 轮询切用 Tauri `Channel` 推流；
    - `screen_udp.rs` 新增 `drain_kcp_to_queue` 仅在 `sender.capacity() > 0` 时 `session.recv()` 施加 KCP 自然背压（`C3`），且致命 `recv_from` 错误分支改为 `break` 以确保执行尾部 KCP worker drain（`P2-4`）。
 
@@ -137,16 +137,16 @@
 
 ---
 
-## 阶段 5：WP-4 打穿 C2 控制台（3 刀）
+## 阶段 5：WP-4 打穿 Agent 控制台（3 刀）
 
-1. **WP-4.1 · ✅ 已完成（2026-11-30）· C2 终端命令补全、历史模糊搜与快捷交互**
-   - 新增 `c2TerminalAssist.ts` + `.test.ts`，在 `Terminal.tsx` / `TerminalFooter.tsx` 落地按 Agent 家族（Windows/Linux）的 Tab 命令补全弹层、`Ctrl+R` 历史模糊搜索与按 Agent 本地持久化历史、单条长输出一键折叠/复制与「发给 AI」快捷动作。
-2. **WP-4.2 · ✅ 已完成（2026-11-30）· C2 文件管理迁移统一组件 + 下载 `.part` 清理与 `local_fs` 异步化**（吸收 `C4`, `P2-2`, `W18`）
-   - `RemotePane.tsx` 已迁移复用统一 `RemoteFileExplorer`（兼容 C2 路径跳转、多选下载与分页，共享面包屑/排序/过滤）；
+1. **WP-4.1 · ✅ 已完成（2026-11-30）· Agent 终端命令补全、历史模糊搜与快捷交互**
+   - 新增 `agentTerminalAssist.ts` + `.test.ts`，在 `Terminal.tsx` / `TerminalFooter.tsx` 落地按 Agent 家族（Windows/Linux）的 Tab 命令补全弹层、`Ctrl+R` 历史模糊搜索与按 Agent 本地持久化历史、单条长输出一键折叠/复制与「发给 AI」快捷动作。
+2. **WP-4.2 · ✅ 已完成（2026-11-30）· Agent 文件管理迁移统一组件 + 下载 `.part` 清理与 `local_fs` 异步化**（吸收 `C4`, `P2-2`, `W18`）
+   - `RemotePane.tsx` 已迁移复用统一 `RemoteFileExplorer`（兼容 Agent 路径跳转、多选下载与分页，共享面包屑/排序/过滤）；
    - `DownloadTracker` / `filesystem/download.rs` / `transfer/control.rs` 已修并发超限/取消/`Remove` 清理 `.part`、`start` 循环排空防 TOCTOU 与 `append` 校验 `spool_path` 一致性（`C4`）；
    - `master/src-tauri/src/local_fs.rs` 全部 5 个本地文件命令已迁入 `spawn_blocking`（`P2-2`）；
    - `OverviewActivity` / `useDockController` / `overview/index.tsx` / `useOverviewData` / `emptyStateContent` / `useRowActions` 已修挂载重写 `localStorage`、筛选隐藏置顶目标、关坞清理 `connectedTargetId`、加载空态误判与双击锁（`W18`）。
-3. **WP-4.3 · ✅ 已完成（2026-11-30 · 达成里程碑 M5）· C2 屏幕页视觉与状态条对齐**
+3. **WP-4.3 · ✅ 已完成（2026-11-30 · 达成里程碑 M5）· Agent 屏幕页视觉与状态条对齐**
    - `ScreenHeader.tsx`、`ScreenStage.tsx`、`ScreenFooter.tsx` 与 `Screen.tsx` 已统一至 shadcn/ui `Button` + Lucide 图标规格与等宽数字状态条，移除裸 HTML 错误重连按钮并同步推流注释。
 
 ---

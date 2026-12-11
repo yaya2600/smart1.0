@@ -6,6 +6,7 @@
  * 返回形状与 `master/src-tauri/src/commands/remote_sftp.rs` 一一对应。
  */
 
+import { invoke } from "@tauri-apps/api/core";
 import { CMD, call } from "./commands";
 
 /** 一条远端目录项；字段名与 Rust 侧 `SftpEntry` 的 camelCase 序列化一致。 */
@@ -22,24 +23,34 @@ export interface SftpEntry {
   modifiedUnixMs: number;
 }
 
-/** SFTP 全部入口；会话 id 来自 `remote_status` 快照。 */
+/** SFTP 全部入口；读写全程走 Tauri 2 原生二进制 IPC（零 Base64）。 */
 export const sftpApi = {
   /** 列目录；path 必须是绝对路径。 */
   list: (sessionId: number, path: string): Promise<SftpEntry[]> =>
     call<SftpEntry[]>(CMD.remoteSftpList, { sessionId, path }),
 
-  /** 按偏移读一段，返回 base64；len 由调用方按 256 KiB 分块。 */
-  read: (sessionId: number, path: string, offset: number, len: number): Promise<string> =>
-    call<string>(CMD.remoteSftpRead, { sessionId, path, offset, len }),
+  /** 按偏移读一段原始字节（Tauri 2 ipc::Response 直传 ArrayBuffer，零 Base64）。 */
+  read: async (sessionId: number, path: string, offset: number, len: number): Promise<Uint8Array> => {
+    const raw = await call<ArrayBuffer | Uint8Array>(CMD.remoteSftpRead, { sessionId, path, offset, len });
+    return raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  },
 
-  /** 按偏移写一段；truncate=true 表示先把文件截断到 offset。 */
+  /** 按偏移写一段原始字节（Tauri 2 ipc::Request 原始体，零 Base64）。 */
   write: (
     sessionId: number,
     path: string,
     offset: number,
-    dataBase64: string,
+    data: Uint8Array,
     truncate: boolean,
-  ): Promise<void> => call<void>(CMD.remoteSftpWrite, { sessionId, path, offset, dataBase64, truncate }),
+  ): Promise<void> =>
+    invoke<void>(CMD.remoteSftpWrite, data, {
+      headers: {
+        "x-session-id": String(sessionId),
+        "x-path": encodeURIComponent(path),
+        "x-offset": String(offset),
+        "x-truncate": truncate ? "1" : "0",
+      },
+    }),
 
   /** 新建目录。 */
   mkdir: (sessionId: number, path: string): Promise<void> =>

@@ -344,7 +344,7 @@ export function useScreenStream(
         }
       } catch (reason: unknown) {
         // 绝不让异常逃出 Channel.onmessage，避免卡死通道序号。
-        console.warn("C2 屏幕帧处理异常，已跳过本帧：", reason);
+        console.warn("Agent 屏幕帧处理异常，已跳过本帧：", reason);
       }
     };
 

@@ -48,6 +48,9 @@ function fakeGateway(
     async task() {
       throw new Error("批量结束不应走 task");
     },
+    async sendRaw() {
+      throw new Error("批量结束不应走 sendRaw");
+    },
     async output() {
       throw new Error("批量结束不应走 output");
     },

@@ -58,7 +58,7 @@ pub fn screen_keyframe(state: State<'_, Arc<Core>>, agent_id: String) -> Result<
     Ok(json!({ "requested": true }))
 }
 
-/// 订阅指定 agent 的 C2 屏幕流推送（Tauri Channel 原始二进制流，替代 33ms 轮询）。
+/// 订阅指定 agent 的屏幕流推送（Tauri Channel 原始二进制流，替代 33ms 轮询）。
 ///
 /// 后端通过 `FrameSink::subscribe` 挂上单槽 `watch`，每当 2590 回调或 UDP 中继
 /// 写入新完整帧即刻推送 `[1 字节 flags][H.264 Annex-B 负载]`；消费端慢时自然跳帧
@@ -71,7 +71,7 @@ pub async fn screen_stream_attach(
 ) -> Result<(), String> {
     let id = parse_agent_id(&agent_id)?;
     let mut sub = state.screen.subscribe(id);
-    tracing::info!(agent_id = %agent_id, "C2 屏幕流推送通道已挂接");
+    tracing::info!(agent_id = %agent_id, "Agent 屏幕流推送通道已挂接");
 
     tauri::async_runtime::spawn(async move {
         // 若挂接瞬间槽内已有最新帧，立即补发一帧缩短首帧等待。

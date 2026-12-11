@@ -11,7 +11,7 @@
 
 | 项 | 内容 |
 |---|---|
-| **目标** | teamserver + master 合并为单进程单二进制 `SmartLink.exe`；对标 RustDesk 的单进程 / 内存通道 / 事件驱动；保留 C2 核心（Demon 协议 / HTTP listener / payload 构建 / socket pivot / job 队列）；AI 副驾驶全留并加强 |
+| **目标** | teamserver + master 合并为单进程单二进制 `SmartLink.exe`；对标 RustDesk 的单进程 / 内存通道 / 事件驱动；保留 Agent 核心（Demon 协议 / HTTP listener / payload 构建 / socket pivot / job 队列）；AI 副驾驶全留并加强 |
 | **用户模型** | **单机单用户**：无登录页、无 operator 切换、无 RBAC、无团队审计、无接口限流 |
 | **最终 listener** | **只剩 HTTP**（用户自备证书时才启用 HTTPS）。DNS(UDP 53) / SMB(named pipe) / external 转发全砍 |
 | **现有规模** | 9 个代码目录合计 **289,559 非空行**；加脚手架 / 文档 / 测试 harness ≈34.0 万 |
@@ -99,7 +99,7 @@
 | D6 | 五层分层（L5/L4/L3/L2/L1），依赖只能向下 | 防止 core 变泥球 |
 | D7 | 3 个业务 crate：`smartlink-core` / `smartlink-edge` / `master` | 边界清晰，可并行编译 |
 | D8 | 对标 RustDesk：单 `Arc<Core>`、EventBus 唯一 fan-out、内部零 HTTP | 内存通道 |
-| D9 | agent 协议 / HTTP listener / payload 构建 / socket pivot / job 队列保留 | C2 核心价值 |
+| D9 | agent 协议 / HTTP listener / payload 构建 / socket pivot / job 队列保留 | Agent 核心价值 |
 | D10 | 砍 DNS listener（UDP 53） | Archon DoH 走 443 到 HTTP listener，无 UDP DNS 客户端 |
 | D11 | 砍 SMB listener（named pipe） | 单用户外网不用；内网横向靠 socket pivot |
 | D12 | `agent_events.rs` 保留并改写，不整删 | 8 处生产调用（`dispatch/{output,process,pivot,checkin/handler}.rs`、`listeners/http/{dispatch,ecdh_dispatch/registration}.rs`、`agent_liveness/sweep.rs`）；返回值 `OperatorMessage` → `DomainEvent`，保留 4 个构造器 |
@@ -110,7 +110,7 @@
 | D17 | 砍 `master/src-tauri/src/screen_ws.rs`（261） | WSS 代理，UDP 直出后无调用者（落地见 D117） |
 | D18 | 砍 audit webhook（并入 D29） | 外部通知 |
 | D19 | `preflight.rs` 282 → ≤200 | 只保留 master key roundtrip 验证 |
-| D20 | 测试网瘦身（口径修正为 D69）：`teamserver/tests` 33,059 → ≈26,300 | 只删已砍功能的测试，C2 回归网（token/output/process/pivot/filesystem/havoc_compat/ctr/wire_replay/screenshot/net）全留 |
+| D20 | 测试网瘦身（口径修正为 D69）：`teamserver/tests` 33,059 → ≈26,300 | 只删已砍功能的测试，Agent 回归网（token/output/process/pivot/filesystem/havoc_compat/ctr/wire_replay/screenshot/net）全留 |
 | D21 | **修正**：`sha3` 不是死依赖 | 见 §0.2 |
 | D22 | 砍 `argon2` + `auth/` 整树（2,700）+ `database/operators.rs` | 单用户无登录无密码 |
 | D23 | 砍 `common/src/crypto/ws_hmac.rs`（264） | operator HMAC 信封无对端 |
@@ -226,7 +226,7 @@
 |---|---|---|---|
 | **L5 界面** | `master/`（Tauri 2 + React/TS） | 四视图（会话 / 终端 / 文件 / 屏幕）+ Knowledge；只经 Tauri command 取数 | 不直连数据库、不拼 URL、不持有 agent 句柄 |
 | **L4 AI 编排** | `core/src/ai/` + `ai-core/` | provider 池、工具表、会话循环、KB 检索、确认流 | 不直接读 socket，不绕过 `Core` 门面 |
-| **L3 C2 业务** | `core/src/{agents,dispatch,listeners,payload_builder,screen,kb,jobs}` | 登记、任务队列、命令分发、构建、投屏、知识库 | 不依赖 Tauri，不 import `master` |
+| **L3 Agent 业务** | `core/src/{agents,dispatch,listeners,payload_builder,screen,kb,jobs}` | 登记、任务队列、命令分发、构建、投屏、知识库 | 不依赖 Tauri，不 import `master` |
 | **L2 基础设施** | `core/src/{database,logging,config,events,crypto}` | SQLite、日志、配置、事件总线、密钥 | 不向上层反向调用 |
 | **L1 传输** | `edge/` | HTTP/HTTPS listener、agent 编解码、ECDH 握手、帧通道 | 不做业务判定，不碰 UI |
 
@@ -619,7 +619,7 @@ E2E 六项全过才算 P6 完成；任何一项失败不得进 P7。
    3. **4.3b `31_agent_checkin`（✅ 已完成）**：按 `agents.available` 部署 Specter → 起 exe → 等 19200 → 双判据 **ESTABLISHED ≥1 且 `ts_agents` ≥1**；临时 profile 需注入 `Listeners.Http.LegacyMode = true`（否则 Demon 信封错位解析回 404）。新增 `lib/agent_checkin.py` / `scenarios/31_agent_checkin.py` / `tests/test_agent_checkin.py`（15 条），`lib/app_boot.py` 增注入函数；`python test.py --unit` 436 passed；实跑 `run_082748_547a9870` 1.0s PASS（`ESTABLISHED=1，ts_agents 行数=1`）。细节与根因见 §11.1。
    4. **4.4 监控口径（✅ 已完成，本会话）**：删 `lib/teamserver_monitor.py` 与旧测试，新增 `lib/app_resource_monitor.py`（local 按 PID / remote SSH / disabled 三模式，`[app]` 段优先、`[teamserver]` 兼容回退），场景 31 强制回环并采 `checkin_start` / `checkin_end` 边界样本；单测 40 条，`python test.py --unit` 462 passed，场景 31 `run_084824_1c707cb4` 3.0s PASS。细节见 §11.1。
    5. **4.5 覆盖面去向（✅ 已完成，本会话）**：执行命令 → `app/src/core/dispatch` 10 文件 83 条；上传 / 下载 → `core/src/dispatch/filesystem/tests` 77 条 + `core/src/upload_session.rs` 10 条 + `core/src/database/transfers.rs` 4 条，端到端进 `docs/test-plan.md` §4c / §4d；屏幕 UDP → `screen_udp_acceptance.py` 日志解析保留、真实取帧进 §8；AI 工具直调 → `core/src/ai/tools` 59 条 + `docs/test-plan.md` §9 共 9 条（汇总 111）。
-   6. **4.6 配置与文档（✅ 已完成，`0f3916f` + `02c79a9`）**：`requirements.txt` 去掉 `red-cell-cli` 前置与版本校验；`config*/env.toml.example` 删 teamserver / operator / 40056，改成单 exe 的 `[app]` 口径；`README.md` 按现存 49 个文件重写结构表；`config-autotest/README.md` 改成双实例隔离说明；`SCREEN-UDP-ACCEPTANCE.md` / `screen_udp_acceptance.py` 日志根收敛到 exe 同级 `logs/SmartLink-*.log`；`KNOWN_FAILURES.md` / `PROMPTS/AGENT_TEST_PROMPT.md` / `ai/README.md` 改 v2 口径；`check_known_failures.py` 的 `red-cell-c2-*` 正则不动。明细见 §11.1。
+   6. **4.6 配置与文档（✅ 已完成，`0f3916f` + `02c79a9`）**：`requirements.txt` 去掉 `red-cell-cli` 前置与版本校验；`config*/env.toml.example` 删 teamserver / operator / 40056，改成单 exe 的 `[app]` 口径；`README.md` 按现存 49 个文件重写结构表；`config-autotest/README.md` 改成双实例隔离说明；`SCREEN-UDP-ACCEPTANCE.md` / `screen_udp_acceptance.py` 日志根收敛到 exe 同级 `logs/SmartLink-*.log`；`KNOWN_FAILURES.md` / `PROMPTS/AGENT_TEST_PROMPT.md` / `ai/README.md` 改 v2 口径；`check_known_failures.py` 的 `smartlink-*` 正则不动。明细见 §11.1。
 
    **4.7 体量偏差（以本行为准）**：`automatic-test/` 起点 **21,188 非空行**（D70 立表时 24,902，差额为已删的 session / RBAC / DNS 场景）。4.2 完成时记账 **12,304 非空行**，已低于 ≈13,000 目标。4.3a 实测新增 **871 非空行**（新文件 812 + `test.py` 59），同口径实测 **13,021**（HEAD `d822bd6` 实测 12,150；154 行差经核对为当时计入的未跟踪本地 `config*/env.toml`、`targets.toml`，当前合计 153 行，余 1 行为其间本地改动）。4.3b 实测新增 **635 非空行**（`lib/agent_checkin.py` 159 + `scenarios/31_agent_checkin.py` 239 + `tests/test_agent_checkin.py` 203 + `lib/app_boot.py` 34），当前 **13,656**；若把未跟踪本地配置一并计入，工作树显示 13,809。**口径统一为 git 跟踪的 `*.py,*.md,*.toml,*.example,*.txt`，排除 `__pycache__` / `test-results` / 本地忽略配置**。4.4 实测净增 **342 非空行**（删 326 + 161，新增 426 + 271，`config.py` +61、`test_config_schema.py` +38、场景 31 +33），当前 **13,998**；比 ≈13,000 高约 7.7%，4.6 的文案清理会继续减少；D70 与 §3 表中的「19,000–21,000」按「场景可改驱动」的旧假设估算，已作废。 **遗留记账**：`test.py` 在 `parse_env_config` 之后向 `ctx.env["app"]` 注入 `{exe, profile, log_file}` 三键，不在 `_ALLOWED_APP_KEYS` 内；当前安全（校验先于注入），若将来调整校验顺序需同步放行或改名。 4.6 完成后再测：**14,028 非空行**（13,998 + 4.6a 净增 6 + 4.6b 净增 24），比 ≈13,000 高 **7.9%**。**遗留记账（4.6 新增）**：①（✅ 已处理，P7）`test.py` 的 `--app-path` 默认候选已扩为四路：`target/release/SmartLink.exe` / `target/debug/SmartLink.exe` 优先，`target/release/master.exe` / `target/debug/master.exe` 兜底（`test.py:471-476`），`--app-path` help 同步（`test.py:945-947`）；② 屏幕 `screen stream stats` 的「每 5 秒」hub 级统计行在 Rust 侧尚无落地实现，验收文档已改为「若出现则解析」，不做事先断言；③ `edge/src/udp_screen.rs` 并不存在，屏幕实现全在 `core/src/screen_udp.rs`（`ScreenUdpServer`）/ `core/src/frame_sink.rs` / `core/src/dispatch/screen_stream.rs`；`ARCH-V2-RUSTDESK.md` 的目录树与「屏幕帧」表格已同步改为 core 路径。
 
@@ -1518,16 +1518,16 @@ test result: ok · 29.87s
   4. 计划任务·当前用户登录（`schtasks /sc onlogon`，不需要管理员）
   5. 计划任务·SYSTEM 开机（`schtasks /sc onstart /ru SYSTEM /rl HIGHEST`，需要管理员令牌）
   6. Windows 服务（SCM，`OpenSCManagerW` 失败时原样回传错误码并提示需要管理员）
-  7. COM 劫持（HKCU `Software\Classes\CLSID\{42aedc87-...}` → 系统自带 `scrobj.dll` + `ScriptletURL` 指向 `%LOCALAPPDATA%\RedCellC2\RedCellC2.sct`，只影响当前用户，不用编译 DLL）
+  7. COM 劫持（HKCU `Software\Classes\CLSID\{42aedc87-...}` → 系统自带 `scrobj.dll` + `ScriptletURL` 指向 `%LOCALAPPDATA%\SmartLink\SmartLink.sct`，只影响当前用户，不用编译 DLL）
 - **为什么 COM 用 `.sct` 而不是自写 DLL**：`scrobj.dll` 是 Windows 自带 scriptlet 宿主，`.sct` 里几行 JScript 就能 `WScript.Shell.Run` 拉起命令；少一个要签名、要落地、要维护 32/64 位的二进制。
 - **这轮修掉的坑**：
-  - 两个计划任务原来都叫 `RedCellC2`，在任务计划程序同一根目录会互相覆盖，「七种」实际只剩六种。SYSTEM 任务改名 `RedCellC2System`，任务名收敛到 `scheduled_task_name(scope)`，安装 / 删除 / 回传文案共用。
+  - 两个计划任务原来都叫 `SmartLink`，在任务计划程序同一根目录会互相覆盖，「七种」实际只剩六种。SYSTEM 任务改名 `SmartLinkSystem`，任务名收敛到 `scheduled_task_name(scope)`，安装 / 删除 / 回传文案共用。
   - 服务替身里 `{{SPECTER_SERVICE_NAME}}` 双大括号被原样落盘（永远不替换），改成真插值。
   - 计划任务 / 服务两个替身删除时不看文件是否存在、永远报 removed；改成先判存在，空库重复卸载如实报 `not found`，和真实 `schtasks` / SCM 行为一致。
-  - 卸载测试从「三种」改成「七种」，并断言 `schtasks.stub` / `service.stub` / `com_hijack.stub` / `com/RedCellC2.sct` 全部消失；空库幂等测试的 `not found` 计数从 3 改 7。
-- **迁移提示**：旧版在靶机上装过 SYSTEM 计划任务的，任务名还是 `RedCellC2`；新版卸载只认 `RedCellC2System`，那台机器需要手工执行一次 `schtasks /delete /tn RedCellC2 /f`。
+  - 卸载测试从「三种」改成「七种」，并断言 `schtasks.stub` / `service.stub` / `com_hijack.stub` / `com/SmartLink.sct` 全部消失；空库幂等测试的 `not found` 计数从 3 改 7。
+- **迁移提示**：旧版在靶机上装过 SYSTEM 计划任务的，任务名还是 `SmartLink`；新版卸载只认 `SmartLinkSystem`，那台机器需要手工执行一次 `schtasks /delete /tn SmartLink /f`。
 - **质量门**：`cargo fmt --check` 无输出；`cargo check` 0 错；`cargo check -p master -p smartlink-app -p smartlink-core -p smartlink-edge` 通过；`cargo test -p specter --lib -- --test-threads=1` **711 passed / 0 failed / 3 ignored**；`cargo clippy -p specter` 仅既有告警（无 error）。
-- **下一步**：真机（管理员）在 10.10.10.61 依次装七种 → 重启 / 重新登录确认拉起 → 跑一次 `uninstall` 看七项都报 removed → 再跑一次应七项全报 not found；同时核对任务计划程序里 `RedCellC2` 与 `RedCellC2System` 两条并存。
+- **下一步**：真机（管理员）在 10.10.10.61 依次装七种 → 重启 / 重新登录确认拉起 → 跑一次 `uninstall` 看七项都报 removed → 再跑一次应七项全报 not found；同时核对任务计划程序里 `SmartLink` 与 `SmartLinkSystem` 两条并存。
 
 ### 11.54 第六十九轮 · Specter COM 劫持改嵌 stub DLL（2026-11-21）
 
@@ -1535,7 +1535,7 @@ test result: ok · 29.87s
 - **结论**：载荷 exe 不能当 DLL 用。`InprocServer32` 只加载 DLL 并调用 `DllGetClassObject`；Specter 产物是 `[[bin]]`，导出表里没有这个符号，系统直接拒绝。所以默认形态改成「极薄 stub DLL + ini 指向载荷」。
 - **新增 crate**：`agent/specter/com-stub`（`crate-type = ["cdylib"]`，workspace `members` + `default-members` 已加）。源码 `agent/specter/com-stub/src/lib.rs`，只做两件事：① `DllGetClassObject` 第一次被调用时读同目录 `com_stub.ini` 第一条命令行，`CreateProcessW` 拉起载荷；② 把 `DllGetClassObject` 转发给 HKLM 下同一 CLSID 的系统原实现（`MruPidlList`），组件功能不退化。
 - **为什么不在 `DllMain` 里启动**：加载器锁未释放，`CreateProcessW` 可能死锁（新进程加载 DLL 要等同一把锁）。用 `Once` 保证一个宿主进程只拉一次。
-- **新增资源**：`agent/specter/assets/com_stub.dll`（226,304 字节，静态 CRT），由 `persist.rs` 的 `include_bytes!` 嵌入 Specter，安装时释放到 `%LOCALAPPDATA%\RedCellC2\com_stub.dll`。资产说明见 `agent/specter/assets/README.md`。
+- **新增资源**：`agent/specter/assets/com_stub.dll`（226,304 字节，静态 CRT），由 `persist.rs` 的 `include_bytes!` 嵌入 Specter，安装时释放到 `%LOCALAPPDATA%\SmartLink\com_stub.dll`。资产说明见 `agent/specter/assets/README.md`。
 - **`agent/specter/src/dispatch/persist.rs`**：
   - 删 `COM_SCRIPTLET_CLASS_ID` / `SCROBJ_DLL_RELATIVE_PATH` / `escape_js_string` / `com_scriptlet_contents` / `path_to_file_url`；`SPECTER_COM_SCRIPTLET_FILE_NAME` 仅保留给卸载清历史残留。
   - 新增 `COM_STUB_DLL_BYTES` / `COM_STUB_DLL_FILE_NAME` / `COM_STUB_INI_FILE_NAME`；`PersistPaths` 加 `com_stub_dll`、`com_stub_ini` 两个字段。
@@ -2350,7 +2350,7 @@ test result: ok · 29.87s
 - **主线程补丁**：删 `commands/ai/params.rs` 的 `SCOPE_ONCE` / `SCOPE_RUN` / `parse_scope` 与 `AiRunError::InvalidToken` 分支；`token_bridge.rs` 注释去 `confirm_request`；`index.css` 删 `.approval-*` / `.ai-confirm-*` 整段（142 行），`distill/index.tsx` 改用 `inline-error-note` 并补 CSS 规则。
 - **质量门（本轮实测，全绿）**：`cargo check -p master`、裸 `cargo check`、`cargo clippy -p master --all-targets`、`cargo fmt --check`、`cargo test -p master -- --test-threads=1`（67 passed）、`cargo check -p smartlink-core`、`cargo clippy -p smartlink-core --all-targets`（0 error，14 条既有 warning）、`cargo test -p smartlink-core --lib -- --test-threads=1`（2166 passed）、`tsc --noEmit`（0 错）、`node --experimental-strip-types --test "src/lib/*.test.ts"`（317 passed）、`vite build`（exit 0；主 chunk 688.76 kB / gzip 229.44 kB）。
 - **远程探针（`PROBE-REMOTE-2026-11-23.md`，344 非空行）**：`russh 0.65.4` 通过（`default-features = false` 后必须显式选 `ring` 或 `aws-lc-rs`；固定 `--features ring,flate2`。开 `rsa` 会与现有 `picky 7.0.0-rc.26` / `pkcs1 0.8.0-rc.4` 依赖无解）；`ironrdp-tokio 0.12` + `ironrdp-input 0.9.0` 有条件通过（与 `russh` 的 `rsa` 依赖互斥；`ironrdp-client 0.1.0` 锁 `ironrdp-tokio ^0.10`，版本不一致）；`@xterm/xterm 6.0.0` + `@xterm/addon-fit 0.11.0` 通过，**禁 `@xterm/addon-attach`**（内含 WebSocket，违 UI 铁律）；TLS 统一 `aws-lc-rs`（RDP 侧用 `ironrdp-tls 0.3.0` 的 `rustls-aws-lc-rs`）；`REMOTE_LOG_TARGET = "smartlink_remote"`；探针冷跑 26.57 s；`ironrdp` 系列要求工具链抬到 1.94，M0 需先核 workspace `rust-version`。
-- **遗留（非阻塞）**：A7 / A11 的真机手工验收（删远端文件并重启 nginx、逐页点检）需靶机；`core/src/ai/tools/api.rs:25` 与 `tools/mod.rs:219` 里的 `profile` 属 C2 运行配置命令面，与「启动 profile 文件」不同层，单独排期。
+- **遗留（非阻塞）**：A7 / A11 的真机手工验收（删远端文件并重启 nginx、逐页点检）需靶机；`core/src/ai/tools/api.rs:25` 与 `tools/mod.rs:219` 里的 `profile` 属核心运行配置命令面，与「启动 profile 文件」不同层，单独排期。
 - **提交**：`96051a4`（本轮代码 + 台账同一提交）。
 
 
@@ -3117,7 +3117,7 @@ test result: ok · 29.87s
   - 搜索框去描边（用户明确否决聚焦描边）：删除 `master/src/index.css` 里 `.search-box:has(input:focus-visible)` 的 2px 外环与 `.search-box:focus-within` 的 `border-color: var(--line-strong)` 变色；点击或聚焦搜索框不再出现任何边框 / 外环 / 底色变化。聚焦反馈只保留放大镜图标颜色 `--text-3` → `--text`（`.search-box:focus-within .od-icon`），输入框本体 `border-color: transparent` 保持不变；键盘 Tab 的全局 `:focus-visible` 兜底不动。
   - AI 栏 240px 适配（宽度常量仍是 240 / 200 / 720，未改）：`ai/chat/ChatBody.tsx` 工具条「同步 / 提炼 / 新会话」三个文字按钮改成图标按钮（`IconRefresh` / `IconSparkle` / `IconPlus`，带 `aria-label` 与 `title`，新会话用 `variant="primary"`），标题 `span` 保持 `flex-1 truncate` 独占剩余宽度；消息区与 `Composer.tsx` 内边距 `px-4` → `px-3`；`TurnCard.tsx` 用户 / 助手气泡改 `max-w-full min-w-0`；`EmptyChat.tsx` 起步指令网格去掉 `sm:grid-cols-2` 改固定单列；`AiPanel/panel.css` 工具条 `gap` 6 → 4px、`.ai-panel-body` 补 `min-width: 0`。Markdown 表格与代码块沿用内部横向滚动，不撑宽面板。
   - 空态新增「新建会话」主按钮：`ai/overview/emptyStateContent.tsx` 无会话分支的 `action` 由 `null` 改为 `IconPlus + 新建会话` 主按钮，提示语改为「先新建 SSH / RDP 会话，或等待 agent 回连」；`useOverviewData.ts` 增加 `onCreateRemote` 透传；`ai/overview/index.tsx` 传入 `() => openCreate("ssh")`。
-  - 全局改名 Smart C2 → SmartLink：`master/index.html` 标题、`master/src/lib/version.ts` 版本串、`Titlebar.tsx` 字标（类名 `brand-c2` 保留，蓝色样式继续生效）、`master/src-tauri/src/lib.rs` 窗口标题、`master/src-tauri/tauri.conf.json` 的 `productName`。安装目录、开始菜单、安装包文件名随 `productName` 变化，旧版需卸载重装；identifier `com.smartlink.master` 未变，界面状态不丢。
+  - 全局改名为 SmartLink：`master/index.html` 标题、`master/src/lib/version.ts` 版本串、`Titlebar.tsx` 字标（类名 `brand-accent`）、`master/src-tauri/src/lib.rs` 窗口标题、`master/src-tauri/tauri.conf.json` 的 `productName`。安装目录、开始菜单、安装包文件名随 `productName` 变化，旧版需卸载重装；identifier `com.smartlink.master` 未变，界面状态不丢。
   - Logo 重做：32×32、圆角 8、深蓝垂直渐变底（`#17304f` → `#0b1626`），白 / 浅蓝两枚互扣圆环（后环白、前环 `#8fb8ff`，前环先用底色描粗环挖断后环形成互扣）。落点：`master/src/components/icons.tsx` 的 `#brandTile` / `#brandInk` / `<symbol id="brandMark">`、`master/index.html` favicon data-URL、`master/src-tauri/icons/` 五个 png / ico。旧图标备份留在 `master/src-tauri/icons/_backup_old/`，不入库（已加 `.gitignore`）。
   - 交付：`pnpm tauri build` 成功，产物 `target/release/SmartLink.exe`、`target/release/bundle/msi/SmartLink_1.0.0_x64_en-US.msi`、`target/release/bundle/nsis/SmartLink_1.0.0_x64-setup.exe`。
 

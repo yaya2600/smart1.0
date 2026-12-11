@@ -12,7 +12,7 @@ import { focusAiComposer } from "./composerFocus.ts";
  * 底部单行说明：原来两张说明卡片在 240px 面板里占掉半屏，
  * 合并成一行就够讲清「进程内运行、无外部端口」。
  */
-const EMPTY_FOOTNOTE = "AI 与 C2 同进程运行 · 无额外服务、无外部端口";
+const EMPTY_FOOTNOTE = "AI 与 SmartLink 同进程运行 · 无额外服务、无外部端口";
 
 /** 起步指令：覆盖「看资产 / 看主机 / 看事件 / 出报告」四条最常用路径。 */
 const STARTER_PROMPTS = [

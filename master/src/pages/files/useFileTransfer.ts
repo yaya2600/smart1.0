@@ -3,12 +3,12 @@
 //! 为什么集中成一个 hook：传输是「选中态 + 目标目录 + busy + 历史」的组合状态，
 //! 拆散到多个组件会出现按钮禁用态与进度条不同步。视图层只拿最终字段渲染。
 //!
-//! 数据面全部走 v2 命令：本地读盘 `local_fs_read` / `local_fs_stat` / `local_fs_write`，
-//! 远端收发 `agent_upload` / `agent_download`；进度只来自 `agent:event`，不轮询 REST。
+//! 数据面全部走 v2 零 Base64 命令：上传把本地路径直接交给 `agent_upload_file`，
+//! 下载在回执落 loot 后由 `loot_save_to_dir` 直接落盘，文件字节不经过 WebView。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { localFsRead, localFsStat, localFsWrite, lootGetBase64, lootList } from "../../lib/commands.ts";
+import { localFsStat, lootList, lootSaveToDir } from "../../lib/commands.ts";
 import { awaitTransferWith, describeTransferError, type TransferDirection } from "../../lib/fileTransfer.ts";
 import { onAgentEvent } from "../../lib/events.ts";
 import { useToast } from "../../components/ui/toast.tsx";
@@ -17,12 +17,7 @@ import { joinRemotePath } from "./remoteListing.ts";
 import { findProgressRecord, toProgress, statSizeOf } from "./transferProgress.ts";
 import { waitForLootForTask } from "./downloadLoot.ts";
 import { useTransferHistory } from "./useTransferHistory.ts";
-import {
-  agentEventSource,
-  agentTransport,
-  extractDownloadBase64,
-  extractTaskId,
-} from "./transferTransport.ts";
+import { agentEventSource, agentTransport, extractTaskId } from "./transferTransport.ts";
 import type { LocalEntry, RemoteEntry, TransferProgress } from "./types.ts";
 
 /** 上传进度百分比满值：串行上传按「已完成文件数 / 总数」推进到该值。 */
@@ -35,14 +30,6 @@ const UPLOAD_PERCENT_FULL = 100;
  * 同时避免把整张 loot 表拉进 WebView。
  */
 const DOWNLOAD_LOOT_PAGE_LIMIT = 50;
-
-/** 本地读盘返回的最小形状：文件名与 base64 内容。 */
-interface LocalFilePayloadLike {
-  /** 文件名（不含路径）；缺失时用目录项名字兜底。 */
-  name?: string;
-  /** 文件内容 base64；缺失时不发起上传。 */
-  content?: string;
-}
 
 /** `useFileTransfer` 的入参：两侧目录、选中项与刷新回调。 */
 export interface FileTransferOptions {
@@ -164,22 +151,16 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
     [agentId, pushRecord, target],
   );
 
-  /** 上传单个文件：读 stat → 读 base64 → 下发 → 等回执。 */
+  /** 上传单个文件：取 stat → 把本地路径交给 Rust 直接读盘入队 → 等回执（零 Base64）。 */
   const uploadOne = useCallback(
     async (active: NonNullable<typeof target>, entry: LocalEntry): Promise<void> => {
       const stat = await localFsStat<unknown>(entry.path);
       const sizeBytes = statSizeOf(stat, entry.size);
-      const payload = await localFsRead<LocalFilePayloadLike>(entry.path);
-      const content = payload?.content;
-      if (typeof content !== "string" || !content) {
-        throw new Error(`本地文件 ${entry.name} 没有读到内容`);
-      }
-      const name = payload.name?.trim() || entry.name;
-      const remotePath = joinRemotePath(active.remoteDir, name);
+      const remotePath = joinRemotePath(active.remoteDir, entry.name);
       const result = await agentTransport.upload({
         agentId: active.agentId,
+        localPath: entry.path,
         remotePath,
-        contentBase64: content,
       });
       const taskId = extractTaskId(result);
       if (taskId === null) throw new Error("上传命令没有返回任务 id，无法等待回执");
@@ -235,7 +216,7 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
     }
   }, [busy, recordFailure, reloadRemote, target, toast, uploadEntries, uploadOne]);
 
-  /** 下载单个文件：下发 → 等回执 → 取 base64 → 写本地。 */
+  /** 下载单个文件：下发 → 等回执 → 按 taskId 查 loot → Rust 进程内直接落盘（零 Base64）。 */
   const downloadOne = useCallback(
     async (active: NonNullable<typeof target>, entry: RemoteEntry): Promise<void> => {
       const remotePath = joinRemotePath(active.remoteDir, entry.name);
@@ -248,40 +229,26 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
       } finally {
         activeTaskRef.current = "";
       }
-      // 优先吃命令直接回传的 base64；v2 的 `agent_download` 只返回 task_id，
-      // 文件正文由 core 写进 loot 表，需要按任务 id 反查后再取正文。
-      let base64 = extractDownloadBase64(result);
-      // 字节数只认真实传输的字节：命令直回 base64 时无从得知大小，
-      // 远端目录项的 size 是人类可读文本（如 "1.5K"），不能直接当字节数。
-      let sizeBytes: number | null = null;
-      if (base64 === null) {
-        const loot = await waitForLootForTask(
-          () =>
-            lootList<{ items?: unknown[] }>({
-              kind: "download",
-              agentId: active.agentId,
-              limit: DOWNLOAD_LOOT_PAGE_LIMIT,
-            }),
-          taskId,
-        );
-        if (loot === null) {
-          throw new Error(`下载 ${entry.name} 已完成，但 loot 里没有任务 ${taskId} 的记录`);
-        }
-        base64 = await lootGetBase64(loot.id);
-        sizeBytes = loot.sizeBytes;
+      const loot = await waitForLootForTask(
+        () =>
+          lootList<{ items?: unknown[] }>({
+            kind: "download",
+            agentId: active.agentId,
+            limit: DOWNLOAD_LOOT_PAGE_LIMIT,
+          }),
+        taskId,
+      );
+      if (loot === null) {
+        throw new Error(`下载 ${entry.name} 已完成，但 loot 里没有任务 ${taskId} 的记录`);
       }
-      if (typeof base64 !== "string" || base64.length === 0) {
-        throw new Error(`下载 ${entry.name} 已完成，但没有取到文件内容`);
-      }
-      const localPath = joinRemotePath(active.localDir, entry.name);
-      await localFsWrite(localPath, base64);
+      const savedPath = await lootSaveToDir<string>(loot.id, active.localDir, entry.name);
       pushRecord({
         id: nextTransferId(),
         at: Date.now(),
         direction: "download",
-        localPath,
+        localPath: savedPath || joinRemotePath(active.localDir, entry.name),
         remotePath,
-        sizeBytes,
+        sizeBytes: loot.sizeBytes,
         status: "success",
         error: null,
         agentId: active.agentId,

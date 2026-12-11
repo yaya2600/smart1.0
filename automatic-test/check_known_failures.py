@@ -22,7 +22,7 @@ from pathlib import Path
 
 KNOWN_FAILURES = Path(__file__).resolve().parent / "KNOWN_FAILURES.md"
 # Matches a cell whose entire trimmed content is a single bead ID (not "*(fixed inline)*" etc.)
-_BEAD_CELL_RE = re.compile(r"^red-cell-c2-[a-z0-9]+$")
+_BEAD_CELL_RE = re.compile(r"^smartlink-[a-z0-9]+$")
 
 
 def _parse_active_beads(text: str) -> list[str]:
@@ -78,7 +78,7 @@ def _check_bead(bead_id: str) -> tuple[str, str]:
     sm = re.search(r"\b(OPEN|IN_PROGRESS|CLOSED)\b", out)
     status = sm.group(1) if sm else "UNKNOWN"
     # Title sits between the bead ID marker and the status badge, e.g.:
-    # "◐ red-cell-c2-qqi66 · bug title   [● P1 · OPEN]"
+    # "◐ smartlink-qqi66 · bug title   [● P1 · OPEN]"
     tm = re.search(rf"{re.escape(bead_id)}\s*[·:]\s*(.+?)\s+\[", out)
     title = tm.group(1).strip() if tm else "(title unavailable)"
     return status, title

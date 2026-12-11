@@ -97,7 +97,7 @@ fn resolve_screen_udp_advertise_host(explicit: Option<&str>) -> String {
 
 /// 在后台任务里启动屏幕流 UDP 中继，失败时按退避策略重试。
 ///
-/// 中继异常不向上传播：屏幕流是可选能力，它的故障不应中断 C2 主流程。
+/// 中继异常不向上传播：屏幕流是可选能力，它的故障不应中断核心主流程。
 pub(super) fn spawn_screen_udp(
     database: &Database,
     agents: &AgentRegistry,

@@ -36,23 +36,6 @@ export function parentPath(path: string): string {
   return cut <= 0 ? "/" : trimmed.slice(0, cut);
 }
 
-/** 字节 → 标准 base64；分块避免 fromCharCode 参数过多爆栈。 */
-function base64FromBytes(bytes: Uint8Array): string {
-  let binary = "";
-  for (let start = 0; start < bytes.length; start += 8192) {
-    binary += String.fromCharCode(...bytes.subarray(start, start + 8192));
-  }
-  return btoa(binary);
-}
-
-/** 标准 base64 → 字节。 */
-function bytesFromBase64(data: string): Uint8Array {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
-
 /** 错误对象 → 一句中文；Tauri 抛出的通常是字符串。 */
 export function sftpErrorText(cause: unknown): string {
   if (typeof cause === "string") return cause;
@@ -184,7 +167,7 @@ export function useSftp(sessionId: number) {
       try {
         while (done < total) {
           const len = Math.min(TRANSFER_CHUNK_BYTES, total - done);
-          const chunk = bytesFromBase64(await sftpApi.read(sessionId, entry.path, done, len));
+          const chunk = await sftpApi.read(sessionId, entry.path, done, len);
           // 远端文件在读取途中被截断时服务端可能回空块：立即中止，避免 while 死循环。
           if (chunk.length === 0) {
             toast("远端文件已变化，读取中止，请刷新后重试", "warn");
@@ -228,11 +211,11 @@ export function useSftp(sessionId: number) {
       try {
         // 空文件也要发一次 truncate，否则远端旧内容会留在后面。
         if (total === 0) {
-          await sftpApi.write(sessionId, target, 0, "", true);
+          await sftpApi.write(sessionId, target, 0, new Uint8Array(0), true);
         }
         while (done < total) {
           const chunk = bytes.subarray(done, Math.min(done + TRANSFER_CHUNK_BYTES, total));
-          await sftpApi.write(sessionId, target, done, base64FromBytes(chunk), done === 0);
+          await sftpApi.write(sessionId, target, done, chunk, done === 0);
           done += chunk.length;
           setProgress({ done, total });
         }

@@ -1,13 +1,13 @@
 /**
  * 统一远端文件浏览器纯逻辑与数据契约（WP-3.3 / WP-4.2 共用）。
  *
- * 同时兼容 SFTP（POSIX 路径）与 C2 Agent（Windows / Linux 路径），
+ * 同时兼容 SFTP（POSIX 路径）与 Agent（Windows / Linux 路径），
  * 负责面包屑拆分、目录优先排序、名称搜索过滤与时间戳格式化。
  */
 
-/** 统一文件条目视图；SFTP 与 C2 适配器都映射到此结构。 */
+/** 统一文件条目视图；SFTP 与 Agent 适配器都映射到此结构。 */
 export interface RemoteFileEntry {
-  /** 列表稳定键（SFTP 用完整路径，C2 可用路径或文件名）。 */
+  /** 列表稳定键（SFTP 用完整路径，Agent 可用路径或文件名）。 */
   id: string;
   /** 文件或目录名。 */
   name: string;
@@ -17,11 +17,11 @@ export interface RemoteFileEntry {
   isDir: boolean;
   /** 字节大小；目录为 0。 */
   size: number;
-  /** 后端已格式化好的大小文本（例如 C2 文件表格回显的字符串，优先于 `size` 展示）。 */
+  /** 后端已格式化好的大小文本（例如 Agent 文件表格回显的字符串，优先于 `size` 展示）。 */
   sizeText?: string;
   /** 修改时间（Unix 毫秒）；无时间戳时传 0 或 undefined。 */
   modifiedUnixMs?: number;
-  /** 后端已格式化好的时间文本（C2 目录输出常为字符串，优先展示）。 */
+  /** 后端已格式化好的时间文本（Agent 目录输出常为字符串，优先展示）。 */
   modifiedText?: string;
 }
 

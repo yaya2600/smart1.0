@@ -7,7 +7,7 @@ COM 劫持用的极薄 in-proc 服务器。源在 `agent/specter/com-stub/`，�
 
 为什么需要它：COM 劫持的注册表项 `InprocServer32` 只能指向 DLL，而 Specter 的编译产物是
 exe（`[[bin]]`），导出表里没有 `DllGetClassObject`，系统加载时会直接拒绝。这个 DLL 不含
-任何 C2 业务，只做两件事：
+任何业务逻辑，只做两件事：
 
 1. 被 Explorer 加载后，读同目录 `com_stub.ini` 的第一条命令行，把真正的载荷拉起来；
 2. 把 `DllGetClassObject` 转发给 HKLM 下同一 CLSID 的系统原实现，让被劫持的组件功能不退化。
@@ -44,8 +44,8 @@ Copy-Item target\x86_64-pc-windows-msvc\release\specter_com_stub.dll agent\spect
 
 Specter 安装 COM 劫持时自己释放文件，操作员不需要手工拷贝：
 
-- `%LOCALAPPDATA%\RedCellC2\com_stub.dll`（从本目录嵌入的字节写出）
-- `%LOCALAPPDATA%\RedCellC2\com_stub.ini`（第一行是载荷 exe 的**绝对路径**，可带参数）
+- `%LOCALAPPDATA%\SmartLink\com_stub.dll`（从本目录嵌入的字节写出）
+- `%LOCALAPPDATA%\SmartLink\com_stub.ini`（第一行是载荷 exe 的**绝对路径**，可带参数）
 - 注册表 `HKCU\Software\Classes\CLSID\<CLSID>\InprocServer32`
 
 换载荷路径只改 `com_stub.ini`，不用重编、不用重注册。

@@ -151,7 +151,7 @@ impl BudgetStatus {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BudgetTier {
-    /// 标准档：128k 输入上限，日常 C2 操作的默认档。
+    /// 标准档：128k 输入上限，日常远程管理操作的默认档。
     #[default]
     Standard,
     /// 扩展档：400k 输入上限，大结果汇总或跨目标对比时使用。

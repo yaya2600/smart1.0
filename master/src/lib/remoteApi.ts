@@ -85,14 +85,11 @@ export const remoteApi = {
   sshResize: (sessionId: number, rows: number, cols: number): Promise<void> =>
     call<void>(CMD.remoteSshResize, { sessionId, rows, cols }),
 
-  // ---- RDP 输入与光标（M4 / M5；画面改走 Tauri Channel 推送） ----
+  // ---- RDP 输入（M4 / M5；画面/音频/剪贴板/光标全走 Tauri 2 Channel 推流） ----
 
   /** 批量提交键鼠事件；core 按到达顺序串行写入会话，人工与 AI 共用。 */
   rdpInput: (sessionId: number, events: RdpInputEvent[]): Promise<void> =>
     call<void>(CMD.remoteRdpInput, { sessionId, events }),
-  /** 取一次远端光标状态；null 表示这段时间没有新事件（消费式读取）。 */
-  rdpPointer: (sessionId: number): Promise<PointerView | null> =>
-    call<PointerView | null>(CMD.remoteRdpPointer, { sessionId }),
 };
 
 /** 远程目标展示标题：优先用户备注，否则退回「用户@主机」或主机原文。 */
@@ -133,31 +130,6 @@ export interface RemoteSessionInfo {
   state: RemoteSessionState;
   /** 建会话时刻（Unix 毫秒）。 */
   startedAtMs: number;
-}
-
-/**
- * 远端光标状态；与 Rust 侧 `PointerView` 一一对应。
- *
- * `bitmap` 形态带 RGBA 原始字节（base64），前端自绘成 CSS cursor；
- * 其余形态只切换系统光标可见性。
- */
-export interface PointerView {
-  /** 形态：默认系统光标 / 隐藏 / 服务端指定坐标 / 位图。 */
-  kind: "default" | "hidden" | "position" | "bitmap";
-  /** 指针水平坐标（远端像素）；仅 position 有意义。 */
-  x: number;
-  /** 指针垂直坐标（远端像素）；仅 position 有意义。 */
-  y: number;
-  /** 位图宽度（像素）；仅 bitmap 有值。 */
-  width: number | null;
-  /** 位图高度（像素）；仅 bitmap 有值。 */
-  height: number | null;
-  /** 热点水平坐标（像素）；仅 bitmap 有值。 */
-  hotspotX: number | null;
-  /** 热点垂直坐标（像素）；仅 bitmap 有值。 */
-  hotspotY: number | null;
-  /** 行优先 RGBA 原始字节的 base64；仅 bitmap 有值。 */
-  rgbaBase64: string | null;
 }
 
 /**

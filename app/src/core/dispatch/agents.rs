@@ -235,6 +235,83 @@ fn build_exec_task(agent_id: u32, command: &str, command_id: &str, task_id: &str
     info
 }
 
+/// 直接按原始二进制载荷把一条 agent 任务入队（零 Base64，供 Tauri 2 二进制 IPC 调用）。
+///
+/// 2600（输入批次）与 2610（剪贴板）在入队前用 `red_cell_common` 原生编解码器校验；
+/// 2590（屏幕流启停）在入队前复位 `FrameSink` 重组器，语义与 `execute_agent_task` 一致。
+pub(crate) async fn enqueue_raw_command(
+    core: &Core,
+    agent_id: &str,
+    command_id: u32,
+    command_line: &str,
+    payload: Vec<u8>,
+) -> Result<Value, ToolError> {
+    let parsed_agent_id = parse_agent_id(agent_id)
+        .map_err(|error| ToolError::invalid(format!("agent_id 不合法：{error}")))?;
+    let _agent = core
+        .agents
+        .get(parsed_agent_id)
+        .await
+        .ok_or_else(|| ToolError::not_found(format!("agent `{agent_id}` 不存在")))?;
+
+    if command_id == u32::from(DemonCommand::CommandInput) {
+        red_cell_common::input::decode(&payload)
+            .map_err(|error| ToolError::invalid(format!("2600 输入批次二进制载荷无效：{error}")))?;
+    } else if command_id == u32::from(DemonCommand::CommandClipboard) {
+        red_cell_common::clipboard::decode_request(&payload)
+            .map_err(|error| ToolError::invalid(format!("2610 剪贴板二进制载荷无效：{error}")))?;
+    }
+
+    if command_id == u32::from(DemonCommand::CommandScreenStream) {
+        smartlink_core::FrameSink::global().reset(parsed_agent_id);
+    }
+
+    let task_id = next_task_id();
+    let created_at = now_rfc3339();
+    let request_id = smartlink_core::agent_tasks::command_enc::random_u32();
+    let display_line = if command_line.trim().is_empty() {
+        format!("command {command_id}")
+    } else {
+        command_line.to_owned()
+    };
+
+    let job = smartlink_core::Job {
+        command: command_id,
+        request_id,
+        payload,
+        command_line: display_line.clone(),
+        task_id: task_id.clone(),
+        created_at,
+        operator: LOCAL_ACTOR.to_owned(),
+    };
+
+    core.agents
+        .enqueue_job(parsed_agent_id, job)
+        .await
+        .map_err(|error| ToolError::api(AGENT_TASK_FAILED, error.to_string()))?;
+
+    let info = AgentTaskInfo {
+        task_id: task_id.clone(),
+        command_line: display_line,
+        demon_id: demon_id_hex(parsed_agent_id),
+        command_id: command_id.to_string(),
+        ..AgentTaskInfo::default()
+    };
+    core.bus.broadcast(red_cell_common::operator::OperatorMessage::AgentTask(Message {
+        head: task_head(),
+        info,
+    }));
+
+    info!(
+        agent_id = %demon_id_hex(parsed_agent_id),
+        command_id,
+        task_id = %task_id,
+        "agent 原始二进制命令已入队"
+    );
+
+    Ok(json!({ "task_id": task_id, "queued_jobs": 1 }))
+}
+
 /// 组装终止任务并入队，返回 `(task_id, queued_jobs)`。
 ///
 /// 终止走 `CommandExit`（92）：`is_exit_command` 也认 `command="kill"` 这个

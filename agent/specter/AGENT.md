@@ -50,7 +50,7 @@ See `GAP_ANALYSIS.md` for the full command-by-command inventory.
 ### Known gaps (open issues)
 
 None — all previously identified gaps have been resolved. See `GAP_ANALYSIS.md`
-for the full audit (red-cell-c2-lmgs5).
+for the full audit (smartlink-lmgs5).
 
 ### AES-CTR model note
 

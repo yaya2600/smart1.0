@@ -143,7 +143,7 @@ struct HttpReply {
 ///
 /// This deliberately avoids `reqwest` / async I/O completion ports which exhaust
 /// the Windows non-paged pool on low-RAM VMs (WSAENOBUFS / os error 10055).
-/// For plain HTTP callbacks (the common C2 case) this is all we need.
+/// For plain HTTP callbacks (the common case) this is all we need.
 /// HTTPS is supported via rustls when a pinned cert is configured.
 pub struct HttpTransport {
     /// 回调完整 URL，仅用于日志。
@@ -834,8 +834,10 @@ mod tests {
 
     #[test]
     fn fallback_transport_with_doh_domain_creates_ok() {
-        let config =
-            SpecterConfig { doh_domain: Some("c2.example.com".to_string()), ..Default::default() };
+        let config = SpecterConfig {
+            doh_domain: Some("agent.example.com".to_string()),
+            ..Default::default()
+        };
         let t = FallbackTransport::new(&config).expect("FallbackTransport creation");
         assert!(
             t.doh.lock().expect("lock").is_none(),

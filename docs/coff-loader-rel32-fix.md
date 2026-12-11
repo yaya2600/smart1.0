@@ -149,7 +149,7 @@ BOF: execution completed output_len=5312
 **Test setup:**
 - BOF: `whoami.x64.o` (6903 bytes, CS-Situational-Awareness-BOF)
 - Agent: Specter `2BEED883` on Windows test VM (192.168.50.15, Windows 10 x64 build 26200)
-- C2: Red-Cell-C2 teamserver (192.168.50.48:40056 API + :19100 HTTP listener)
+- Server: SmartLink server (192.168.50.48:40056 API + :19100 HTTP listener)
 - Delivery: MemFile upload + InlineExecute task via REST API
 
 **Also added in this commit:**

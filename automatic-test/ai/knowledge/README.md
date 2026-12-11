@@ -1,4 +1,4 @@
-# 知识层评测（`red-cell-c2-wtn5s.38`）
+# 知识层评测（`smartlink-wtn5s.38`）
 
 口径来源：`docs/AI-KNOWLEDGE-PLAN.md` §12。本目录只放查询集、报告与说明；
 执行器是同仓库的 example：`teamserver/examples/kb_eval.rs`。
@@ -98,8 +98,8 @@ cargo run -p red-cell --example kb_eval
 - 单价缺省为 0 时费用为 0，并在报告里标 `pricing_configured: false`。
 
 `executed` 恒为 `false`，`accuracy` / `latency_ms` 为 `null`，
-`blocked_by` 写明 `red-cell-c2-wtn5s.31`（宿主侧 deep 执行）与
-`red-cell-c2-wtn5s.29`（真机环境）。**这两项没落地前，deep 对比不算跑过**，
+`blocked_by` 写明 `smartlink-wtn5s.31`（宿主侧 deep 执行）与
+`smartlink-wtn5s.29`（真机环境）。**这两项没落地前，deep 对比不算跑过**，
 bead 也保持 open。
 
 ## 报告字段

@@ -4,7 +4,7 @@ import { useEffect, useRef, type KeyboardEvent, type RefObject } from "react";
 import { Search, X } from "lucide-react";
 import { Input } from "../../components/ui/input";
 import { Button } from "../../components/ui/button";
-import type { C2CommandSuggestion } from "../../lib/c2TerminalAssist";
+import type { AgentCommandSuggestion } from "../../lib/agentTerminalAssist";
 
 /** 输入行入参。 */
 export interface TerminalFooterProps {
@@ -17,7 +17,7 @@ export interface TerminalFooterProps {
   /** 是否有一条命令正在执行 */
   pending: boolean;
   /** 当前自动补全候选列表 */
-  suggestions: readonly C2CommandSuggestion[];
+  suggestions: readonly AgentCommandSuggestion[];
   /** 当前高亮的补全候选下标 */
   suggestionIndex: number;
   /** 选中某条补全候选 */

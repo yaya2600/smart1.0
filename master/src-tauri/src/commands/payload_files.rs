@@ -1,17 +1,13 @@
 //! payload 文件域命令：构建记录删除与产物下载。
 //!
-//! 上游 dispatch 的 `payload.download` 沿用旧会话协议，返回
-//! `{ encoding: "base64", data }` 信封而不是二进制流；本层负责在进程内
-//! 解信封、落盘，再把最终绝对路径交给前端。这样前端不必再走一次 HTTP
-//! 下载，也不会把整个产物在 WebView 里转成字符串。
+//! 下载产物直接调用 `Core::read_payload_bytes` 读取磁盘/库内原始字节并落盘，
+//! 进程内零 Base64 编解码，前端只收最终落盘绝对路径。
 //!
 //! 下载目录解析、文件名清洗、同名追加序号统一由 [`crate::fs_util`] 提供：
 //! 优先系统下载目录，取不到时退到当前目录下的 `downloads/`。
 
 use std::sync::Arc;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Map, Value};
 use smartlink_app::Core;
 use tauri::{AppHandle, State};
@@ -22,11 +18,6 @@ use super::{dispatcher, session_command, to_command_error};
 
 /// 会话命令名：删除构建记录与产物。
 const SESSION_PAYLOAD_DELETE: &str = "payload.delete";
-/// 会话命令名：读取产物内容（base64 信封）。
-const SESSION_PAYLOAD_DOWNLOAD: &str = "payload.download";
-
-/// 下载信封要求的编码标记；其它编码说明上游协议变了，不能静默当 base64 解。
-const ENCODING_BASE64: &str = "base64";
 
 /// 前端没给文件名时的兜底名；`save_bytes_to_dir` 也会再兜一层。
 const DEFAULT_DOWNLOAD_NAME: &str = "payload.bin";
@@ -41,10 +32,7 @@ pub async fn payload_delete(state: State<'_, Arc<Core>>, id: String) -> Result<V
         .map_err(to_command_error)
 }
 
-/// 下载产物：解 base64 信封 → 落盘 → 返回绝对路径。
-///
-/// 失败分支统一用 `PAYLOAD_DOWNLOAD_FAILED`：信封缺字段、编码不是 base64、
-/// 解码失败都属于「上游给的东西不可用」，前端只需要一个可显示的错误。
+/// 下载产物：进程内直读原始字节 → 落盘 → 返回绝对路径（零 Base64）。
 #[tauri::command]
 pub async fn payload_download(
     app: AppHandle,
@@ -52,25 +40,7 @@ pub async fn payload_download(
     id: String,
     name: Option<String>,
 ) -> Result<String, String> {
-    let dispatch = dispatcher(state.inner());
-    let envelope = dispatch
-        .dispatch(session_command(SESSION_PAYLOAD_DOWNLOAD, id_params(id.clone())))
-        .await
-        .map_err(to_command_error)?;
-
-    let encoding = envelope.get("encoding").and_then(Value::as_str);
-    if encoding != Some(ENCODING_BASE64) {
-        return Err(format!(
-            "PAYLOAD_DOWNLOAD_FAILED: 产物信封编码不是 {ENCODING_BASE64}（收到 {encoding:?}）"
-        ));
-    }
-    let encoded = envelope
-        .get("data")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "PAYLOAD_DOWNLOAD_FAILED: 产物信封缺少 data 字段".to_owned())?;
-    let bytes = BASE64
-        .decode(encoded)
-        .map_err(|error| format!("PAYLOAD_DOWNLOAD_FAILED: 产物 base64 解码失败：{error}"))?;
+    let bytes = state.read_payload_bytes(&id).await.map_err(to_command_error)?;
     if bytes.is_empty() {
         return Err("PAYLOAD_DOWNLOAD_FAILED: 产物内容为空".to_owned());
     }

@@ -7,8 +7,12 @@
 //! 参数命名约定：Rust 侧 `#[tauri::command]` 默认识别 camelCase 键，
 //! 所以前端传出的每个字段都必须是 camelCase（例如 `agentId`、`pageSize`、`timeoutSecs`）。
 
-/** Tauri invoke 的签名别名：命令名 + 单层参数对象。 */
-type TauriInvoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+/** Tauri invoke 的签名别名：支持 JSON 参数对象或 Tauri 2 原始二进制载荷 + 请求头。 */
+type TauriInvoke = <T>(
+  command: string,
+  args?: Record<string, unknown> | Uint8Array | ArrayBuffer,
+  options?: { headers?: Record<string, string> },
+) => Promise<T>;
 
 /** 惰性缓存的 invoke 实现，避免在没有 Tauri 运行时的环境里顶层就崩掉。 */
 let cachedInvoke: TauriInvoke | undefined;
@@ -37,22 +41,20 @@ export const CMD = {
   agentShow: "agent_show",
   /** 下发一条命令并等待/轮询输出。 */
   agentExec: "agent_exec",
+  /** 下发原始二进制载荷命令（2590/2600/2610/3000/3010，零 Base64）。 */
+  agentSendRaw: "agent_send_raw",
   /** 下发完整任务体（不改写字段，截图/文件/上传下载走这里）。 */
   agentTask: "agent_task",
   /** 按游标读取 agent 输出。 */
   agentOutput: "agent_output",
   /** 终止会话或任务。 */
   agentKill: "agent_kill",
-  /** 向 agent 上传文件。 */
-  agentUpload: "agent_upload",
+  /** 向 agent 上传本地文件（只传路径，Rust 进程内直接读盘入队，零 Base64）。 */
+  agentUploadFile: "agent_upload_file",
   /** 从 agent 下载文件。 */
   agentDownload: "agent_download",
   /** 列本地目录（文件视图左栏）。 */
   localFsList: "local_list",
-  /** 读本地文件（文件视图预览 / 上传源）。 */
-  localFsRead: "local_read_base64",
-  /** 写本地文件（下载落盘）。 */
-  localFsWrite: "local_write_base64",
   /** 取本地文件元信息（大小 / 修改时间）。 */
   localFsStat: "local_file_stat",
   /** listener 列表。 */
@@ -73,16 +75,18 @@ export const CMD = {
   payloadList: "payload_list",
   /** 取一帧屏幕画面（FrameSink 按需取帧）。 */
   screenFrame: "screen_frame",
-  /** 订阅指定 agent 的 C2 屏幕流推送（Tauri Channel 原始二进制流）。 */
+  /** 订阅指定 agent 的屏幕流推送（Tauri Channel 原始二进制流）。 */
   screenStreamAttach: "screen_stream_attach",
   /** 请求该 agent 立刻出关键帧（参考链断裂后恢复用）。 */
   screenKeyframe: "screen_keyframe",
   /** loot 分页列表（截图 / 文件等抓取结果）。 */
   lootList: "loot_list",
-  /** 单条 loot 的 base64 正文（预览用）。 */
-  lootGetBase64: "loot_get_base64",
+  /** 单条 loot 的原始字节正文（Tauri 2 ipc::Response 直传 ArrayBuffer，零 Base64）。 */
+  lootGetBytes: "loot_get_bytes",
   /** 把单条 loot 落盘到下载目录，返回绝对路径。 */
   lootSaveToDownload: "loot_save_to_download",
+  /** 把单条 loot 直接落盘到指定本地目录，返回绝对路径（零 Base64）。 */
+  lootSaveToDir: "loot_save_to_dir",
   /** 发起一次 AI 对话（流式 token 走 ai:token 事件）。 */
   aiRun: "ai_run",
   /** 取消进行中的 AI 对话。 */
@@ -161,8 +165,8 @@ export const CMD = {
   remoteRdpInput: "remote_rdp_input",
   /** RDP 远端桌面分辨率调整（WP-5.1 收口到 CMD 表，消除硬编码字符串）。 */
   remoteRdpResize: "remote_rdp_resize",
-  /** 取一次远端光标状态；null 表示这一轮没有新状态。 */
-  remoteRdpPointer: "remote_rdp_pointer",
+  /** 订阅 RDP 远端光标二进制推送流（Tauri 2 Channel 原始字节，零轮询、零 Base64）。 */
+  remoteRdpPointerAttach: "remote_rdp_pointer_attach",
   /** 订阅 RDP 画面脏矩形推送（Tauri Channel 原始二进制流）。 */
   remoteRdpAttach: "remote_rdp_attach",
   /** 订阅远端剪贴板文本（Tauri Channel 字符串流）。 */
@@ -177,9 +181,9 @@ export const CMD = {
   systemClipboardWriteText: "system_clipboard_write_text",
   /** SFTP：列目录（参数 sessionId / path）。 */
   remoteSftpList: "remote_sftp_list",
-  /** SFTP：按偏移读一段（参数 sessionId / path / offset / len），返回 base64。 */
+  /** SFTP：按偏移读一段原始字节（Tauri 2 ipc::Response，零 Base64）。 */
   remoteSftpRead: "remote_sftp_read",
-  /** SFTP：按偏移写一段（参数 sessionId / path / offset / dataBase64 / truncate）。 */
+  /** SFTP：按偏移写一段原始字节（Tauri 2 ipc::Request 原始体，零 Base64）。 */
   remoteSftpWrite: "remote_sftp_write",
   /** SFTP：新建目录。 */
   remoteSftpMkdir: "remote_sftp_mkdir",
@@ -211,6 +215,27 @@ export async function call<T>(command: CommandName, params?: Record<string, unkn
     cachedInvoke = mod.invoke;
   }
   return cachedInvoke<T>(command, params);
+}
+
+/**
+ * 统一原始二进制调用入口（Tauri 2 `ipc::Request` 原始体 + 请求头，零 Base64）。
+ */
+export async function callRaw<T>(
+  command: CommandName,
+  payload: Uint8Array | ArrayBuffer,
+  headers: Record<string, string>,
+): Promise<T> {
+  if (!hasTauriRuntime()) {
+    throw new Error("Tauri runtime 不可用：请在 SmartLink 窗口内运行，而不是浏览器标签页");
+  }
+  if (cachedInvoke === undefined) {
+    const mod = (await import("@tauri-apps/api/core")) as { invoke?: TauriInvoke };
+    if (typeof mod.invoke !== "function") {
+      throw new Error("Tauri runtime 不可用：@tauri-apps/api/core 未导出 invoke");
+    }
+    cachedInvoke = mod.invoke;
+  }
+  return cachedInvoke<T>(command, payload, { headers });
 }
 
 /**
@@ -246,6 +271,23 @@ export function agentExec<T = unknown>(params: Record<string, unknown>): Promise
   return call<T>(CMD.agentExec, params);
 }
 
+/** 下发原始二进制载荷命令（Tauri 2 原始体，零 Base64）。 */
+export function agentSendRaw<T = unknown>(
+  agentId: string,
+  commandId: number,
+  payload: Uint8Array,
+  commandLine?: string,
+): Promise<T> {
+  const headers: Record<string, string> = {
+    "x-agent-id": agentId,
+    "x-command-id": String(commandId),
+  };
+  if (commandLine !== undefined && commandLine.length > 0) {
+    headers["x-command-line"] = encodeURIComponent(commandLine);
+  }
+  return callRaw<T>(CMD.agentSendRaw, payload, headers);
+}
+
 /** 下发完整任务体。参数名用 `body`，值必须是一个 JSON 对象（`object` 以兼容各类具名请求体）。 */
 export function agentTask<T = unknown>(body: object): Promise<T> {
   return call<T>(CMD.agentTask, { body });
@@ -261,9 +303,13 @@ export function agentKill<T = unknown>(params: Record<string, unknown>): Promise
   return call<T>(CMD.agentKill, params);
 }
 
-/** 向 agent 上传文件。 */
-export function agentUpload<T = unknown>(params: Record<string, unknown>): Promise<T> {
-  return call<T>(CMD.agentUpload, params);
+/** 向 agent 上传本地文件（只传路径，零 Base64）。 */
+export function agentUploadFile<T = unknown>(params: {
+  agentId: string;
+  localPath: string;
+  remotePath: string;
+}): Promise<T> {
+  return call<T>(CMD.agentUploadFile, params);
 }
 
 /** 从 agent 下载文件。 */
@@ -274,22 +320,6 @@ export function agentDownload<T = unknown>(params: Record<string, unknown>): Pro
 /** 列本地目录。`path` 省略时取应用可写目录。 */
 export function localFsList<T = unknown>(path?: string): Promise<T> {
   return call<T>(CMD.localFsList, path === undefined ? undefined : { path });
-}
-
-/** 读本地文件（base64）。 */
-export function localFsRead<T = unknown>(path: string): Promise<T> {
-  return call<T>(CMD.localFsRead, { path });
-}
-
-/** 写本地文件（base64）。参数是完整目标路径，内部拆成 Rust 侧要的「目录 + 文件名」。 */
-export function localFsWrite<T = unknown>(path: string, base64: string): Promise<T> {
-  // Rust 侧 `local_write_base64` 接收 dir / filename / content 三段；
-  // 这里兼容反斜杠与正斜杠，只有文件名时回落到当前目录。
-  const trimmed = path.trim();
-  const separator = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
-  const dir = separator >= 0 ? trimmed.slice(0, separator) || trimmed.slice(0, 1) : ".";
-  const filename = separator >= 0 ? trimmed.slice(separator + 1) : trimmed;
-  return call<T>(CMD.localFsWrite, { dir, filename, content: base64 });
 }
 
 /** 取本地文件元信息。 */
@@ -356,14 +386,20 @@ export function lootList<T = unknown>(params?: Record<string, unknown>): Promise
   return call<T>(CMD.lootList, params);
 }
 
-/** 读取单条 loot 的 base64 正文。 */
-export function lootGetBase64<T = string>(id: number): Promise<T> {
-  return call<T>(CMD.lootGetBase64, { id });
+/** 读取单条 loot 的原始字节（零 Base64）。 */
+export async function lootGetBytes(id: number): Promise<Uint8Array> {
+  const raw = await call<ArrayBuffer | Uint8Array>(CMD.lootGetBytes, { id });
+  return raw instanceof Uint8Array ? raw : new Uint8Array(raw);
 }
 
 /** 保存单条 loot 到系统下载目录，返回绝对路径。 */
 export function lootSaveToDownload<T = string>(id: number, filename?: string): Promise<T> {
   return call<T>(CMD.lootSaveToDownload, filename === undefined ? { id } : { id, filename });
+}
+
+/** 保存单条 loot 到指定本地目录，返回绝对路径。 */
+export function lootSaveToDir<T = string>(id: number, dir: string, filename?: string): Promise<T> {
+  return call<T>(CMD.lootSaveToDir, filename === undefined ? { id, dir } : { id, dir, filename });
 }
 
 /** 发起 AI 对话。流式 token 走 `ai:token` 事件。 */

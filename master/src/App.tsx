@@ -22,7 +22,7 @@ import { loadAiPanelState, saveAiPanelState } from "./lib/panel";
 import { WORKBENCH_FOCUS_EVENT } from "./lib/toolJumpTarget";
 
 /** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
-const SIDEBAR_KEY = "smartc2.sidebar";
+const SIDEBAR_KEY = "smartlink.sidebar";
 
 /** 路由键 → HashRouter 路径 的映射（主导航 6 项；终端 / 文件 / 屏幕等 agent 深链不入表）。 */
 const ROUTE_BY_KEY: Record<string, string> = {

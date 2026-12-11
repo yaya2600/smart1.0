@@ -74,7 +74,7 @@ mod tests {
             name: "http".to_owned(),
             kill_date: None,
             working_hours: None,
-            hosts: vec!["c2.example.com".to_owned()],
+            hosts: vec!["agent.example.com".to_owned()],
             host_bind: "0.0.0.0".to_owned(),
             host_rotation: "round-robin".to_owned(),
             port_bind: 80,
@@ -107,14 +107,14 @@ mod tests {
         assert!(defines.iter().any(|d| d == "STAGER_PORT=443"), "port define missing: {defines:?}");
         // STAGER_SECURE=1 because secure=true.
         assert!(defines.iter().any(|d| d == "STAGER_SECURE=1"), "secure flag missing: {defines:?}");
-        // Host bytes for "c2.example.com" must appear in the STAGER_HOST define.
+        // Host bytes for "agent.example.com" must appear in the STAGER_HOST define.
         let host_define = defines
             .iter()
             .find(|d| d.starts_with("STAGER_HOST="))
             .ok_or("STAGER_HOST define missing")?;
-        // "c2" starts with 0x63, 0x32 — spot-check first two bytes.
-        assert!(host_define.contains("0x63"), "host bytes missing '0x63' (c): {host_define}");
-        assert!(host_define.contains("0x32"), "host bytes missing '0x32' (2): {host_define}");
+        // "agent" starts with 0x61, 0x67 — spot-check first two bytes.
+        assert!(host_define.contains("0x61"), "host bytes missing '0x61' (a): {host_define}");
+        assert!(host_define.contains("0x67"), "host bytes missing '0x67' (g): {host_define}");
         Ok(())
     }
 
@@ -200,7 +200,7 @@ mod tests {
             name: "http".to_owned(),
             kill_date: None,
             working_hours: None,
-            hosts: vec!["c2.local".to_owned()],
+            hosts: vec!["agent.local".to_owned()],
             host_bind: "0.0.0.0".to_owned(),
             host_rotation: "round-robin".to_owned(),
             port_bind: 80,
@@ -225,9 +225,9 @@ mod tests {
 
         let bytes = stager_cache_bytes(&listener)?;
         // Should contain the host string, null separator, port bytes, uri, null, secure flag.
-        assert!(bytes.starts_with(b"c2.local\0"));
+        assert!(bytes.starts_with(b"agent.local\0"));
         // Port 443 in LE bytes: 0xBB, 0x01
-        let port_offset = b"c2.local\0".len();
+        let port_offset = b"agent.local\0".len();
         assert_eq!(u16::from_le_bytes([bytes[port_offset], bytes[port_offset + 1]]), 443);
         assert!(bytes.ends_with(&[1])); // secure=true
         Ok(())

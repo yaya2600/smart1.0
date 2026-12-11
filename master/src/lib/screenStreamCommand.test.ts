@@ -13,13 +13,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import type { AgentGateway } from "./agentApi.ts";
-import type { AgentTaskRequest } from "./agentTypes.ts";
 import {
   SCREEN_STREAM_COMMAND_ID,
-  SCREEN_STREAM_START_PAYLOAD,
-  SCREEN_STREAM_STOP_PAYLOAD,
   buildScreenStreamPayload,
-  buildScreenStreamTask,
   normalizeScreenUdpEndpoint,
   setScreenStreamWith,
 } from "./screenStreamCommand.ts";
@@ -27,19 +23,26 @@ import {
 /** 一次 gateway 调用记录。 */
 interface GatewayCall {
   /** 调用的是哪个通道方法。 */
-  kind: "task" | "output" | "kill" | "show";
+  kind: "task" | "sendRaw" | "output" | "kill" | "show";
   /** 目标 agent id，保持调用方原始大小写。 */
   agentId: string;
-  /** kind=task 时的任务体。 */
-  body?: AgentTaskRequest;
+  /** kind=sendRaw 时的命令号。 */
+  commandId?: number;
+  /** kind=sendRaw 时的原始二进制载荷。 */
+  payload?: Uint8Array;
+  /** kind=sendRaw 时的展示命令行。 */
+  commandLine?: string;
 }
 
-/** 假 gateway：记录 task 调用并返回固定的入队结果。 */
+/** 假 gateway：记录 sendRaw 调用并返回固定的入队结果。 */
 function fakeGateway(): { gateway: AgentGateway; calls: GatewayCall[] } {
   const calls: GatewayCall[] = [];
   const gateway: AgentGateway = {
-    async task(agentId, body) {
-      calls.push({ kind: "task", agentId, body });
+    async task() {
+      throw new Error("screenStreamCommand 不应调用 task");
+    },
+    async sendRaw(agentId, commandId, payload, commandLine) {
+      calls.push({ kind: "sendRaw", agentId, commandId, payload, commandLine });
       return { agent_id: "0012AB34", task_id: "00000001", queued_jobs: 1 };
     },
     async output() {
@@ -55,19 +58,6 @@ function fakeGateway(): { gateway: AgentGateway; calls: GatewayCall[] } {
   return { gateway, calls };
 }
 
-/**
- * 把 base64 载荷还原成字节数组。
- *
- * 参数收 unknown：调用点既有强类型 `PayloadBase64?: string`，
- * 也有假 gateway 记录下来的 `Record<string, unknown>` 值。
- */
-function payloadBytes(value: unknown): Uint8Array {
-  if (typeof value !== "string") {
-    throw new Error("测试夹具缺少 PayloadBase64 字符串");
-  }
-  return Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
-}
-
 /** 断言回调确实抛出 RangeError；node:assert 的最小类型声明不支持错误类型参数。 */
 function expectRangeError(fn: () => unknown, label: string): void {
   let caught: unknown;
@@ -79,42 +69,30 @@ function expectRangeError(fn: () => unknown, label: string): void {
   assert.ok(caught instanceof RangeError, `${label} 应抛 RangeError，实际：${String(caught)}`);
 }
 
-test("启动命令使用 2590 与单字节 0x01 载荷", () => {
-  const body = buildScreenStreamTask("0012ab34", true);
-  assert.equal(body.CommandID, SCREEN_STREAM_COMMAND_ID);
-  assert.equal(body.PayloadBase64, SCREEN_STREAM_START_PAYLOAD);
-  assert.equal(body.CommandLine, "screen-stream start");
-  // agent id 统一转大写，服务端会与路径参数做大小写敏感比较。
-  assert.equal(body.DemonID, "0012AB34");
-  // TaskID 留空交给服务端分配。
-  assert.equal(body.TaskID, "");
+test("启动命令使用单字节 0x01 载荷", () => {
+  assert.equal(SCREEN_STREAM_COMMAND_ID, "2590");
   // 无端点时必须保持单字节旧载荷，不能悄悄补默认端口。
-  assert.deepEqual(Array.from(payloadBytes(body.PayloadBase64)), [0x01]);
+  assert.deepEqual(Array.from(buildScreenStreamPayload(true)), [0x01]);
 });
 
 test("停止命令使用单字节 0x00 载荷", () => {
-  const body = buildScreenStreamTask("0012AB34", false);
-  assert.equal(body.PayloadBase64, SCREEN_STREAM_STOP_PAYLOAD);
-  assert.equal(body.CommandLine, "screen-stream stop");
-  assert.deepEqual(Array.from(payloadBytes(body.PayloadBase64)), [0x00]);
+  assert.deepEqual(Array.from(buildScreenStreamPayload(false)), [0x00]);
 });
 
 test("停止命令即使带端点也忽略端点", () => {
-  const body = buildScreenStreamTask("0012AB34", false, { port: 2601, host: "10.0.0.5" });
-  assert.equal(body.PayloadBase64, SCREEN_STREAM_STOP_PAYLOAD);
-  assert.deepEqual(Array.from(payloadBytes(body.PayloadBase64)), [0x00]);
+  assert.deepEqual(
+    Array.from(buildScreenStreamPayload(false, { port: 2601, host: "10.0.0.5" })),
+    [0x00],
+  );
 });
 
 test("启动 + 端口：端口按大端序写入（2601 → 0x0A 0x29）", () => {
-  const body = buildScreenStreamTask("0012ab34", true, { port: 2601 });
-  assert.equal(body.CommandLine, "screen-stream start");
-  assert.deepEqual(Array.from(payloadBytes(body.PayloadBase64)), [0x01, 0x0a, 0x29]);
+  assert.deepEqual(Array.from(buildScreenStreamPayload(true, { port: 2601 })), [0x01, 0x0a, 0x29]);
 });
 
 test("启动 + 端口 + ASCII 主机：host_len 后跟 UTF-8 字节", () => {
-  const body = buildScreenStreamTask("0012ab34", true, { port: 2601, host: "10.0.0.5" });
   assert.deepEqual(
-    Array.from(payloadBytes(body.PayloadBase64)),
+    Array.from(buildScreenStreamPayload(true, { port: 2601, host: "10.0.0.5" })),
     [0x01, 0x0a, 0x29, 8, 0x31, 0x30, 0x2e, 0x30, 0x2e, 0x30, 0x2e, 0x35],
   );
 });
@@ -165,32 +143,26 @@ test("normalizeScreenUdpEndpoint：缺失/非法端口回退 undefined，空主�
   });
 });
 
-test("下发任务走 task 通道且请求体字段完整", async () => {
+test("下发任务走 sendRaw 通道且参数完整", async () => {
   const { gateway, calls } = fakeGateway();
   const queued = await setScreenStreamWith(gateway, "0012ab34", true);
   assert.equal(queued.queued_jobs, 1);
   assert.equal(calls.length, 1);
   const call = calls[0]!;
-  assert.equal(call.kind, "task");
-  // 通道层保留调用方传入的大小写；命令体里的 DemonID 才统一转大写。
+  assert.equal(call.kind, "sendRaw");
   assert.equal(call.agentId, "0012ab34");
-  assert.deepEqual(Object.keys(call.body ?? {}).sort(), [
-    "CommandID",
-    "CommandLine",
-    "DemonID",
-    "PayloadBase64",
-    "TaskID",
-  ]);
+  assert.equal(call.commandId, 2590);
+  assert.equal(call.commandLine, "screen-stream start");
+  assert.deepEqual(Array.from(call.payload ?? []), [0x01]);
 });
 
-test("下发时端点进入 PayloadBase64", async () => {
+test("下发时端点直接写入原始二进制载荷", async () => {
   const { gateway, calls } = fakeGateway();
   await setScreenStreamWith(gateway, "0012ab34", true, { port: 2601, host: "10.0.0.5" });
   assert.equal(calls.length, 1);
-  const body = calls[0]!.body;
-  assert.equal(body?.CommandID, SCREEN_STREAM_COMMAND_ID);
+  assert.equal(calls[0]!.commandId, Number(SCREEN_STREAM_COMMAND_ID));
   assert.deepEqual(
-    Array.from(payloadBytes(body?.PayloadBase64)),
+    Array.from(calls[0]!.payload ?? []),
     [0x01, 0x0a, 0x29, 8, 0x31, 0x30, 0x2e, 0x30, 0x2e, 0x30, 0x2e, 0x35],
   );
 });

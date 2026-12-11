@@ -155,7 +155,7 @@ fn build_ecdh_init_metadata(agent_id: u32, ext_flags: u32) -> Vec<u8> {
     build_ecdh_metadata(agent_id, "wkstn-01", "10.0.0.25", 1337, 1338, 1, ext_flags)
 }
 
-/// Regression for red-cell-c2-pivna: an ECDH registration that sets
+/// Regression for smartlink-pivna: an ECDH registration that sets
 /// `INIT_EXT_SEQ_PROTECTED` must register the agent with
 /// `seq_protected = true` both in the in-memory registry and in the
 /// persisted row, so `handle_checkin` does not emit a bogus replay

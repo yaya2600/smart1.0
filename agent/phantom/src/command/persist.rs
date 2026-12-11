@@ -15,7 +15,7 @@ use super::types::PendingCallback;
 
 /// Marker appended to every crontab line and shell-rc block managed by Phantom.
 /// Used to identify and remove our entries on request.
-const PERSIST_MARKER: &str = "# red-cell-c2";
+const PERSIST_MARKER: &str = "# smartlink";
 
 /// Unique label used as the systemd user unit name and in the shell-rc block.
 const PERSIST_UNIT_NAME: &str = "red-cell";
@@ -65,7 +65,7 @@ pub(super) async fn execute_persist(
 
 /// Install or remove an `@reboot` crontab entry.
 ///
-/// Install appends `@reboot <command> # red-cell-c2` to the current user's
+/// Install appends `@reboot <command> # smartlink` to the current user's
 /// crontab if the marker is not already present.  Remove filters out any line
 /// containing the marker.
 fn persist_cron(op: PhantomPersistOp, command: &str) -> Result<String, String> {
@@ -140,7 +140,7 @@ fn persist_systemd_user(op: PhantomPersistOp, command: &str) -> Result<String, S
                 .map_err(|e| format!("create {}: {e}", unit_dir.display()))?;
 
             let unit_content = format!(
-                "[Unit]\nDescription=Red Cell C2 persistence ({PERSIST_MARKER})\nAfter=default.target\n\n[Service]\nType=simple\nExecStart={command}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n"
+                "[Unit]\nDescription=SmartLink persistence ({PERSIST_MARKER})\nAfter=default.target\n\n[Service]\nType=simple\nExecStart={command}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n"
             );
 
             fs::write(&unit_path, unit_content)
@@ -389,7 +389,7 @@ mod tests {
     fn systemd_unit_no_leading_whitespace() {
         let command = "/usr/bin/red-cell-agent";
         let unit_content = format!(
-            "[Unit]\nDescription=Red Cell C2 persistence ({PERSIST_MARKER})\nAfter=default.target\n\n[Service]\nType=simple\nExecStart={command}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n"
+            "[Unit]\nDescription=SmartLink persistence ({PERSIST_MARKER})\nAfter=default.target\n\n[Service]\nType=simple\nExecStart={command}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n"
         );
         for line in unit_content.lines() {
             assert!(
@@ -403,7 +403,7 @@ mod tests {
     fn systemd_unit_contains_expected_sections() {
         let command = "/usr/bin/red-cell-agent --some-flag";
         let unit_content = format!(
-            "[Unit]\nDescription=Red Cell C2 persistence ({PERSIST_MARKER})\nAfter=default.target\n\n[Service]\nType=simple\nExecStart={command}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n"
+            "[Unit]\nDescription=SmartLink persistence ({PERSIST_MARKER})\nAfter=default.target\n\n[Service]\nType=simple\nExecStart={command}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n"
         );
         assert!(unit_content.contains("[Unit]\n"));
         assert!(unit_content.contains("[Service]\n"));

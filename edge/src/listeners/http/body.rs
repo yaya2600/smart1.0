@@ -457,7 +457,7 @@ mod tests {
             "ECDH packet with connection_id[4..8]=0xDEADBEEF must pass the non-legacy precheck"
         );
 
-        // bytes 8-11 == 0xDEADBEEF (the actual regression from red-cell-c2-5rd8q)
+        // bytes 8-11 == 0xDEADBEEF (the actual regression from smartlink-5rd8q)
         let mut raw2 = vec![0u8; 32];
         raw2[8..12].copy_from_slice(&0xDEAD_BEEFu32.to_be_bytes());
         let result2 =
@@ -573,7 +573,7 @@ mod tests {
         assert!(result.is_none(), "non-legacy body exceeding max_len must be rejected");
     }
 
-    /// Regression (red-cell-c2-8mp6v): declared Archon frame length is smaller than
+    /// Regression (smartlink-8mp6v): declared Archon frame length is smaller than
     /// the bytes the client sends — reject without buffering to `max_len`.
     #[tokio::test]
     async fn nonlegacy_rejects_oversize_stream_against_archon_declared_total() {
@@ -593,7 +593,7 @@ mod tests {
         assert!(result.is_none());
     }
 
-    /// Regression (red-cell-c2-4001m): bodies whose first four bytes claim an Archon size
+    /// Regression (smartlink-4001m): bodies whose first four bytes claim an Archon size
     /// exceeding `max_len` (ECDH-shaped traffic — random X25519 key/connection-id bytes as
     /// the leading octets) must be buffered only up to `MAX_NONLEGACY_PREAUTH_BODY_LEN`, not
     /// up to the caller's `max_len` (100 MiB). Without this cap, unauthenticated clients
@@ -632,7 +632,7 @@ mod tests {
         );
     }
 
-    /// Regression (red-cell-c2-5jut2): ECDH registration starts with a 32-byte X25519 pubkey;
+    /// Regression (smartlink-5jut2): ECDH registration starts with a 32-byte X25519 pubkey;
     /// the first four bytes are uniformly random. Interpreting them as a big-endian Archon
     /// `size` field usually yields `4 + size > MAX_AGENT_MESSAGE_LEN`, which falls back to
     /// `MAX_NONLEGACY_PREAUTH_BODY_LEN` as the effective cap.  The actual registration packet
@@ -683,7 +683,7 @@ mod tests {
         );
     }
 
-    // ── regression: red-cell-c2-srqgo — large ECDH session bodies ───────────
+    // ── regression: smartlink-srqgo — large ECDH session bodies ───────────
 
     /// A >4 MiB body with a known session connection_id must pass the precheck
     /// when an `EcdhRepository` is provided and the session exists in the DB.

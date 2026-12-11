@@ -40,7 +40,7 @@ const CALLBACK_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 ///
 /// Deliberately excludes post-connect failures (read timeouts, TCP-reset after ACK,
 /// lost responses) where the server may already have consumed the packet
-/// (red-cell-c2-1fhji, red-cell-c2-bviim).
+/// (smartlink-1fhji, smartlink-bviim).
 fn is_pre_connect_failure(error: &reqwest::Error) -> bool {
     use std::error::Error as StdError;
     // reqwest::Error::is_connect() is true for all errors that prevent the HTTP
@@ -731,7 +731,7 @@ mod tests {
     /// Regression: ECONNREFUSED must produce `PreConnectFailure`, not `Transport`.
     ///
     /// Verifies the renamed variant and that the source-chain fallback still catches
-    /// OS-level connection refused when `is_connect()` may not be set (red-cell-c2-bviim).
+    /// OS-level connection refused when `is_connect()` may not be set (smartlink-bviim).
     #[tokio::test]
     async fn send_econnrefused_yields_pre_connect_failure() {
         // Bind then immediately drop — the port is closed, so connect → ECONNREFUSED.
@@ -756,7 +756,7 @@ mod tests {
     ///
     /// The `.invalid` TLD is RFC 2606 § 2 reserved and guaranteed to never resolve.
     /// This locks in that non-ECONNREFUSED pre-connect failures (DNS NXDOMAIN) are
-    /// classified correctly and do not advance CTR/seq (red-cell-c2-bviim).
+    /// classified correctly and do not advance CTR/seq (smartlink-bviim).
     #[tokio::test]
     async fn send_dns_failure_yields_pre_connect_failure() {
         let transport = HttpTransport::new(&PhantomConfig {
@@ -777,7 +777,7 @@ mod tests {
     /// A raw TCP listener accepts the connection then immediately drops it — the client's
     /// TLS ClientHello goes unanswered and rustls surfaces an EOF-during-handshake error.
     /// reqwest marks this as `is_connect() == true`, so it must classify as
-    /// `PreConnectFailure` and not advance CTR/seq (red-cell-c2-4ppud).
+    /// `PreConnectFailure` and not advance CTR/seq (smartlink-4ppud).
     #[tokio::test]
     async fn send_tls_handshake_failure_yields_pre_connect_failure() {
         use tokio::net::TcpListener;

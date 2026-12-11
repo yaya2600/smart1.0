@@ -734,7 +734,7 @@ async fn non_seq_protected_callback_not_checked_for_seq() {
 /// stream is malformed (a payload length header that promises more bytes than
 /// are present).  Used to verify that a parse failure leaves both
 /// `last_seen_seq` and `ctr_block_offset` unchanged — the AES-CTR-has-no-AEAD
-/// desync bug fixed in red-cell-c2-4mygg.
+/// desync bug fixed in smartlink-4mygg.
 fn build_seq_protected_callback_with_malformed_packages(
     agent_id: u32,
     key: [u8; AGENT_KEY_LENGTH],
@@ -760,7 +760,7 @@ fn build_seq_protected_callback_with_malformed_packages(
 
 #[tokio::test]
 async fn seq_protected_malformed_packages_does_not_consume_seq_or_ctr() {
-    // Regression for red-cell-c2-4mygg: when a seq-protected callback decrypts
+    // Regression for smartlink-4mygg: when a seq-protected callback decrypts
     // cleanly and carries a valid seq prefix but the package stream that
     // follows is malformed, the parser must leave *both* `last_seen_seq` and
     // `ctr_block_offset` untouched so the real agent's next legitimate

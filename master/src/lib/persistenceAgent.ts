@@ -5,14 +5,14 @@
 //! - 载荷小端序：`[method: u32][op: u32][command_len: i32][command: utf8]`；
 //! - method=1 表示 crontab，op=0 安装、op=1 删除；
 //! - 安装时 command 必须给出可执行文件路径，Phantom 会写成
-//!   `@reboot <command> # red-cell-c2`。
+//!   `@reboot <command> # smartlink`。
 //!
 //! 这里固定使用发行版的稳定安装路径 `/usr/local/bin/phantom`，避免指向
 //! `target/...` 构建目录；`cargo clean` 后构建目录会消失，自启也就失效。
 import type { SessionRecord } from "./sessionTypes.ts";
 import type { AgentGateway } from "./agentApi.ts";
 import { defaultAgentGateway } from "./agentApi.ts";
-import type { AgentTaskQueued, AgentTaskRequest } from "./agentTypes.ts";
+import type { AgentTaskQueued } from "./agentTypes.ts";
 
 /** Phantom 持久化命令 id：`DemonCommand::CommandPersist` = 3000。 */
 export const PERSIST_COMMAND_ID = "3000";
@@ -57,15 +57,8 @@ export function bootPersistenceUnavailableReason(
   return null;
 }
 
-/** 把 UTF-8 字节数组转成 base64；浏览器与 Node 都提供 btoa。 */
-function base64FromBytes(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
-}
-
 /**
- * 构造 3000 的二进制载荷（base64）。
+ * 构造 3000 的原始二进制载荷（零 Base64）。
  *
  * 小端写入必须与 Rust 的 `u32::from_le_bytes` / `i32::from_le_bytes` 对齐；
  * 删除操作不携带 command，因此载荷只有 8 字节。
@@ -78,7 +71,7 @@ export function buildPersistPayload(
   method: number = PHANTOM_PERSIST_METHOD_CRON,
   op: number = PHANTOM_PERSIST_OP_INSTALL,
   command: string = PHANTOM_BOOT_COMMAND,
-): string {
+): Uint8Array {
   const commandBytes =
     op === PHANTOM_PERSIST_OP_INSTALL ? new TextEncoder().encode(command) : new Uint8Array(0);
   const bytes = new Uint8Array(
@@ -93,41 +86,26 @@ export function buildPersistPayload(
     view.setInt32(U32_BYTES * 2, commandBytes.length, true);
     bytes.set(commandBytes, U32_BYTES * 2 + LENGTH_PREFIX_BYTES);
   }
-  return base64FromBytes(bytes);
+  return bytes;
 }
 
-/**
- * 构造 3000 任务请求体。
- *
- * `TaskID` 留空由服务端分配；`CommandLine` 只用于审计日志可读性，
- * Agent 侧只读 `PayloadBase64`。
- */
-export function buildPersistTask(
-  agentId: string,
-  install: boolean,
-  command: string = PHANTOM_BOOT_COMMAND,
-): AgentTaskRequest {
-  const op = install ? PHANTOM_PERSIST_OP_INSTALL : PHANTOM_PERSIST_OP_REMOVE;
-  return {
-    TaskID: "",
-    CommandID: PERSIST_COMMAND_ID,
-    CommandLine: install
-      ? `install phantom boot persistence (cron: ${command})`
-      : "remove phantom boot persistence (cron)",
-    DemonID: agentId.toUpperCase(),
-    PayloadBase64: buildPersistPayload(PHANTOM_PERSIST_METHOD_CRON, op, command),
-  };
-}
-
-/** 下发开机自启/取消自启命令（可注入 gateway，便于单测）。 */
+/** 下发开机自启/取消自启命令（可注入 gateway，便于单测；经 `sendRaw` 直传原始字节，零 Base64）。 */
 export function setBootPersistenceWith(
   gateway: AgentGateway,
   agentId: string,
   install: boolean,
   command: string = PHANTOM_BOOT_COMMAND,
 ): Promise<AgentTaskQueued> {
-  // 命令体由 buildPersistTask 组装，gateway 只负责投递。
-  return gateway.task(agentId, buildPersistTask(agentId, install, command));
+  const op = install ? PHANTOM_PERSIST_OP_INSTALL : PHANTOM_PERSIST_OP_REMOVE;
+  const commandLine = install
+    ? `install phantom boot persistence (cron: ${command})`
+    : "remove phantom boot persistence (cron)";
+  return gateway.sendRaw(
+    agentId,
+    Number(PERSIST_COMMAND_ID),
+    buildPersistPayload(PHANTOM_PERSIST_METHOD_CRON, op, command),
+    commandLine,
+  );
 }
 
 /** 生产环境封装：向一个 Phantom 会话下发开机自启/取消自启命令。 */

@@ -34,7 +34,7 @@ function agent(overrides: Partial<ApiAgentInfo> = {}): ApiAgentInfo {
     WorkingHours: null,
     FirstCallIn: "2026-10-25T00:00:00Z",
     LastCallIn: "2026-10-25T00:00:00Z",
-    Listener: "http-c2",
+    Listener: "http-main",
     AgentType: "Specter",
     ...overrides,
   };
@@ -93,13 +93,13 @@ test("Linux 内核 patch 号不按 Windows build 重复追加", () => {
 
 test("三元组转会话记录：listener 与家族落位", () => {
   const rows = toSessionRecordsFromTriples(
-    [[agent({ AgentID: 0x0012ab34, Listener: "http-c2", AgentType: "Specter" }), "http-c2", "Specter"]],
+    [[agent({ AgentID: 0x0012ab34, Listener: "http-main", AgentType: "Specter" }), "http-main", "Specter"]],
     Date.parse("2026-10-25T00:00:05Z"),
   );
   assert.equal(rows.length, 1);
   const row = rows[0];
   assert.equal(row.id, "0012ab34");
-  assert.equal(row.listener, "http-c2");
+  assert.equal(row.listener, "http-main");
   assert.equal(row.agent, "Specter");
   assert.equal(row.status, "active");
 });
@@ -111,8 +111,8 @@ test("三元组转会话记录：坏项逐条丢弃", () => {
       null,
       {},
       [agent()],
-      ["x", "http-c2", "Demon"],
-      [agent({ AgentID: 0x00000002 }), "http-c2", "Demon"],
+      ["x", "http-main", "Demon"],
+      [agent({ AgentID: 0x00000002 }), "http-main", "Demon"],
     ],
     Date.parse("2026-10-25T00:00:05Z"),
   );

@@ -176,7 +176,7 @@ headers, then restore `PAGE_EXECUTE_READ`. Store the module base before zeroing 
 
 #### ARC-08: DNS-over-HTTPS (DoH) fallback transport
 
-**What**: Add a second transport mode that tunnels C2 traffic over HTTPS queries to
+**What**: Add a second transport mode that tunnels agent traffic over HTTPS queries to
 a public DoH resolver, bypassing DNS-based network controls without requiring a
 dedicated DNS listener.
 

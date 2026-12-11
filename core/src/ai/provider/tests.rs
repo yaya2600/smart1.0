@@ -365,7 +365,7 @@ fn assert_tool_shape(call: &ToolCall) -> Option<&Value> {
 
 /// 账号池耗尽的 503 必须被识别出来，并给出中文处置建议。
 ///
-/// 回归依据：`red-cell-c2-vh5jz` 里网关返回 `no usable account for realm 'cn'`，
+/// 回归依据：`smartlink-vh5jz` 里网关返回 `no usable account for realm 'cn'`，
 /// 旧实现只当成普通 5xx 重试三次、耗时 15 秒，前端一直显示「正在重试」。
 #[test]
 fn pool_exhausted_503_is_recognised_and_not_retried() {

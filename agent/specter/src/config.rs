@@ -71,11 +71,11 @@ pub struct SpecterConfig {
     pub spawn64: Option<String>,
     /// Default 32-bit spawn process path for injection.
     pub spawn32: Option<String>,
-    /// Authoritative C2 domain for the DNS-over-HTTPS fallback transport.
+    /// Authoritative domain for the DNS-over-HTTPS fallback transport.
     ///
     /// When set, the agent falls back to DoH if HTTP callbacks fail.  Must be
     /// the zone served by the teamserver's DNS listener
-    /// (e.g. `"c2.example.com"`).  When `None`, DoH is disabled.
+    /// (e.g. `"agent.example.com"`).  When `None`, DoH is disabled.
     /// Configurable via `SPECTER_DOH_DOMAIN` / `--doh-domain`.
     pub doh_domain: Option<String>,
     /// DoH resolver to use when `doh_domain` is set.
@@ -163,7 +163,7 @@ impl SpecterConfig {
             "  --sleep-jitter N         Sleep jitter percentage (0-100)\n",
             "  --kill-date UNIX_TS      Exit after this Unix timestamp\n",
             "  --working-hours MASK     Working-hours bitmask advertised in init\n",
-            "  --doh-domain DOMAIN      C2 authoritative domain for DoH fallback\n",
+            "  --doh-domain DOMAIN      Authoritative domain for DoH fallback\n",
             "  --doh-provider NAME      DoH resolver: cloudflare (default) or google\n",
             "  --amsi-etw MODE          AMSI/ETW bypass: patch, hwbp or none (default none)\n",
             "  --screen-udp-host HOST   Screen UDP relay host (default: callback host)\n",
@@ -479,7 +479,7 @@ mod tests {
         assert!(config.validate().is_err());
     }
 
-    /// Regression for red-cell-c2-g5445: the teamserver bakes callback URL
+    /// Regression for smartlink-g5445: the teamserver bakes callback URL
     /// and related listener fields via `cargo build`-time env vars.  The
     /// `default()` implementation must read them via `option_env!` so the
     /// values end up embedded in the compiled binary, rather than being
@@ -655,25 +655,25 @@ mod tests {
             ["specter"],
             [
                 ("SPECTER_CALLBACK_URL", "https://teamserver.local/"),
-                ("SPECTER_DOH_DOMAIN", "c2.example.com"),
+                ("SPECTER_DOH_DOMAIN", "agent.example.com"),
                 ("SPECTER_DOH_PROVIDER", "google"),
             ],
         )
         .expect("config");
 
-        assert_eq!(config.doh_domain.as_deref(), Some("c2.example.com"));
+        assert_eq!(config.doh_domain.as_deref(), Some("agent.example.com"));
         assert_eq!(config.doh_provider, DohProvider::Google);
     }
 
     #[test]
     fn from_sources_applies_doh_domain_from_cli() {
         let config = SpecterConfig::from_sources(
-            ["specter", "--doh-domain", "c2.test.com", "--doh-provider", "cloudflare"],
+            ["specter", "--doh-domain", "agent.test.com", "--doh-provider", "cloudflare"],
             std::iter::empty::<(&str, &str)>(),
         )
         .expect("config");
 
-        assert_eq!(config.doh_domain.as_deref(), Some("c2.test.com"));
+        assert_eq!(config.doh_domain.as_deref(), Some("agent.test.com"));
         assert_eq!(config.doh_provider, DohProvider::Cloudflare);
     }
 

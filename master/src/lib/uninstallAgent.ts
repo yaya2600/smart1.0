@@ -17,7 +17,7 @@
 import type { AgentKind, SessionRecord, SessionStatus } from "./sessionTypes.ts";
 import type { AgentGateway } from "./agentApi.ts";
 import { defaultAgentGateway } from "./agentApi.ts";
-import type { AgentTaskQueued, AgentTaskRequest } from "./agentTypes.ts";
+import type { AgentTaskQueued } from "./agentTypes.ts";
 import { isAgentNotFound } from "./apiError.ts";
 
 /** 卸载命令 id：`DemonCommand::CommandUninstall` = 3010。 */
@@ -170,15 +170,8 @@ export function clampUninstallDelay(seconds: number): number {
   return Math.max(0, Math.min(MAX_UNINSTALL_DELAY_SECONDS, Math.trunc(seconds)));
 }
 
-/** 把字节数组转成 base64；浏览器与 Node 都提供 btoa。 */
-function base64FromBytes(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
-}
-
 /**
- * 构造 3010 的二进制载荷（base64）。
+ * 构造 3010 的原始二进制载荷（零 Base64）。
  *
  * 小端写入与 Rust 的 `u32::from_le_bytes` 对齐；字段顺序不能交换，
  * 否则 Agent 会把 flags 当延迟、把延迟当 flags。
@@ -189,45 +182,31 @@ function base64FromBytes(bytes: Uint8Array): string {
 export function buildUninstallPayload(
   flags: number = DEFAULT_UNINSTALL_FLAGS,
   delaySeconds: number = DEFAULT_UNINSTALL_DELAY_SECONDS,
-): string {
+): Uint8Array {
   const bytes = new Uint8Array(UNINSTALL_PAYLOAD_BYTES);
   const view = new DataView(bytes.buffer);
   // 只保留低 3 位：高位是未来扩展位，当前 Agent 不认识，提前丢弃便于日志比对。
   const normalizedFlags = Math.trunc(flags) & DEFAULT_UNINSTALL_FLAGS;
   view.setUint32(0, normalizedFlags, true);
   view.setUint32(U32_BYTES, clampUninstallDelay(delaySeconds), true);
-  return base64FromBytes(bytes);
+  return bytes;
 }
 
-/**
- * 构造 3010 任务请求体。
- *
- * `TaskID` 留空由服务端分配；`CommandLine` 只用于审计日志可读性，
- * Agent 侧只读 `PayloadBase64`。
- */
-export function buildUninstallTask(
-  agentId: string,
-  flags: number = DEFAULT_UNINSTALL_FLAGS,
-  delaySeconds: number = DEFAULT_UNINSTALL_DELAY_SECONDS,
-): AgentTaskRequest {
-  const delay = clampUninstallDelay(delaySeconds);
-  return {
-    TaskID: "",
-    CommandID: UNINSTALL_COMMAND_ID,
-    CommandLine: `uninstall agent (flags=${Math.trunc(flags) & DEFAULT_UNINSTALL_FLAGS}, delay=${delay}s)`,
-    DemonID: agentId.toUpperCase(),
-    PayloadBase64: buildUninstallPayload(flags, delay),
-  };
-}
-
-/** 下发 3010 卸载命令（可注入 gateway，便于单测）。 */
+/** 下发 3010 卸载命令（可注入 gateway，便于单测；经 `sendRaw` 直传原始字节，零 Base64）。 */
 export function uninstallAgentWith(
   gateway: AgentGateway,
   agentId: string,
   flags: number = DEFAULT_UNINSTALL_FLAGS,
   delaySeconds: number = DEFAULT_UNINSTALL_DELAY_SECONDS,
 ): Promise<AgentTaskQueued> {
-  return gateway.task(agentId, buildUninstallTask(agentId, flags, delaySeconds));
+  const delay = clampUninstallDelay(delaySeconds);
+  const normalizedFlags = Math.trunc(flags) & DEFAULT_UNINSTALL_FLAGS;
+  return gateway.sendRaw(
+    agentId,
+    Number(UNINSTALL_COMMAND_ID),
+    buildUninstallPayload(flags, delay),
+    `uninstall agent (flags=${normalizedFlags}, delay=${delay}s)`,
+  );
 }
 
 /**

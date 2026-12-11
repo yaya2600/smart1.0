@@ -9,6 +9,41 @@ use super::command_enc::{
 };
 use crate::{Job, UPLOAD_MEMFILE_CHUNK_BYTES};
 
+/// 直接按原始字节序列构造 MemFile 分块 + `CommandFs/Upload` 任务序列（零 Base64）。
+pub fn build_upload_jobs_from_bytes(
+    remote_path: &str,
+    content: &[u8],
+    task_id: &str,
+    created_at: &str,
+    operator: &str,
+    command_line: &str,
+) -> Result<Vec<Job>, AgentCommandError> {
+    let memfile_id = random_u32();
+    let request_id = random_u32();
+    let mut jobs = Vec::new();
+    for chunk in content.chunks(UPLOAD_MEMFILE_CHUNK_BYTES) {
+        jobs.push(build_memfile_chunk_job(
+            memfile_id,
+            content.len() as u64,
+            chunk,
+            task_id,
+            created_at,
+            operator,
+            command_line,
+        )?);
+    }
+    jobs.push(build_upload_final_job(
+        memfile_id,
+        remote_path,
+        request_id,
+        task_id,
+        created_at,
+        operator,
+        command_line,
+    )?);
+    Ok(jobs)
+}
+
 /// Build the sequence of jobs needed to upload a file to an agent.
 ///
 /// Large uploads are split into `UPLOAD_MEMFILE_CHUNK_BYTES`-sized MemFile

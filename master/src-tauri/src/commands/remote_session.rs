@@ -6,8 +6,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::Serialize;
 use smartlink_app::Core;
 use smartlink_core::remote::input::RdpInputEvent;
@@ -70,9 +68,8 @@ pub fn remote_status(state: State<'_, Arc<Core>>) -> Vec<RemoteSessionView> {
 // ---- 会话生命周期（M2 后半）：SSH PTY 终端 / RDP 画面与键鼠 ----
 //
 // 契约以 `master/src/lib/remoteApi.ts` 为准：open 只回 sessionId 数字，
-// close 幂等，sshRead 回 `{ data(base64), cursor }`，frame 回 ArrayBuffer
-// 且空数组代表「暂无帧」而不是错误。命令层不复制业务规则，只做参数装配、
-// 状态机落点与错误码整形。
+// close 幂等，SSH/RDP 音视频与画面全部走 Tauri 2 Channel 原始二进制流。
+// 命令层不复制业务规则，只做参数装配、状态机落点与错误码整形。
 
 /// 派发层里打开 SSH PTY 会话的命令名；默认行列数与 SFTP 登记都在那边。
 const COMMAND_SSH_OPEN: &str = "remote.ssh_open";
@@ -82,16 +79,6 @@ const COMMAND_RDP_OPEN: &str = "remote.rdp_open";
 /// 参数校验失败统一前缀。
 fn invalid_args(reason: &str) -> String {
     format!("INVALID_ARGS: {reason}")
-}
-
-/// `remote_ssh_read` 的返回体；字段名与前端 `SshReadChunk` 一一对应。
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SshChunkView {
-    /// 增量字节的 base64；前端 `atob` 后原样写进 xterm。
-    pub data: String,
-    /// 下次调用要带回来的游标；单调递增。
-    pub cursor: u64,
 }
 
 /// 按已存目标建会话；成功只回 sessionId 数字（前端契约 `open: Promise<number>`）。
@@ -156,34 +143,6 @@ pub async fn remote_close(state: State<'_, Arc<Core>>, session_id: u64) -> Resul
     }
     state.remote.set_state(id, SessionState::Closed);
     Ok(())
-}
-
-/// 按游标拉 SSH 终端增量输出。
-///
-/// 只做 base64 编码，不在命令层攒缓冲：游标由 `SshPtyManager` 维护，
-/// 前端每秒轮询也不会重复收到旧字节。
-#[tauri::command]
-pub async fn remote_ssh_read(
-    state: State<'_, Arc<Core>>,
-    session_id: u64,
-    cursor: u64,
-) -> Result<SshChunkView, String> {
-    let (bytes, next_cursor) =
-        state.remote_pty.read(session_id, cursor).await.map_err(|error| error.to_string())?;
-    Ok(SshChunkView { data: BASE64.encode(bytes), cursor: next_cursor })
-}
-
-/// 写 SSH 终端输入；`data_base64` 是前端把 xterm 的 `onData` 结果 btoa 后的值。
-#[tauri::command]
-pub async fn remote_ssh_write(
-    state: State<'_, Arc<Core>>,
-    session_id: u64,
-    data_base64: String,
-) -> Result<(), String> {
-    let bytes = BASE64
-        .decode(data_base64.as_bytes())
-        .map_err(|error| invalid_args(&format!("终端输入不是合法 base64：{error}")))?;
-    state.remote_pty.write(session_id, &bytes).await.map_err(|error| error.to_string())
 }
 
 /// 写 SSH 终端输入；直接接受 UTF-8 原文，省去 Base64 编解码开销。

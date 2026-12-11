@@ -1,6 +1,6 @@
 //! Sleep obfuscation via `mprotect` — marks heap pages `PROT_NONE` during sleep.
 //!
-//! During the sleep window between C2 check-ins an implant's heap contains
+//! During the sleep window between agent check-ins an agent's heap contains
 //! plaintext config data (callback URLs, session keys, etc.) that an EDR memory
 //! scanner can trivially read.  This module provides an obfuscated sleep that
 //! marks anonymous heap-backed pages `PROT_NONE` for the duration of the sleep,
@@ -61,7 +61,7 @@ const STATUS_BUF_SIZE: usize = 4_096;
 // Public types
 // ---------------------------------------------------------------------------
 
-/// Sleep obfuscation technique used between C2 check-ins.
+/// Sleep obfuscation technique used between agent check-ins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SleepMode {
     /// Plain sleep with no memory obfuscation.

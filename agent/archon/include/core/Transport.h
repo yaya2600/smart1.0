@@ -9,7 +9,7 @@
 #define PIPE_BUFFER_MAX 0x10000
 
 /*!
- * Initialize HTTP/HTTPS Connection to C2 Server + using AES encryption or
+ * Initialize HTTP/HTTPS Connection to Server + using AES encryption or
  * Initializes a connection to the parent pivot over SMB + using AES encryption
  * and send the collected user/computer info about the compromised Computer
  * @return Return if functions ran successful

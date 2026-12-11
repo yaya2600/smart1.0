@@ -1,4 +1,4 @@
-//! Regression test for red-cell-c2-qo8fd.
+//! Regression test for smartlink-qo8fd.
 //!
 //! Before the fix, `AgentRegistry::load_with_max_registered_agents` hardcoded
 //! `ecdh_transport = false` for every persisted agent.  After a teamserver
@@ -144,7 +144,7 @@ async fn queued_job_for_restored_ecdh_agent_dispatches_plaintext()
         // registry dropped — simulated teamserver restart.  The in-memory job
         // queue is not persisted, so we enqueue the job after reload.  What
         // we are testing is that the *transport-mode metadata* survives the
-        // restart — that is the actual bug in red-cell-c2-qo8fd.
+        // restart — that is the actual bug in smartlink-qo8fd.
     }
 
     // --- Phase 2: reload registry and rebuild dispatcher ---

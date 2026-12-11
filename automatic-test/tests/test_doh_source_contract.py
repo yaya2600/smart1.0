@@ -23,29 +23,29 @@ ARCHON_DOH = REPO_ROOT / "agent" / "archon" / "src" / "core" / "TransportDoH.c"
 class TestSpecterDohSourceContract(unittest.TestCase):
     def test_specter_source_documents_expected_uplink_format(self) -> None:
         text = SPECTER_DOH.read_text(encoding="utf-8")
-        self.assertIn("<base32_chunk>.<seq:04x><total:04x>.<session_hex16>.u.<c2_domain>", text)
+        self.assertIn("<base32_chunk>.<seq:04x><total:04x>.<session_hex16>.u.<doh_domain>", text)
 
     def test_specter_source_documents_expected_ready_format(self) -> None:
         text = SPECTER_DOH.read_text(encoding="utf-8")
-        self.assertIn("rdy.<session_hex16>.d.<c2_domain>", text)
+        self.assertIn("rdy.<session_hex16>.d.<doh_domain>", text)
 
     def test_specter_source_documents_expected_downlink_format(self) -> None:
         text = SPECTER_DOH.read_text(encoding="utf-8")
-        self.assertIn("<seq:04x>.<session_hex16>.d.<c2_domain>", text)
+        self.assertIn("<seq:04x>.<session_hex16>.d.<doh_domain>", text)
 
 
 class TestArchonDohSourceContract(unittest.TestCase):
     def test_archon_source_documents_expected_uplink_format(self) -> None:
         text = ARCHON_DOH.read_text(encoding="utf-8")
-        self.assertIn("<base32_chunk>.<seq:04x><total:04x>.<session>.u.<c2_domain>", text)
+        self.assertIn("<base32_chunk>.<seq:04x><total:04x>.<session>.u.<doh_domain>", text)
 
     def test_archon_source_documents_expected_ready_format(self) -> None:
         text = ARCHON_DOH.read_text(encoding="utf-8")
-        self.assertIn("Format: rdy.<session>.d.<c2_domain>", text)
+        self.assertIn("Format: rdy.<session>.d.<doh_domain>", text)
 
     def test_archon_source_documents_expected_downlink_format(self) -> None:
         text = ARCHON_DOH.read_text(encoding="utf-8")
-        self.assertIn("Format: <seq:04x>.<session>.d.<c2_domain>", text)
+        self.assertIn("Format: <seq:04x>.<session>.d.<doh_domain>", text)
 
 
 if __name__ == "__main__":

@@ -33,8 +33,8 @@ async fn persist_unknown_op_returns_parse_error() {
 
 #[test]
 fn remove_shell_rc_block_strips_delimited_section() {
-    let text = "line1\nline2\n# BEGIN # red-cell-c2\n/bin/payload\n# END # red-cell-c2\nline3\n";
-    let result = remove_shell_rc_block(text, "# BEGIN # red-cell-c2", "# END # red-cell-c2");
+    let text = "line1\nline2\n# BEGIN # smartlink\n/bin/payload\n# END # smartlink\nline3\n";
+    let result = remove_shell_rc_block(text, "# BEGIN # smartlink", "# END # smartlink");
     assert!(result.contains("line1"), "line before block must remain");
     assert!(result.contains("line3"), "line after block must remain");
     assert!(!result.contains("/bin/payload"), "command inside block must be removed");
@@ -45,7 +45,7 @@ fn remove_shell_rc_block_strips_delimited_section() {
 #[test]
 fn remove_shell_rc_block_no_block_returns_unchanged() {
     let text = "line1\nline2\n";
-    let result = remove_shell_rc_block(text, "# BEGIN # red-cell-c2", "# END # red-cell-c2");
+    let result = remove_shell_rc_block(text, "# BEGIN # smartlink", "# END # smartlink");
     assert_eq!(result, "line1\nline2\n");
 }
 
@@ -85,7 +85,7 @@ async fn persist_shell_rc_install_writes_block_to_tempfiles() {
 
     let bashrc_content = fs::read_to_string(&bashrc).expect("read bashrc");
     assert!(bashrc_content.contains("/bin/payload"), ".bashrc must contain payload cmd");
-    assert!(bashrc_content.contains("red-cell-c2"), ".bashrc must contain marker");
+    assert!(bashrc_content.contains("smartlink"), ".bashrc must contain marker");
 
     let profile_content = fs::read_to_string(&profile).expect("read profile");
     assert!(profile_content.contains("/bin/payload"), ".profile must contain payload cmd");
@@ -129,7 +129,7 @@ async fn persist_shell_rc_install_idempotent() {
 
     // Verify .bashrc has exactly one block
     let content = fs::read_to_string(&bashrc).expect("read bashrc");
-    assert_eq!(content.matches("red-cell-c2").count(), 2, "one BEGIN + one END marker");
+    assert_eq!(content.matches("smartlink").count(), 2, "one BEGIN + one END marker");
 }
 
 #[tokio::test]
@@ -170,7 +170,7 @@ async fn persist_shell_rc_remove_strips_block() {
 
     let content = fs::read_to_string(&bashrc).expect("read bashrc");
     assert!(!content.contains("/bin/payload"), ".bashrc must not contain payload after remove");
-    assert!(!content.contains("red-cell-c2"), ".bashrc must not contain marker after remove");
+    assert!(!content.contains("smartlink"), ".bashrc must not contain marker after remove");
 }
 
 #[tokio::test]

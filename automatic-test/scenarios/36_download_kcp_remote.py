@@ -1,4 +1,4 @@
-"""场景 36：跨机 KCP 2515 下载落库（本机 C2 ↔ windows2 靶机）。
+"""场景 36：跨机 KCP 2515 下载落库（本机主控端 ↔ windows2 靶机）。
 
 本机起 SmartLink（非 legacy listener，ECDH）→ Specter 上传到 windows2 并用
 计划任务拉起 → 靶机回连本机 listener → CDP 下发屏幕流（2590，host 必须填
@@ -137,7 +137,7 @@ def _describe_failure(exc, *, target, log_dir, since, app_proc) -> str:
 
 
 def run(ctx) -> None:
-    """本机起 C2，靶机跑 Specter，核对屏幕数据面与 KCP 下载落库。"""
+    """本机起 SmartLink，靶机跑 Specter，核对屏幕数据面与 KCP 下载落库。"""
     if sys.platform != "win32":
         raise ScenarioSkipped("本机必须是 Windows（SmartLink 与 CDP 都在本机）")
     if ctx.app is None:

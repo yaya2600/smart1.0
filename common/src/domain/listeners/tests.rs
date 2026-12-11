@@ -110,7 +110,7 @@ fn response_body_round_trips_with_http_listener_config() -> Result<(), Box<dyn s
             "name": "edge",
             "kill_date": null,
             "working_hours": null,
-            "hosts": ["c2.local"],
+            "hosts": ["agent.local"],
             "host_bind": "127.0.0.1",
             "host_rotation": "round-robin",
             "port_bind": 8080,
@@ -335,11 +335,11 @@ fn parse_kill_date_to_epoch_rejects_wrong_datetime_format() {
 #[test]
 fn listener_config_http_json_preserves_doh_fields() -> Result<(), Box<dyn std::error::Error>> {
     // Matches the `listener create --config-json` envelope + autotest scenario 20 shape.
-    let j = r#"{"protocol":"http","config":{"name":"t","host_bind":"0.0.0.0","port_bind":19182,"host_rotation":"round-robin","secure":false,"hosts":["192.168.1.1"],"uris":["/"],"doh_domain":"c2.test.local","doh_provider":"cloudflare"}}"#;
+    let j = r#"{"protocol":"http","config":{"name":"t","host_bind":"0.0.0.0","port_bind":19182,"host_rotation":"round-robin","secure":false,"hosts":["192.168.1.1"],"uris":["/"],"doh_domain":"agent.test.local","doh_provider":"cloudflare"}}"#;
     let c: ListenerConfig = serde_json::from_str(j)?;
     // ListenerConfig 目前只有 Http 一个变体，直接解构即可
     let ListenerConfig::Http(h) = c;
-    assert_eq!(h.doh_domain.as_deref(), Some("c2.test.local"));
+    assert_eq!(h.doh_domain.as_deref(), Some("agent.test.local"));
     assert_eq!(h.doh_provider.as_deref(), Some("cloudflare"));
     Ok(())
 }

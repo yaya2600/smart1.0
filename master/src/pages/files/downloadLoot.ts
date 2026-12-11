@@ -2,7 +2,7 @@
 //!
 //! 为什么单独成模块：v2 的 `agent_download` 只返回任务 id（正文由 core 落进
 //! `ts_loot`），下载完成后必须在 loot 里按 `metadata.task_id` 找那条记录，
-//! 再取 base64 写本地。匹配与轮询是纯逻辑，放在这里才能用 node 单测覆盖，
+//! 再由 Rust 侧进程内直落盘。匹配与轮询是纯逻辑，放在这里才能用 node 单测覆盖，
 //! 不必启动 Tauri、也不必真的 sleep。
 
 /** loot 列表项的最小字段；`summarize` 的其余字段这里用不到。 */

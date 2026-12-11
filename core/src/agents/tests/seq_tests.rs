@@ -147,7 +147,7 @@ async fn reregister_full_resets_last_seen_seq() -> Result<(), TeamserverError> {
     Ok(())
 }
 
-/// Regression test for red-cell-c2-z1ot9: `reregister_full` must persist
+/// Regression test for smartlink-z1ot9: `reregister_full` must persist
 /// `seq_protected` to the DB and update the in-memory atomic in a single
 /// step so that [`AgentRegistry::is_seq_protected`] and the SQLite row can
 /// never disagree after a re-init. Covers both transitions (false→true and
@@ -255,7 +255,7 @@ async fn check_and_advance_callback_seq_rejects_replay_without_persisting()
     Ok(())
 }
 
-/// Regression test for red-cell-c2-6ae3y: split check/advance created a TOCTOU window
+/// Regression test for smartlink-6ae3y: split check/advance created a TOCTOU window
 /// where two concurrent callbacks with the same seq could both pass validation.
 /// With the atomic check-and-advance, exactly one concurrent caller must succeed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

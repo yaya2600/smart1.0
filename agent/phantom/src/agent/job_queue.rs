@@ -27,7 +27,7 @@ fn demon_packages_for_callbacks(
 /// Returns whether `callbacks` includes an Exit reply (only meaningful after the batch was sent successfully).
 ///
 /// Mirrors non-ECDH [`PhantomAgent::checkin`], which sets exit only per successful `send_packet`.
-/// Regression: red-cell-c2-heloe — `exit_requested` must not be set when ECDH batch send fails.
+/// Regression: smartlink-heloe — `exit_requested` must not be set when ECDH batch send fails.
 fn batch_contains_exit_callback(callbacks: &[PendingCallback]) -> bool {
     callbacks.iter().any(|c| matches!(c, PendingCallback::Exit { .. }))
 }
@@ -67,10 +67,10 @@ impl PhantomAgent {
         // Advance unless this is a pre-connect failure (server never received the packet).
         // • Pre-connect (ECONNREFUSED, DNS failure, connect timeout, TLS handshake):
         //   packet never left the client; server CTR/seq unchanged.  Advancing here
-        //   permanently desynchs (red-cell-c2-1fhji, red-cell-c2-bviim).
+        //   permanently desynchs (smartlink-1fhji, smartlink-bviim).
         // • All other failures (TCP-reset, lost response, read timeout): server already
         //   consumed the packet and advanced its CTR; we MUST advance to stay in sync
-        //   (red-cell-c2-n4kr4).
+        //   (smartlink-n4kr4).
         if !matches!(&response, Err(PhantomError::PreConnectFailure(_))) {
             self.ctr_offset += callback_ctr_blocks(u32::from(DemonCommand::CommandCheckin), 0);
             self.callback_seq += 1;
@@ -165,7 +165,7 @@ impl PhantomAgent {
             match self.ecdh_send_packages(pkgs).await {
                 Ok(_) => {
                     // Mirror non-ECDH `checkin`: Exit is only acknowledged after the callback
-                    // reaches the teamserver (red-cell-c2-heloe / dz867).
+                    // reaches the teamserver (smartlink-heloe / dz867).
                     if batch_contains_exit_callback(&recovery) {
                         exit_requested = true;
                     }

@@ -1,6 +1,6 @@
 // 抓取结果详情抽屉：正文预览 + 另存到下载。
 //
-// 正文读取链路：loot_get_base64（裸 base64）→ base64ToBytes → 按类型分三路：
+// 正文读取链路：loot_get_bytes（Tauri 2 原始二进制）→ 按类型分三路：
 // - 图片类（kind=screenshot 或图片扩展名）：Blob + createObjectURL，卸载/切条时必须 revoke；
 // - 文本类（kind 或扩展名命中，或字节看起来像文本）：textPreview 截断预览；
 // - 其余：hexPreview 十六进制兜底，避免把二进制塞进 <pre> 撑爆布局。
@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { IconClose, IconDownload } from "../../components/icons";
 import { useToast } from "../../components/ui/toast";
-import { lootSaveToDownload, lootGetBase64 } from "../../lib/commands";
+import { lootSaveToDownload, lootGetBytes } from "../../lib/commands";
 import {
   DEFAULT_TEXT_PREVIEW_BYTES,
   bytesLookLikeText,
@@ -21,9 +21,8 @@ import {
   type LootItem,
 } from "../../lib/lootApi";
 import { formatBytes } from "../../lib/payloadFormat";
-import { imageMimeFromBase64 } from "../../lib/screenSnapshot";
+import { imageMimeFromBytes } from "../../lib/screenSnapshot";
 import { formatDateTime } from "../../lib/timeFormat";
-import { base64ToBytes } from "./decode";
 import { errorText } from "./lootView";
 
 /** 预览形态：图片 / 文本 / 十六进制兜底。 */
@@ -86,11 +85,9 @@ export function LootDrawer({ item, onClose }: LootDrawerProps) {
 
     const run = async () => {
       try {
-        // Rust 端返回裸 base64；防御性判型，避免异常形状直接进解码器。
-        const raw = await lootGetBase64<unknown>(item.id);
+        // Rust 端经 Tauri 2 ipc::Response 直传原始字节（零 Base64）。
+        const bytes = await lootGetBytes(item.id);
         if (cancelled) return;
-        const base64 = typeof raw === "string" ? raw : "";
-        const bytes = base64ToBytes(base64);
 
         if (bytes.length === 0) {
           setPreview({ kind: "hex", content: "", url: null, byteCount: 0 });
@@ -98,8 +95,7 @@ export function LootDrawer({ item, onClose }: LootDrawerProps) {
         }
 
         if (isImageLike(item)) {
-          // mime 判定需要用去掉空白的 base64 头，服务端分块缓存可能带换行。
-          const mime = imageMimeFromBase64(base64.trim());
+          const mime = imageMimeFromBytes(bytes);
           if (mime !== "application/octet-stream") {
             objectUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
             setPreview({ kind: "image", content: "", url: objectUrl, byteCount: bytes.length });

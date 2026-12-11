@@ -619,7 +619,7 @@ impl PayloadBuilderService {
         let format = OutputFormat::parse(&request.format)?;
 
         // The staged shellcode stager does not embed a Demon config — it only
-        // needs the C2 connection parameters from the listener.  Route it to a
+        // needs the listener connection parameters.  Route it to a
         // separate fast path that bypasses pack_config entirely.
         if format == OutputFormat::StagedShellcode {
             return self

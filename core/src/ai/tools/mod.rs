@@ -1359,7 +1359,7 @@ pub enum ToolScope {
     /// 全量工具面（无焦点、多协议焦点、或用户指令明确跨协议时使用）。
     #[default]
     Full,
-    /// 聚焦 C2 Agent 会话：保留 Agent / 监听器 / 通用 / 本机工作区 / 记忆 / Skill / MCP 工具。
+    /// 聚焦 Agent 会话：保留 Agent / 监听器 / 通用 / 本机工作区 / 记忆 / Skill / MCP 工具。
     Agent,
     /// 聚焦 SSH 会话：保留 SSH / SFTP / 远程目标管理 / 通用 / 本机工作区 / 记忆 / Skill / MCP 工具。
     Ssh,
@@ -1380,7 +1380,7 @@ impl ToolScope {
     }
 }
 
-/// 仅属于 C2 Agent 域的工具名清单。
+/// 仅属于 Agent 域的工具名清单。
 const AGENT_ONLY_TOOLS: &[&str] = &[
     TOOL_AGENT_EXEC,
     TOOL_FILE_TRANSFER,
@@ -1420,7 +1420,7 @@ const REMOTE_MGMT_TOOLS: &[&str] = &[
     TOOL_REMOTE_SESSION_CLOSE,
 ];
 
-/// 指令里提及 C2 Agent 域的关键词（命中时若当前非 Agent 域则放宽到 `Full`）。
+/// 指令里提及 Agent 域的关键词（命中时若当前非 Agent 域则放宽到 `Full`）。
 const AGENT_MENTION_KEYWORDS: &[&str] = &[
     "agent",
     "beacon",
@@ -1485,7 +1485,7 @@ pub fn infer_tool_scope(attached_protocols: &[&str], instruction: &str) -> ToolS
     let mut candidate: Option<ToolScope> = None;
     for raw in attached_protocols {
         let parsed = match raw.trim().to_ascii_lowercase().as_str() {
-            "agent" | "c2" | "session" => Some(ToolScope::Agent),
+            "agent" | "session" => Some(ToolScope::Agent),
             "ssh" | "sftp" => Some(ToolScope::Ssh),
             "rdp" => Some(ToolScope::Rdp),
             _ => None,

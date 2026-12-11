@@ -1,6 +1,6 @@
 # Specter — Windows Rust Agent
 
-Specter is a Windows implant for Red Cell C2. It implements the Havoc Demon binary
+Specter is a Windows agent for SmartLink. It implements the Havoc Demon binary
 protocol over HTTP and checks in to a running Red Cell teamserver to receive tasks.
 
 ## Protocol compatibility

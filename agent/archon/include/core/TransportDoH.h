@@ -30,7 +30,7 @@
 
 /*!
  * @brief
- *  Send a C2 packet via DNS-over-HTTPS and receive the response.
+ *  Send an agent packet via DNS-over-HTTPS and receive the response.
  *
  *  Encodes `Send` as base32 chunks embedded in DNS TXT query names,
  *  transmits them through a public DoH resolver (Cloudflare/Google),
@@ -38,7 +38,7 @@
  *
  *  Wire format is byte-for-byte compatible with Specter's DoH transport.
  *
- * @param Send  Buffer containing the encrypted C2 packet to transmit.
+ * @param Send  Buffer containing the encrypted agent packet to transmit.
  * @param Resp  Output buffer for the response (caller frees via LocalFree).
  * @return TRUE on success, FALSE on transport failure.
  */

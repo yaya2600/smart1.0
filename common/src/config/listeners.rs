@@ -76,7 +76,7 @@ pub struct ProfileHttpListenerConfig {
     /// Defaults to `true` for HTTPS listeners when absent.
     #[serde(rename = "Ja3Randomize", default)]
     pub ja3_randomize: Option<bool>,
-    /// ARC-08: authoritative C2 domain for DNS-over-HTTPS fallback transport.
+    /// ARC-08: authoritative domain for DNS-over-HTTPS fallback transport.
     #[serde(rename = "DoHDomain", default)]
     pub doh_domain: Option<String>,
     /// ARC-08: DoH provider — `"cloudflare"` (default) or `"google"`.

@@ -6,7 +6,7 @@
 //!
 //! 协议细节见 docs/SCREEN-STREAM-PROTOCOL.md：
 //! - CommandID 2590（`DemonCommand::CommandScreenStream`）；
-//! - 载荷首字节是动作位：1 启动、0 停止，走 `PayloadBase64` 透传；
+//! - 载荷首字节是动作位：1 启动、0 停止，经 `agent_send_raw` 原样透传原始字节（零 Base64）；
 //! - 只发 1 字节时 agent 回落到回调地址 + 默认端口（旧行为）；
 //! - 启动载荷可再带 UDP 端点：`[action][port_hi][port_lo]`，
 //!   末尾追加 `[host_len][host_utf8...]` 时 agent 使用显式主机。
@@ -14,21 +14,14 @@
 //!   `screen_udp_port` / `screen_udp_host`，不在 UI 里硬编码端口。
 import type { AgentGateway } from "./agentApi.ts";
 import { defaultAgentGateway } from "./agentApi.ts";
-import type { AgentTaskQueued, AgentTaskRequest } from "./agentTypes.ts";
+import type { AgentTaskQueued } from "./agentTypes.ts";
 
 /**
  * 屏幕流命令 id：`DemonCommand::CommandScreenStream` = 2590。
  *
- * 取值与 common/src/demon/commands.rs 的 `COMMAND_SCREEN_STREAM_ID` 一致；
- * 十进制字符串是本机 Core 要求的格式（非空数字串）。
+ * 取值与 common/src/demon/commands.rs 的 `COMMAND_SCREEN_STREAM_ID` 一致。
  */
 export const SCREEN_STREAM_COMMAND_ID = "2590";
-
-/** 启动动作的 base64：单字节 0x01（不带 UDP 端点的旧行为）。 */
-export const SCREEN_STREAM_START_PAYLOAD = "AQ==";
-
-/** 停止动作的 base64：单字节 0x00。 */
-export const SCREEN_STREAM_STOP_PAYLOAD = "AA==";
 
 /** 动作位：1 = 启动推流。与 agent 侧 2590 解码逻辑一致。 */
 const SCREEN_STREAM_ACTION_START = 1;
@@ -88,15 +81,6 @@ export interface ScreenUdpEndpoint {
   host?: string;
 }
 
-/** 把字节数组转 base64；逐字节拼二进制串，避免 btoa 对非 ASCII 抛错。 */
-function base64FromBytes(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary);
-}
-
 /** 只用端口构造 3 字节启动载荷（action + 大端 u16）。 */
 function portOnlyPayload(portHigh: number, portLow: number): Uint8Array {
   const payload = new Uint8Array(SCREEN_UDP_PAYLOAD_LEN_WITH_PORT);
@@ -117,7 +101,7 @@ function portOnlyPayload(portHigh: number, portLow: number): Uint8Array {
  *
  * @param start true=启动推流，false=停止推流
  * @param endpoint 本机 Core 通告的 UDP 端点；缺失时保持旧行为
- * @returns 待 base64 编码的原始字节
+ * @returns 原始二进制载荷字节（经 `agent_send_raw` 直传，零 Base64）
  * @throws RangeError 端口不是 1..=65535 的整数
  */
 export function buildScreenStreamPayload(start: boolean, endpoint?: ScreenUdpEndpoint): Uint8Array {
@@ -186,37 +170,13 @@ export function normalizeScreenUdpEndpoint(
 }
 
 /**
- * 构造 2590 任务请求体。
- *
- * `TaskID` 留空由服务端分配；`CommandLine` 只用于审计日志可读性，
- * agent 侧只看 `PayloadBase64`。
- *
- * @param agentId agent id（8 位十六进制，可带 0x 前缀）
- * @param start true=启动推流，false=停止推流
- * @param endpoint 本机 Core 通告的 UDP 端点；缺失时发单字节旧载荷
- */
-export function buildScreenStreamTask(
-  agentId: string,
-  start: boolean,
-  endpoint?: ScreenUdpEndpoint,
-): AgentTaskRequest {
-  return {
-    TaskID: "",
-    CommandID: SCREEN_STREAM_COMMAND_ID,
-    CommandLine: start ? "screen-stream start" : "screen-stream stop",
-    DemonID: agentId.toUpperCase(),
-    PayloadBase64: base64FromBytes(buildScreenStreamPayload(start, endpoint)),
-  };
-}
-
-/**
- * 下发 2590 启停命令（可注入 gateway，便于单测）。
+ * 下发 2590 启停命令（可注入 gateway，便于单测；经 `sendRaw` 直传原始字节，零 Base64）。
  *
  * @param gateway 网络实现
  * @param agentId 目标 agent id
  * @param start true=启动推流，false=停止推流
  * @param endpoint 启动时使用的 UDP 端点；停止时忽略
- * @returns 202 响应体：任务 id 与实际入队条数
+ * @returns 入队结果：任务 id 与实际入队条数
  */
 export function setScreenStreamWith(
   gateway: AgentGateway,
@@ -224,8 +184,12 @@ export function setScreenStreamWith(
   start: boolean,
   endpoint?: ScreenUdpEndpoint,
 ): Promise<AgentTaskQueued> {
-  // 命令体由 buildScreenStreamTask 组装，gateway 只负责投递。
-  return gateway.task(agentId, buildScreenStreamTask(agentId, start, endpoint));
+  return gateway.sendRaw(
+    agentId,
+    Number(SCREEN_STREAM_COMMAND_ID),
+    buildScreenStreamPayload(start, endpoint),
+    start ? "screen-stream start" : "screen-stream stop",
+  );
 }
 
 /** 生产环境封装：启动推流，可携带本机 Core 通告的 UDP 端点。 */

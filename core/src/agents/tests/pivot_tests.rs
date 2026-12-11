@@ -665,7 +665,7 @@ async fn add_link_rejects_cycle() -> Result<(), TeamserverError> {
 }
 
 /// Verify that concurrent add_link calls for opposite directions cannot
-/// both succeed and create a cycle (the TOCTOU race from red-cell-c2-g2i7a).
+/// both succeed and create a cycle (the TOCTOU race from smartlink-g2i7a).
 #[tokio::test]
 async fn add_link_concurrent_opposite_links_no_cycle() -> Result<(), TeamserverError> {
     let database = test_database().await?;

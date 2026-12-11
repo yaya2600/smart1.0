@@ -2,7 +2,7 @@
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability in Red Cell C2, please report it
+If you discover a security vulnerability in SmartLink, please report it
 responsibly by emailing **michel@woodenshoe.org**.
 
 Please include:

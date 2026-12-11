@@ -67,3 +67,60 @@ pub(super) fn session_command(name: &str, params: Map<String, Value>) -> CoreCom
 pub(super) fn to_command_error(error: ToolError) -> String {
     error.to_string()
 }
+
+/// 读取 Tauri 2 原始二进制 IPC 请求的必填 ASCII 请求头文本。
+pub(super) fn required_header_str<'a>(
+    headers: &'a tauri::http::HeaderMap,
+    name: &str,
+) -> Result<&'a str, String> {
+    headers
+        .get(name)
+        .ok_or_else(|| format!("INVALID_ARGS: 缺少请求头 {name}"))?
+        .to_str()
+        .map_err(|error| format!("INVALID_ARGS: 请求头 {name} 不是合法 ASCII：{error}"))
+}
+
+/// 读取必填 `u64` 请求头。
+pub(super) fn parse_header_u64(
+    headers: &tauri::http::HeaderMap,
+    name: &str,
+) -> Result<u64, String> {
+    let raw = required_header_str(headers, name)?;
+    raw.trim()
+        .parse::<u64>()
+        .map_err(|error| format!("INVALID_ARGS: 请求头 {name} 不是合法整数 `{raw}`：{error}"))
+}
+
+/// 解码前端 `encodeURIComponent` 产出的百分号编码 UTF-8 文本。
+pub(super) fn percent_decode_utf8(encoded: &str) -> Result<String, String> {
+    let bytes = encoded.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return Err("INVALID_ARGS: 请求头百分号编码不完整".to_owned());
+            }
+            let hi = hex_nibble(bytes[index + 1])
+                .ok_or_else(|| "INVALID_ARGS: 请求头包含非法百分号转义".to_owned())?;
+            let lo = hex_nibble(bytes[index + 2])
+                .ok_or_else(|| "INVALID_ARGS: 请求头包含非法百分号转义".to_owned())?;
+            out.push((hi << 4) | lo);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|error| format!("INVALID_ARGS: 请求头不是合法 UTF-8：{error}"))
+}
+
+/// 十六进制单字符转半字节数值。
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}

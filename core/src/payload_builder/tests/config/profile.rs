@@ -363,7 +363,7 @@ fn merged_request_config_injection_spawn_overrides_profile()
 
 /// Regression: API payload `sleep` is JSON `{"Sleep":N}` (number), same as
 /// `demon_config_for_rust_agent_build` must use merged request — not profile
-/// `default_demon` alone (red-cell-c2-0h0et).
+/// `default_demon` alone (smartlink-0h0et).
 #[test]
 fn demon_config_for_rust_agent_build_applies_numeric_sleep_from_api()
 -> Result<(), Box<dyn std::error::Error>> {

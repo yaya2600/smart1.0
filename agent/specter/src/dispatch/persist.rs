@@ -46,19 +46,19 @@ impl TryFrom<u32> for SpecterPersistMethod {
     }
 }
 
-pub(super) const SPECTER_PERSIST_MARKER: &str = "# red-cell-c2:specter";
+pub(super) const SPECTER_PERSIST_MARKER: &str = "# smartlink:specter";
 #[cfg(any(windows, test))]
-pub(super) const SPECTER_RUN_VALUE_NAME: &str = "RedCellC2";
+pub(super) const SPECTER_RUN_VALUE_NAME: &str = "SmartLink";
 #[cfg(any(windows, test))]
-pub(super) const SPECTER_STARTUP_FILE_NAME: &str = "RedCellC2.cmd";
+pub(super) const SPECTER_STARTUP_FILE_NAME: &str = "SmartLink.cmd";
 
 /// 当前用户计划任务的名称：`schtasks /tn` 与「任务计划程序」里看到的是同一个值。
-const SPECTER_SCHEDULED_TASK_NAME: &str = "RedCellC2";
+const SPECTER_SCHEDULED_TASK_NAME: &str = "SmartLink";
 
 /// SYSTEM 计划任务的名称：必须和当前用户任务分开。
 /// 两个作用域在任务计划程序里都落在同一个根目录，同名就是互相覆盖；
 /// 分开命名后两种持久化可以同时存在，卸载也各删各的。
-const SPECTER_SYSTEM_SCHEDULED_TASK_NAME: &str = "RedCellC2System";
+const SPECTER_SYSTEM_SCHEDULED_TASK_NAME: &str = "SmartLinkSystem";
 
 /// 按触发器作用域取任务名；安装、删除、回传文案共用这一份映射，避免三处手写不一致。
 fn scheduled_task_name(scope: ScheduledTaskScope) -> &'static str {
@@ -69,7 +69,7 @@ fn scheduled_task_name(scope: ScheduledTaskScope) -> &'static str {
 }
 
 /// Windows 服务短名：SCM 内部标识，创建后不能改，删除也必须用同一个名字。
-const SPECTER_SERVICE_NAME: &str = "RedCellC2";
+const SPECTER_SERVICE_NAME: &str = "SmartLink";
 
 /// Windows 服务显示名：services.msc 里给人看的名字，和短名分开便于操作员辨认。
 const SPECTER_SERVICE_DISPLAY_NAME: &str = "Red Cell";
@@ -97,7 +97,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// 历史 `.sct` 文件名：旧版把 COM 劫持指到 scriptlet，现已改走 stub DLL，
 /// 该常量只用于卸载时清理老机器上的残留文件。
 #[cfg(any(windows, test))]
-pub(super) const SPECTER_COM_SCRIPTLET_FILE_NAME: &str = "RedCellC2.sct";
+pub(super) const SPECTER_COM_SCRIPTLET_FILE_NAME: &str = "SmartLink.sct";
 
 /// SCM 的 `DELETE` 访问位（WinNT.h 的 `DELETE` = 0x00010000）。
 /// windows-sys 的 Services 模块没有导出这个常量，因此在这里显式定义并注释出处。
@@ -398,7 +398,7 @@ fn persist_paths() -> Result<PersistPaths, String> {
         let localappdata = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(&userprofile).join("AppData\\Local"));
-        let data_dir = localappdata.join("RedCellC2");
+        let data_dir = localappdata.join("SmartLink");
 
         Ok(PersistPaths {
             registry_run_value: PathBuf::from(format!(
@@ -978,7 +978,7 @@ fn com_stub_ini_contents(command: &str) -> Result<String, String> {
     if !Path::new(program).is_absolute() {
         return Err(format!("COM hijack stub requires an absolute payload path, got `{command}`"));
     }
-    Ok(format!("# RedCellC2 COM stub：第一行非注释内容会被当命令行启动\n{command}\n"))
+    Ok(format!("# SmartLink COM stub：第一行非注释内容会被当命令行启动\n{command}\n"))
 }
 
 /// 测试替身：把 stub DLL / ini / 记录文件写进临时目录，绝不碰真实注册表。

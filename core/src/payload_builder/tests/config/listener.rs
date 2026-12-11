@@ -356,7 +356,7 @@ fn pack_http_listener_packs_doh_domain_and_provider_cloudflare()
         response: None,
         proxy: None,
         ja3_randomize: Some(false),
-        doh_domain: Some("c2.example.com".to_owned()),
+        doh_domain: Some("agent.example.com".to_owned()),
         doh_provider: Some("cloudflare".to_owned()),
         legacy_mode: true,
         suppress_opsec_warnings: true,
@@ -396,7 +396,7 @@ fn pack_http_listener_packs_doh_domain_and_provider_cloudflare()
     read_u32(&mut cursor)?; // Proxy enabled (0)
     read_u32(&mut cursor)?; // Ja3Randomize
     // DoH fields
-    assert_eq!(read_bytes(&mut cursor)?, b"c2.example.com");
+    assert_eq!(read_bytes(&mut cursor)?, b"agent.example.com");
     assert_eq!(read_u32(&mut cursor)?, 0); // Cloudflare
     assert!(cursor.is_empty());
     Ok(())
@@ -425,7 +425,7 @@ fn pack_http_listener_packs_doh_provider_google() -> Result<(), Box<dyn std::err
         response: None,
         proxy: None,
         ja3_randomize: Some(false),
-        doh_domain: Some("c2.example.com".to_owned()),
+        doh_domain: Some("agent.example.com".to_owned()),
         doh_provider: Some("google".to_owned()),
         legacy_mode: true,
         suppress_opsec_warnings: true,

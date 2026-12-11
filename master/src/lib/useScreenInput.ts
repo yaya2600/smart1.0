@@ -12,7 +12,6 @@ import { useCallback, useEffect, useRef } from "react";
 import type { RefObject } from "react";
 import { sendScreenInput } from "./agentApi";
 import {
-  base64FromBytes,
   chunkInputEvents,
   encodeInputBatch,
   protocolButtonFromDom,
@@ -92,7 +91,7 @@ export function useScreenInput({ agentId, enabled, canvasRef, onError, onEscape 
         const seq = seqRef.current;
         // 先自增再编码：即使编码抛错也不会复用同一个序号
         seqRef.current = (seq + 1) >>> 0;
-        const payload = base64FromBytes(encodeInputBatch(seq, chunk));
+        const payload = encodeInputBatch(seq, chunk);
         chainRef.current = chainRef.current
           .then(async () => {
             await sendScreenInput(target, payload);
@@ -158,7 +157,7 @@ export function useScreenInput({ agentId, enabled, canvasRef, onError, onEscape 
       const last = batches[batches.length - 1];
       if (last !== undefined) seqRef.current = (last.seq + 1) >>> 0;
       for (const batch of batches) {
-        const payload = base64FromBytes(batch.bytes);
+        const payload = batch.bytes;
         chainRef.current = chainRef.current
           .then(async () => {
             await sendScreenInput(target, payload);

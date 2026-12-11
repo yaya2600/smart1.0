@@ -336,7 +336,7 @@ impl PayloadBuilderService {
 
     /// Build path for the staged shellcode format.
     ///
-    /// The stager does not embed a Demon config — it only needs the C2
+    /// The stager does not embed a Demon config — it only needs the listener
     /// connection parameters.  The cache key is derived from the listener
     /// connection info so that re-builds with the same listener are cached.
     pub(super) async fn build_staged_payload<F>(
@@ -410,7 +410,7 @@ impl PayloadBuilderService {
     /// Compile the staged shellcode stager from `payloads/templates/MainStager.c`.
     ///
     /// The stager is a standalone Windows EXE that downloads the Demon
-    /// shellcode payload from the C2 listener at run time and executes it.
+    /// shellcode payload from the listener at run time and executes it.
     /// It is compiled without the Demon source tree.
     async fn compile_stager<F>(
         &self,

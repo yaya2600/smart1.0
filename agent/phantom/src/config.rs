@@ -324,7 +324,7 @@ mod tests {
         assert!(config.user_agent.contains("Chrome/136.0.0.0"), "UA was: {}", config.user_agent);
     }
 
-    /// Regression for red-cell-c2-g5445: the teamserver bakes callback URL
+    /// Regression for smartlink-g5445: the teamserver bakes callback URL
     /// and related listener fields via `cargo build`-time env vars.  The
     /// `default()` implementation must read them via `option_env!` so the
     /// values end up embedded in the compiled binary, rather than being

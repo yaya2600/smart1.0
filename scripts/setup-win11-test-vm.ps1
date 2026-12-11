@@ -1,7 +1,7 @@
-#Requires -RunAsAdministrator
+﻿#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Idempotent Windows 11 test-VM setup for the Red Cell C2 automated test harness.
+    Idempotent Windows 11 test-VM setup for the SmartLink automated test harness.
 .DESCRIPTION
     Configures OpenSSH, firewall, test user, Defender exclusion, and Windows Update
     pause on a fresh Windows 11 VM. Safe to re-run — each step checks current state

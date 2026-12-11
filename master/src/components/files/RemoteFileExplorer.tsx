@@ -53,7 +53,7 @@ export interface RemoteFileExplorerProps {
   onSelect: (entry: RemoteFileEntry, multi: boolean) => void;
   /** 双击条目（通常用于进入目录或触发默认打开）。 */
   onOpen: (entry: RemoteFileEntry) => void;
-  /** 协议专属工具栏按钮（例如 SFTP 新建/重命名/编辑/删除，或 C2 路径跳转/上传下载）。 */
+  /** 协议专属工具栏按钮（例如 SFTP 新建/重命名/编辑/删除，或 Agent 路径跳转/上传下载）。 */
   toolbarActions?: ReactNode;
   /** 可选传输进度条。 */
   progress?: ExplorerProgress | null;

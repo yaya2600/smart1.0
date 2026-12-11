@@ -16,7 +16,7 @@ async fn build_stager_passes_correct_defines_to_compiler() -> Result<(), Box<dyn
         name: "http-staging".to_owned(),
         kill_date: None,
         working_hours: None,
-        hosts: vec!["c2.example.com".to_owned()],
+        hosts: vec!["agent.example.com".to_owned()],
         host_bind: "0.0.0.0".to_owned(),
         host_rotation: "round-robin".to_owned(),
         port_bind: 8443,

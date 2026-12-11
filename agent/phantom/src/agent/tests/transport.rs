@@ -98,7 +98,7 @@ async fn get_job_returns_empty_when_server_sends_nothing()
     Ok(())
 }
 
-/// red-cell-c2-1fhji — get_job with connection-refused must NOT advance CTR/seq.
+/// smartlink-1fhji — get_job with connection-refused must NOT advance CTR/seq.
 /// The server never received the packet, so its state is unchanged.
 #[tokio::test]
 async fn get_job_connection_refused_does_not_advance_ctr()
@@ -120,7 +120,7 @@ async fn get_job_connection_refused_does_not_advance_ctr()
     Ok(())
 }
 
-/// red-cell-c2-0xpyf — get_job with TCP-reset must advance CTR/seq unconditionally.
+/// smartlink-0xpyf — get_job with TCP-reset must advance CTR/seq unconditionally.
 /// The teamserver consumed and decrypted the packet before resetting the connection,
 /// so we MUST advance to stay aligned with the server's keystream.
 #[tokio::test]
@@ -197,7 +197,7 @@ async fn ecdh_flush_pending_callbacks_requeues_on_transport_error_returns_ok()
     Ok(())
 }
 
-/// red-cell-c2-1fhji — flush_pending_callbacks must NOT advance CTR/seq when connection is
+/// smartlink-1fhji — flush_pending_callbacks must NOT advance CTR/seq when connection is
 /// refused (ECONNREFUSED): the server never received the packet so its state is unchanged.
 /// Advancing here would permanently desync the CTR on every retry cycle.
 #[tokio::test]
@@ -240,7 +240,7 @@ async fn flush_pending_callbacks_connection_refused_does_not_advance_ctr_and_req
     Ok(())
 }
 
-/// red-cell-c2-n4kr4 — flush_pending_callbacks must advance CTR/seq on TCP-reset (server
+/// smartlink-n4kr4 — flush_pending_callbacks must advance CTR/seq on TCP-reset (server
 /// received and processed the packet before the response was lost).
 #[tokio::test]
 async fn flush_pending_callbacks_tcp_reset_advances_ctr_and_requeues()
@@ -305,7 +305,7 @@ async fn flush_pending_callbacks_tcp_reset_advances_ctr_and_requeues()
     Ok(())
 }
 
-/// red-cell-c2-n4kr4 — COMMAND_CHECKIN send failure in checkin() must advance CTR/seq
+/// smartlink-n4kr4 — COMMAND_CHECKIN send failure in checkin() must advance CTR/seq
 /// unconditionally so the next retry uses the aligned keystream offset.
 #[tokio::test]
 async fn checkin_transport_failure_on_checkin_packet_advances_ctr()
@@ -361,7 +361,7 @@ async fn checkin_transport_failure_on_checkin_packet_advances_ctr()
     Ok(())
 }
 
-/// red-cell-c2-1fhji — COMMAND_CHECKIN with connection-refused must NOT advance CTR/seq.
+/// smartlink-1fhji — COMMAND_CHECKIN with connection-refused must NOT advance CTR/seq.
 /// The server never received the packet, so its state is unchanged.  Advancing here
 /// permanently desynchs the keystream on every retry cycle.
 #[tokio::test]

@@ -173,6 +173,44 @@ impl Core {
         lock.lock_owned().await
     }
 
+    /// 直读指定构建产物的原始字节（带 SHA-256 校验，不经 Base64 信封）。
+    pub async fn read_payload_bytes(
+        &self,
+        id: &str,
+    ) -> Result<Vec<u8>, smartlink_core::ai::types::ToolError> {
+        dispatch::payload::read_payload_bytes(self, id).await
+    }
+
+    /// 直读指定抓取结果的原始字节（不经 Base64 信封）。
+    pub async fn read_loot_bytes(
+        &self,
+        id: i64,
+    ) -> Result<Vec<u8>, smartlink_core::ai::types::ToolError> {
+        <Self as smartlink_core::ai::tools::runtime::CoreDispatch>::read_loot(self, id).await
+    }
+
+    /// 直接按原始字节把文件上传任务排进指定 agent 队列（零 Base64）。
+    pub async fn upload_agent_bytes(
+        &self,
+        agent_id: &str,
+        remote_path: &str,
+        content: &[u8],
+    ) -> Result<serde_json::Value, smartlink_core::ai::types::ToolError> {
+        dispatch::transfer::upload_bytes(self, agent_id, remote_path, content).await
+    }
+
+    /// 直接按原始二进制载荷把一条 agent 任务排进队列（零 Base64）。
+    pub async fn enqueue_raw_agent_command(
+        &self,
+        agent_id: &str,
+        command_id: u32,
+        command_line: &str,
+        payload: Vec<u8>,
+    ) -> Result<serde_json::Value, smartlink_core::ai::types::ToolError> {
+        dispatch::agents::enqueue_raw_command(self, agent_id, command_id, command_line, payload)
+            .await
+    }
+
     /// 优雅关机：先停 listener 并等待回调排空，再关闭数据库连接池。
     pub async fn shutdown(&self) {
         let drained = self.listeners.shutdown(self.drain_timeout).await;

@@ -1,4 +1,4 @@
-//! Specter — Rust Demon-compatible agent for Red Cell C2.
+//! Specter — Rust Demon-compatible agent for SmartLink.
 //!
 //! Implements the Demon binary protocol (0xDEADBEEF magic, AES-256-CTR,
 //! per-agent key exchange) for full compatibility with the Red Cell teamserver.
@@ -8,7 +8,7 @@ use tracing::info;
 use specter::singleton::{AcquireError, InstanceGuard};
 use specter::{SpecterAgent, SpecterConfig};
 
-// A single-threaded async executor is sufficient for a C2 agent: all I/O is
+// A single-threaded async executor is sufficient for an agent: all I/O is
 // sequential (init → loop: checkin, get-job, dispatch).  The multi-thread
 // default creates several OS threads and opens many overlapped-I/O contexts at
 // startup, which on resource-constrained Windows VMs can exhaust the
@@ -75,7 +75,7 @@ fn log_level_from_env() -> tracing::Level {
 
 /// 初始化日志：stdout + exe 同级 `logs/` 文件双路输出。
 ///
-/// 现场由 C2 拉起载荷时没有控制台，只靠 stdout 等于没有日志。这里把同一
+/// 现场后台拉起载荷时没有控制台，只靠 stdout 等于没有日志。这里把同一
 /// 批记录同时写进文件；目录建不出来（只读介质、权限不足）时降级为纯
 /// stdout，只打一条 WARN，不能让日志初始化失败把载荷本身拦下来。
 fn init_logging() {

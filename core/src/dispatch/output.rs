@@ -40,7 +40,7 @@ pub(super) async fn handle_command_output_callback(
     let context = loot_context(registry, agent_id, request_id).await;
     // Empty body is normal for some tasks (`kill`, etc.).  `broadcast_and_persist_agent_response`
     // synthesizes a TaskID from `request_id` when queue metadata is missing so REST
-    // `exec --wait` and output polling still see a terminal row (red-cell-c2-1f7q1).
+    // `exec --wait` and output polling still see a terminal row (smartlink-1f7q1).
     broadcast_and_persist_agent_response(
         database,
         events,

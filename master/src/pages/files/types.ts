@@ -33,16 +33,6 @@ export interface LocalListing {
   entries: LocalEntry[];
 }
 
-/** 本地文件内容：base64 编码，供 `agent_upload` 直接使用。 */
-export interface LocalFilePayload {
-  /** 文件名（不含路径）。 */
-  name: string;
-  /** 文件字节数。 */
-  size: number;
-  /** 文件内容的 base64 文本。 */
-  content: string;
-}
-
 /** 远端目录项：由 Demon 文件系统命令的文本表格解析而来。 */
 export interface RemoteEntry {
   /** 文件或目录名（不含路径）。 */

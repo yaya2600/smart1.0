@@ -1,7 +1,7 @@
-//! uninstallAgent 的单元测试：锁定 3010 载荷、四类家族分派与 Demon 两阶段流程。
+//! uninstallAgent 的单元测试：锁定 3010 原始二进制载荷、四类家族分派与 Demon 两阶段流程。
 //!
 //! 这些字段 tsc 查不出来，拼错只会在运行期被 Rust 侧以 `INVALID_ARGS` 回绝，
-//! 因此用假 gateway 断言实际发出的任务体；载荷再用固定 base64 反向锁定。
+//! 因此用假 gateway 断言实际发出的 sendRaw 原始字节（零 Base64）。
 //!
 //! 运行：node --experimental-strip-types --test src/lib/uninstallAgent.test.ts
 import test from "node:test";
@@ -27,7 +27,6 @@ import {
   batchUninstallAgentsWith,
   batchUninstallMessage,
   buildUninstallPayload,
-  buildUninstallTask,
   canUninstallSession,
   clampUninstallDelay,
   summarizeBatchUninstallResults,
@@ -38,14 +37,20 @@ import {
   type UninstallTarget,
 } from "./uninstallAgent.ts";
 
-/** 一次 gateway 调用记录；`kind` 对应四个 Tauri command。 */
+/** 一次 gateway 调用记录。 */
 interface GatewayCall {
   /** 调用的是哪个通道方法。 */
-  kind: "task" | "output" | "kill" | "show";
+  kind: "task" | "sendRaw" | "output" | "kill" | "show";
   /** 目标 agent id，保持调用方原始大小写。 */
   agentId: string;
   /** kind=task 时的任务体。 */
   body?: AgentTaskRequest;
+  /** kind=sendRaw 时的命令号。 */
+  commandId?: number;
+  /** kind=sendRaw 时的原始二进制载荷。 */
+  payload?: Uint8Array;
+  /** kind=sendRaw 时的展示命令行。 */
+  commandLine?: string;
   /** kind=output 时的游标。 */
   since?: number;
   /** kind=kill 时的结束语义。 */
@@ -87,6 +92,14 @@ function fakeGateway(responder?: (call: GatewayCall) => FakeResponse | undefined
       };
       return respond({ kind: "task", agentId, body }, queued);
     },
+    async sendRaw(agentId, commandId, payload, commandLine) {
+      const queued: AgentTaskQueued = {
+        agent_id: "0012AB34",
+        task_id: "00000001",
+        queued_jobs: 1,
+      };
+      return respond({ kind: "sendRaw", agentId, commandId, payload, commandLine }, queued);
+    },
     async output(agentId, since) {
       const page: AgentOutputPage = { total: 0, entries: [] };
       return respond({ kind: "output", agentId, since }, page);
@@ -108,15 +121,16 @@ function fakeGateway(responder?: (call: GatewayCall) => FakeResponse | undefined
 }
 
 test("默认载荷为 flags=7、delay=3 的 8 字节小端数据", () => {
-  // 字节序列：07 00 00 00 03 00 00 00
-  assert.equal(buildUninstallPayload(), "BwAAAAMAAAA=");
+  assert.deepEqual(Array.from(buildUninstallPayload()), [7, 0, 0, 0, 3, 0, 0, 0]);
   assert.equal(DEFAULT_UNINSTALL_FLAGS, 7);
   assert.equal(DEFAULT_UNINSTALL_DELAY_SECONDS, 3);
 });
 
 test("仅清持久化模式只置位 bit0", () => {
-  // 字节序列：01 00 00 00 00 00 00 00
-  assert.equal(buildUninstallPayload(UNINSTALL_MODE_FLAGS.persistence, 0), "AQAAAAAAAAA=");
+  assert.deepEqual(
+    Array.from(buildUninstallPayload(UNINSTALL_MODE_FLAGS.persistence, 0)),
+    [1, 0, 0, 0, 0, 0, 0, 0],
+  );
 });
 
 test("位定义与 Agent 侧一致：1=清持久化、2=删自身、4=回包后退出", () => {
@@ -134,30 +148,17 @@ test("延迟被钳制到 0..60 秒，非法值回退默认", () => {
   assert.equal(clampUninstallDelay(Number.NaN), DEFAULT_UNINSTALL_DELAY_SECONDS);
 });
 
-test("任务体字段完整，CommandID 固定 3010", () => {
-  const body = buildUninstallTask("0012ab34");
-  assert.equal(body.CommandID, UNINSTALL_COMMAND_ID);
-  assert.equal(body.PayloadBase64, "BwAAAAMAAAA=");
-  assert.equal(body.DemonID, "0012AB34");
-  assert.equal(body.TaskID, "");
-  assert.equal(body.CommandLine, "uninstall agent (flags=7, delay=3s)");
-});
-
-test("下发任务走 task 通道，五段字段原样透传", async () => {
+test("下发任务走 sendRaw 通道，CommandID 固定 3010", async () => {
   const { gateway, calls } = fakeGateway();
   const queued = await uninstallAgentWith(gateway, "0012ab34");
   assert.equal(queued.queued_jobs, 1);
   assert.equal(calls.length, 1);
   const call = calls[0]!;
-  assert.equal(call.kind, "task");
+  assert.equal(call.kind, "sendRaw");
   assert.equal(call.agentId, "0012ab34");
-  assert.deepEqual(Object.keys(call.body ?? {}).sort(), [
-    "CommandID",
-    "CommandLine",
-    "DemonID",
-    "PayloadBase64",
-    "TaskID",
-  ]);
+  assert.equal(call.commandId, Number(UNINSTALL_COMMAND_ID));
+  assert.equal(call.commandLine, "uninstall agent (flags=7, delay=3s)");
+  assert.deepEqual(Array.from(call.payload ?? []), [7, 0, 0, 0, 3, 0, 0, 0]);
 });
 
 test("四类家族在线均可卸载，休眠一律不可", () => {
@@ -182,24 +183,21 @@ test("Specter 持久化模式发送 flags=1 的 3010", async () => {
     "persistence",
     0,
   );
-  assert.equal(calls[0]?.kind, "task");
-  const body = calls[0]?.body ?? ({} as AgentTaskRequest);
-  assert.equal(body.PayloadBase64, "AQAAAAAAAAA=");
+  assert.equal(calls[0]?.kind, "sendRaw");
+  assert.deepEqual(Array.from(calls[0]?.payload ?? []), [1, 0, 0, 0, 0, 0, 0, 0]);
 });
 
 test("Archon 忽略持久化模式，始终按完整卸载下发 flags=7", async () => {
   const { gateway, calls } = fakeGateway();
   await uninstallTargetWith(gateway, { id: "0012AB34", agent: "Archon", status: "active" }, "persistence", 0);
-  const body = calls[0]?.body ?? ({} as AgentTaskRequest);
-  assert.equal(body.CommandID, "3010");
-  assert.equal(body.PayloadBase64, "BwAAAAAAAAA=");
+  assert.equal(calls[0]?.commandId, 3010);
+  assert.deepEqual(Array.from(calls[0]?.payload ?? []), [7, 0, 0, 0, 0, 0, 0, 0]);
 });
 
 test("Phantom 完整卸载发送 flags=7 的 3010", async () => {
   const { gateway, calls } = fakeGateway();
   await uninstallTargetWith(gateway, { id: "0012ab34", agent: "Phantom", status: "active" }, "full", 3);
-  const body = calls[0]?.body ?? ({} as AgentTaskRequest);
-  assert.equal(body.PayloadBase64, "BwAAAAMAAAA=");
+  assert.deepEqual(Array.from(calls[0]?.payload ?? []), [7, 0, 0, 0, 3, 0, 0, 0]);
 });
 
 test("Demon 卸载：优雅结束 → 确认 Active=false → 移除记录", async () => {
@@ -278,9 +276,9 @@ test("批量卸载混合家族：按 id 去重并按家族分派", async () => {
     results.every((item) => item.ok),
     true,
   );
-  // Demon 3 次调用（kill / show / kill）+ Specter 1 次 task + Archon 1 次 task
+  // Demon 3 次调用（kill / show / kill）+ Specter 1 次 sendRaw + Archon 1 次 sendRaw
   assert.equal(calls.length, 5);
-  assert.equal(calls.filter((call) => call.kind === "task").length, 2);
+  assert.equal(calls.filter((call) => call.kind === "sendRaw").length, 2);
   assert.equal(progress[progress.length - 1]?.[0], 3);
   assert.equal(progress[progress.length - 1]?.[1], 3);
 });

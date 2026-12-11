@@ -2,8 +2,8 @@
   "commit": "0511a4802e71355c660cca266a21055b8da01c87",
   "deep": {
     "blocked_by": [
-      "red-cell-c2-wtn5s.31",
-      "red-cell-c2-wtn5s.29"
+      "smartlink-wtn5s.31",
+      "smartlink-wtn5s.29"
     ],
     "executed": false,
     "pricing_configured": false,

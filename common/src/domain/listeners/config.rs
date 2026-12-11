@@ -129,7 +129,7 @@ pub struct HttpListenerConfig {
     /// to `true` for HTTPS listeners and `false` for plain HTTP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ja3_randomize: Option<bool>,
-    /// Authoritative C2 domain for ARC-08 DNS-over-HTTPS fallback transport.
+    /// Authoritative domain for ARC-08 DNS-over-HTTPS fallback transport.
     /// When set, Archon will fall back to DoH if the primary HTTP transport
     /// fails.  `None` disables the DoH fallback entirely.
     #[serde(default, skip_serializing_if = "Option::is_none")]

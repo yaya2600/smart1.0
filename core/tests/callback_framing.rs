@@ -343,7 +343,7 @@ async fn callback_command_id_wire_format_is_big_endian_matching_c_agent() {
 
 // ── test 6 — lkkaq: Phantom ECDH session packet size-field mismatch ─
 
-/// Regression test for red-cell-c2-lkkaq: when a Phantom ECDH session packet
+/// Regression test for smartlink-lkkaq: when a Phantom ECDH session packet
 /// (whose first 16 bytes are the random `connection_id`) reaches the Demon
 /// decoder instead of the ECDH handler, the non-legacy `ArchonEnvelope::from_bytes`
 /// reads `connection_id[0..4]` as a big-endian size field and immediately
@@ -366,7 +366,7 @@ async fn callback_command_id_wire_format_is_big_endian_matching_c_agent() {
 /// reconnect, a stale shared state causes the ECDH session lookup to return
 /// `NotEcdh`, routing the session packet to the Demon decoder.
 ///
-/// The fix lives in sibling issue red-cell-c2-0xpyf.
+/// The fix lives in sibling issue smartlink-0xpyf.
 #[tokio::test]
 async fn phantom_ecdh_session_packet_produces_size_mismatch_in_demon_decoder() {
     // Build a Phantom ECDH session packet with the exact connection_id prefix

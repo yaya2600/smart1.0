@@ -188,10 +188,10 @@ export interface TransferEventSource {
   subscribe(handler: (payload: unknown) => void): Promise<TransferUnlisten> | TransferUnlisten;
 }
 
-/** 传输层注入点：生产环境包 `agentUpload` / `agentDownload`。 */
+/** 传输层注入点：生产环境包 `agentUploadFile` / `agentDownload`。 */
 export interface TransferTransport {
-  /** 上传一个文件；返回底层命令的原始结果。 */
-  upload(params: { agentId: string; remotePath: string; contentBase64: string }): Promise<unknown>;
+  /** 上传一个本地文件（只传路径，Rust 进程内直读入队，零 Base64）。 */
+  upload(params: { agentId: string; localPath: string; remotePath: string }): Promise<unknown>;
   /** 下载一个文件；返回底层命令的原始结果。 */
   download(params: { agentId: string; remotePath: string }): Promise<unknown>;
 }

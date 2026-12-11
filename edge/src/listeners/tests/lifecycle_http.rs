@@ -71,7 +71,7 @@ fn http_listener_operator_round_trip_preserves_advanced_settings()
             password: Some(Zeroizing::new("pass".to_owned())),
         }),
         ja3_randomize: None,
-        doh_domain: Some("c2.example.com".to_owned()),
+        doh_domain: Some("agent.example.com".to_owned()),
         doh_provider: Some("cloudflare".to_owned()),
         legacy_mode: true,
         suppress_opsec_warnings: true,
@@ -104,12 +104,13 @@ fn listener_config_from_operator_http_reads_doh_extra_havoc_keys()
         secure: Some("false".to_owned()),
         ..ListenerInfo::default()
     };
-    info.extra.insert("DoHDomain".to_owned(), serde_json::Value::String("c2.doh.test".to_owned()));
+    info.extra
+        .insert("DoHDomain".to_owned(), serde_json::Value::String("agent.doh.test".to_owned()));
     info.extra.insert("DoHProvider".to_owned(), serde_json::Value::String("google".to_owned()));
 
     let config = listener_config_from_operator(&info)?;
     let ListenerConfig::Http(h) = config;
-    assert_eq!(h.doh_domain.as_deref(), Some("c2.doh.test"));
+    assert_eq!(h.doh_domain.as_deref(), Some("agent.doh.test"));
     assert_eq!(h.doh_provider.as_deref(), Some("google"));
     Ok(())
 }

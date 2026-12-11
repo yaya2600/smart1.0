@@ -8,8 +8,8 @@ import {
   fuzzySearchHistory,
   pushTerminalHistory,
   shouldCollapseOutput,
-  suggestC2Commands,
-} from "./c2TerminalAssist.ts";
+  suggestAgentCommands,
+} from "./agentTerminalAssist.ts";
 
 test("detectAgentPlatform 准确区分 Phantom/Linux 与 Windows Agent", () => {
   assert.equal(detectAgentPlatform("Phantom", "Linux 6.1"), "linux");
@@ -25,14 +25,14 @@ test("pushTerminalHistory 去重置顶并遵守上限", () => {
   assert.deepEqual(capped, ["d", "a", "b"]);
 });
 
-test("suggestC2Commands 合并历史与按平台词典，前缀命中优先", () => {
-  const win = suggestC2Commands("who", "windows", ["whoami /groups"], 5);
+test("suggestAgentCommands 合并历史与按平台词典，前缀命中优先", () => {
+  const win = suggestAgentCommands("who", "windows", ["whoami /groups"], 5);
   assert.equal(win[0]?.command, "whoami /groups");
   assert.equal(win[0]?.source, "history");
   assert.ok(win.some((item) => item.command === "whoami /all"));
   assert.ok(!win.some((item) => item.command === "uname -a"));
 
-  const lin = suggestC2Commands("ss", "linux", [], 5);
+  const lin = suggestAgentCommands("ss", "linux", [], 5);
   assert.ok(lin.some((item) => item.command === "ss -tulpn"));
 });
 

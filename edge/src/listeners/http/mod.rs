@@ -1,4 +1,4 @@
-//! HTTP/HTTPS C2 listener runtime.
+//! HTTP/HTTPS agent listener runtime.
 
 mod body;
 mod dispatch;

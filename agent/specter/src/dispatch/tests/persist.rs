@@ -229,7 +229,7 @@ fn command_persist_scheduled_task_user_install_records_onlogon() {
     let payload = persist_payload(
         4,
         u32::from(PhantomPersistOp::Install),
-        "C:\\Users\\Public\\RedCellC2.exe",
+        "C:\\Users\\Public\\SmartLink.exe",
     );
     let package = DemonPackage::new(DemonCommand::CommandPersist, 90, payload);
     let result = dispatch(
@@ -255,10 +255,10 @@ fn command_persist_scheduled_task_user_install_records_onlogon() {
         .expect("read scheduled task stub");
     assert!(stub.contains("/create"), "stub missing /create: {stub}");
     assert!(stub.contains("onlogon"), "stub missing onlogon: {stub}");
-    assert!(stub.contains("RedCellC2.exe"), "stub missing command: {stub}");
+    assert!(stub.contains("SmartLink.exe"), "stub missing command: {stub}");
     // 当前用户任务用不带后缀的名字；SYSTEM 任务另有名字，两者互不覆盖。
-    assert!(stub.contains("\nRedCellC2\n"), "stub missing user task name: {stub}");
-    assert!(!stub.contains("RedCellC2System"), "user task must not use system name: {stub}");
+    assert!(stub.contains("\nSmartLink\n"), "stub missing user task name: {stub}");
+    assert!(!stub.contains("SmartLinkSystem"), "user task must not use system name: {stub}");
     let _ = std::fs::remove_dir_all(&persist_dir);
 }
 
@@ -271,7 +271,7 @@ fn command_persist_scheduled_task_system_install_uses_system_account() {
     let payload = persist_payload(
         5,
         u32::from(PhantomPersistOp::Install),
-        "C:\\Windows\\Temp\\RedCellC2.exe",
+        "C:\\Windows\\Temp\\SmartLink.exe",
     );
     let package = DemonPackage::new(DemonCommand::CommandPersist, 91, payload);
     let result = dispatch(
@@ -299,7 +299,7 @@ fn command_persist_scheduled_task_system_install_uses_system_account() {
     assert!(stub.contains("/ru"), "stub missing /ru: {stub}");
     assert!(stub.contains("SYSTEM"), "stub missing SYSTEM account: {stub}");
     // 同名会覆盖当前用户任务，SYSTEM 任务必须用带后缀的独立名字。
-    assert!(stub.contains("RedCellC2System"), "stub missing system task name: {stub}");
+    assert!(stub.contains("SmartLinkSystem"), "stub missing system task name: {stub}");
     let _ = std::fs::remove_dir_all(&persist_dir);
 }
 
@@ -313,7 +313,7 @@ fn command_persist_service_install_and_remove_stub() {
     let install_payload = persist_payload(
         6,
         u32::from(PhantomPersistOp::Install),
-        "C:\\Users\\Public\\RedCellC2.exe",
+        "C:\\Users\\Public\\SmartLink.exe",
     );
     let install_package = DemonPackage::new(DemonCommand::CommandPersist, 92, install_payload);
     let installed = dispatch(
@@ -335,10 +335,10 @@ fn command_persist_service_install_and_remove_stub() {
 
     let record = std::fs::read_to_string(&stub_path).expect("read service stub");
     assert!(record.starts_with("install"), "stub missing install verb: {record}");
-    assert!(record.contains("RedCellC2.exe"), "stub missing command: {record}");
+    assert!(record.contains("SmartLink.exe"), "stub missing command: {record}");
     // 服务名必须真插值：曾经写成双大括号，落盘是字面量 {SPECTER_SERVICE_NAME}。
     assert!(
-        record.lines().any(|line| line.trim() == "RedCellC2"),
+        record.lines().any(|line| line.trim() == "SmartLink"),
         "stub missing service name: {record}"
     );
     assert!(

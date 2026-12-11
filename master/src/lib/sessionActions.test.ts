@@ -54,6 +54,9 @@ function fakeGateway(responses: unknown[]): {
       calls.push({ kind: "task", agentId, body });
       return next() as never;
     },
+    async sendRaw() {
+      throw new Error("sessionActions 不应走 sendRaw");
+    },
     async output(agentId, since) {
       calls.push({ kind: "output", agentId, since });
       return next() as never;

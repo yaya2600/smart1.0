@@ -1,22 +1,25 @@
-//! SFTP 前端命令层：远端目录浏览与按偏移读写。
+//! SFTP 前端命令层：远端目录浏览与 Tauri 2 原生二进制分块读写（零 Base64）。
 //!
-//! 协议实现与状态在 `core/src/remote/sftp.rs`，本层只做两件事：
-//! 把 `u64` 会话 id 包成 `RemoteSessionId`、把 base64 与错误码对齐前端契约；
-//! 分块上限、路径校验、超时与 SFTP 状态码翻译全部留在协议层。
-//!
-//! 注意：协议层是**分块**语义，没有整文件读写。`read` 单次最多 256 KiB，
-//! `write` 由前端按 offset 逐块送；`truncate=true` 且 `offset=0` 时覆盖整文件。
+//! - `remote_sftp_read`：返回 `tauri::ipc::Response::new(bytes)`，前端直收 `ArrayBuffer`；
+//! - `remote_sftp_write`：通过 `tauri::ipc::Request` 接收原始二进制体 + 元数据请求头。
 
 use std::sync::Arc;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::Serialize;
 use smartlink_app::Core;
 use smartlink_app::core::sftp;
 use smartlink_core::remote::{REMOTE_LOG_TARGET, RemoteSessionId};
 use tauri::State;
 use tracing::warn;
+
+/// 写入命令请求头：会话号（十进制 u64）。
+const HEADER_SESSION_ID: &str = "x-session-id";
+/// 写入命令请求头：远端绝对路径（UTF-8 百分号编码，确保中文路径安全通过 HTTP Header）。
+const HEADER_PATH: &str = "x-path";
+/// 写入命令请求头：写入起始偏移（十进制 u64）。
+const HEADER_OFFSET: &str = "x-offset";
+/// 写入命令请求头：是否截断（`"1"` / `"true"` 为截断）。
+const HEADER_TRUNCATE: &str = "x-truncate";
 
 /// 目录项视图；字段名与前端 `SftpEntry` 的 camelCase 一一对应。
 #[derive(Debug, Serialize)]
@@ -74,7 +77,7 @@ pub async fn remote_sftp_list(
         .collect())
 }
 
-/// 按偏移读一段，返回 base64 编码字节；`len` 会被夹到 1..=256 KiB。
+/// 按偏移读一段，通过 Tauri 2 `ipc::Response` 直传原始字节（零 Base64）；`len` 夹到 1..=256 KiB。
 #[tauri::command]
 pub async fn remote_sftp_read(
     state: State<'_, Arc<Core>>,
@@ -82,35 +85,43 @@ pub async fn remote_sftp_read(
     path: String,
     offset: u64,
     len: u32,
-) -> Result<String, String> {
+) -> Result<tauri::ipc::Response, String> {
     let len = sftp::clamp_read_len(len);
     let bytes = state
         .remote_sftp
         .read_chunk(sftp_session_id(session_id), &path, offset, len)
         .await
         .map_err(|error| command_error(session_id, "read", &error))?;
-    Ok(BASE64.encode(bytes))
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
-/// 按偏移写一段；`truncate=true` 且 `offset=0` 表示整文件覆盖。
+/// 按偏移写一段原始二进制字节（Tauri 2 `ipc::Request` 原始体，零 Base64）。
 ///
-/// 先解码一次 base64：形状错误在命令层就拒掉，避免把脏数据送进协议层。
-/// 单块超过 256 KiB 由协议层判 `TooLarge`，本层不重复一份上限判定。
+/// 元数据经 `x-session-id` / `x-path`（百分号编码）/ `x-offset` / `x-truncate` 请求头传入；
+/// 请求体为空切片且 `truncate=true` 时表示截断清空远端文件。
 #[tauri::command]
 pub async fn remote_sftp_write(
     state: State<'_, Arc<Core>>,
-    session_id: u64,
-    path: String,
-    offset: u64,
-    data_base64: String,
-    truncate: bool,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
-    let data = BASE64
-        .decode(data_base64.as_bytes())
-        .map_err(|error| format!("INVALID_ARGS: dataBase64 不是合法 base64：{error}"))?;
+    let headers = request.headers();
+    let session_id = super::parse_header_u64(headers, HEADER_SESSION_ID)?;
+    let raw_path = super::required_header_str(headers, HEADER_PATH)?;
+    let path = super::percent_decode_utf8(raw_path)?;
+    let offset = super::parse_header_u64(headers, HEADER_OFFSET)?;
+    let truncate =
+        matches!(super::required_header_str(headers, HEADER_TRUNCATE)?, "1" | "true" | "TRUE");
+
+    let data: &[u8] = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.as_slice(),
+        tauri::ipc::InvokeBody::Json(_) => {
+            return Err("INVALID_ARGS: SFTP 写入只接受原始二进制请求体".to_owned());
+        }
+    };
+
     state
         .remote_sftp
-        .write_chunk(sftp_session_id(session_id), &path, offset, &data, truncate)
+        .write_chunk(sftp_session_id(session_id), &path, offset, data, truncate)
         .await
         .map_err(|error| command_error(session_id, "write", &error))
 }

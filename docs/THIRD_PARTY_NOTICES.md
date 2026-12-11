@@ -5,7 +5,7 @@
 
 | 项 | 值 |
 |---|---|
-| 仓库 | `https://github.com/michel/Red-Cell-C2` |
+| 仓库 | `https://github.com/michel/SmartLink` |
 | 本仓库许可证 | **GPL-3.0-only**（`Cargo.toml` 第 30-34 行，`[workspace.package]` 段：`edition = "2024"`、`license = "GPL-3.0-only"`、`repository = ...`、`rust-version = "1.89"`） |
 | 核对日期 | 2026-11-10 |
 
@@ -13,7 +13,7 @@
 
 | 对象 | 用途 | 许可证 | 是否复制代码进本仓库 | 结论 |
 |---|---|---|---|---|
-| Havoc C2 | 本仓库是 Havoc 的 Rust 重写；Demon agent 原样保留，Archon 由其 fork | GPL-3.0 | 是：`agent/demon/` 冻结副本、`agent/archon/` fork、`payloads/*.bin` 模板 | 兼容；版权与许可全文随仓库保留，明细见 `HAVOC_ATTRIBUTION.md` |
+| Havoc | 本仓库参考 Havoc 协议做了 Rust 重写；Demon agent 原样保留，Archon 由其 fork | GPL-3.0 | 是：`agent/demon/` 冻结副本、`agent/archon/` fork、`payloads/*.bin` 模板 | 兼容；版权与许可全文随仓库保留，明细见 `HAVOC_ATTRIBUTION.md` |
 | ToShell（iQingshan/Toshell） | AI 操作员的审批分级、结果外置、上下文预算、golden 评测参考 | MIT | 否，只读参考；未 vendor 任何文件 | 兼容（MIT → GPL-3.0-only 单向兼容）；无附加义务 |
 | Virga | 外部参考实现，当前方案不依赖 | MIT（据 v1 规划稿:1899-1904，原文已删，见 git 历史） | 否，暂不集成 | 兼容；当前零代码进入 |
 | Rust crates（400+ 构建依赖） | 编译期依赖 | 各自（MIT / Apache-2.0 / BSD / ISC / MPL 等） | 否，由 Cargo 从 crates.io 拉取，不 vendor | 见 §6 |
@@ -103,7 +103,7 @@ MIT 是宽松许可证，允许被并入更严格的许可证项目，并整体�
 
 | 项目 | 链接 | 许可证 |
 |---|---|---|
-| Havoc C2 | https://github.com/HavocFramework/Havoc | GPL-3.0 |
+| Havoc | https://github.com/HavocFramework/Havoc | GPL-3.0 |
 | ToShell | https://github.com/iQingshan/Toshell | MIT |
 | Virga | 未记录公开仓库地址；仅 v1 规划稿:1899-1904（原文已删，见 git 历史）给出名称、许可证与集成结论 | MIT |
 | GNU GPL-3.0 全文 | https://www.gnu.org/licenses/gpl-3.0.html | GPL-3.0 |

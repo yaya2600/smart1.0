@@ -31,7 +31,7 @@ Resolved 区对应小节内：bead 已 closed + 对应测试/代码在当前 HEA
 
 ### http_listener_pipeline — rejects_duplicate_init_preserves_original_key
 
-**Closed**: 2026-10-23 — bead `red-cell-c2-uru8k` closed 2026-03-25. 当前 HEAD
+**Closed**: 2026-10-23 — bead `smartlink-uru8k` closed 2026-03-25. 当前 HEAD
 (`4272d855`) 上 `grep duplicate_init` 在 `teamserver/tests/` 与 `teamserver/src/` 均无命中，
 该测试函数已从代码库移除，不再构成可观测失败。
 
@@ -39,14 +39,14 @@ Resolved 区对应小节内：bead 已 closed + 对应测试/代码在当前 HEA
 
 ### payload_builder — concurrent_put_and_get_does_not_panic (flaky)
 
-**Closed**: 2026-10-23 — bead `red-cell-c2-ef4gw` closed 2026-03-25。 当前 HEAD 上
+**Closed**: 2026-10-23 — bead `smartlink-ef4gw` closed 2026-03-25。 当前 HEAD 上
 `grep concurrent_put_and_get` 在 `teamserver/src/` 无命中，用例已不存在。
 
 ---
 
 ### auth — authenticate_login_rejects_when_global_cap_reached (slow/hanging)
 
-**Closed**: 2026-10-23 — bead `red-cell-c2-swpxr` closed 2026-03-24。 文档原路径
+**Closed**: 2026-10-23 — bead `smartlink-swpxr` closed 2026-03-24。 文档原路径
 `teamserver/src/auth.rs` 已不存在；该测试现位于
 `teamserver/src/auth/tests/session.rs:47`，挂起问题随 auth 模块拆分迁移后未复现。
 文档引用路径已过时，故条目移入 Resolved。
@@ -55,7 +55,7 @@ Resolved 区对应小节内：bead 已 closed + 对应测试/代码在当前 HEA
 
 ### red-cell (mock_demon_agent_checkin / load_and_chaos) — lld SIGBUS during linking
 
-**Closed**: 2026-10-23 — bead `red-cell-c2-n11sv` closed 2026-04-07。 缓解措施已落地于
+**Closed**: 2026-10-23 — bead `smartlink-n11sv` closed 2026-04-07。 缓解措施已落地于
 `.cargo/config.toml`（`jobs = 4` + `link-arg=--threads=2`）。 条目保留说明但不再列为
 Active，因该失败依赖宿主机 RAM 余量、非代码缺陷。
 
@@ -67,7 +67,7 @@ Active，因该失败依赖宿主机 RAM 余量、非代码缺陷。
 **Fixed**: 2026-03-25 — root cause was degenerate key/IV rejection (fixed in e22fa417).
 Test now passes consistently (41/41 passes across 10 full-suite runs with 8 threads).
 
-**Was tracked as**: red-cell-c2-4wg1w (canonical), duplicates: red-cell-c2-rc51m, red-cell-c2-loti5, red-cell-c2-9ncol, red-cell-c2-rtk8g, red-cell-c2-1djk4, red-cell-c2-17v44
+**Was tracked as**: smartlink-4wg1w (canonical), duplicates: smartlink-rc51m, smartlink-loti5, smartlink-9ncol, smartlink-rtk8g, smartlink-1djk4, smartlink-17v44
 
 ---
 
@@ -76,4 +76,4 @@ Test now passes consistently (41/41 passes across 10 full-suite runs with 8 thre
 **Fixed**: 2026-03-23 — tests used degenerate AES keys rejected by server validation and
 incorrect non-zero CTR offsets incompatible with legacy Demon CTR mode.
 
-**Was tracked as**: red-cell-c2-3d6s5
+**Was tracked as**: smartlink-3d6s5

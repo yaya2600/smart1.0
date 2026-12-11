@@ -24,8 +24,8 @@ use tracing::{info, warn};
 
 use super::Core;
 
-/// 未指定 agent 时的默认构建目标。
-const DEFAULT_AGENT_TYPE: &str = "demon";
+/// 未指定 agent 时的默认构建目标（主推 Specter，不再默认 Demon）。
+const DEFAULT_AGENT_TYPE: &str = "specter";
 /// ELF 文件头魔数、e_machine 偏移与 x86-64 取值（Phantom 只支持 64 位）。
 const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
 const ELF_E_MACHINE_OFFSET: usize = 18;
@@ -538,9 +538,10 @@ async fn import(core: &Core, params: &Value) -> Result<Value, ToolError> {
     Ok(json!({ "payload_id": payload_id, "name": name, "size_bytes": size_bytes }))
 }
 
-/// 下载产物：优先读磁盘，旧库里只有内联 BLOB 的记录回退到 BLOB。
-async fn download(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let id = param_str(params, "id")?;
+/// 读取已构建产物的原始字节（优先读磁盘并校验 SHA-256，旧库内联 BLOB 自动回退）。
+///
+/// 供 Tauri 命令直读落盘与 `payload.download` 共用，避免同进程内重复做 Base64 编解码。
+pub(crate) async fn read_payload_bytes(core: &Core, id: &str) -> Result<Vec<u8>, ToolError> {
     match core.db.payload_builds().get(id).await {
         Ok(Some(mut record))
             if record.status == "done"
@@ -592,7 +593,7 @@ async fn download(core: &Core, params: &Value) -> Result<Value, ToolError> {
                     ));
                 }
             }
-            Ok(json!({ "encoding": "base64", "data": BASE64.encode(bytes) }))
+            Ok(bytes)
         }
         Ok(Some(record)) if record.status == "stale" => Err(ToolError::api(
             "PAYLOAD_STALE",
@@ -606,6 +607,13 @@ async fn download(core: &Core, params: &Value) -> Result<Value, ToolError> {
         Ok(None) => Err(ToolError::not_found(format!("payload '{id}' not found"))),
         Err(error) => Err(ToolError::api("PAYLOAD_DOWNLOAD_FAILED", error.to_string())),
     }
+}
+
+/// 下载产物：优先读磁盘，旧库里只有内联 BLOB 的记录回退到 BLOB。
+async fn download(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let id = param_str(params, "id")?;
+    let bytes = read_payload_bytes(core, id).await?;
+    Ok(json!({ "encoding": "base64", "data": BASE64.encode(bytes) }))
 }
 
 /// 删除构建记录与产物；旧 REST 返回 204，这里用 `{"deleted":true}` 表达。

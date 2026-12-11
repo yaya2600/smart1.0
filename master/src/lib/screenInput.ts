@@ -236,15 +236,6 @@ export function chunkInputEvents(events: readonly InputEvent[]): InputEvent[][] 
   return chunks;
 }
 
-/** 把字节数组编码成 base64（与 screenStreamCommand 的既有范式一致）。 */
-export function base64FromBytes(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary);
-}
-
 /** 事件标签与批次头长度导出，供单测断言（避免测试里重复写魔数）。 */
 export const INPUT_WIRE = {
   tagMouseMoveAbs: TAG_MOUSE_MOVE_ABS,

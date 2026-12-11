@@ -214,7 +214,7 @@ mod tests {
             agent_type: "Archon".to_owned(),
             arch: "x64".to_owned(),
             format: "dll".to_owned(),
-            hosts: vec!["c2.example.com".to_owned()],
+            hosts: vec!["agent.example.com".to_owned()],
             port: Some(443),
             secure: true,
             callback_url: None,
@@ -223,7 +223,7 @@ mod tests {
             init_secret_hash: None,
             kill_date: None,
             working_hours_mask: None,
-            listener_name: "https-c2".to_owned(),
+            listener_name: "https-main".to_owned(),
             export_name: Some("Arc3f8b1a2c4d5e6f7".to_owned()),
             built_at: "2026-04-25T14:30:00Z".to_owned(),
         };

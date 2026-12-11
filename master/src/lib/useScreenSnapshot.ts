@@ -9,11 +9,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { taskAgent } from "./agentApi";
-import { lootGetBase64, lootList, lootSaveToDownload } from "./commands";
+import { lootGetBytes, lootList, lootSaveToDownload } from "./commands";
 import {
   SNAPSHOT_POLL_INTERVAL_MS,
   SNAPSHOT_TIMEOUT_MS,
-  imageMimeFromBase64,
+  imageMimeFromBytes,
   pickNewestNewLoot,
   type LootListItem,
   type SnapshotState,
@@ -129,9 +129,8 @@ export function useScreenSnapshot({
         });
         const fresh = pickNewestNewLoot(page.items ?? [], baselineId);
         if (!fresh) continue;
-        const base64 = await lootGetBase64(fresh.id);
-        const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
-        const url = URL.createObjectURL(new Blob([bytes], { type: imageMimeFromBase64(base64) }));
+        const bytes = await lootGetBytes(fresh.id);
+        const url = URL.createObjectURL(new Blob([bytes], { type: imageMimeFromBytes(bytes) }));
         setSnapshot({ id: fresh.id, name: fresh.name, url });
         toast(`已获取截图 ${fresh.name}`, "success");
         return;

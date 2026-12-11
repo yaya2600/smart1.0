@@ -725,7 +725,7 @@ async fn move_empty_paths_failure_broadcasts_error() {
 
 // ---------------------------------------------------------------
 // 落库回归测试：master 交互终端通过 GET /agents/{id}/output 轮询 SQLite，
-// 不订阅 WebSocket。只广播不落库时终端永远看不到回包（bead red-cell-c2-9g3t0）。
+// 不订阅 WebSocket。只广播不落库时终端永远看不到回包（bead smartlink-9g3t0）。
 // ---------------------------------------------------------------
 
 /// `pwd` 的结果必须写入 `agent_responses`，否则 REST 轮询拿不到。

@@ -4,7 +4,7 @@
 
 **SmartLink v2 —— 单进程、单用户、单二进制。**
 
-Rust 重写的 C2 平台。v2 把原 teamserver 与 master 合并为一个进程：
+Rust 重写的远程管理与终端控制平台。v2 把原 teamserver 与 master 合并为一个进程：
 `SmartLink.exe` = Tauri 2 WebView（React/TS）+ `smartlink-core`（业务）+ `smartlink-edge`（传输），
 同进程、同 Tokio runtime、内部零 HTTP / 零 WebSocket。
 
@@ -93,7 +93,7 @@ cargo test -p <crate> --lib -- --test-threads=1
 | 路径 | 职责 |
 |---|---|
 | `core/src/{database,logging}` + `core/src/{events.rs,clock.rs,platform.rs,preflight.rs,shutdown.rs}` | L2 基础设施（`config` / `crypto` 实际在 `common/src/config`、`common/src/crypto`） |
-| `core/src/{agents,agent_tasks,agent_liveness,demon,dispatch,payload_builder,sockets}` + `core/src/{agent_events.rs,screen_udp.rs,frame_sink.rs,upload_session.rs,image_format.rs}` | L3 C2 业务（屏幕 UDP 与帧汇也在 core） |
+| `core/src/{agents,agent_tasks,agent_liveness,demon,dispatch,payload_builder,sockets}` + `core/src/{agent_events.rs,screen_udp.rs,frame_sink.rs,upload_session.rs,image_format.rs}` | L3 Agent 业务（屏幕 UDP 与帧汇也在 core） |
 | `core/src/ai/` | L4 AI 编排 |
 | `app/src/{core/boot,core/dispatch}` | v2 单进程装配层：读 profile、开数据库、起 listener、注册派发 |
 | `edge/src/listeners/{http,manager,opsec.rs,tests}` + `edge/src/{lib.rs,api_error.rs}` | L1 传输，全仓唯一 bind 外部端口 |

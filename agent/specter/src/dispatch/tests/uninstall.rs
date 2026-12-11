@@ -117,13 +117,13 @@ fn uninstall_removes_all_mechanisms_and_exits_after_response() {
     persist_powershell_profile(install, "cmd.exe /c whoami").expect("install profile persistence");
     persist_scheduled_task(
         install,
-        "C:\\Users\\Public\\RedCellC2.exe",
+        "C:\\Users\\Public\\SmartLink.exe",
         ScheduledTaskScope::CurrentUser,
     )
     .expect("install current-user scheduled task");
-    persist_scheduled_task(install, "C:\\Windows\\Temp\\RedCellC2.exe", ScheduledTaskScope::System)
+    persist_scheduled_task(install, "C:\\Windows\\Temp\\SmartLink.exe", ScheduledTaskScope::System)
         .expect("install SYSTEM scheduled task");
-    persist_service(install, "C:\\Users\\Public\\RedCellC2.exe").expect("install service");
+    persist_service(install, "C:\\Users\\Public\\SmartLink.exe").expect("install service");
     // stub 要求绝对路径：Explorer 的工作目录不可控。
     persist_com_hijack(install, r"C:\Windows\System32\cmd.exe /c whoami")
         .expect("install COM hijack");

@@ -73,7 +73,7 @@ pub fn sample_listener() -> ListenerConfig {
         name: "http-main".to_owned(),
         kill_date: Some("2026-12-31".to_owned()),
         working_hours: Some("08:00-18:00".to_owned()),
-        hosts: vec!["c2.red-cell.test".to_owned()],
+        hosts: vec!["agent.smartlink.test".to_owned()],
         host_bind: "0.0.0.0".to_owned(),
         host_rotation: "round-robin".to_owned(),
         port_bind: 8443,

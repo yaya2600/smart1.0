@@ -7,20 +7,20 @@
 //! 分文件按业务域切：agent、上传会话、文件传输、listener、payload、loot、
 //! job、杂项。每个文件只依赖 `Core` 的公开字段与对应仓储，不反向调用 UI。
 
-mod agents;
+pub(crate) mod agents;
 mod credentials;
 mod jobs;
 mod listeners;
 mod loot;
 mod loot_ops;
 mod misc;
-mod payload;
+pub(crate) mod payload;
 mod rdp_probe;
 mod remote;
 mod remote_rdp;
 mod remote_sftp;
 mod skills;
-mod transfer;
+pub(crate) mod transfer;
 mod uploads;
 
 use std::time::Duration;

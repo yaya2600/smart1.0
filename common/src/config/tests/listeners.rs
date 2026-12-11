@@ -602,7 +602,7 @@ fn accepts_valid_doh_domain() {
                 HostBind = "127.0.0.1"
                 HostRotation = "round-robin"
                 PortBind = 443
-                DoHDomain = "c2.example.com"
+                DoHDomain = "agent.example.com"
               }
             }
 

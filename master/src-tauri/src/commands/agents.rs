@@ -38,8 +38,13 @@ const TASK_KEY_SUB_COMMAND: &str = "SubCommand";
 const TASK_KEY_ARGUMENTS: &str = "Arguments";
 /// 任务体字段：proc create 的参数键，落在 `AgentTaskInfo::extra` 里。
 const TASK_KEY_ARGS: &str = "Args";
-/// 任务体字段：上传/下载等二进制命令的 base64 载荷。
-const TASK_KEY_PAYLOAD: &str = "PayloadBase64";
+
+/// 原始二进制命令请求头：目标 agent ID（8 位十六进制）。
+const HEADER_AGENT_ID: &str = "x-agent-id";
+/// 原始二进制命令请求头：命令号（十进制 u32，如 2590/2600/2610/3000/3010）。
+const HEADER_COMMAND_ID: &str = "x-command-id";
+/// 原始二进制命令请求头：展示命令行（UTF-8 百分号编码，可选）。
+const HEADER_COMMAND_LINE: &str = "x-command-line";
 
 /// 注销模式字符串：优雅终止。
 const KILL_MODE_GRACEFUL: &str = "graceful";
@@ -84,11 +89,10 @@ pub async fn agent_kill(
 /// 下发命令。
 ///
 /// 两条路径：
-/// 1. 只给命令行 → [`CoreCommand::AgentExec`]，由 core 组装 proc create 任务；
-/// 2. 同时给了 `commandId` 与任一扩展键（`subCommand` / `arguments` /
-///    `args` / `payloadBase64`）→ 走 `agent.task` 会话命令，完整任务体透传，
-///    用于文件浏览、进程列表、上传下载这类需要 `Command`/`SubCommand`/`Arguments`
-///    三段结构的命令。该路径只入队，不支持 `wait` 同步等输出。
+/// 1. 只给命令行 → [`CoreCommand::AgentExec`]，由 core 组装进程执行任务；
+/// 2. 同时给了 `commandId` 与任一扩展键（`subCommand` / `arguments` / `args`）→
+///    走 `agent.task` 会话命令，用于文件浏览、进程列表等结构化文本命令；
+///    原始二进制载荷命令（2590/2600/2610/3000/3010）请走 `agent_send_raw`。
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn agent_exec(
@@ -101,13 +105,11 @@ pub async fn agent_exec(
     sub_command: Option<String>,
     arguments: Option<Value>,
     args: Option<Value>,
-    payload_base64: Option<String>,
 ) -> Result<Value, String> {
     let dispatch = dispatcher(state.inner());
     // 空白 commandId 视为未给：前端表单常把空串原样传下来。
     let command_id = command_id.filter(|id| !id.trim().is_empty());
-    let has_extended =
-        sub_command.is_some() || arguments.is_some() || args.is_some() || payload_base64.is_some();
+    let has_extended = sub_command.is_some() || arguments.is_some() || args.is_some();
 
     if has_extended && let Some(command_id) = command_id.as_deref() {
         let mut body = Map::new();
@@ -122,9 +124,6 @@ pub async fn agent_exec(
         }
         if let Some(value) = args {
             body.insert(TASK_KEY_ARGS.to_owned(), value);
-        }
-        if let Some(value) = payload_base64 {
-            body.insert(TASK_KEY_PAYLOAD.to_owned(), Value::String(value));
         }
         let command = CoreCommand::SessionCommand {
             command: SESSION_AGENT_TASK.to_owned(),
@@ -142,6 +141,42 @@ pub async fn agent_exec(
         timeout_secs: timeout_secs.unwrap_or(0),
     };
     dispatch.dispatch(command).await.map_err(to_command_error)
+}
+
+/// 下发原始二进制载荷命令（Tauri 2 `ipc::Request` 原始体，零 Base64）。
+///
+/// 供 2590（屏幕流）、2600（键鼠输入）、2610（剪贴板）、3000（自启）、3010（卸载）
+/// 直接传 `Uint8Array` / `ArrayBuffer`。
+#[tauri::command]
+pub async fn agent_send_raw(
+    state: State<'_, Arc<Core>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Value, String> {
+    let headers = request.headers();
+    let agent_id = super::required_header_str(headers, HEADER_AGENT_ID)?.trim().to_owned();
+    let command_id_u64 = super::parse_header_u64(headers, HEADER_COMMAND_ID)?;
+    let command_id = u32::try_from(command_id_u64)
+        .map_err(|_| format!("INVALID_ARGS: 命令号超出 u32 范围：{command_id_u64}"))?;
+    let command_line = match headers.get(HEADER_COMMAND_LINE) {
+        Some(value) => {
+            let text = value.to_str().map_err(|error| {
+                format!("INVALID_ARGS: 请求头 {HEADER_COMMAND_LINE} 非法：{error}")
+            })?;
+            super::percent_decode_utf8(text)?
+        }
+        None => String::new(),
+    };
+    let payload = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        tauri::ipc::InvokeBody::Json(_) => {
+            return Err("INVALID_ARGS: agent_send_raw 只接受原始二进制请求体".to_owned());
+        }
+    };
+
+    state
+        .enqueue_raw_agent_command(&agent_id, command_id, &command_line, payload)
+        .await
+        .map_err(to_command_error)
 }
 
 /// 下发完整任务体。

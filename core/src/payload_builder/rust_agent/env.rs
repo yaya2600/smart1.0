@@ -163,7 +163,7 @@ mod tests {
             name: "hardened".to_owned(),
             kill_date: None,
             working_hours: None,
-            hosts: vec!["c2.example.com".to_owned()],
+            hosts: vec!["agent.example.com".to_owned()],
             host_bind: "0.0.0.0".to_owned(),
             host_rotation: "round-robin".to_owned(),
             port_bind: 443,
@@ -348,7 +348,7 @@ mod tests {
 
         assert_eq!(
             find(&env, "PHANTOM_CALLBACK_URL"),
-            Some("https://c2.example.com:443/".to_owned())
+            Some("https://agent.example.com:443/".to_owned())
         );
         assert_eq!(find(&env, "PHANTOM_USER_AGENT"), Some("Mozilla/5.0 test".to_owned()));
         Ok(())
@@ -400,7 +400,7 @@ mod tests {
             name: "timed".to_owned(),
             kill_date: kill_date.map(str::to_owned),
             working_hours: working_hours.map(str::to_owned),
-            hosts: vec!["c2.example.com".to_owned()],
+            hosts: vec!["agent.example.com".to_owned()],
             host_bind: "0.0.0.0".to_owned(),
             host_rotation: "round-robin".to_owned(),
             port_bind: 443,
@@ -471,7 +471,7 @@ mod tests {
             name: "doh-listener".to_owned(),
             kill_date: None,
             working_hours: None,
-            hosts: vec!["c2.example.com".to_owned()],
+            hosts: vec!["agent.example.com".to_owned()],
             host_bind: "0.0.0.0".to_owned(),
             host_rotation: "round-robin".to_owned(),
             port_bind: 443,
@@ -498,12 +498,12 @@ mod tests {
     #[test]
     fn rust_agent_env_vars_bakes_doh_domain_and_provider() -> Result<(), Box<dyn std::error::Error>>
     {
-        let listener = http_listener_with_doh(Some("c2.test.local"), Some("cloudflare"));
+        let listener = http_listener_with_doh(Some("agent.test.local"), Some("cloudflare"));
         let demon = default_demon_config();
 
         let env = rust_agent_env_vars(&listener, "SPECTER", &demon, None, None)?;
 
-        assert_eq!(find(&env, "SPECTER_DOH_DOMAIN"), Some("c2.test.local".to_owned()));
+        assert_eq!(find(&env, "SPECTER_DOH_DOMAIN"), Some("agent.test.local".to_owned()));
         assert_eq!(find(&env, "SPECTER_DOH_PROVIDER"), Some("cloudflare".to_owned()));
         Ok(())
     }
@@ -533,7 +533,7 @@ mod tests {
             name: "tls-listener".to_owned(),
             kill_date: None,
             working_hours: None,
-            hosts: vec!["c2.example.com".to_owned()],
+            hosts: vec!["agent.example.com".to_owned()],
             host_bind: "0.0.0.0".to_owned(),
             host_rotation: "round-robin".to_owned(),
             port_bind: 443,
@@ -570,7 +570,7 @@ mod tests {
             name: "tls-listener".to_owned(),
             kill_date: None,
             working_hours: None,
-            hosts: vec!["c2.example.com".to_owned()],
+            hosts: vec!["agent.example.com".to_owned()],
             host_bind: "0.0.0.0".to_owned(),
             host_rotation: "round-robin".to_owned(),
             port_bind: 443,

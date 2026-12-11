@@ -1,10 +1,10 @@
 /**
- * C2 交互终端辅助纯逻辑（WP-4.1）：
+ * Agent 交互终端辅助纯逻辑（WP-4.1）：
  * 按 Agent 家族提供命令补全词典、历史记录去重/模糊搜索、长输出折叠与「发给 AI」载荷组装。
  */
 
 /** 单条命令补全建议。 */
-export interface C2CommandSuggestion {
+export interface AgentCommandSuggestion {
   /** 建议命令文本。 */
   command: string;
   /** 中文简短说明。 */
@@ -83,17 +83,17 @@ export function pushTerminalHistory(
  * 合并历史命令与内置词典给出自动补全候选。
  * 前缀命中排在子串命中之前，历史命令排在同级内置词典之前。
  */
-export function suggestC2Commands(
+export function suggestAgentCommands(
   input: string,
   platform: "windows" | "linux",
   history: readonly string[],
   limit = 8,
-): C2CommandSuggestion[] {
+): AgentCommandSuggestion[] {
   const needle = input.trim().toLowerCase();
   if (needle.length === 0) return [];
 
-  const prefixHits: C2CommandSuggestion[] = [];
-  const subHits: C2CommandSuggestion[] = [];
+  const prefixHits: AgentCommandSuggestion[] = [];
+  const subHits: AgentCommandSuggestion[] = [];
   const seen = new Set<string>();
 
   for (const cmd of history) {

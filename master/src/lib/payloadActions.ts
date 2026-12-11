@@ -28,7 +28,7 @@ const QUERY_TIMEOUT_MS = 8_000;
 /** 构建、删除超时，单位毫秒；略大于 Rust 侧 10 秒，让 Rust 的错误先返回。 */
 const ACTION_TIMEOUT_MS = 12_000;
 
-/** 下载超时，单位毫秒。产物可能有几十 MB，且包含 base64 解码与落盘。 */
+/** 下载超时，单位毫秒。产物可能有几十 MB，包含进程内读盘校验与落盘。 */
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 
 /**
@@ -156,7 +156,7 @@ export async function deletePayload(id: string, gateway: PayloadGateway = defaul
 /**
  * 下载产物到系统下载目录。
  *
- * 落盘在 Rust 命令层完成（解 base64 信封 → 写文件），前端只拿绝对路径。
+ * 落盘在 Rust 命令层进程内直接完成（原始字节直写文件），前端只拿绝对路径。
  *
  * @param payload 载荷记录；只用 id 与 name
  * @param gateway 命令入口，测试可注入假实现

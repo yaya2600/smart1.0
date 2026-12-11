@@ -1,10 +1,10 @@
-# Havoc C2 Attribution
+# Havoc Attribution
 
-This project is a Rust rewrite of the [Havoc C2 framework](https://github.com/HavocFramework/Havoc)
+This project is a Rust rewrite of the [Havoc framework](https://github.com/HavocFramework/Havoc)
 by [@C5pider](https://github.com/C5pider), licensed under the
 [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.html).
 
-Red Cell C2 maintains Demon agent protocol compatibility and includes the
+SmartLink maintains Demon agent protocol compatibility and includes the
 following files that originate from or are derived from the Havoc project:
 
 ## Included Havoc-derived files

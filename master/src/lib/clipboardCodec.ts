@@ -123,7 +123,7 @@ export function encodeClipboardRequest(op: 0 | 1, text = ""): Uint8Array {
  *
  * 正常路径下页面并不需要它：core 的 `handle_clipboard_callback` 已经把
  * 状态翻译成 `response_type`（Good / Info / Error），正文放进 `output`。
- * 保留解码器是为了单测与故障排查——拿到原始 base64 时能自己验一遍。
+ * 保留解码器是为了单测与故障排查——拿到原始字节流时能自己验一遍。
  *
  * @throws RangeError 长度不足、长度字段与实际不符、超过上限、状态码未知、UTF-8 非法
  */
