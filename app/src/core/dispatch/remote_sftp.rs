@@ -92,6 +92,26 @@ pub(super) async fn sftp_read(core: &Core, params: &Value) -> Result<Value, Tool
     }))
 }
 
+/// 直接按原始字节写入 SFTP 文件片段（零 Base64、零 JSON 反射）。
+pub(super) async fn sftp_write_bytes(
+    core: &Core,
+    session_id: u64,
+    path: &str,
+    offset: u64,
+    truncate: bool,
+    data: &[u8],
+) -> Result<Value, ToolError> {
+    if session_id < MIN_SESSION_ID {
+        return Err(ToolError::invalid("参数 `sessionId` 必须是正整数"));
+    }
+    let id = RemoteSessionId(session_id);
+    core.remote_sftp
+        .write_chunk(id, path, offset, data, truncate)
+        .await
+        .map_err(|error| tool_error(session_id, "write", &error))?;
+    Ok(json!({ "ok": true }))
+}
+
 /// 从 `offset` 起写一段；`dataBase64` 是二进制安全入参，这里权威解码一次。
 pub(super) async fn sftp_write(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let session_id = req_u64(params, "sessionId", MIN_SESSION_ID)?;
@@ -102,12 +122,7 @@ pub(super) async fn sftp_write(core: &Core, params: &Value) -> Result<Value, Too
     let data = BASE64
         .decode(data_base64.as_bytes())
         .map_err(|error| ToolError::invalid(format!("`dataBase64` 不是合法 base64：{error}")))?;
-    let id = RemoteSessionId(session_id);
-    core.remote_sftp
-        .write_chunk(id, path, offset, &data, truncate)
-        .await
-        .map_err(|error| tool_error(session_id, "write", &error))?;
-    Ok(json!({ "ok": true }))
+    sftp_write_bytes(core, session_id, path, offset, truncate, &data).await
 }
 
 /// 新建远端目录。

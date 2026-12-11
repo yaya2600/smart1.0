@@ -26,12 +26,6 @@ const UPLOAD_SUB_COMMAND: &str = "upload";
 /// 文件系统下载子命令；取值口径与上传一致。
 const DOWNLOAD_SUB_COMMAND: &str = "download";
 
-/// 上传参数里远端路径与正文之间的分隔符。
-///
-/// `upload_remote_path` 按第一个分号切、`upload_content` 按第二个分号切，
-/// 因此两段必须由本文件拼出；正文本身是 base64，字符集不含分号，天然安全。
-const UPLOAD_ARGUMENT_SEPARATOR: char = ';';
-
 /// agent 任务入队失败时返回给 AI 工具的错误码。
 const AGENT_TASK_FAILED: &str = "AGENT_TASK_FAILED";
 
@@ -148,46 +142,6 @@ pub(crate) async fn upload_bytes(
     Ok(json!({ "task_id": task_id, "queued_jobs": queued_jobs }))
 }
 
-/// 把 base64 内容上传到 agent 侧路径。
-///
-/// 参数形状与 `core/src/agent_tasks/upload.rs` 的解析逻辑一一对应：
-/// `Arguments` 是「base64(远端路径);base64(正文)」两段，正文由上层编码好，
-/// 这里原样拼进去，不再多解码一次。
-pub(super) async fn agent_upload(
-    core: &Core,
-    agent_id: &str,
-    remote_path: &str,
-    content_base64: &str,
-) -> Result<Value, ToolError> {
-    // 先按 Demon 的 agent id 规则解析一次：格式错误当场返回参数错误，
-    // 不让它拖到 job 编码阶段才失败。
-    let parsed_agent_id = parse_agent_id(agent_id)
-        .map_err(|error| ToolError::invalid(format!("agent_id 不合法：{error}")))?;
-    let task_id = next_task_id();
-    let arguments =
-        format!("{}{UPLOAD_ARGUMENT_SEPARATOR}{content_base64}", BASE64.encode(remote_path));
-
-    let task = AgentTaskInfo {
-        task_id: task_id.clone(),
-        command_line: format!("upload {remote_path}"),
-        demon_id: format!("{parsed_agent_id:0width$X}", width = DEMON_ID_HEX_WIDTH),
-        command_id: u32::from(DemonCommand::CommandFs).to_string(),
-        sub_command: Some(UPLOAD_SUB_COMMAND.to_owned()),
-        arguments: Some(arguments),
-        ..AgentTaskInfo::default()
-    };
-
-    let queued_jobs = enqueue_task(core, task).await?;
-    info!(
-        agent_id = %agent_id,
-        task_id = %task_id,
-        queued_jobs,
-        "agent 上传任务已入队"
-    );
-
-    Ok(json!({ "task_id": task_id, "queued_jobs": queued_jobs }))
-}
-
 /// 从 agent 侧路径下载文件（明文 `Path` 直传，零 Base64）。
 pub(super) async fn agent_download(
     core: &Core,
@@ -251,12 +205,15 @@ pub(super) async fn handle(
     Some(out)
 }
 
-/// `agent.upload` 的参数包装：`{id, remote_path, content_base64}`。
+/// `agent.upload` 的参数包装：`{id, remote_path, content_base64}`，一次解码后直走原始字节上传。
 async fn upload_by_param(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let agent_id = param_required_str(params, AGENT_ID_PARAM)?;
     let remote_path = param_required_str(params, REMOTE_PATH_PARAM)?;
     let content_base64 = param_required_str(params, CONTENT_BASE64_PARAM)?;
-    agent_upload(core, agent_id, remote_path, content_base64).await
+    let bytes = BASE64
+        .decode(content_base64.as_bytes())
+        .map_err(|error| ToolError::invalid(format!("content_base64 不是合法 base64：{error}")))?;
+    upload_bytes(core, agent_id, remote_path, &bytes).await
 }
 
 /// `agent.download` 的参数包装：`{id, remote_path}`。

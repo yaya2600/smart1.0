@@ -45,8 +45,6 @@ const ARG_TO: &str = "to";
 const COMMAND_LIST: &str = "remote.sftp_list";
 /// 会话命令名：按偏移读一段。
 const COMMAND_READ: &str = "remote.sftp_read";
-/// 会话命令名：按偏移写一段。
-const COMMAND_WRITE: &str = "remote.sftp_write";
 /// 会话命令名：新建目录。
 const COMMAND_MKDIR: &str = "remote.sftp_mkdir";
 /// 会话命令名：删除文件或目录。
@@ -193,24 +191,22 @@ pub async fn run_write(core: &dyn CoreDispatch, args: &Value) -> Result<ToolOutc
 
     let text = optional_raw_string(args, ARG_TEXT)?;
     let raw_base64 = optional_raw_string(args, ARG_DATA_BASE64)?;
-    let data_base64 = match (text, raw_base64) {
+    let decoded = match (text, raw_base64) {
         (Some(_), Some(_)) => {
             return Err(ToolError::invalid(format!(
                 "`{ARG_TEXT}` 与 `{ARG_DATA_BASE64}` 不能同时给出，请二选一"
             )));
         }
-        (Some(plain), None) => BASE64.encode(plain.as_bytes()),
-        (None, Some(encoded)) => encoded,
+        (Some(plain), None) => plain.into_bytes(),
+        (None, Some(encoded)) => BASE64.decode(encoded.as_bytes()).map_err(|error| {
+            ToolError::invalid(format!("`{ARG_DATA_BASE64}` 不是合法 base64：{error}"))
+        })?,
         (None, None) => {
             return Err(ToolError::invalid(format!(
                 "必须给出 `{ARG_TEXT}` 或 `{ARG_DATA_BASE64}` 之一作为写入内容"
             )));
         }
     };
-    // 形状错误在工具层就拒掉，避免把脏数据一路送到协议层；写方向超限必须显式报错。
-    let decoded = BASE64.decode(data_base64.as_bytes()).map_err(|error| {
-        ToolError::invalid(format!("`{ARG_DATA_BASE64}` 不是合法 base64：{error}"))
-    })?;
     if decoded.len() > MAX_LEN_USIZE {
         return Err(ToolError::api(
             "SFTP_TOO_LARGE",
@@ -218,16 +214,14 @@ pub async fn run_write(core: &dyn CoreDispatch, args: &Value) -> Result<ToolOutc
         ));
     }
 
+    let bytes_len = decoded.len();
     let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_WRITE.to_owned(),
-            params: json!({
-                ARG_SESSION_ID: session_id,
-                ARG_PATH: path,
-                ARG_OFFSET: offset,
-                ARG_TRUNCATE: truncate,
-                ARG_DATA_BASE64: data_base64,
-            }),
+        .dispatch(CoreCommand::RemoteSftpWrite {
+            session_id,
+            path: path.to_owned(),
+            offset,
+            truncate,
+            data: decoded,
         })
         .await?;
 
@@ -235,7 +229,7 @@ pub async fn run_write(core: &dyn CoreDispatch, args: &Value) -> Result<ToolOutc
         target: crate::remote::REMOTE_LOG_TARGET,
         tool = super::TOOL_REMOTE_SFTP_WRITE,
         session_id,
-        bytes = decoded.len(),
+        bytes = bytes_len,
         offset,
         truncate,
         "写入 SFTP 文件片段"
@@ -247,7 +241,7 @@ pub async fn run_write(core: &dyn CoreDispatch, args: &Value) -> Result<ToolOutc
             (FIELD_SESSION_ID, json!(session_id)),
             (FIELD_PATH, json!(path)),
             (FIELD_OFFSET, json!(offset)),
-            (FIELD_BYTES, json!(decoded.len())),
+            (FIELD_BYTES, json!(bytes_len)),
             (FIELD_TRUNCATE, json!(truncate)),
         ],
     )))

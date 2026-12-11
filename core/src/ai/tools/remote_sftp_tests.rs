@@ -108,20 +108,24 @@ async fn read_truncates_text_preview_and_keeps_base64() {
     assert_eq!(params["offset"], 0);
 }
 
-/// write 的明文 `text` 在工具层转成 base64，缺省 offset=0 / truncate=false。
+/// write 的明文 `text` 直接以原始字节发往 `CoreCommand::RemoteSftpWrite`（零 Base64）。
 #[tokio::test]
-async fn write_text_becomes_base64() {
-    let core = ScriptedCore::new(Ok(json!({ "bytes": 5 })));
+async fn write_text_sends_raw_bytes_without_base64() {
+    let core = ScriptedCore::new(Ok(json!({ "ok": true })));
     run_write(&core, &json!({ "sessionId": 7, "path": "/a.txt", "text": "hello" }))
         .await
         .expect("写入成功");
 
-    let (command, params) = one_command(&core);
-    assert_eq!(command, COMMAND_WRITE);
-    assert_eq!(params["dataBase64"], BASE64.encode(b"hello"));
-    assert_eq!(params["offset"], 0);
-    assert_eq!(params["truncate"], false);
-    assert_eq!(core.take_seen().len(), 0, "命令已被 one_command 取走");
+    assert_eq!(
+        core.take_seen(),
+        vec![CoreCommand::RemoteSftpWrite {
+            session_id: 7,
+            path: "/a.txt".to_owned(),
+            offset: 0,
+            truncate: false,
+            data: b"hello".to_vec(),
+        }]
+    );
 }
 
 /// write 同时给 text 与 dataBase64 直接报错，且不下发命令。

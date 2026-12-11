@@ -120,8 +120,8 @@ impl CoreDispatch for Core {
                 CoreCommand::LootList { kind, agent_id, limit } => {
                     loot::list_for_tool(self, &kind, &agent_id, limit).await
                 }
-                CoreCommand::AgentUpload { agent_id, remote_path, content_base64 } => {
-                    transfer::agent_upload(self, &agent_id, &remote_path, &content_base64).await
+                CoreCommand::AgentUpload { agent_id, remote_path, content } => {
+                    transfer::upload_bytes(self, &agent_id, &remote_path, &content).await
                 }
                 CoreCommand::AgentDownload { agent_id, remote_path } => {
                     transfer::agent_download(self, &agent_id, &remote_path).await
@@ -142,6 +142,10 @@ impl CoreDispatch for Core {
                 }
                 CoreCommand::RdpProbe { session_id, reset, rect } => {
                     rdp_probe::rdp_probe(self, session_id, reset, rect)
+                }
+                CoreCommand::RemoteSftpWrite { session_id, path, offset, truncate, data } => {
+                    remote_sftp::sftp_write_bytes(self, session_id, &path, offset, truncate, &data)
+                        .await
                 }
                 CoreCommand::SessionCommand { command, params } => {
                     session(self, &command, &params).await

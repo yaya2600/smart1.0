@@ -117,16 +117,15 @@ fn cli_format_to_havoc(format: &str) -> Result<&'static str, String> {
     }
 }
 
-/// agent 名归一化为 PascalCase（大小写不敏感）。
+/// agent 名归一化为 PascalCase（大小写不敏感；仅支持 Specter / Phantom / Archon）。
 fn normalize_agent_type(agent: &str) -> Result<&'static str, String> {
     match agent.to_ascii_lowercase().as_str() {
-        "demon" => Ok("Demon"),
         "archon" => Ok("Archon"),
         "phantom" => Ok("Phantom"),
         "specter" => Ok("Specter"),
-        other => Err(format!(
-            "unsupported agent type '{other}': expected demon, archon, phantom, or specter"
-        )),
+        other => {
+            Err(format!("unsupported agent type '{other}': expected specter, phantom, or archon"))
+        }
     }
 }
 
@@ -714,19 +713,18 @@ mod tests {
     /// agent 名大小写不敏感，统一归一化成 PascalCase。
     #[test]
     fn normalize_agent_type_is_case_insensitive() {
-        assert_eq!(normalize_agent_type("demon").unwrap(), "Demon");
-        assert_eq!(normalize_agent_type("DEMON").unwrap(), "Demon");
         assert_eq!(normalize_agent_type("Archon").unwrap(), "Archon");
         assert_eq!(normalize_agent_type("phantom").unwrap(), "Phantom");
         assert_eq!(normalize_agent_type("SPECTER").unwrap(), "Specter");
     }
 
-    /// 未知 agent 报错时统一用小写值，避免同一输入出现两种写法。
+    /// 未知 agent（含已下线的 demon）报错时统一用小写值，避免同一输入出现两种写法。
     #[test]
     fn normalize_agent_type_rejects_unknown_values() {
         let error = normalize_agent_type("Ghost").unwrap_err();
         assert!(error.contains("'ghost'"), "{error}");
-        assert!(error.contains("expected demon, archon, phantom, or specter"), "{error}");
+        assert!(error.contains("expected specter, phantom, or archon"), "{error}");
+        assert!(normalize_agent_type("demon").is_err());
     }
 
     /// 白名单内的字符原样保留，空格、括号与常见符号不会被清洗掉。

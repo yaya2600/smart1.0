@@ -72,14 +72,14 @@ pub enum CoreCommand {
         /// 单页条数上限。
         limit: u32,
     },
-    /// 向 agent 上传文件。
+    /// 向 agent 上传文件（原始字节直传，零 Base64）。
     AgentUpload {
         /// 8 位大写十六进制 agent ID。
         agent_id: String,
         /// agent 侧的目标路径。
         remote_path: String,
-        /// 文件内容的 base64 编码；wire 协议本就按 base64 传输，这里保持原样。
-        content_base64: String,
+        /// 文件原始字节内容。
+        content: Vec<u8>,
     },
     /// 从 agent 下载文件。
     AgentDownload {
@@ -106,6 +106,19 @@ pub enum CoreCommand {
         name: String,
         /// 启动或停止。
         action: ListenerAction,
+    },
+    /// 向 SFTP 远端文件按偏移写入原始字节（零 Base64、零 JSON 反射）。
+    RemoteSftpWrite {
+        /// 远程会话 ID。
+        session_id: u64,
+        /// 远端绝对路径。
+        path: String,
+        /// 起始写入偏移（字节）。
+        offset: u64,
+        /// true 表示先截断再写入。
+        truncate: bool,
+        /// 待写入的原始字节。
+        data: Vec<u8>,
     },
     /// 通用会话命令：命令名 + 已归一化的 JSON 参数。
     ///

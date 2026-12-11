@@ -1,8 +1,5 @@
 //! Havoc Demon protocol enum definitions.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-
 use super::DemonProtocolError;
 
 /// Decimal string representation of `DemonCommand::CommandProc` (0x1010 = 4112).
@@ -10,11 +7,9 @@ use super::DemonProtocolError;
 /// Used as the `CommandID` field in the agent task JSON wire format.
 pub const COMMAND_PROC_CREATE_ID: &str = "4112";
 
-/// Default full path to `cmd.exe` in `CommandProc` create tasks (`program` field).
+/// `CommandProc` 创建进程任务默认调用的 `cmd.exe` 完整路径（`program` 字段）。
 ///
-/// [`format_proc_create_args`] sets this as `lpApplicationName` and supplies a
-/// separate `/c …` UTF-8 line (base64) for `lpCommandLine`, so Demon can spawn CMD
-/// with an empty `%PATH%` without duplicating an executable token in both fields.
+/// 传绝对路径作为 `lpApplicationName`，即便目标环境 `%PATH%` 被清空也能定位 `cmd.exe`。
 pub const WINDOWS_CMD_EXE_PATH: &str = r"C:\Windows\System32\cmd.exe";
 
 /// Decimal string representation of `DemonCommand::CommandScreenshot` (2510).
@@ -27,52 +22,6 @@ pub const COMMAND_SCREEN_STREAM_ID: &str = "2590";
 
 /// Decimal string representation of `DemonCommand::CommandSleep` (11).
 pub const COMMAND_SLEEP_ID: &str = "11";
-
-/// Build a base64-encoded payload for a `CommandSleep` task.
-///
-/// Wire format: two little-endian `u32` values — `[sleep_delay, sleep_jitter]`.
-/// The result is suitable for the `PayloadBase64` extra field.
-pub fn format_sleep_payload_base64(delay_secs: u32, jitter_percent: u32) -> String {
-    let mut buf = Vec::with_capacity(8);
-    buf.extend_from_slice(&delay_secs.to_le_bytes());
-    buf.extend_from_slice(&jitter_percent.to_le_bytes());
-    BASE64_STANDARD.encode(&buf)
-}
-
-/// Build the semicolon-delimited `Args` value for a `CommandProc` create task.
-///
-/// Wire format: `{state};{verbose};{piped};{program};{base64_args}`
-///
-/// Uses Havoc’s split: [`WINDOWS_CMD_EXE_PATH`] as `program` (`lpApplicationName`)
-/// so `CreateProcessW` resolves `cmd.exe` even when `%PATH%` is empty.
-///
-/// The base64 args are UTF-8 shaped as `/c <command_line>` — the **`/c`** switch
-/// and payload only (`lpCommandLine`, after the executable is fixed by
-/// `lpApplicationName`). Repeating a second quoted `"…\cmd.exe"` in `lpCommandLine`
-/// duplicates the interpreter token and has regressed piping / output capture on
-/// the stock Demon implant on some Windows builds.
-///
-/// If the operator line already begins with `cmd.exe /c` (ASCII case-insensitive),
-/// that prefix is stripped so we do not nest another CMD instance.
-pub fn format_proc_create_args(command_line: &str) -> String {
-    const CMD_EXE_C: &[u8] = b"cmd.exe /c";
-    let trimmed = command_line.trim_start();
-    let inner = if trimmed
-        .as_bytes()
-        .get(..CMD_EXE_C.len())
-        .is_some_and(|head| head.eq_ignore_ascii_case(CMD_EXE_C))
-    {
-        trimmed.get(CMD_EXE_C.len()..).unwrap_or("").trim_start()
-    } else {
-        trimmed
-    };
-    let inner = inner.trim_end();
-    // Always include ASCII space after `/c`; empty remainder → `/c ` so our
-    // Phantom Havoc-compat shim still matches the `/c ` prefix.
-    let cmd_tail = format!("/c {}", inner);
-    let encoded = BASE64_STANDARD.encode(cmd_tail.as_bytes());
-    format!("0;TRUE;TRUE;{};{encoded}", WINDOWS_CMD_EXE_PATH)
-}
 
 macro_rules! protocol_enum {
     (
@@ -533,54 +482,8 @@ mod tests {
     }
 
     #[test]
-    fn format_proc_create_args_wraps_in_cmd_exe() {
-        let args = format_proc_create_args("whoami");
-        let encoded = BASE64_STANDARD.encode("/c whoami".as_bytes());
-        assert_eq!(args, format!("0;TRUE;TRUE;{WINDOWS_CMD_EXE_PATH};{encoded}"));
-    }
-
-    #[test]
-    fn format_proc_create_args_wraps_builtins() {
-        let args = format_proc_create_args("echo hello");
-        let encoded = BASE64_STANDARD.encode("/c echo hello".as_bytes());
-        assert_eq!(args, format!("0;TRUE;TRUE;{WINDOWS_CMD_EXE_PATH};{encoded}"));
-    }
-
-    #[test]
-    fn format_proc_create_args_empty_command() {
-        let args = format_proc_create_args("");
-        let encoded = BASE64_STANDARD.encode("/c ".as_bytes());
-        assert_eq!(args, format!("0;TRUE;TRUE;{WINDOWS_CMD_EXE_PATH};{encoded}"));
-    }
-
-    #[test]
-    fn format_proc_create_args_normalizes_existing_cmd_exe_c_prefix() {
-        let args = format_proc_create_args("cmd.exe /c dir /s");
-        let encoded = BASE64_STANDARD.encode("/c dir /s".as_bytes());
-        assert_eq!(args, format!("0;TRUE;TRUE;{WINDOWS_CMD_EXE_PATH};{encoded}"));
-    }
-
-    #[test]
-    fn format_proc_create_args_normalizes_cmd_prefix_case_insensitive() {
-        let args = format_proc_create_args("CMD.EXE /c whoami");
-        let encoded = BASE64_STANDARD.encode("/c whoami".as_bytes());
-        assert_eq!(args, format!("0;TRUE;TRUE;{WINDOWS_CMD_EXE_PATH};{encoded}"));
-    }
-
-    #[test]
     fn command_sleep_id_matches_enum() {
         let expected = u32::from(DemonCommand::CommandSleep).to_string();
         assert_eq!(COMMAND_SLEEP_ID, expected);
-    }
-
-    #[test]
-    fn format_sleep_payload_base64_encodes_correctly() {
-        let b64 = format_sleep_payload_base64(30, 50);
-        let decoded = BASE64_STANDARD.decode(b64).unwrap();
-        assert_eq!(decoded.len(), 8);
-        let delay = u32::from_le_bytes(decoded[0..4].try_into().unwrap());
-        let jitter = u32::from_le_bytes(decoded[4..8].try_into().unwrap());
-        assert_eq!(delay, 30);
-        assert_eq!(jitter, 50);
     }
 }

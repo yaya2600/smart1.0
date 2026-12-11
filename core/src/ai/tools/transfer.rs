@@ -56,24 +56,20 @@ async fn upload(
 ) -> Result<ToolOutcome, ToolError> {
     let limit = reader.optional_u64("max_bytes", 1, u64::MAX)?.unwrap_or(MAX_UPLOAD_BYTES);
 
-    // 已给 base64 时保留原串，省掉一次「解码再编码」的内存往返；
-    // 只有从本地文件读入才编码一次。两条路径都要先拿到真实字节数做上限检查。
-    let (size_bytes, content_base64) =
-        if let Some(encoded) = reader.optional_str("content_base64")? {
-            let decoded = BASE64
-                .decode(encoded)
-                .map_err(|e| ToolError::invalid(format!("content_base64 不是合法 base64：{e}")))?;
-            (decoded.len(), encoded.to_owned())
-        } else {
-            let local = reader
-                .optional_str("local_path")?
-                .ok_or_else(|| ToolError::invalid("upload 需要 local_path 或 content_base64"))?;
-            let bytes = tokio::fs::read(local)
-                .await
-                .map_err(|e| ToolError::invalid(format!("读取 {local} 失败：{e}")))?;
-            let size = bytes.len();
-            (size, BASE64.encode(&bytes))
-        };
+    // 直接拿到原始字节切片：本地文件零 Base64 编码，直接传给 `CoreCommand::AgentUpload`。
+    let content = if let Some(encoded) = reader.optional_str("content_base64")? {
+        BASE64
+            .decode(encoded)
+            .map_err(|e| ToolError::invalid(format!("content_base64 不是合法 base64：{e}")))?
+    } else {
+        let local = reader
+            .optional_str("local_path")?
+            .ok_or_else(|| ToolError::invalid("upload 需要 local_path 或 content_base64"))?;
+        tokio::fs::read(local)
+            .await
+            .map_err(|e| ToolError::invalid(format!("读取 {local} 失败：{e}")))?
+    };
+    let size_bytes = content.len();
 
     if size_bytes as u64 > limit {
         return Err(ToolError::invalid(format!("文件 {size_bytes} 字节，超过上限 {limit} 字节")));
@@ -83,7 +79,7 @@ async fn upload(
         .dispatch(CoreCommand::AgentUpload {
             agent_id: agent.to_owned(),
             remote_path: remote_path.to_owned(),
-            content_base64,
+            content,
         })
         .await?;
 
@@ -337,7 +333,7 @@ mod tests {
                 CoreCommand::AgentUpload {
                     agent_id: "06CD91F6".to_owned(),
                     remote_path: "C:\\tmp\\a.txt".to_owned(),
-                    content_base64: "aGVsbG8=".to_owned(),
+                    content: b"hello".to_vec(),
                 },
                 CoreCommand::AgentTaskStatus {
                     agent_id: "06CD91F6".to_owned(),
@@ -370,8 +366,8 @@ mod tests {
         .expect("上传成功");
 
         match &core.take_seen()[0] {
-            CoreCommand::AgentUpload { content_base64, .. } => {
-                assert_eq!(content_base64, "aGk=");
+            CoreCommand::AgentUpload { content, .. } => {
+                assert_eq!(content, b"hi");
             }
             other => panic!("期望 AgentUpload，实际 {other:?}"),
         }
