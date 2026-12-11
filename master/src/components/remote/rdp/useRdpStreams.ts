@@ -3,8 +3,14 @@
 import { useEffect, useRef, useState, type MutableRefObject, type RefObject } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { CMD } from "../../../lib/commands";
+import { useToast } from "../../ui/toast";
 import { isAudioMuted, subscribeAudioMuted } from "./audioMute";
-import { installClipboardBridge, type ClipboardBridge } from "./clipboard";
+import {
+  installClipboardBridge,
+  type ClipboardBridge,
+  type RdpClipboardPayload,
+  type SystemClipboardContent,
+} from "./clipboard";
 import { parseFrameUpdate } from "./frameProtocol";
 import { createRdpAudioPlayer, type RdpAudioPlayer } from "./rdpAudio";
 import { createRdpFrameSink, type RdpFrameSink } from "./rdpRenderer";
@@ -50,6 +56,9 @@ export function useRdpStreams({
   sendPasteKeys,
   cancelPaste,
 }: UseRdpStreamsOptions): RdpStreamsState {
+  const toast = useToast();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
   const sequenceRef = useRef(0);
   const sinkWarnedRef = useRef(false);
   const frameCountRef = useRef(0);
@@ -153,24 +162,29 @@ export function useRdpStreams({
 
     const bridge = installClipboardBridge({
       pushText: (text) => invoke<void>(CMD.remoteRdpClipboardSet, { sessionId, text }),
+      pushFiles: (paths) => invoke<void>(CMD.remoteRdpClipboardSetFiles, { sessionId, paths }),
       pasteKeys: sendPasteKeys,
       onPasteCancel: cancelPaste,
       isActive: () => aliveRef.current && activeRef.current,
-      readSystemText: () => invoke<string>(CMD.systemClipboardReadText),
+      readSystemClipboard: () => invoke<SystemClipboardContent>(CMD.systemClipboardRead),
       writeSystemText: (text) => invoke<void>(CMD.systemClipboardWriteText, { text }),
+      writeSystemFiles: (paths) => invoke<void>(CMD.systemClipboardWriteFiles, { paths }),
+      onRemoteFilesSynced: (count) => {
+        toastRef.current(`已同步 ${count} 个远端文件到本机剪贴板，可直接粘贴`, "info");
+      },
     });
     bridgeRef.current = bridge;
 
-    const channel = new Channel<string>();
-    channel.onmessage = (text) => {
+    const channel = new Channel<RdpClipboardPayload>();
+    channel.onmessage = (payload) => {
       if (cancelled) return;
       try {
-        bridge.acceptRemoteText(text);
+        bridge.acceptRemotePayload(payload);
       } catch (error: unknown) {
         console.warn("RDP 剪贴板回流处理异常：", error);
       }
     };
-    void invoke<void>(CMD.remoteRdpClipboardAttach, { sessionId, onText: channel }).catch(
+    void invoke<void>(CMD.remoteRdpClipboardAttach, { sessionId, onPayload: channel }).catch(
       (error: unknown) => {
         if (!cancelled) console.warn("RDP 剪贴板通道订阅失败：", error);
       },

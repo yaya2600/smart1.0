@@ -28,7 +28,7 @@ use ironrdp_rdpsnd::client::{Rdpsnd, RdpsndDvcState};
 
 use super::RdpConnectOptions;
 use super::audio::{AudioBackend, AudioSvcChannel};
-use super::clipboard::ClipboardBackend;
+use super::clipboard::{ClipboardBackend, RdpClipboardPayload};
 use super::error::{RDP_CLOSED, RDP_CONNECT_FAILED, RDP_INPUT_FAILED, RdpError};
 use super::frame::{FrameUpdate, clamp_desktop_size};
 use super::pointer::RdpPointer;
@@ -122,10 +122,10 @@ pub struct RdpConnection {
     ///
     /// 指针是可选增强：命令层按需取一次，取不到就保持当前浏览器光标。
     pointer_rx: AsyncMutex<mpsc::Receiver<RdpPointer>>,
-    /// 远端剪贴板文本；CLIPRDR 收到远端 `FormatDataResponse` 后回流到这里。
+    /// 远端剪贴板载荷（文本或已暂存落盘的文件路径列表）。
     ///
     /// 与帧通道同样用异步锁串行化消费：`recv()` 需要 `&mut Receiver`。
-    clipboard_rx: AsyncMutex<mpsc::Receiver<String>>,
+    clipboard_rx: AsyncMutex<mpsc::Receiver<RdpClipboardPayload>>,
     /// 远端声音 PCM 块；RDPSND 动态通道收到 `wave` 后回流到这里。
     ///
     /// 同样是异步锁 + 单消费者；前端按块取走交给 `AudioContext` 排队回放。
@@ -163,7 +163,7 @@ impl RdpConnection {
 
         // 剪贴板后端要在握手前建好：CLIPRDR 是静态通道，能力协商时就已注册。
         let (clipboard_tx, clipboard_rx) = mpsc::channel(CLIPBOARD_CHANNEL_CAPACITY);
-        let clipboard_backend = Box::new(ClipboardBackend::new(clipboard_tx));
+        let clipboard_backend = Box::new(ClipboardBackend::new(session_id, clipboard_tx));
         // 声音两条通道并行挂：Windows 8+ 只有多传输 UDP 隧道才开 `AUDIO_PLAYBACK_DVC`，
         // 没有隧道时服务端退回静态 `RDPSND`。只挂 DVC 会协商成功却一块 wave 都收不到。
         // 两条通道都挂单调时钟，确保 WaveConfirm 回报准确的渲染延迟而非恒零。
@@ -353,16 +353,19 @@ impl RdpConnection {
         }
     }
 
-    /// 取一次远端剪贴板文本；返回 `None` 表示这段时间远端没复制新内容。
+    /// 取一次远端剪贴板载荷（文本或文件列表）；返回 `None` 表示这段时间远端没复制新内容。
     ///
     /// 与 `next_pointer` 同一套存活判定：发送端消失说明会话任务已退出。
-    pub async fn next_clipboard(&self, timeout: Duration) -> Result<Option<String>, RdpError> {
+    pub async fn next_clipboard(
+        &self,
+        timeout: Duration,
+    ) -> Result<Option<RdpClipboardPayload>, RdpError> {
         if !self.alive.load(Ordering::SeqCst) {
             return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
         }
         let mut receiver = self.clipboard_rx.lock().await;
         match tokio::time::timeout(timeout, receiver.recv()).await {
-            Ok(Some(text)) => Ok(Some(text)),
+            Ok(Some(payload)) => Ok(Some(payload)),
             Ok(None) => {
                 self.alive.store(false, Ordering::SeqCst);
                 Err(RdpError::new(RDP_CLOSED, "连接已关闭"))
@@ -407,6 +410,29 @@ impl RdpConnection {
             "RDP 本地剪贴板已提交"
         );
         let command = SessionCommand::ClipboardText(text);
+        tokio::time::timeout(RDP_CMD_SEND_TIMEOUT, self.cmd_tx.send(command))
+            .await
+            .map_err(|_| RdpError::new(RDP_INPUT_FAILED, "RDP 剪贴板命令通道拥塞（3 秒未入队）"))?
+            .map_err(|_| RdpError::new(RDP_CLOSED, "会话任务已退出"))?;
+        Ok(())
+    }
+
+    /// 把本地剪贴板文件路径列表交给远端（文件复制方向）。
+    pub async fn set_clipboard_files(&self, paths: Vec<String>) -> Result<(), RdpError> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err(RdpError::new(RDP_CLOSED, "连接已关闭"));
+        }
+        if paths.is_empty() {
+            return Ok(());
+        }
+        info!(
+            target: REMOTE_LOG_TARGET,
+            session_id = self.session_id,
+            host = %self.host,
+            count = paths.len(),
+            "RDP 本地文件剪贴板已提交"
+        );
+        let command = SessionCommand::ClipboardFiles(paths);
         tokio::time::timeout(RDP_CMD_SEND_TIMEOUT, self.cmd_tx.send(command))
             .await
             .map_err(|_| RdpError::new(RDP_INPUT_FAILED, "RDP 剪贴板命令通道拥塞（3 秒未入队）"))?

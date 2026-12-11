@@ -88,23 +88,43 @@ pub(super) fn flush_cliprdr_actions(
 
     let ready = client.is_ready();
 
-    // ① 读一次状态。所有排队的 `FormatDataResponse` 一次性按 FIFO 取走，
-    //    避免连续收到多个 `FormatDataRequest` 时覆盖丢失应答。
-    let Some((want_format_list, has_pending_text, need_announce, responses, want_paste_format)) =
-        client.downcast_backend_mut::<ClipboardBackend>().map(|backend| {
-            let responses = if ready {
-                std::mem::take(&mut backend.pending_responses)
-            } else {
-                VecDeque::new()
-            };
-            (
-                backend.want_format_list,
-                backend.pending_text.is_some(),
-                backend.pending_text.is_some() && !backend.announced,
-                responses,
-                backend.want_paste_format,
-            )
-        })
+    // ① 读一次状态。所有排队的文本应答、文件应答与文件拉取请求一次性按 FIFO 取走，
+    //    避免连续请求覆盖丢失。
+    let Some((
+        want_format_list,
+        has_pending_text,
+        pending_files,
+        supports_file_clip,
+        need_announce,
+        responses,
+        file_responses,
+        file_requests,
+        want_paste_format,
+    )) = client.downcast_backend_mut::<ClipboardBackend>().map(|backend| {
+        let responses =
+            if ready { std::mem::take(&mut backend.pending_responses) } else { VecDeque::new() };
+        let file_responses = if ready {
+            std::mem::take(&mut backend.pending_file_responses)
+        } else {
+            VecDeque::new()
+        };
+        let file_requests = if ready {
+            std::mem::take(&mut backend.pending_file_requests)
+        } else {
+            VecDeque::new()
+        };
+        (
+            backend.want_format_list,
+            backend.pending_text_chars().is_some(),
+            backend.pending_file_descriptors(),
+            backend.supports_file_clipboard(),
+            backend.pending_local.is_some() && !backend.announced,
+            responses,
+            file_responses,
+            file_requests,
+            backend.want_paste_format,
+        )
+    })
     else {
         return;
     };
@@ -118,40 +138,80 @@ pub(super) fn flush_cliprdr_actions(
         info!(target: REMOTE_LOG_TARGET, host = %host, "RDP 剪贴板通道已就绪（Ready）");
     }
 
-    // ② 通告本地格式表。握手阶段 `want_format_list` 负责推动进入 Ready；
-    //    本地新文本 `need_announce` 严格受 `ready` 门控（[MS-RDPECLIP] 1.3.2.1）。
+    // ② 通告本地格式表。
+    //    - 握手阶段（`!ready && want_format_list`）：`initiate_file_copy` 要求先 Ready，
+    //      因此握手先发文本或空格式表，文件留到 Ready 后下一轮立刻 `initiate_file_copy`；
+    //    - Ready 后：本地内容为文件时走 `initiate_file_copy`，为文本时走 `initiate_copy`。
     if should_initiate_copy(want_format_list, need_announce, ready) {
-        let formats: &[_] = if has_pending_text { &TEXT_FORMATS } else { &[] };
-        match client.initiate_copy(formats) {
-            Ok(messages) => {
-                let mut announced_chars = 0usize;
+        if ready && let Some(descriptors) = pending_files {
+            if !supports_file_clip {
                 if let Some(backend) = client.downcast_backend_mut::<ClipboardBackend>() {
                     backend.want_format_list = false;
-                    if let Some(text) = backend.pending_text.as_ref() {
-                        backend.announced = true;
-                        announced_chars = text.chars().count();
-                    }
+                    backend.announced = true;
                 }
-                if need_announce && ready {
-                    info!(
+                warn!(
+                    target: REMOTE_LOG_TARGET,
+                    host = %host,
+                    files = descriptors.len(),
+                    "RDP 远端未协商 STREAM_FILECLIP_ENABLED，无法通告本地文件剪贴板"
+                );
+            } else {
+                let count = descriptors.len();
+                match client.initiate_file_copy(descriptors) {
+                    Ok(messages) => {
+                        if let Some(backend) = client.downcast_backend_mut::<ClipboardBackend>() {
+                            backend.want_format_list = false;
+                            backend.announced = true;
+                        }
+                        info!(
+                            target: REMOTE_LOG_TARGET,
+                            host = %host,
+                            entries = count,
+                            "RDP 剪贴板已向远端通告本地文件列表"
+                        );
+                        batches.push(messages);
+                    }
+                    Err(error) => warn!(
                         target: REMOTE_LOG_TARGET,
                         host = %host,
-                        chars = announced_chars,
-                        "RDP 剪贴板已向远端通告本地文本"
-                    );
+                        %error,
+                        "RDP 文件剪贴板通告失败"
+                    ),
                 }
-                batches.push(messages);
             }
-            Err(error) => warn!(
-                target: REMOTE_LOG_TARGET,
-                host = %host,
-                %error,
-                "RDP 剪贴板格式表发送失败"
-            ),
+        } else {
+            let formats: &[_] = if has_pending_text { &TEXT_FORMATS } else { &[] };
+            match client.initiate_copy(formats) {
+                Ok(messages) => {
+                    let mut announced_chars = 0usize;
+                    if let Some(backend) = client.downcast_backend_mut::<ClipboardBackend>() {
+                        backend.want_format_list = false;
+                        if let Some(chars) = backend.pending_text_chars() {
+                            backend.announced = true;
+                            announced_chars = chars;
+                        }
+                    }
+                    if need_announce && ready && has_pending_text {
+                        info!(
+                            target: REMOTE_LOG_TARGET,
+                            host = %host,
+                            chars = announced_chars,
+                            "RDP 剪贴板已向远端通告本地文本"
+                        );
+                    }
+                    batches.push(messages);
+                }
+                Err(error) => warn!(
+                    target: REMOTE_LOG_TARGET,
+                    host = %host,
+                    %error,
+                    "RDP 剪贴板格式表发送失败"
+                ),
+            }
         }
     }
 
-    // ③ 顺序回应所有排队的远端取数请求（仅在 Ready 后取出）。
+    // ③ 顺序回应所有排队的远端文本取数请求与文件内容请求（仅在 Ready 后取出）。
     for response in responses {
         match client.submit_format_data(response) {
             Ok(messages) => batches.push(messages),
@@ -163,8 +223,19 @@ pub(super) fn flush_cliprdr_actions(
             ),
         }
     }
+    for file_response in file_responses {
+        match client.submit_file_contents(file_response) {
+            Ok(messages) => batches.push(messages),
+            Err(error) => warn!(
+                target: REMOTE_LOG_TARGET,
+                host = %host,
+                %error,
+                "RDP 文件剪贴板内容应答发送失败"
+            ),
+        }
+    }
 
-    // ④ 拉取远端文本。没 Ready 就保留 `want_paste_format`，下一轮再试。
+    // ④ 拉取远端文本或文件列表（FileGroupDescriptorW）。没 Ready 就保留 `want_paste_format`。
     if let Some(format_id) = want_paste_format
         && ready
     {
@@ -178,7 +249,7 @@ pub(super) fn flush_cliprdr_actions(
                     target: REMOTE_LOG_TARGET,
                     host = %host,
                     format_id = format_id.value(),
-                    "RDP 剪贴板已向远端请求文本"
+                    "RDP 剪贴板已向远端请求剪贴板数据"
                 );
                 batches.push(messages);
             }
@@ -187,7 +258,20 @@ pub(super) fn flush_cliprdr_actions(
                 host = %host,
                 format_id = format_id.value(),
                 %error,
-                "RDP 剪贴板拉取远端文本失败"
+                "RDP 剪贴板拉取远端数据失败"
+            ),
+        }
+    }
+
+    // ⑤ 下发远端文件分块拉取请求（SIZE / RANGE），每轮循环零延迟流水推进。
+    for file_request in file_requests {
+        match client.request_file_contents(file_request) {
+            Ok(messages) => batches.push(messages),
+            Err(error) => warn!(
+                target: REMOTE_LOG_TARGET,
+                host = %host,
+                %error,
+                "RDP 文件剪贴板发送文件内容请求失败"
             ),
         }
     }

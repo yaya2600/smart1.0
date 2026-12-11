@@ -15,9 +15,10 @@ use ironrdp_pdu::rdp::capability_sets::{
 use super::RdpConnectOptions;
 
 /// 客户端名；服务端会话列表与事件日志里显示的就是它（[MS-RDPBCGR] 2.2.1.3.2 Client Core Data）。
-const CLIENT_NAME: &str = "SmartLink";
-/// 客户端构建号；`0` 表示自研客户端，不冒充任何 Windows 发行版。
-const CLIENT_BUILD: u32 = 0;
+pub(super) const CLIENT_NAME: &str = "SmartLink";
+/// 客户端构建号；沿用 Windows XP SP3 / RDP 5+ 基线构建号 2600（与 FreeRDP/rdesktop 一致），
+/// 避免部分 Windows RDS 组件因 `clientBuild == 0` 跳过扩展虚拟通道初始化。
+const CLIENT_BUILD: u32 = 2600;
 /// 期望色深（位/像素）；32 位真彩是 RDP 标准上限，服务端会按自身能力下调。
 const COLOR_DEPTH: u32 = 32;
 /// 桌面缩放百分比；`100` 表示按物理像素出图，避免服务端按 DPI 放大后坐标错位。

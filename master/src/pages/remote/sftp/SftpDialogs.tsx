@@ -215,7 +215,9 @@ export function SftpDialogs({
           )}
           {edit?.reason && <p className="sftp-error">{edit.reason}</p>}
           {edit && !edit.loading && edit.reason === null && (
-            <p className="sftp-editor-meta">保存会覆盖远端文件；超过 4 MiB 的文本本轮不支持在线编辑。</p>
+            <p className="sftp-editor-meta">
+              保存会覆盖远端文件；超过 4 MiB 的文件请改用双栏下载后本地编辑。
+            </p>
           )}
           <DialogFooter>
             <Button variant="ghost" onClick={onClose} disabled={busy}>

@@ -91,6 +91,8 @@ pub(crate) enum SessionCommand {
     },
     /// 本地剪贴板文本，交给 CLIPRDR 通告给远端。
     ClipboardText(String),
+    /// 本地剪贴板文件路径列表（`CF_HDROP`），扫描后交给 CLIPRDR `initiate_file_copy` 通告给远端。
+    ClipboardFiles(Vec<String>),
     /// 发关闭 PDU 后退出会话循环。
     Close,
 }

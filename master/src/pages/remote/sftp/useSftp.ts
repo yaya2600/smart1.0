@@ -157,8 +157,9 @@ export function useSftp(sessionId: number) {
   const readText = useCallback(
     async (entry: SftpEntry): Promise<ReadResult> => {
       if (entry.size > MAX_EDIT_BYTES) {
-        toast("文件超过 4 MiB，本轮不支持在线编辑", "warn");
-        return { ok: false, reason: "文件超过 4 MiB，本轮不支持在线编辑" };
+        const message = "超过 4 MiB 的文件暂不支持在线编辑，请改用双栏下载后本地编辑";
+        toast(message, "warn");
+        return { ok: false, reason: message };
       }
       const total = entry.size;
       const parts: Uint8Array[] = [];

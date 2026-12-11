@@ -49,6 +49,10 @@ rfd = "0.15"
 # 关掉默认 image-data 特性，只保留纯文本，避免把 image crate 拖进单二进制。
 arboard = { version = "3", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+# Windows CF_HDROP 文件列表剪贴板安全封装（无 unsafe），支撑 RDP 双向文件复制粘贴。
+clipboard-win = "5.4"
+
 [features]
 # 生产构建默认启用：tauri 的 custom-protocol 是“把 dist 嵌入二进制并以自定义协议加载”的开关。
 # 缺了它，tauri 的 build script 会把 dev 置为 true，窗口启动后去连 devUrl

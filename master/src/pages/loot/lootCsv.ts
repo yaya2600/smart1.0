@@ -81,5 +81,6 @@ export function downloadLootCsv(items: LootItem[], fileName: string): void {
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(url);
+  // WebView2 对 Blob 下载采用异步消费，同步 revoke 可能导致下载被取消，延迟 1 秒释放。
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

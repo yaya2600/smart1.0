@@ -518,12 +518,12 @@ impl RdpRegistry {
         connection.resize(width, height).await
     }
 
-    /// 取一次远端剪贴板文本；超时返回 `None`（与帧泵同一套语义）。
+    /// 取一次远端剪贴板载荷（文本或文件）；超时返回 `None`（与帧泵同一套语义）。
     pub async fn next_clipboard(
         &self,
         id: u64,
         timeout: std::time::Duration,
-    ) -> Result<Option<String>, RdpError> {
+    ) -> Result<Option<super::rdp::RdpClipboardPayload>, RdpError> {
         let connection = self.connection(id)?;
         connection.next_clipboard(timeout).await
     }
@@ -532,6 +532,12 @@ impl RdpRegistry {
     pub async fn clipboard(&self, id: u64, text: String) -> Result<(), RdpError> {
         let connection = self.connection(id)?;
         connection.set_clipboard(text).await
+    }
+
+    /// 把本地剪贴板文件路径列表交给远端。
+    pub async fn clipboard_files(&self, id: u64, paths: Vec<String>) -> Result<(), RdpError> {
+        let connection = self.connection(id)?;
+        connection.set_clipboard_files(paths).await
     }
 
     /// 取一块远端播放 PCM；超时返回 `None`（与帧泵同一套语义）。

@@ -26,12 +26,13 @@ use ironrdp_tokio::single_sequence_step_read;
 
 use super::super::RdpConnectOptions;
 use super::super::audio::AudioSvcChannel;
-use super::super::config::build_config;
+use super::super::config::{CLIENT_NAME, build_config};
 use super::super::dvc::build_drdynvc;
 use super::super::error::{
     RDP_CONNECT_FAILED, RDP_NEGOTIATION_FAILED, RDP_PROTOCOL_ERROR, RDP_TLS_FAILED, RdpError,
 };
 use super::super::frame::{MAX_DESKTOP_EDGE, MIN_DESKTOP_EDGE};
+use super::super::rdpdr::RdpdrCompanionChannel;
 use super::{AsyncReadWrite, SessionFramed, SessionReader, WRITE_TIMEOUT, wait_for_close};
 use crate::remote::REMOTE_LOG_TARGET;
 
@@ -156,10 +157,13 @@ async fn handshake_inner(
     // 通道注册，否则 `ActiveStage::encode_resize` 拿不到客户端、远端也不会开
     // `AUDIO_PLAYBACK_DVC`。
     // 静态 RDPSND 另外单挂一条：没有多传输 UDP 隧道时，服务端只会往静态通道下发 wave。
+    // 同时必须挂无设备伴生 RDPDR：Windows RDS（UmRdpService）在未协商 rdpdr 时会静默扣住
+    // 全部 rdpsnd 音频包（[MS-RDPEA] / [MS-RDPEFS] 约束）。
     let mut connector =
         ironrdp_connector::ClientConnector::new(build_config(options, width, height), client_addr)
             .with_static_channel(build_drdynvc(dvc_audio))
             .with_static_channel(static_audio)
+            .with_static_channel(RdpdrCompanionChannel::new(CLIENT_NAME))
             // CLIPRDR 也是静态通道：不挂上，服务端不会协商剪贴板能力。
             .with_static_channel(CliprdrClient::new(clipboard));
     let should_upgrade =

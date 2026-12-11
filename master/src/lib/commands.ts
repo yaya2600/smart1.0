@@ -169,16 +169,22 @@ export const CMD = {
   remoteRdpPointerAttach: "remote_rdp_pointer_attach",
   /** 订阅 RDP 画面脏矩形推送（Tauri Channel 原始二进制流）。 */
   remoteRdpAttach: "remote_rdp_attach",
-  /** 订阅远端剪贴板文本（Tauri Channel 字符串流）。 */
+  /** 订阅远端剪贴板载荷（Tauri Channel：文本或已暂存文件路径列表）。 */
   remoteRdpClipboardAttach: "remote_rdp_clipboard_attach",
-  /** 把本地剪贴板文本推给远端（cliprdr 单向写入）。 */
+  /** 把本地剪贴板文本推给远端（cliprdr 文本写入）。 */
   remoteRdpClipboardSet: "remote_rdp_clipboard_set",
+  /** 把本地剪贴板文件路径列表推给远端（cliprdr 文件写入）。 */
+  remoteRdpClipboardSetFiles: "remote_rdp_clipboard_set_files",
   /** 订阅 RDP 声音回流（Tauri Channel 原始 PCM 二进制流）。 */
   remoteRdpAudioAttach: "remote_rdp_audio_attach",
-  /** 读系统剪贴板纯文本（本地 Ctrl+V 时先取系统文本再推给远端）。 */
+  /** 统一读系统剪贴板（优先 Windows CF_HDROP 文件列表，其次纯文本）。 */
+  systemClipboardRead: "system_clipboard_read",
+  /** 读系统剪贴板纯文本（兼容既有调用点）。 */
   systemClipboardReadText: "system_clipboard_read_text",
-  /** 写系统剪贴板纯文本（远端复制时把文本落到操作系统剪贴板）。 */
+  /** 写系统剪贴板纯文本（远端复制文本时落到操作系统剪贴板）。 */
   systemClipboardWriteText: "system_clipboard_write_text",
+  /** 写系统剪贴板文件列表（远端复制文件暂存完成后写入 Windows CF_HDROP）。 */
+  systemClipboardWriteFiles: "system_clipboard_write_files",
   /** SFTP：列目录（参数 sessionId / path）。 */
   remoteSftpList: "remote_sftp_list",
   /** SFTP：按偏移读一段原始字节（Tauri 2 ipc::Response，零 Base64）。 */

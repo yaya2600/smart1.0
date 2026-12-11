@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde::Serialize;
 use smartlink_app::Core;
 use smartlink_core::remote::input::RdpInputEvent;
+use smartlink_core::remote::rdp::RdpClipboardPayload;
 use smartlink_core::remote::rdp_registry::RdpStreamKind;
 use smartlink_core::remote::ssh_pty::{PtyStreamEvent, slice_unseen_chunk};
 use smartlink_core::remote::{REMOTE_LOG_TARGET, RemoteProtocol, RemoteSessionId, SessionState};
@@ -414,16 +415,15 @@ pub async fn remote_rdp_resize(
 /// 迟迟才被发现，窗口太短则纯属空转。
 const CLIPBOARD_WAIT_MS: u64 = 1_000;
 
-/// 订阅 RDP 剪贴板回流（远端复制 → 本地）。
+/// 订阅 RDP 剪贴板回流（远端复制文本或文件 → 本地）。
 ///
-/// 命令立刻返回，之后每次远端复制文本经 `on_text` 推给前端；
-/// 前端关闭通道（`on_text.send` 失败）或会话退出时任务自然结束。
-/// 与 `remote_rdp_attach` 一样不持有会话：一次订阅对应一个桌面窗口。
+/// 命令立刻返回，之后每次远端复制文本或完成文件暂存后经 `on_payload` 推给前端；
+/// 前端关闭通道（`on_payload.send` 失败）或会话退出时任务自然结束。
 #[tauri::command]
 pub async fn remote_rdp_clipboard_attach(
     state: State<'_, Arc<Core>>,
     session_id: u64,
-    on_text: tauri::ipc::Channel<String>,
+    on_payload: tauri::ipc::Channel<RdpClipboardPayload>,
 ) -> Result<(), String> {
     let info = state
         .remote
@@ -450,8 +450,8 @@ pub async fn remote_rdp_clipboard_attach(
                 _ = cancel.changed() => break,
                 next = core.remote_rdp.next_clipboard(session_id, wait) => {
                     match next {
-                        Ok(Some(text)) => {
-                            if on_text.send(text).is_err() {
+                        Ok(Some(payload)) => {
+                            if on_payload.send(payload).is_err() {
                                 // 前端窗口已销毁：及时退出，别在后台留一个空转任务。
                                 break;
                             }
@@ -482,6 +482,23 @@ pub async fn remote_rdp_clipboard_set(
         return Err(invalid_args("该会话不是 RDP，剪贴板通道只服务图形桌面"));
     }
     state.remote_rdp.clipboard(session_id, text).await.map_err(|error| error.to_string())
+}
+
+/// 把本地剪贴板文件路径列表交给远端（本地文件复制 → 远端资源管理器粘贴）。
+#[tauri::command]
+pub async fn remote_rdp_clipboard_set_files(
+    state: State<'_, Arc<Core>>,
+    session_id: u64,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    let info = state
+        .remote
+        .get(RemoteSessionId(session_id))
+        .ok_or_else(|| format!("NOT_FOUND: 远程会话 {session_id} 不存在"))?;
+    if !matches!(info.protocol, RemoteProtocol::Rdp) {
+        return Err(invalid_args("该会话不是 RDP，剪贴板通道只服务图形桌面"));
+    }
+    state.remote_rdp.clipboard_files(session_id, paths).await.map_err(|error| error.to_string())
 }
 
 /// 声音回流通道的单次等待窗口（毫秒）。

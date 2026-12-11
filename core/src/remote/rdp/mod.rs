@@ -15,8 +15,10 @@
 /// 声音输出（RDPSND）宿主侧桥接；只给会话任务与动态通道注册用。
 mod audio;
 pub mod client;
-/// 文本剪贴板（CLIPRDR）宿主侧桥接；只给会话任务用。
+/// 文本与文件剪贴板（CLIPRDR）宿主侧桥接；只给会话任务用。
 mod clipboard;
+/// 文件剪贴板本地文件扫描、分块应答与远端文件暂存下载。
+mod clipboard_files;
 /// ironrdp 协商配置的组装细节；只给会话任务用，不对外暴露。
 mod config;
 /// 画面差异计算（给 AI 判定「变了没有」用）：纯像素比对，不依赖 AI 层。
@@ -29,10 +31,13 @@ pub mod frame;
 pub mod frame_jpeg;
 /// 远端指针状态快照；会话层提炼，命令层原样转给前端。
 pub mod pointer;
+/// 无设备伴生设备重定向通道（RDPDR）：Windows RDS 要求其初始化后才开放 `rdpsnd` 音频。
+mod rdpdr;
 /// 独占 socket 的会话任务；只给 [`client`] 用，不对外暴露。
 mod session;
 
 pub use client::RdpConnection;
+pub use clipboard::RdpClipboardPayload;
 pub use error::{
     RDP_CLOSED, RDP_CONNECT_FAILED, RDP_INPUT_FAILED, RDP_IO_ERROR, RDP_NEGOTIATION_FAILED,
     RDP_PROTOCOL_ERROR, RDP_TLS_FAILED, RdpError,

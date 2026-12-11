@@ -257,6 +257,13 @@ pub(crate) async fn run(runtime: SessionRuntime) {
                             backend.set_local_text(text);
                         }
                     }
+                    Some(SessionCommand::ClipboardFiles(paths)) => {
+                        if let Some(client) = stage.get_svc_processor_mut::<CliprdrClient>()
+                            && let Some(backend) = client.downcast_backend_mut::<ClipboardBackend>()
+                        {
+                            backend.set_local_files(paths);
+                        }
+                    }
                     None => {
                         closing = true;
                     }
@@ -452,7 +459,15 @@ fn log_received_command(command: &Option<SessionCommand>, host: &str) {
                 target: REMOTE_LOG_TARGET,
                 host = %host,
                 bytes = text.len(),
-                "RDP 会话收到剪贴板推送命令"
+                "RDP 会话收到剪贴板文本推送命令"
+            );
+        }
+        Some(SessionCommand::ClipboardFiles(paths)) => {
+            info!(
+                target: REMOTE_LOG_TARGET,
+                host = %host,
+                count = paths.len(),
+                "RDP 会话收到剪贴板文件推送命令"
             );
         }
         Some(SessionCommand::Close) => {
