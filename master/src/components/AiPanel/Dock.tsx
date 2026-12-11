@@ -1,8 +1,8 @@
 //! 面板顶栏：将原「智能助手顶栏」与「对话工具条」合并为单行；全屏时下方追加三页签。
 //!
 //! 合并后单行从左到右：
-//! - 对话页签：会话列表按钮(☰) + 会话标题（双击复位 240 px） + 新会话(+) / 同步(↻) / 宽度切换 / 模型设置 / 全屏 / 收起；
-//! - 概览/记忆页签：品牌图标 +「智能助手」+ 宽度切换 / 模型设置 / 全屏 / 收起。
+//! - 对话页签：会话列表按钮(☰) + 会话标题（双击复位 240 px） + 新会话(+) / 同步(↻) / 模型设置 / 全屏 / 收起；
+//! - 概览/记忆页签：品牌图标 +「智能助手」+ 模型设置 / 全屏 / 收起。
 
 import {
   IconBrandMark,
@@ -29,8 +29,6 @@ export const PANEL_TABS: { id: PanelTab; label: string }[] = [
 export interface DockProps {
   /** 是否全屏；全屏才显示页签。 */
   fullscreen: boolean;
-  /** 当前面板宽度（px），用于在 240 / 380 两档间切换提示。 */
-  width: number;
   /** 当前页签。 */
   activeTab: PanelTab;
   /** 是否在对话页签（单行内展示会话列表、标题、同步与新会话动作）。 */
@@ -45,8 +43,6 @@ export interface DockProps {
   onRefresh: () => void;
   /** 新建会话。 */
   onNewConversation: () => void;
-  /** 在 240 px 窄栏与 380 px 舒适档之间切换。 */
-  onToggleWidthPreset: () => void;
   /** 切换全屏。 */
   onFullscreen: () => void;
   /** 收起面板。 */
@@ -125,19 +121,6 @@ export function Dock(props: DockProps) {
               </Button>
             </>
           ) : null}
-          {props.fullscreen ? null : (
-            <Button
-              variant="ghost"
-              size="sm"
-              type="button"
-              className="h-6 px-1 font-mono text-[10px] text-text-3"
-              onClick={props.onToggleWidthPreset}
-              aria-label={props.width < 310 ? "切换到 380px 舒适宽度" : "恢复 240px 紧凑宽度"}
-              title={props.width < 310 ? "加宽到 380 px" : "恢复 240 px 窄栏"}
-            >
-              {props.width < 310 ? "380" : "240"}
-            </Button>
-          )}
           <Button
             variant="ghost"
             size="icon-sm"

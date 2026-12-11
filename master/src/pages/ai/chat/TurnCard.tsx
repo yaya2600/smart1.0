@@ -47,10 +47,6 @@ export function TurnCard(props: TurnCardProps) {
   const showStopReason = isTerminal(turn.state.status) && shouldShowStopReason(turn.state.stop_reason);
   const costUsd = turnCostUsd(turn.state);
 
-  // 助手正文是复制按钮的唯一内容来源；空正文不渲染按钮，
-  // 避免「复制了一个空字符串」这种没有反馈价值的操作。
-  const assistantText = turn.state.text;
-
   // 一轮 = 用户气泡 + 助手气泡上下两段，不含外层滚动容器。
   return (
     <div className="space-y-2">
@@ -165,17 +161,6 @@ export function TurnCard(props: TurnCardProps) {
               </Button>
             </div>
           ) : null}
-
-          {/* 复制 / 重新生成 / 引用动作放在气泡底部靠右，悬停显形，不占用正文顶部高度。 */}
-          <div className="mt-1 -mb-1 flex items-center justify-end">
-            <MessageActions
-              role="assistant"
-              turnId={turn.id}
-              instruction={turn.instruction}
-              text={assistantText}
-              busy={turn.state.status === "running"}
-            />
-          </div>
         </div>
       </div>
     </div>

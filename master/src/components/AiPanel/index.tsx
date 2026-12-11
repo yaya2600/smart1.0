@@ -25,7 +25,6 @@ import {
   AI_PANEL_ACTIVITY_HEIGHT_EXPANDED,
   AI_PANEL_DEFAULT_WIDTH,
   loadAiPanelState,
-  nextAiPanelWidth,
   saveAiPanelState,
 } from "../../lib/panel";
 import {
@@ -131,11 +130,6 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
     setState(saveAiPanelState({ width: AI_PANEL_DEFAULT_WIDTH }));
   };
 
-  /** 在 240 px 默认档与 380 px 舒适档之间一键切换（WP-2.2）。 */
-  const toggleWidthPreset = () => {
-    setState((prev) => saveAiPanelState({ width: nextAiPanelWidth(prev.width), fullscreen: false }));
-  };
-
   /** 全屏 / 退出全屏；进入时强制展开。 */
   const toggleFullscreen = () => {
     setState((prev) => saveAiPanelState({ fullscreen: !prev.fullscreen, open: true }));
@@ -224,7 +218,6 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
 
       <Dock
         fullscreen={state.fullscreen}
-        width={state.width}
         activeTab={activeTab}
         showChatActions={effectiveTab === "chat"}
         chatTitle={chatSnapshot.title}
@@ -232,7 +225,6 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
         onOpenSidebar={() => setChatSidebarOpen(true)}
         onRefresh={() => void refreshAiStatus()}
         onNewConversation={startNewAiConversation}
-        onToggleWidthPreset={toggleWidthPreset}
         onFullscreen={toggleFullscreen}
         onCollapse={onCollapse}
         onResetWidth={resetWidth}
