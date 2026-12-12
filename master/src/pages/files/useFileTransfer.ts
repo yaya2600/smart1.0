@@ -65,10 +65,10 @@ export interface FileTransferState {
   uploadLabel: string;
   /** 下载进度；没有事件时为 null。 */
   progress: TransferProgress | null;
-  /** 开始串行上传全部选中文件。 */
-  upload: () => Promise<void>;
-  /** 开始串行下载全部选中文件。 */
-  download: () => Promise<void>;
+  /** 开始串行上传指定文件（省略时使用当前选中的本地文件）。 */
+  upload: (overrideEntries?: readonly LocalEntry[]) => Promise<void>;
+  /** 开始串行下载指定文件（省略时使用当前选中的远端文件）。 */
+  download: (overrideEntries?: readonly RemoteEntry[]) => Promise<void>;
   /** 历史区块状态。 */
   history: ReturnType<typeof useTransferHistory>["state"];
 }
@@ -181,40 +181,44 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
   );
 
   /** 上传：逐个文件串行执行；单个失败即停止并保留失败历史。 */
-  const upload = useCallback(async () => {
-    if (!target || uploadEntries.length === 0 || busy !== null) return;
-    setBusy("upload");
-    setUploadPercent(0);
-    try {
-      const total = uploadEntries.length;
-      for (let index = 0; index < total; index += 1) {
-        const entry = uploadEntries[index];
-        setUploadLabel(`${index + 1}/${total} 个文件 · ${entry.name}`);
-        setUploadPercent(Math.round((index / total) * UPLOAD_PERCENT_FULL));
-        try {
-          await uploadOne(target, entry);
-        } catch (error) {
-          recordFailure(
-            "upload",
-            entry.path,
-            joinRemotePath(target.remoteDir, entry.name),
-            entry.size,
-            error,
-          );
-          throw error;
+  const upload = useCallback(
+    async (overrideEntries?: readonly LocalEntry[]) => {
+      const items = overrideEntries ?? uploadEntries;
+      if (!target || items.length === 0 || busy !== null) return;
+      setBusy("upload");
+      setUploadPercent(0);
+      try {
+        const total = items.length;
+        for (let index = 0; index < total; index += 1) {
+          const entry = items[index];
+          setUploadLabel(`${index + 1}/${total} 个文件 · ${entry.name}`);
+          setUploadPercent(Math.round((index / total) * UPLOAD_PERCENT_FULL));
+          try {
+            await uploadOne(target, entry);
+          } catch (error) {
+            recordFailure(
+              "upload",
+              entry.path,
+              joinRemotePath(target.remoteDir, entry.name),
+              entry.size,
+              error,
+            );
+            throw error;
+          }
         }
+        setUploadPercent(UPLOAD_PERCENT_FULL);
+        toast(`已上传 ${total} 个文件`, "info");
+        reloadRemote(target.remoteDir);
+      } catch (error) {
+        toast(`上传失败：${describeTransferError(error)}`, "error");
+      } finally {
+        setBusy(null);
+        setUploadPercent(null);
+        setUploadLabel("");
       }
-      setUploadPercent(UPLOAD_PERCENT_FULL);
-      toast(`已上传 ${total} 个文件`, "success");
-      reloadRemote(target.remoteDir);
-    } catch (error) {
-      toast(`上传失败：${describeTransferError(error)}`, "error");
-    } finally {
-      setBusy(null);
-      setUploadPercent(null);
-      setUploadLabel("");
-    }
-  }, [busy, recordFailure, reloadRemote, target, toast, uploadEntries, uploadOne]);
+    },
+    [busy, recordFailure, reloadRemote, target, toast, uploadEntries, uploadOne],
+  );
 
   /** 下载单个文件：下发 → 等回执 → 按 taskId 查 loot → Rust 进程内直接落盘（零 Base64）。 */
   const downloadOne = useCallback(
@@ -258,35 +262,39 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
   );
 
   /** 下载：逐个文件串行执行；进度条由事件推送更新。 */
-  const download = useCallback(async () => {
-    if (!target || downloadEntries.length === 0 || busy !== null) return;
-    setBusy("download");
-    setProgress(null);
-    try {
-      const total = downloadEntries.length;
-      for (const entry of downloadEntries) {
-        setProgress({ percent: 0, transferredBytes: 0, totalBytes: 0, label: entry.name, failed: false });
-        try {
-          await downloadOne(target, entry);
-        } catch (error) {
-          recordFailure(
-            "download",
-            joinRemotePath(target.localDir, entry.name),
-            joinRemotePath(target.remoteDir, entry.name),
-            null,
-            error,
-          );
-          throw error;
+  const download = useCallback(
+    async (overrideEntries?: readonly RemoteEntry[]) => {
+      const items = overrideEntries ?? downloadEntries;
+      if (!target || items.length === 0 || busy !== null) return;
+      setBusy("download");
+      setProgress(null);
+      try {
+        const total = items.length;
+        for (const entry of items) {
+          setProgress({ percent: 0, transferredBytes: 0, totalBytes: 0, label: entry.name, failed: false });
+          try {
+            await downloadOne(target, entry);
+          } catch (error) {
+            recordFailure(
+              "download",
+              joinRemotePath(target.localDir, entry.name),
+              joinRemotePath(target.remoteDir, entry.name),
+              null,
+              error,
+            );
+            throw error;
+          }
         }
+        toast(`已下载 ${total} 个文件到 ${target.localDir}`, "info");
+        reloadLocal(target.localDir);
+      } catch (error) {
+        toast(`下载失败：${describeTransferError(error)}`, "error");
+      } finally {
+        setBusy(null);
       }
-      toast(`已下载 ${total} 个文件到 ${target.localDir}`, "success");
-      reloadLocal(target.localDir);
-    } catch (error) {
-      toast(`下载失败：${describeTransferError(error)}`, "error");
-    } finally {
-      setBusy(null);
-    }
-  }, [busy, downloadEntries, downloadOne, recordFailure, reloadLocal, target, toast]);
+    },
+    [busy, downloadEntries, downloadOne, recordFailure, reloadLocal, target, toast],
+  );
 
   return {
     busy,

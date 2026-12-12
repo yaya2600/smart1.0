@@ -108,6 +108,19 @@ pub const SCREEN_UDP_FLAG_KNOWN_MASK: u8 = SCREEN_UDP_FLAG_IDR
     | SCREEN_UDP_FLAG_RETRANSMIT
     | SCREEN_UDP_FLAG_PARITY_MASK;
 
+/// `reserved` 字段中的扩展元数据位：本帧由 Agent 硬件编码器产出。
+///
+/// 复用原本「接收端忽略」的 `reserved` 低两位实现向后兼容：老接收端自动忽略，
+/// 新接收端可准确识别硬编/软编，老发送端写 0 则解析为 `None`（未知）。
+pub const SCREEN_UDP_META_ENCODER_HARDWARE: u16 = 0b0000_0001;
+
+/// `reserved` 字段中的扩展元数据位：本帧由 Agent 软件编码器产出。
+pub const SCREEN_UDP_META_ENCODER_SOFTWARE: u16 = 0b0000_0010;
+
+/// `reserved` 字段已定义扩展位的掩码；高位保留位在写入时一律清零，防残留内存泄露。
+pub const SCREEN_UDP_META_KNOWN_MASK: u16 =
+    SCREEN_UDP_META_ENCODER_HARDWARE | SCREEN_UDP_META_ENCODER_SOFTWARE;
+
 /// 数据报类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -284,6 +297,36 @@ impl ScreenUdpHeader {
         }
     }
 
+    /// 返回一个附带编码器硬/软编标记的新包头。
+    pub const fn with_encoder_hardware(self, hardware: Option<bool>) -> Self {
+        let cleared = self.reserved & !SCREEN_UDP_META_KNOWN_MASK;
+        let bit = match hardware {
+            Some(true) => SCREEN_UDP_META_ENCODER_HARDWARE,
+            Some(false) => SCREEN_UDP_META_ENCODER_SOFTWARE,
+            None => 0,
+        };
+        Self {
+            datagram_type: self.datagram_type,
+            flags: self.flags,
+            reserved: cleared | bit,
+            agent_id: self.agent_id,
+            frame_seq: self.frame_seq,
+            frag_idx: self.frag_idx,
+            frag_cnt: self.frag_cnt,
+        }
+    }
+
+    /// 读取包头里携带的编码器硬/软编标记；老发送端未置位时返回 `None`。
+    pub const fn encoder_hardware(&self) -> Option<bool> {
+        if self.reserved & SCREEN_UDP_META_ENCODER_HARDWARE != 0 {
+            Some(true)
+        } else if self.reserved & SCREEN_UDP_META_ENCODER_SOFTWARE != 0 {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
     /// 把包头写进固定长度的缓冲区。
     ///
     /// 返回 [`ScreenUdpHeaderError`] 而不是静默写坏：`frag_cnt == 0` 或
@@ -304,7 +347,7 @@ impl ScreenUdpHeader {
 
         out[0] = self.datagram_type.to_wire();
         out[1] = self.flags & SCREEN_UDP_FLAG_KNOWN_MASK;
-        out[2..4].copy_from_slice(&0u16.to_be_bytes());
+        out[2..4].copy_from_slice(&(self.reserved & SCREEN_UDP_META_KNOWN_MASK).to_be_bytes());
         out[4..8].copy_from_slice(&self.agent_id.to_be_bytes());
         out[8..12].copy_from_slice(&self.frame_seq.to_be_bytes());
         out[12..14].copy_from_slice(&self.frag_idx.to_be_bytes());
@@ -559,12 +602,22 @@ mod tests {
     }
 
     #[test]
-    fn reserved_field_is_always_written_as_zero() {
+    fn reserved_field_masks_out_unknown_bits_and_preserves_encoder_meta() {
         let mut header = sample_header();
-        header.reserved = 0xFFFF;
+        header.reserved = !SCREEN_UDP_META_KNOWN_MASK;
         let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
         header.write_to(&mut buf).unwrap();
         assert_eq!(&buf[2..4], &[0, 0]);
+
+        let hw_header = sample_header().with_encoder_hardware(Some(true));
+        hw_header.write_to(&mut buf).unwrap();
+        let (parsed, _) = ScreenUdpHeader::parse(&buf).unwrap();
+        assert_eq!(parsed.encoder_hardware(), Some(true));
+
+        let sw_header = sample_header().with_encoder_hardware(Some(false));
+        sw_header.write_to(&mut buf).unwrap();
+        let (parsed, _) = ScreenUdpHeader::parse(&buf).unwrap();
+        assert_eq!(parsed.encoder_hardware(), Some(false));
     }
 
     #[test]

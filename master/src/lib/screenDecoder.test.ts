@@ -10,7 +10,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { ScreenDecoder, buildAvcCodecString } from "./screenDecoder.ts";
+import { ScreenDecoder, buildAvcCodecString, formatCodecLabel } from "./screenDecoder.ts";
 import type { KeyframeRequestReason } from "./screenDecoder.ts";
 
 /**
@@ -392,4 +392,12 @@ test("尺寸为 0 时不触发分辨率 reset", () => {
   assert.equal(fake.resetCount, 0);
   assert.deepEqual(keyframeRequests, []);
   decoder.close();
+});
+
+test("formatCodecLabel 将 avc1 字符串转为人类可读 H.264 文案", () => {
+  assert.equal(formatCodecLabel("avc1.640032"), "H.264 High@5.0");
+  assert.equal(formatCodecLabel("avc1.4d401e"), "H.264 Main@3.0");
+  assert.equal(formatCodecLabel("avc1.42e01f"), "H.264 Baseline@3.1");
+  assert.equal(formatCodecLabel("vp09.00.10.08"), "vp09.00.10.08");
+  assert.equal(formatCodecLabel(null), "--");
 });

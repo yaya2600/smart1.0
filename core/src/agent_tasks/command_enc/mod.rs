@@ -221,8 +221,15 @@ pub fn is_teamserver_note_command(info: &red_cell_common::operator::AgentTaskInf
 }
 
 pub fn is_exit_command(info: &red_cell_common::operator::AgentTaskInfo) -> bool {
-    info.command_id.trim() == u32::from(DemonCommand::CommandExit).to_string()
-        || info.command.as_deref().is_some_and(|command| {
+    let command_id = info.command_id.trim();
+    if command_id == u32::from(DemonCommand::CommandExit).to_string() {
+        return true;
+    }
+    // 只有未显式指定数字命令号（或 Teamserver 控制命令）时，才把 `Command=kill` 视为停机别名；
+    // 否则在交互终端里执行 `kill`（CommandID=4112）会被误判成终止 Agent。
+    let allows_alias = command_id.is_empty() || command_id.eq_ignore_ascii_case("Teamserver");
+    allows_alias
+        && info.command.as_deref().is_some_and(|command| {
             command.eq_ignore_ascii_case("kill") || command.eq_ignore_ascii_case("agent::kill")
         })
 }
@@ -410,6 +417,11 @@ fn string_field(info: &red_cell_common::operator::AgentTaskInfo, keys: &[&str]) 
             }
             "SubCommand" => {
                 if let Some(value) = info.sub_command.clone() {
+                    return Some(value);
+                }
+            }
+            "Command" => {
+                if let Some(value) = info.command.clone() {
                     return Some(value);
                 }
             }

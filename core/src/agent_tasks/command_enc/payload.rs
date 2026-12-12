@@ -171,31 +171,37 @@ pub fn encode_proc_command_payload(
             write_u32(&mut payload, pid);
         }
         DemonProcessCommand::Create => {
-            // 优先走明文 UTF-8 `Command` 字段（零 Base64、无分号拼接）；仅在缺省时兼容旧五段式 `Args`。
-            let (state, verbose, piped, program, process_args) =
-                if let Some(command) = flat_info_string_from_extra(&info.extra, &["Command"]) {
-                    let state = optional_u32(info, &["State"]).unwrap_or(0);
-                    let verbose = extra_bool(info, &["Verbose"]).unwrap_or(true);
-                    let piped = extra_bool(info, &["Piped"]).unwrap_or(true);
-                    let program = flat_info_string_from_extra(&info.extra, &["Program"])
-                        .unwrap_or_else(|| WINDOWS_CMD_EXE_PATH.to_owned());
-                    let process_args = format_shell_args_for_program(&program, &command);
-                    (state, verbose, piped, program, process_args)
-                } else {
-                    let arguments = required_string(info, &["Args", "Arguments"], "Args")?;
-                    let parts = arguments.splitn(5, ';').collect::<Vec<_>>();
-                    if parts.len() != 5 {
-                        return Err(AgentCommandError::InvalidProcessCreateArguments);
-                    }
+            // 优先走明文 UTF-8 `Command` 字段（零 Base64、无分号拼接）；
+            // serde 反序列化 JSON 时 `"Command"` 会落入具名字段 `info.command`，
+            // 而 Rust 内部直接构造的结构体可能写入 `info.extra["Command"]`，两者都要识别；
+            // 仅在都缺省时兼容旧五段式 `Args`。
+            let (state, verbose, piped, program, process_args) = if let Some(command) = info
+                .command
+                .clone()
+                .or_else(|| flat_info_string_from_extra(&info.extra, &["Command"]))
+            {
+                let state = optional_u32(info, &["State"]).unwrap_or(0);
+                let verbose = extra_bool(info, &["Verbose"]).unwrap_or(true);
+                let piped = extra_bool(info, &["Piped"]).unwrap_or(true);
+                let program = flat_info_string_from_extra(&info.extra, &["Program"])
+                    .unwrap_or_else(|| WINDOWS_CMD_EXE_PATH.to_owned());
+                let process_args = format_shell_args_for_program(&program, &command);
+                (state, verbose, piped, program, process_args)
+            } else {
+                let arguments = required_string(info, &["Args", "Arguments"], "Args")?;
+                let parts = arguments.splitn(5, ';').collect::<Vec<_>>();
+                if parts.len() != 5 {
+                    return Err(AgentCommandError::InvalidProcessCreateArguments);
+                }
 
-                    let state = parse_u32_field("Args[0]", parts[0])?;
-                    let verbose = parse_bool_field("Args[1]", parts[1])?;
-                    let piped = parse_bool_field("Args[2]", parts[2])?;
-                    let program = parts[3].to_owned();
-                    let process_args = decode_base64_field("Args[4]", parts[4])?;
-                    let process_args = String::from_utf8_lossy(&process_args).into_owned();
-                    (state, verbose, piped, program, process_args)
-                };
+                let state = parse_u32_field("Args[0]", parts[0])?;
+                let verbose = parse_bool_field("Args[1]", parts[1])?;
+                let piped = parse_bool_field("Args[2]", parts[2])?;
+                let program = parts[3].to_owned();
+                let process_args = decode_base64_field("Args[4]", parts[4])?;
+                let process_args = String::from_utf8_lossy(&process_args).into_owned();
+                (state, verbose, piped, program, process_args)
+            };
 
             write_u32(&mut payload, state);
             // encode_utf16("") 会产出 [0x00,0x00]（长度 2 而非 0）；空程序名直接写空切片。
@@ -854,6 +860,37 @@ mod tests {
             len_prefixed(&utf16z(WINDOWS_CMD_EXE_PATH)),
             len_prefixed(&utf16z("/c echo 你好")),
             le32(0),
+            le32(1),
+        ]);
+        assert_eq!(payload, expected);
+    }
+
+    #[test]
+    fn proc_create_accepts_deserialized_json_command_field() {
+        // 复现前端 `agent_task` JSON 反序列化路径：`"Command"` 会落到 `info.command`，
+        // 而不是 `info.extra["Command"]`，同时命令名恰好是 `kill` 时绝不能误判成停机。
+        let info: red_cell_common::operator::AgentTaskInfo =
+            serde_json::from_value(serde_json::json!({
+                "TaskID": "00000001",
+                "CommandID": "4112",
+                "CommandLine": "kill",
+                "DemonID": "11223344",
+                "SubCommand": "create",
+                "Command": "kill",
+                "Program": WINDOWS_CMD_EXE_PATH,
+                "Piped": true,
+            }))
+            .expect("deserialize frontend agent_task json");
+        assert_eq!(info.command.as_deref(), Some("kill"));
+        assert!(!super::super::is_exit_command(&info));
+
+        let payload = encode_proc_command_payload(&info).expect("deserialized proc create");
+        let expected = cat(&[
+            le32(4),
+            le32(0),
+            len_prefixed(&utf16z(WINDOWS_CMD_EXE_PATH)),
+            len_prefixed(&utf16z("/c kill")),
+            le32(1),
             le32(1),
         ]);
         assert_eq!(payload, expected);

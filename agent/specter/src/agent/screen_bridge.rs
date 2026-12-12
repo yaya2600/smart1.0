@@ -353,16 +353,16 @@ impl SpecterAgent {
 
         for frame in frames {
             let is_idr = frame.flags.is_keyframe();
+            let encoder_hardware = frame.flags.is_hardware_encoder();
             // 发送耗时单独统计：长连接失效、TLS 重建、网络抖动都会在这里体现。
             let send_start = Instant::now();
             let sent = if self.screen_udp.is_some() {
                 // UDP 分支直接把裸载荷交给通道：分片、加密、FEC 与重传都在
                 // `ScreenChannel` 内部完成。这里若再套 `encode()` 的 26 字节
                 // 帧头，接收端会多解析一层直接判坏包。
-                let queued = self
-                    .screen_udp
-                    .as_mut()
-                    .is_some_and(|udp| udp.send_video_frame(&frame.payload, is_idr));
+                let queued = self.screen_udp.as_mut().is_some_and(|udp| {
+                    udp.send_video_frame(&frame.payload, is_idr, encoder_hardware)
+                });
                 if !queued {
                     // 单帧入队失败（内核发送队列满）只丢这一帧：接收端按序号
                     // 缺口触发 NACK / 关键帧请求，下一帧 IDR 就能恢复画面。

@@ -61,8 +61,17 @@ impl ScreenFrameFlags {
     /// 关键帧首段带 SPS/PPS（Spike H 实测：`00 00 00 01 09 10` + `00 00 00 01 67 4D 00 28`）。
     pub const KEYFRAME: Self = Self(0b0000_0001);
 
-    /// 除关键帧位以外的保留位掩码。解码时一律清零，避免未来版本字段被误读。
-    const RESERVED_MASK: u8 = !Self::KEYFRAME.0;
+    /// 编码器后端标志：本帧由 Agent 硬件编码器（GPU MFT）产出。
+    pub const ENCODER_HARDWARE: Self = Self(0b0000_0010);
+
+    /// 编码器后端标志：本帧由 Agent 软件编码器（CPU MFT）产出。
+    pub const ENCODER_SOFTWARE: Self = Self(0b0000_0100);
+
+    /// 已定义标志位总掩码。
+    const KNOWN_MASK: u8 = Self::KEYFRAME.0 | Self::ENCODER_HARDWARE.0 | Self::ENCODER_SOFTWARE.0;
+
+    /// 除已定义标志位以外的保留位掩码。解码时一律清零，避免未来版本字段被误读。
+    const RESERVED_MASK: u8 = !Self::KNOWN_MASK;
 
     /// 从原始字节构造：保留位被静默清零。
     ///
@@ -80,6 +89,24 @@ impl ScreenFrameFlags {
     /// 是否关键帧。
     pub fn is_keyframe(self) -> bool {
         self.0 & Self::KEYFRAME.0 != 0
+    }
+
+    /// 附加编码器硬件/软件标记，便于监控端直接区分「硬编 / 软编」。
+    pub fn with_encoder(self, hardware: bool) -> Self {
+        let cleared = self.0 & !(Self::ENCODER_HARDWARE.0 | Self::ENCODER_SOFTWARE.0);
+        let bit = if hardware { Self::ENCODER_HARDWARE.0 } else { Self::ENCODER_SOFTWARE.0 };
+        Self(cleared | bit)
+    }
+
+    /// 还原编码器后端标记；老版本 Agent 未写入这两位时返回 `None`。
+    pub fn is_hardware_encoder(self) -> Option<bool> {
+        if self.0 & Self::ENCODER_HARDWARE.0 != 0 {
+            Some(true)
+        } else if self.0 & Self::ENCODER_SOFTWARE.0 != 0 {
+            Some(false)
+        } else {
+            None
+        }
     }
 
     /// 构造一个「关键帧」标志。
@@ -431,7 +458,8 @@ mod tests {
     #[test]
     fn t2_11_decodes_successfully_and_clears_reserved_flag_bits() {
         let mut bytes = sample_frame().encode().expect("encode");
-        bytes[OFFSET_FLAGS] = 0xFF;
+        // 高 5 位（bit3..7）是未定义保留位，解码时必须清零；低 3 位已知标志按位保留。
+        bytes[OFFSET_FLAGS] = 0xF9;
 
         let decoded = ScreenFrame::decode(&bytes).expect("应当解码成功");
         assert_eq!(decoded.flags.bits(), ScreenFrameFlags::KEYFRAME.bits());
@@ -460,11 +488,20 @@ mod tests {
     }
 
     #[test]
-    fn flags_truncate_clears_reserved_bits_but_keeps_keyframe() {
+    fn flags_truncate_clears_reserved_bits_but_keeps_known_flags() {
         assert!(ScreenFrameFlags::from_bits_truncate(0xFF).is_keyframe());
-        assert_eq!(ScreenFrameFlags::from_bits_truncate(0xFF).bits(), 0b0000_0001);
-        assert!(!ScreenFrameFlags::from_bits_truncate(0xFE).is_keyframe());
-        assert_eq!(ScreenFrameFlags::from_bits_truncate(0xFE).bits(), 0);
+        assert_eq!(ScreenFrameFlags::from_bits_truncate(0xFF).bits(), 0b0000_0111);
+        assert!(!ScreenFrameFlags::from_bits_truncate(0xF8).is_keyframe());
+        assert_eq!(ScreenFrameFlags::from_bits_truncate(0xF8).bits(), 0);
+        assert_eq!(
+            ScreenFrameFlags::keyframe().with_encoder(true).is_hardware_encoder(),
+            Some(true)
+        );
+        assert_eq!(
+            ScreenFrameFlags::default().with_encoder(false).is_hardware_encoder(),
+            Some(false)
+        );
+        assert_eq!(ScreenFrameFlags::keyframe().is_hardware_encoder(), None);
     }
 
     #[test]

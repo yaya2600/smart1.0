@@ -745,17 +745,19 @@ fn drain_kcp_to_queue(
 fn handle_action(entry: &mut AgentUdpEntry, action: ChannelAction, hub: &FrameSink, now_us: u64) {
     let agent_id = entry.channel.agent_id();
     match action {
-        ChannelAction::Frame { frame_seq, is_idr, bytes } => {
+        ChannelAction::Frame { frame_seq, is_idr, encoder_hardware, bytes } => {
             // UDP 头里没有采集时间戳（见 PLAN-SMARTLINK-V1 的已知限制），
             // 这里只能填 0；端到端延迟统计要等协议头扩展后才能补齐。
+            let base_flags =
+                if is_idr { ScreenFrameFlags::keyframe() } else { ScreenFrameFlags::default() };
+            let flags = match encoder_hardware {
+                Some(hardware) => base_flags.with_encoder(hardware),
+                None => base_flags,
+            };
             let frame = ScreenFrame {
                 frame_seq,
                 capture_ts_us: 0,
-                flags: if is_idr {
-                    ScreenFrameFlags::keyframe()
-                } else {
-                    ScreenFrameFlags::default()
-                },
+                flags,
                 // 通道已经完成 FEC + 分片重组，交给 hub 的是完整一帧。
                 fragment_index: 0,
                 fragment_total: 1,
@@ -1091,7 +1093,12 @@ mod tests {
 
         handle_action(
             &mut entry,
-            ChannelAction::Frame { frame_seq: 9, is_idr: false, bytes: test_payload(32) },
+            ChannelAction::Frame {
+                frame_seq: 9,
+                is_idr: false,
+                encoder_hardware: None,
+                bytes: test_payload(32),
+            },
             &hub,
             T0_US,
         );

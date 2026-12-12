@@ -5722,17 +5722,35 @@ svg {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 24px;
+  height: 26px;
   padding: 0 10px;
   border-top: 1px solid var(--line);
+  background: var(--surface);
   overflow: hidden;
   white-space: nowrap;
   font-size: var(--fs-2xs);
   color: var(--text-3);
 }
+.workbench-status-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.workbench-status-metrics .mono {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
 .workbench-status-address {
+  flex: none;
   font-family: var(--mono);
   color: var(--text-2);
+}
+.workbench-status-state {
+  flex: none;
 }
 .workbench-status-state.is-connecting {
   color: var(--amber);
@@ -5745,6 +5763,8 @@ svg {
 }
 .workbench-status-hint {
   margin-left: auto;
+  flex-shrink: 2;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }

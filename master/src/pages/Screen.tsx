@@ -27,7 +27,7 @@ import { ScreenHeader } from "./screen/ScreenHeader";
 import { ScreenClipboardPanel } from "./screen/ScreenClipboardPanel";
 import { useClipboardPanel } from "./screen/useClipboardPanel";
 import { ScreenStage } from "./screen/ScreenStage";
-import { ScreenFooter } from "./screen/ScreenFooter";
+import { ScreenFooter, type ScreenFooterProps } from "./screen/ScreenFooter";
 import { STATUS_LABEL } from "./screen/screenStatus";
 
 /**
@@ -40,12 +40,15 @@ export function Screen({
   agentId,
   screenUdpEndpoint,
   active = true,
+  onMetricsChange,
 }: {
   /** 固定目标 agent id */
   agentId: string;
   screenUdpEndpoint?: ScreenUdpEndpoint;
   /** 工作台内是否当前可见：隐藏时停流并退出键鼠接管，避免后台空烧 GPU */
   active?: boolean;
+  /** 嵌入统一工作台时把底栏指标上抛给工作台单行状态条，避免底部叠两行 */
+  onMetricsChange?: (metrics: ScreenFooterProps | null) => void;
 }) {
   const { sessions, error: sessionsError } = useSessions();
   // 2600 控制态：开启后画布鼠标与整页键盘都转发给目标机。
@@ -116,10 +119,8 @@ export function Screen({
   const targetCanClipboard = Boolean(selectedOption && selectedOption.active && selectedOption.clipboard);
 
   // 不可见时传空串：useScreenStream 只在 agentId 非空时拉帧，隐藏标签不会继续吃 GPU。
-  const { status, error, codec, decodeAcceleration, stats, restart, requestKeyframe } = useScreenStream(
-    active ? streamAgentId : "",
-    onFrame,
-  );
+  const { status, error, codec, encoderMode, decodeAcceleration, stats, restart, requestKeyframe } =
+    useScreenStream(active ? streamAgentId : "", onFrame);
 
   const toast = useToast();
 
@@ -214,6 +215,21 @@ export function Screen({
   // 解码路径只显示解码器自己的选择：hardware=已要求硬解，auto=硬解不可用后自动降级
   const decodeText =
     decodeAcceleration === "hardware" ? "硬件" : decodeAcceleration === "auto" ? "自动" : "--";
+
+  // 嵌入工作台时将实时指标上抛给底部单行状态条，失活或卸载时清空，避免串台。
+  useEffect(() => {
+    if (!onMetricsChange) return;
+    if (!active) {
+      onMetricsChange(null);
+      return;
+    }
+    onMetricsChange({ codec, encoderMode, decodeText, stats, firstFrameText });
+  }, [active, codec, decodeText, encoderMode, firstFrameText, onMetricsChange, stats]);
+
+  useEffect(() => {
+    if (!onMetricsChange) return;
+    return () => onMetricsChange(null);
+  }, [onMetricsChange]);
   const empty = targetBlocked || status === "idle" || status === "connecting";
   const unsupportedHint = selectedOption
     ? `${screenStreamUnavailableReason(selectedOption.agent) ?? "该会话不支持实时屏幕流"}；点击「抓取截图」获取 2510 单张画面`
@@ -277,7 +293,15 @@ export function Screen({
         onRestart={restart}
       />
 
-      <ScreenFooter codec={codec} decodeText={decodeText} stats={stats} firstFrameText={firstFrameText} />
+      {onMetricsChange ? null : (
+        <ScreenFooter
+          codec={codec}
+          encoderMode={encoderMode}
+          decodeText={decodeText}
+          stats={stats}
+          firstFrameText={firstFrameText}
+        />
+      )}
     </section>
   );
 }

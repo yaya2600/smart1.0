@@ -27,6 +27,7 @@ import { AgentPane } from "./AgentPane";
 import { SessionShell } from "./SessionShell";
 import type { WorkbenchTab } from "./SessionToolbar";
 import type { WorkbenchStatus } from "./SessionStatusBar";
+import type { ScreenFooterProps } from "../../pages/screen/ScreenFooter";
 
 export interface WorkbenchProps {
   /** 会话坞当前是否打开可见；false 时透传给子舞台停推流/停音频/停剪贴板，避免隐藏空转 */
@@ -95,6 +96,8 @@ export function Workbench({
   const [pendingSelectId, setPendingSelectId] = useState<number | null>(null);
   // 用户最近选的二级标签：切到别的会话再切回来时按协议夹取，能恢复同协议下的原视图。
   const [subChoice, setSubChoice] = useState<SubTabId | null>(null);
+  // 桌面监控页上抛的实时指标：与底部工作台状态条合并成单行展示。
+  const [screenMetrics, setScreenMetrics] = useState<ScreenFooterProps | null>(null);
   // 已消费的待选 id：initialTab 之后单独变化时不能再重置二级标签，只有新会话才落点。
   const consumedRef = useRef<number | null>(null);
 
@@ -209,7 +212,14 @@ export function Workbench({
 
   useEffect(() => () => setWorkbenchFocus({ kind: "none" }), []);
 
-  // 状态条只放当前选中事实与固定快捷键提示；地址用 host，和列表口径一致。
+  // 切离 Agent 桌面视图时立即清掉屏幕流指标，避免串台到其它标签页。
+  useEffect(() => {
+    if (!active || activeAgent === null || subTab !== "screen") {
+      setScreenMetrics(null);
+    }
+  }, [active, activeAgent, subTab]);
+
+  // 状态条只放当前选中事实、桌面流实时指标（如有）与固定快捷键提示；地址用 host，和列表口径一致。
   const status = useMemo<WorkbenchStatus>(
     () =>
       activeAgent !== null
@@ -218,14 +228,16 @@ export function Workbench({
             address: activeAgent.host,
             state: "ready",
             hint: "关闭标签只收起视图，不会结束 Agent",
+            screenMetrics: subTab === "screen" ? screenMetrics : null,
           }
         : {
             protocol,
             address: selected === null ? "" : `${selected.host}:${selected.port}`,
             state: selected?.state ?? null,
             hint: "Ctrl+Shift+F 全屏 · 右键列表可连接 / 编辑 / 删除",
+            screenMetrics: null,
           },
-    [activeAgent, protocol, selected],
+    [activeAgent, protocol, screenMetrics, selected, subTab],
   );
 
   const handleSelect = (key: string) => {
@@ -312,6 +324,7 @@ export function Workbench({
             subTab={agentTab === item.id ? subTab : null}
             screenUdpEndpoint={screenUdpEndpoint}
             active={active && agentTab === item.id}
+            onScreenMetricsChange={agentTab === item.id ? setScreenMetrics : undefined}
           />
         ))}
       </div>

@@ -21,6 +21,15 @@ export type ScreenStreamStatus =
 /** 帧首字节里表示关键帧的位（与 Rust 侧 screen 模块的线上帧格式一致）。 */
 const KEYFRAME_FLAG_MASK = 0x01;
 
+/** 帧首字节 bit1：Agent 侧使用硬件编码器（GPU MFT）。 */
+const ENCODER_HARDWARE_FLAG_MASK = 0x02;
+
+/** 帧首字节 bit2：Agent 侧使用软件编码器（CPU MFT）。 */
+const ENCODER_SOFTWARE_FLAG_MASK = 0x04;
+
+/** Agent 侧编码器后端路径：硬件 / 软件 / 未知（老版本 Agent 未上报）。 */
+export type EncodeBackendMode = "hardware" | "software" | null;
+
 /** 帧头字节数：线上帧固定 1 字节，解析时直接跳过。 */
 const DEFAULT_FRAME_PREFIX_BYTES = 1;
 
@@ -69,6 +78,8 @@ export interface UseScreenStreamResult {
   error: string | null;
   /** 解码器实际使用的 codec 字符串（如 `avc1.640028`）；未配置时 null。 */
   codec: string | null;
+  /** Agent 侧编码器后端（硬件 / 软件 / 未知）。 */
+  encoderMode: EncodeBackendMode;
   /** 实时统计。 */
   stats: ScreenStats;
   /** 重连：停掉当前轮询，重新请求关键帧并恢复拉取。 */
@@ -114,6 +125,7 @@ export function useScreenStream(
   const [status, setStatus] = useState<ScreenStreamStatus>("idle");
   const [error, setError] = useState<string | null>(null);
   const [codec, setCodec] = useState<string | null>(null);
+  const [encoderMode, setEncoderMode] = useState<EncodeBackendMode>(null);
   const [decodeAcceleration, setDecodeAcceleration] = useState<DecodeAcceleration | null>(null);
   const [stats, setStats] = useState<ScreenStats>(EMPTY_STATS);
   // 自增一次就重跑连接 effect，实现「重连」而不需要额外的状态机
@@ -141,6 +153,7 @@ export function useScreenStream(
       setStatus("idle");
       setError(null);
       setCodec(null);
+      setEncoderMode(null);
       setDecodeAcceleration(null);
       setStats(EMPTY_STATS);
       return;
@@ -171,6 +184,7 @@ export function useScreenStream(
     setStatus("connecting");
     setError(null);
     setCodec(null);
+    setEncoderMode(null);
     setDecodeAcceleration(null);
     setStats(EMPTY_STATS);
 
@@ -268,7 +282,17 @@ export function useScreenStream(
     /** 处理一帧原始字节（含 1 字节 flags 前缀）。 */
     const handleFrame = (buffer: Uint8Array) => {
       if (buffer.byteLength <= framePrefixBytes) return;
-      const keyframe = (buffer[0]! & keyframeFlagMask) !== 0;
+      const flagsByte = buffer[0]!;
+      const keyframe = (flagsByte & keyframeFlagMask) !== 0;
+      const nextEncoderMode: EncodeBackendMode =
+        (flagsByte & ENCODER_HARDWARE_FLAG_MASK) !== 0
+          ? "hardware"
+          : (flagsByte & ENCODER_SOFTWARE_FLAG_MASK) !== 0
+            ? "software"
+            : null;
+      if (nextEncoderMode !== null) {
+        setEncoderMode((previous) => (previous === nextEncoderMode ? previous : nextEncoderMode));
+      }
       // subarray 是零拷贝视图，WebCodecs 会直接读这块内存
       const payload = buffer.subarray(framePrefixBytes);
 
@@ -365,5 +389,5 @@ export function useScreenStream(
 
   const restart = useCallback(() => setRestartToken((value) => value + 1), []);
 
-  return { status, error, codec, decodeAcceleration, stats, restart, requestKeyframe };
+  return { status, error, codec, encoderMode, decodeAcceleration, stats, restart, requestKeyframe };
 }

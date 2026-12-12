@@ -334,9 +334,11 @@ fn packet_to_screen_frame(
     frame_seq: u32,
     capture_ts_us: u64,
     packet: &EncodedPacket,
+    is_hardware: bool,
 ) -> ScreenFrame {
-    let flags =
+    let base_flags =
         if packet.keyframe { ScreenFrameFlags::keyframe() } else { ScreenFrameFlags::default() };
+    let flags = base_flags.with_encoder(is_hardware);
     ScreenFrame {
         frame_seq,
         capture_ts_us,
@@ -1217,6 +1219,21 @@ impl ScreenStreamer {
             self.backpressure_since_us = None;
         }
 
+        // 先排空异步编码器在上一拍睡眠期间已就绪的事件（METransformHaveOutput /
+        // METransformNeedInput）：否则硬件 MFT 在上一拍刚送完帧时还没吐出 NeedInput，
+        // 本拍若不先 poll 就检查 needs_input()，必然跳过送帧，导致 30 fps 被腰斩到 15 fps。
+        let pre_poll_start = Instant::now();
+        let mut packets = self.encoder.poll(Duration::ZERO)?;
+        self.poll_elapsed += pre_poll_start.elapsed();
+        if !packets.is_empty() {
+            self.last_output_at = Instant::now();
+            // 上一拍异步提交的复送帧延迟到本拍 pre-poll 才产出码流时，按有输出补结算。
+            self.settle_pending_submit(pump_started, packets.len() as u64);
+        } else if self.pending_submit.is_some() {
+            // 经过一整拍睡眠仍无输出，按无输出结算并释放槽位。
+            self.settle_pending_submit(pump_started, 0);
+        }
+
         // 先记下提交前的码流计数，`poll` 之后用差值判断这一拍到底有没有
         // 产出数据；驱动可能把重复画面直接吞掉。
         let packets_before = self.encoder.packets_emitted();
@@ -1237,21 +1254,29 @@ impl ScreenStreamer {
             // 取码流失败同样不会推进复送窗口，按「无输出」结算后上抛。
             self.settle_pending_submit(pump_started, 0);
         }
-        let packets = poll_result?;
-        // 本拍新增的码流段数：真实帧与复送帧共用同一结算口径。
+        let post_packets = poll_result?;
+        // 本拍新增的码流段数：同步软件编码器当拍即出包；异步硬件编码器的复送帧允许
+        // 留到下一拍 pre-poll 再结算（Real 帧当拍结算，防止静止桌面死锁）。
         let emitted_delta = self.encoder.packets_emitted().saturating_sub(packets_before);
-        self.settle_pending_submit(pump_started, emitted_delta);
+        if emitted_delta > 0
+            || !self.encoder.is_hardware()
+            || !matches!(self.pending_submit, Some(PendingSubmit::Repeat { accepted: true }))
+        {
+            self.settle_pending_submit(pump_started, emitted_delta);
+        }
+        packets.extend(post_packets);
         // 有输出就刷新看门狗基准；硬件真正工作时不会误判。
         if !packets.is_empty() {
             self.last_output_at = Instant::now();
         }
+        let is_hardware = self.encoder.is_hardware();
         for packet in packets {
             // 编码器吐出关键帧，说明请求已兑现；背压判据恢复生效。
             if packet.keyframe {
                 self.keyframe_requested = false;
                 self.keyframe_requested_at_us = None;
             }
-            let frame = packet_to_screen_frame(self.frame_seq, now_us, &packet);
+            let frame = packet_to_screen_frame(self.frame_seq, now_us, &packet, is_hardware);
             self.frame_seq = self.frame_seq.wrapping_add(1);
             self.emitted_packets = self.emitted_packets.saturating_add(1);
 
@@ -2757,10 +2782,11 @@ mod tests {
 
     #[test]
     fn packet_to_screen_frame_maps_keyframe_flag() {
-        let frame = packet_to_screen_frame(7, 42, &sample_packet(true));
+        let frame = packet_to_screen_frame(7, 42, &sample_packet(true), true);
         assert_eq!(frame.frame_seq, 7);
         assert_eq!(frame.capture_ts_us, 42);
         assert!(frame.flags.is_keyframe());
+        assert_eq!(frame.flags.is_hardware_encoder(), Some(true));
         assert_eq!(frame.fragment_index, 0);
         assert_eq!(frame.fragment_total, 1);
         assert_eq!(frame.payload, sample_packet(true).data);
@@ -2768,8 +2794,9 @@ mod tests {
 
     #[test]
     fn packet_to_screen_frame_maps_non_keyframe_flag() {
-        let frame = packet_to_screen_frame(8, 43, &sample_packet(false));
+        let frame = packet_to_screen_frame(8, 43, &sample_packet(false), false);
         assert!(!frame.flags.is_keyframe());
+        assert_eq!(frame.flags.is_hardware_encoder(), Some(false));
     }
 
     /// WGC 链路的端到端冒烟测试：WGC 抓屏 → CPU NV12 → H.264。

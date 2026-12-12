@@ -195,6 +195,8 @@ pub enum ChannelAction {
         frame_seq: u32,
         /// 是否为关键帧。
         is_idr: bool,
+        /// 发送端编码器是否为硬件编码；老发送端未携带该标记时为 `None`。
+        encoder_hardware: Option<bool>,
         /// 原始帧字节（FEC 解码后已裁掉填充）。
         bytes: Vec<u8>,
     },
@@ -259,14 +261,16 @@ struct FrameNote {
     /// 0 表示发送端是旧版本，没写 flags bit3..7；此时解码只能按
     /// `frag_cnt` 反查固定的四组参数。动态扩片帧一律 > 0。
     parity: u8,
+    /// 该帧声明的编码器后端（硬编 / 软编 / 未知）。
+    encoder_hardware: Option<bool>,
     /// 本帧是否已经贡献过一次丢失率样本。
     loss_sampled: bool,
 }
 
 impl FrameNote {
     /// 新建备注。
-    const fn new(shard_cnt: u16, parity: u8) -> Self {
-        Self { shard_cnt, parity, loss_sampled: false }
+    const fn new(shard_cnt: u16, parity: u8, encoder_hardware: Option<bool>) -> Self {
+        Self { shard_cnt, parity, encoder_hardware, loss_sampled: false }
     }
 }
 
@@ -405,6 +409,17 @@ impl ScreenChannel {
         is_idr: bool,
         now_us: u64,
     ) -> Result<u32, ChannelError> {
+        self.send_frame_with_encoder(frame, is_idr, None, now_us)
+    }
+
+    /// 编码并入队一帧，同时在 UDP 头扩展位里附带编码器硬/软编标记。
+    pub fn send_frame_with_encoder(
+        &mut self,
+        frame: &[u8],
+        is_idr: bool,
+        encoder_hardware: Option<bool>,
+        now_us: u64,
+    ) -> Result<u32, ChannelError> {
         // 序号耗尽后 nonce 空间已经用完，继续发送必然复用旧 nonce；这里
         // 先于任何编码动作拒绝，且不占用发件箱容量。
         if self.send_seq_exhausted {
@@ -453,7 +468,8 @@ impl ScreenChannel {
                 frag_idx,
                 frag_cnt,
             )
-            .with_parity(parity);
+            .with_parity(parity)
+            .with_encoder_hardware(encoder_hardware);
             let datagram = self.key.seal(&header, shard).map_err(ChannelError::Crypto)?;
             datagrams.push(datagram);
         }
@@ -514,9 +530,16 @@ impl ScreenChannel {
                         if note.parity == 0 {
                             note.parity = header.parity();
                         }
+                        if note.encoder_hardware.is_none() {
+                            note.encoder_hardware = header.encoder_hardware();
+                        }
                         note.shard_cnt = header.frag_cnt;
                     })
-                    .or_insert(FrameNote::new(header.frag_cnt, header.parity()));
+                    .or_insert(FrameNote::new(
+                        header.frag_cnt,
+                        header.parity(),
+                        header.encoder_hardware(),
+                    ));
 
                 let outcome = self.reassembler.ingest(
                     header.frame_seq,
@@ -625,6 +648,8 @@ impl ScreenChannel {
         // parity=0，所以必须先解码，最后才删 note。
         // 先解码再删 note：动态扩片帧的 `m` 只存在 note 里，删早了就只能
         // 按固定档位反查，170 片的帧会直接解不出来。
+        let encoder_hardware =
+            self.notes.get(&shards.frame_seq).and_then(|note| note.encoder_hardware);
         let decoded = self.decode_shards(&shards);
         self.sample_loss(shards.frame_seq, shards.shard_cnt, missing);
         self.notes.remove(&shards.frame_seq);
@@ -636,6 +661,7 @@ impl ScreenChannel {
                 actions.push(ChannelAction::Frame {
                     frame_seq: shards.frame_seq,
                     is_idr: shards.is_idr,
+                    encoder_hardware,
                     bytes,
                 });
             }
@@ -655,6 +681,8 @@ impl ScreenChannel {
         }
 
         let missing = shards.missing_count();
+        let encoder_hardware =
+            self.notes.get(&shards.frame_seq).and_then(|note| note.encoder_hardware);
         // 与 handle_complete 同理：先解码后采样，避免采样重建 note 抹掉 parity。
         let decoded = self.decode_shards(&shards);
         self.sample_loss(shards.frame_seq, shards.shard_cnt, missing);
@@ -672,6 +700,7 @@ impl ScreenChannel {
             actions.push(ChannelAction::Frame {
                 frame_seq: shards.frame_seq,
                 is_idr: shards.is_idr,
+                encoder_hardware,
                 bytes,
             });
         }
@@ -790,7 +819,7 @@ impl ScreenChannel {
             None => {
                 // 走到这里说明 note 已被裁剪掉，parity 不可知；填 0 让
                 // 解码回退旧档位。正常路径下 note 在首个数据报就已建立。
-                let mut note = FrameNote::new(shard_cnt, 0);
+                let mut note = FrameNote::new(shard_cnt, 0, None);
                 note.loss_sampled = true;
                 self.notes.insert(frame_seq, note);
             }
@@ -1026,7 +1055,7 @@ mod tests {
     /// 从动作列表里挑出第一帧。
     fn first_frame(actions: &[ChannelAction]) -> Option<(u32, bool, Vec<u8>)> {
         actions.iter().find_map(|action| match action {
-            ChannelAction::Frame { frame_seq, is_idr, bytes } => {
+            ChannelAction::Frame { frame_seq, is_idr, bytes, .. } => {
                 Some((*frame_seq, *is_idr, bytes.clone()))
             }
             _ => None,

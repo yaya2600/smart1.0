@@ -1,7 +1,8 @@
-// 工作台底部状态条：24px 单行，显示当前会话的协议、地址、状态与快捷键提示。
+// 工作台底部状态条：26px 单行，显示当前会话的协议、地址、状态、桌面流实时指标（如有）与提示。
 // 纯展示组件；没有选中会话时只留右侧快捷键提示，不伪造空数据。
 import type { RemoteSessionState } from "../../lib/remoteApi";
 import { protocolLabel, SESSION_STATE_TEXT, type WorkbenchProtocol } from "../../lib/workbenchTabs";
+import { ScreenFooterInline, type ScreenFooterProps } from "../../pages/screen/ScreenFooter";
 
 /** 状态条数据。 */
 export interface WorkbenchStatus {
@@ -13,10 +14,12 @@ export interface WorkbenchStatus {
   state: RemoteSessionState | null;
   /** 右侧提示文案（快捷键等） */
   hint: string;
+  /** 桌面监控实时指标；存在时内联并入本行，避免底栏叠两行 */
+  screenMetrics?: ScreenFooterProps | null;
 }
 
 /** 工作台状态条。 */
-export function SessionStatusBar({ protocol, address, state, hint }: WorkbenchStatus) {
+export function SessionStatusBar({ protocol, address, state, hint, screenMetrics }: WorkbenchStatus) {
   return (
     <div className="workbench-status">
       {protocol !== null ? (
@@ -28,7 +31,15 @@ export function SessionStatusBar({ protocol, address, state, hint }: WorkbenchSt
           ) : null}
         </>
       ) : null}
-      <span className="workbench-status-hint">{hint}</span>
+      {screenMetrics ? (
+        <>
+          <span className="status-sep" aria-hidden="true" />
+          <ScreenFooterInline {...screenMetrics} />
+        </>
+      ) : null}
+      <span className="workbench-status-hint" title={hint}>
+        {hint}
+      </span>
     </div>
   );
 }

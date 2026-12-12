@@ -51,6 +51,35 @@ export function buildAvcCodecString(data: Uint8Array): string | null {
   return `avc1.${hex(profile)}${hex(constraint)}${hex(level)}`;
 }
 
+/** H.264 常见 profile_idc 数值到可读档位名的映射表（ISO/IEC 14496-10）。 */
+const AVC_PROFILE_NAMES: Record<number, string> = {
+  0x42: "Baseline",
+  0x4d: "Main",
+  0x58: "Extended",
+  0x64: "High",
+  0x6e: "High 10",
+  0x7a: "High 4:2:2",
+  0xf4: "High 4:4:4",
+};
+
+/**
+ * 把 WebCodecs 的 `avc1.PPCCLL` 字符串转成用户一眼能看懂的 H.264 描述。
+ *
+ * 例如：`avc1.640032` → `H.264 High@5.0`、`avc1.4d401e` → `H.264 Main@3.0`；
+ * 非 AVC 格式原样返回，未配置时返回 `--`。
+ */
+export function formatCodecLabel(codec: string | null): string {
+  if (!codec) return "--";
+  const match = /^avc1\.([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(codec.trim());
+  if (!match) return codec;
+  const profileIdc = Number.parseInt(match[1], 16);
+  const levelIdc = Number.parseInt(match[3], 16);
+  const profileName = AVC_PROFILE_NAMES[profileIdc] ?? `P${profileIdc}`;
+  const levelText =
+    Number.isFinite(levelIdc) && levelIdc > 0 ? `@${(levelIdc / 10).toFixed(1)}` : "";
+  return `H.264 ${profileName}${levelText}`;
+}
+
 /**
  * 返回第一个 SPS 的字节视图（从 NAL 头开始，不含起始码）。
  *

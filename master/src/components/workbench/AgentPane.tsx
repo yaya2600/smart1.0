@@ -6,6 +6,7 @@
 import { useEffect, useState } from "react";
 import { Terminal } from "../../pages/Terminal";
 import { Screen } from "../../pages/Screen";
+import type { ScreenFooterProps } from "../../pages/screen/ScreenFooter";
 import { FileBrowser } from "../../pages/files/FileBrowser";
 import { ProcessPanel } from "../../pages/process/ProcessPanel";
 import type { AgentTab, SubTabId } from "../../lib/workbenchTabs";
@@ -31,10 +32,18 @@ export interface AgentPaneProps {
   screenUdpEndpoint?: ScreenUdpEndpoint;
   /** 该一级标签是否处于选中态 */
   active: boolean;
+  /** 屏幕监控页指标变化回调，用于与工作台底部状态条合并为单行 */
+  onScreenMetricsChange?: (metrics: ScreenFooterProps | null) => void;
 }
 
 /** Agent 工作台内容池。 */
-export function AgentPane({ agent, subTab, screenUdpEndpoint, active }: AgentPaneProps) {
+export function AgentPane({
+  agent,
+  subTab,
+  screenUdpEndpoint,
+  active,
+  onScreenMetricsChange,
+}: AgentPaneProps) {
   // 已经挂载过的视图：只增不减，保证切回来时终端缓冲、目录位置都还在
   const [mounted, setMounted] = useState<SubTabId[]>([]);
 
@@ -57,7 +66,12 @@ export function AgentPane({ agent, subTab, screenUdpEndpoint, active }: AgentPan
             {sub === "terminal" ? (
               <Terminal agentId={agent.id} active={visible} />
             ) : sub === "screen" ? (
-              <Screen agentId={agent.id} screenUdpEndpoint={screenUdpEndpoint} active={visible} />
+              <Screen
+                agentId={agent.id}
+                screenUdpEndpoint={screenUdpEndpoint}
+                active={visible}
+                onMetricsChange={onScreenMetricsChange}
+              />
             ) : sub === "files" ? (
               <FileBrowser agentId={agent.id} active={visible} />
             ) : (

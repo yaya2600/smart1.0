@@ -237,9 +237,16 @@ impl ScreenUdpTransport {
     ///
     /// 失败只丢这一帧：接收端会按序号缺口触发 NACK / 关键帧请求，
     /// 下一帧 IDR 就能恢复画面，不需要停流。
-    pub(super) fn send_video_frame(&mut self, payload: &[u8], is_idr: bool) -> bool {
+    pub(super) fn send_video_frame(
+        &mut self,
+        payload: &[u8],
+        is_idr: bool,
+        encoder_hardware: Option<bool>,
+    ) -> bool {
         let now_us = self.clock.now_us();
-        if let Err(error) = self.channel.send_frame(payload, is_idr, now_us) {
+        if let Err(error) =
+            self.channel.send_frame_with_encoder(payload, is_idr, encoder_hardware, now_us)
+        {
             // 走到这里只有两种可能：发件箱还没被内核收走（背压），
             // 或者单帧分片数超过 u16（1200 字节一片，需要 ≈78 MB 的帧）。
             // 带上当前发件箱深度：队列满时能直接看出积压了多少数据报，
@@ -351,7 +358,7 @@ impl ScreenUdpTransport {
                     // 通道层已判定可恢复，记一条就够，不打断推流。
                     warn!(%error, "屏幕 UDP 协议层错误（可恢复）");
                 }
-                ChannelAction::Frame { frame_seq, is_idr, bytes } => {
+                ChannelAction::Frame { frame_seq, is_idr, bytes, .. } => {
                     // 发端只发不收：能走到这里是本机自己发出的帧被回环回来，
                     // 直接忽略即可，不要误当成需要解码的画面。
                     debug!(frame_seq, is_idr, bytes = bytes.len(), "忽略回环交付的屏幕帧");
