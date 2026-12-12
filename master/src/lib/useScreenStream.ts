@@ -39,6 +39,14 @@ const FIRST_FRAME_TIMEOUT_MS = 20000;
 /** 统计窗口，单位毫秒。每秒汇总一次，避免每帧都触发 React 重渲染。 */
 const STATS_WINDOW_MS = 1000;
 
+/**
+ * WebCodecs 硬件解码允许并发在途的帧数上限。
+ *
+ * 60 fps（16.7 ms/帧）下硬解管线天然需要 2~4 帧流水线深度；
+ * 设为 4 既可避免误判冻结、不打断参考链，又把最大排队延迟封顶在 ~66 ms。
+ */
+const DECODE_PIPELINE_MAX_IN_FLIGHT = 4;
+
 /** 屏幕流实时统计。 */
 export interface ScreenStats {
   /** 累计收到的帧数。 */
@@ -162,8 +170,8 @@ export function useScreenStream(
     // disposed 在 cleanup 里置位：所有异步回调先查它，防止旧推送污染新状态
     let disposed = false;
     let firstFrameTimer: ReturnType<typeof setTimeout> | undefined;
-    // 渲染门控：一次订阅一个实例，重连时连同统计一起重建。
-    const gate = new ScreenRenderGate();
+    // 渲染门控：一次订阅一个实例，重连时连同统计一起重建；允许 4 帧硬解流水线深度。
+    const gate = new ScreenRenderGate(undefined, DECODE_PIPELINE_MAX_IN_FLIGHT);
     // 已放行帧的票据队列：解码输出不携带提交序号，只能按提交顺序先进先出。
     const pendingTickets: number[] = [];
 
@@ -305,6 +313,9 @@ export function useScreenStream(
 
       // 提交解码前先过门控：上一帧还在途时，delta 帧不排队，直接丢。
       const previousGateState = gate.state;
+      // 只有在从冻结恢复、或在途队列已满被关键帧强制穿透时才重置解码器；
+      // 正常流水线中有 1~2 帧在途的常规 GOP 关键帧直接顺着解码器喂入，避免每 5 秒重置闪断。
+      const previousInFlight = gate.inFlightCount;
       const decision = gate.beginFrame(keyframe);
       if (!decision.admit) {
         // 只在「刚进入冻结」的那一帧请求关键帧，避免控制面被刷爆。
@@ -314,9 +325,7 @@ export function useScreenStream(
       }
       const ticket = decision.ticket;
 
-      // 关键帧穿透在途帧或从冻结恢复：旧参考链已不可用，
-      // 先 reset 丢弃旧解码器排队块，再按新关键帧重新 configure。
-      if (keyframe && previousGateState !== "idle") {
+      if (keyframe && (previousGateState === "frozen" || previousInFlight >= DECODE_PIPELINE_MAX_IN_FLIGHT)) {
         decoder.reset("render-freeze");
         // 旧代帧不会再触发 output，对应的票据必须一起清掉，否则会错位。
         pendingTickets.length = 0;

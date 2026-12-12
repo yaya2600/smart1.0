@@ -64,8 +64,9 @@ use super::mf_software_encoder::Nv12Readback;
 /// Media Foundation 的时间单位是 100 纳秒，一秒等于 1000 万个单位。
 const TIME_UNITS_PER_SECOND: i64 = 10_000_000;
 
-/// 默认编码帧率。桌面流按 30 帧足够，兼顾带宽与观感。
-pub const DEFAULT_FPS: u32 = 30;
+/// 默认编码帧率。桌面流默认 60 帧，硬件编码器下拖动与滚动更流畅，
+/// 仍可通过 2590 启动载荷或环境变量按需下调到 30 fps。
+pub const DEFAULT_FPS: u32 = 60;
 
 /// 默认平均码率，单位 bit/s（8 Mbps）。
 ///

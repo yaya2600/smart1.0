@@ -13,6 +13,7 @@ import {
   RotateCw,
 } from "lucide-react";
 import type { ScreenStreamStatus } from "../../lib/useScreenStream";
+import { SCREEN_STREAM_FPS_PRESETS } from "../../lib/screenStreamCommand";
 import { Button } from "../../components/ui/button";
 import { IconMonitor } from "../../components/icons";
 
@@ -44,6 +45,10 @@ export interface ScreenHeaderProps {
   targetBlocked: boolean;
   /** 屏幕流状态，用于禁用「请求关键帧」。 */
   status: ScreenStreamStatus;
+  /** 当前选择的目标帧率（30 / 60 / 90 fps）。 */
+  targetFps: number;
+  /** 切换目标帧率档位。 */
+  onTargetFpsChange: (fps: number) => void;
   /** 下发 2510 抓图。 */
   onCapture: () => void;
   /** 保存当前预览原图。 */
@@ -80,6 +85,8 @@ export function ScreenHeader({
   clipboardBusy,
   targetBlocked,
   status,
+  targetFps,
+  onTargetFpsChange,
   onCapture,
   onSave,
   onToggleControl,
@@ -182,6 +189,26 @@ export function ScreenHeader({
           <KeyRound className="size-3.5" />
           关键帧
         </Button>
+        <div
+          className="flex items-center gap-0.5 rounded-md border border-[var(--border)] p-0.5"
+          role="group"
+          aria-label="目标帧率档位"
+          title="切换远程桌面目标帧率（需要 Specter 支持，实时热生效）"
+        >
+          {SCREEN_STREAM_FPS_PRESETS.map((fps) => (
+            <Button
+              key={fps}
+              type="button"
+              size="sm"
+              variant={targetFps === fps ? "soft" : "ghost"}
+              className="h-6 px-2 text-[11px] font-mono"
+              disabled={!agentId || targetBlocked}
+              onClick={() => onTargetFpsChange(fps)}
+            >
+              {fps}fps
+            </Button>
+          ))}
+        </div>
         <Button
           size="sm"
           variant="ghost"

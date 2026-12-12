@@ -473,6 +473,44 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
                                 now_us,
                             )
                             .await;
+                            // 顺手抽干内核接收缓冲里同一帧其余分片，把单帧重组收进同一次唤醒。
+                            for _ in 1..SCREEN_UDP_RECV_BATCH_MAX {
+                                match socket.try_recv_from(&mut buffer) {
+                                    Ok((extra_len, extra_peer)) => {
+                                        let batch_now_us = clock.now_us();
+                                        handle_datagram(
+                                            &mut entries,
+                                            &keys,
+                                            hub,
+                                            kcp_tx.as_ref(),
+                                            &buffer[..extra_len],
+                                            extra_peer,
+                                            batch_now_us,
+                                        )
+                                        .await;
+                                    }
+                                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                                        break;
+                                    }
+                                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                                        continue;
+                                    }
+                                    Err(error) if is_recoverable_recv_error(&error) => {
+                                        debug!(
+                                            %error,
+                                            "screen udp batch recv transient error; continuing"
+                                        );
+                                        break;
+                                    }
+                                    Err(error) => {
+                                        exit_error = Some(error);
+                                        break;
+                                    }
+                                }
+                            }
+                            if exit_error.is_some() {
+                                break;
+                            }
                         }
                         // 信号打断不是错误，回到循环顶部继续。
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -555,6 +593,13 @@ const KCP_DISPATCH_QUEUE_CAPACITY: usize = 1024;
 
 /// 停机时等待派发队列排空的上限。
 const KCP_DISPATCH_SHUTDOWN_DRAIN: Duration = Duration::from_secs(5);
+
+/// 单次事件循环唤醒后批量抽干的 UDP 数据报上限。
+///
+/// 60 fps 下单帧 P 帧约 13 片、I 帧约 125 片；每次 `recv_from` 唤醒后顺手用
+/// `try_recv_from` 最多连收 64 片，避免每片都重跑 `poll_cycle` 与 `tokio::select!` 定时器分配，
+/// 同时把单次批处理控制在几十微秒内不饿死停机与定时任务。
+const SCREEN_UDP_RECV_BATCH_MAX: usize = 64;
 
 /// 单写者消费 KCP 派发队列。
 ///

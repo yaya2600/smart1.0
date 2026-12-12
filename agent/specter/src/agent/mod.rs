@@ -102,6 +102,9 @@ pub struct SpecterAgent {
     /// 生命周期由 `screen_bridge` 持有：2590 启动成功后创建，停止命令或推流管道销毁时置回 `None`。
     #[cfg(windows)]
     pub(in crate::agent) screen_udp: Option<screen_udp::ScreenUdpTransport>,
+    /// 2590 命令显式下发的目标帧率（1..=120）；`None` 时走环境变量或默认值。
+    #[cfg(windows)]
+    pub(super) screen_target_fps: Option<u32>,
     /// Active ECDH session when `listener_pub_key` is set in config.
     ///
     /// When `Some`, all post-registration traffic uses AES-256-GCM session
@@ -166,6 +169,8 @@ impl SpecterAgent {
             screen_error_streak: 0,
             #[cfg(windows)]
             screen_udp: None,
+            #[cfg(windows)]
+            screen_target_fps: None,
             ecdh_session: None,
             last_task_at: None,
         })

@@ -48,9 +48,17 @@ const SCREEN_ACTION_STOP: u8 = 0;
 
 /// 推流目标帧率的默认值，单位 fps。
 ///
-/// 30 fps 与 rustdesk 的默认值一致，也是 3440x1440 硬编链路的实测上限
-/// 区间；再高只会让编码器背压丢帧，不会提升观感。
-const STREAM_TARGET_FPS_DEFAULT: u32 = 30;
+/// 默认 60 fps：硬件编码路径下拖动窗口与视频滚动明显更流畅；若目标机算力或带宽不足，
+/// 主循环的「只补差额」节拍与自适应码控会自然降档，亦可由 2590 启动载荷或环境变量切回 30 fps。
+const STREAM_TARGET_FPS_DEFAULT: u32 = 60;
+
+/// 异步硬件编码器尚未就绪（`needs_input == false` 且本拍无输出）时的短轮询间隔，单位毫秒。
+///
+/// 避免编码器只差 2~3 ms 就吐出上一帧时主循环白睡满一整拍（16.7 / 33.3 ms）。
+const ENCODER_BUSY_POLL_INTERVAL: Duration = Duration::from_millis(2);
+
+/// 2590 启动载荷中可选目标帧率字段之前的固定头长度（action + port + host_len）。
+const SCREEN_START_HEADER_LEN: usize = 4;
 
 /// 目标帧率下限，单位 fps。
 ///
@@ -114,9 +122,9 @@ fn parse_acquire_wait_ms(raw: Option<&str>, default_ms: u32) -> u32 {
 
 /// 连续失败多少次后自动停流。
 ///
-/// 按目标 30 fps 计算约 1 秒；到这个量级仍无恢复就停：继续重试只会刷
+/// 按默认 60 fps 计算约 1 秒；到这个量级仍无恢复就停：继续重试只会刷
 /// 日志、烧 CPU。
-const MAX_CONSECUTIVE_SCREEN_FAILURES: u32 = 30;
+const MAX_CONSECUTIVE_SCREEN_FAILURES: u32 = 60;
 
 /// 推流期间请求的高精度定时器周期，单位毫秒。
 ///
@@ -140,13 +148,30 @@ enum ScreenAction {
     Ignore,
 }
 
-/// 只读载荷首字节判断动作，其余字节保留给未来参数（码率、帧率等）。
+/// 只读载荷首字节判断动作，其余字节携带可选 UDP 端点与目标帧率。
 fn parse_screen_action(payload: &[u8]) -> ScreenAction {
     match payload.first().copied() {
         Some(SCREEN_ACTION_START) => ScreenAction::Start,
         Some(SCREEN_ACTION_STOP) => ScreenAction::Stop,
         _ => ScreenAction::Ignore,
     }
+}
+
+/// 从 2590 启动载荷尾部解析可选的目标帧率（1..=120 fps）。
+///
+/// 布局：`[0]=1 [1..3]=port_be [3]=host_len [4..4+host_len]=host_utf8 [4+host_len]=target_fps`。
+/// 老版本 master 不带该字节，返回 `None` 后沿用环境变量或默认 60 fps。
+fn parse_screen_target_fps(payload: &[u8]) -> Option<u32> {
+    if payload.first().copied() != Some(SCREEN_ACTION_START) {
+        return None;
+    }
+    if payload.len() <= SCREEN_START_HEADER_LEN {
+        return None;
+    }
+    let host_len = usize::from(payload[3]);
+    let fps_offset = SCREEN_START_HEADER_LEN.checked_add(host_len)?;
+    let raw = u32::from(*payload.get(fps_offset)?);
+    (STREAM_TARGET_FPS_MIN..=STREAM_TARGET_FPS_MAX).contains(&raw).then_some(raw)
 }
 
 /// 推流开始时请求 1 ms 系统定时器粒度。
@@ -206,19 +231,44 @@ impl SpecterAgent {
         true
     }
 
-    /// 创建推流管道。重复启动只记一条日志，不重建编码器。
+    /// 解析本次推流实际生效的目标帧率：2590 显式指定优先，其次环境变量，最后默认 60 fps。
+    fn effective_screen_target_fps(&self) -> u32 {
+        self.screen_target_fps.unwrap_or_else(target_fps)
+    }
+
+    /// 创建推流管道。若已在推流且收到新的目标帧率，则热切换编码器与节拍而不中断 UDP 会话。
     fn start_screen_stream(&mut self, request_id: u32, payload: &[u8]) {
-        if self.screen_stream.is_some() {
-            info!(request_id, "屏幕流已在运行，忽略重复启动");
+        let requested_fps = parse_screen_target_fps(payload);
+        if let Some(fps) = requested_fps {
+            self.screen_target_fps = Some(fps);
+        }
+
+        if let Some(streamer) = self.screen_stream.as_mut() {
+            if let Some(fps) = requested_fps
+                && streamer.target_fps() != fps
+            {
+                match streamer.set_target_fps(fps) {
+                    Ok(()) => {
+                        info!(request_id, target_fps = fps, "屏幕流运行中已切换目标帧率");
+                    }
+                    Err(error) => {
+                        warn!(request_id, target_fps = fps, %error, "屏幕流热切换目标帧率失败");
+                    }
+                }
+            } else {
+                info!(request_id, "屏幕流已在运行，忽略重复启动");
+            }
             return;
         }
 
-        match ScreenStreamer::new() {
+        let fps = self.effective_screen_target_fps();
+        match ScreenStreamer::new_with_fps(fps) {
             Ok(streamer) => {
                 info!(
                     request_id,
                     width = streamer.width(),
                     height = streamer.height(),
+                    target_fps = fps,
                     hardware = streamer.is_hardware(),
                     encoder = streamer.encoder_name(),
                     bitrate_bps = streamer.bitrate_bps(),
@@ -293,9 +343,10 @@ impl SpecterAgent {
         }
         self.screen_request_id = 0;
         self.screen_error_streak = 0;
+        self.screen_target_fps = None;
     }
 
-    /// 推进一拍采集/编码，并把产出的帧全部发出去。
+    /// 推进一拍采集/编码，并把产出的帧全部发出去；返回本拍是否实际发出至少一帧。
     ///
     /// `acquire_wait_ms` 是本次抓帧的阻塞上限，由主循环按目标帧率算好传入：
     /// 同一轮 `sleep_with_stream` 内所有帧复用同一个值，避免每帧读环境变量。
@@ -304,7 +355,7 @@ impl SpecterAgent {
         &mut self,
         transport: ScreenTransport,
         acquire_wait_ms: u32,
-    ) {
+    ) -> bool {
         // UDP 通道必须每一拍无条件推进：即使这一拍采集失败，NACK、保活包与
         // 对端的关键帧请求也要按时处理，否则对端会误判链路已断。
         let (keyframe_requested, send_failures) = match self.screen_udp.as_mut() {
@@ -340,17 +391,18 @@ impl SpecterAgent {
                 streamer.record_pump_elapsed(pump_start.elapsed());
                 result
             }
-            None => return,
+            None => return false,
         };
 
         let frames = match pump_result {
             Ok(frames) => frames,
             Err(error) => {
                 self.record_screen_failure(&format!("编码管道失败：{error}"));
-                return;
+                return false;
             }
         };
 
+        let emitted_any = !frames.is_empty();
         for frame in frames {
             let is_idr = frame.flags.is_keyframe();
             let encoder_hardware = frame.flags.is_hardware_encoder();
@@ -390,12 +442,13 @@ impl SpecterAgent {
             }
             if !sent {
                 self.record_screen_failure("屏幕帧发送失败");
-                return;
+                return emitted_any;
             }
         }
 
         // 一整拍（含发送）都成功才清零，防止「偶尔成功一帧」掩盖持续故障。
         self.screen_error_streak = 0;
+        emitted_any
     }
 
     /// 按会话类型发送一帧；返回是否成功。
@@ -447,21 +500,23 @@ impl SpecterAgent {
 
         // 帧率每轮主循环只解析一次：同一轮内所有帧复用同一个节拍和采集
         // 等待上限，避免每帧读环境变量。
-        let interval = frame_interval(target_fps());
+        let interval = frame_interval(self.effective_screen_target_fps());
         let acquire_wait_ms = stream_acquire_wait_ms(interval);
         // 把本轮目标帧间隔交给推流器：静帧复送按同一节拍推进（对齐 rustdesk）。
         if let Some(streamer) = self.screen_stream.as_mut() {
             streamer.set_target_interval(interval);
         }
         let deadline = Instant::now() + Duration::from_millis(delay_ms);
+        // 相位锁定节拍基准：下一拍目标时刻固定叠加 `interval`，避免 Windows
+        // `thread::sleep` 每次多睡 1~2 ms 造成累积帧率漂移（60 fps 掉到 ~50 fps）。
+        let mut next_tick = Instant::now();
         loop {
             let now = Instant::now();
             if now >= deadline {
                 break;
             }
 
-            let tick_start = Instant::now();
-            self.pump_and_send_screen(transport, acquire_wait_ms).await;
+            let emitted_any = self.pump_and_send_screen(transport, acquire_wait_ms).await;
 
             if self.screen_stream.is_none() {
                 // 推流已因故障或停止命令关闭；剩余睡眠仍要补满，维持心跳节拍。
@@ -472,10 +527,24 @@ impl SpecterAgent {
                 break;
             }
 
-            // 只补差额：采集+编码+发送不足一个帧间隔才睡；已经超时就不睡。
-            let sleep_for = interval
-                .saturating_sub(tick_start.elapsed())
-                .min(deadline.saturating_duration_since(Instant::now()));
+            let after_pump = Instant::now();
+            let encoder_busy =
+                self.screen_stream.as_ref().is_some_and(|streamer| !streamer.needs_input());
+            // 硬件编码器还在消化上一帧且本拍未吐出新包：短睡 2 ms 后立即再查事件，
+            // 不把剩余整拍（16.7 / 33.3 ms）白白浪费在空睡里。
+            let sleep_for = if !emitted_any && encoder_busy {
+                next_tick = after_pump;
+                ENCODER_BUSY_POLL_INTERVAL.min(deadline.saturating_duration_since(after_pump))
+            } else {
+                next_tick += interval;
+                // 若单拍耗时已经超过整整一个帧间隔，重对齐相位，不爆发追帧。
+                if next_tick < after_pump {
+                    next_tick = after_pump;
+                }
+                next_tick
+                    .saturating_duration_since(after_pump)
+                    .min(deadline.saturating_duration_since(after_pump))
+            };
             if !sleep_for.is_zero() {
                 // Tokio 定时器在 9 ms 级别会固定多睡 1.3~1.6 ms（本机实测）。
                 // 本 agent 跑在 current_thread 运行时上，阻塞一个线程即阻塞全局；
@@ -524,6 +593,28 @@ mod tests {
     fn parses_start_and_stop_actions() {
         assert_eq!(parse_screen_action(&[SCREEN_ACTION_START]), ScreenAction::Start);
         assert_eq!(parse_screen_action(&[SCREEN_ACTION_STOP]), ScreenAction::Stop);
+    }
+
+    #[test]
+    fn parses_optional_target_fps_from_start_payload() {
+        // 旧版单字节 / 仅端口 / 端口+主机载荷不含 fps 字段，返回 None。
+        assert_eq!(parse_screen_target_fps(&[SCREEN_ACTION_START]), None);
+        assert_eq!(parse_screen_target_fps(&[SCREEN_ACTION_START, 0x0A, 0x29]), None);
+        assert_eq!(
+            parse_screen_target_fps(&[SCREEN_ACTION_START, 0x0A, 0x29, 2, b'h', b'i']),
+            None
+        );
+        // 新版在 host 之后追加 1 字节 target_fps。
+        assert_eq!(
+            parse_screen_target_fps(&[SCREEN_ACTION_START, 0x0A, 0x29, 2, b'h', b'i', 60]),
+            Some(60)
+        );
+        // 无主机名（host_len = 0）时直接落在第 4 字节。
+        assert_eq!(parse_screen_target_fps(&[SCREEN_ACTION_START, 0x0A, 0x29, 0, 90]), Some(90));
+        // 越界值（0 或 >120）或停止载荷一律忽略。
+        assert_eq!(parse_screen_target_fps(&[SCREEN_ACTION_START, 0x0A, 0x29, 0, 0]), None);
+        assert_eq!(parse_screen_target_fps(&[SCREEN_ACTION_START, 0x0A, 0x29, 0, 200]), None);
+        assert_eq!(parse_screen_target_fps(&[SCREEN_ACTION_STOP, 0, 0, 0, 60]), None);
     }
 
     #[test]

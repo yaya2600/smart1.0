@@ -111,11 +111,11 @@ const KEYFRAME_REQUEST_TIMEOUT_US: u64 = 2_000_000;
 /// 操作价值；宁可少出几帧，也不能把画面压成马赛克。
 const SCREEN_MIN_BITRATE_BPS: u32 = 1_500_000;
 
-/// 自适应码率上限，单位 bit/s（12 Mbps）。
+/// 自适应码率上限，单位 bit/s（16 Mbps）。
 ///
-/// 1080p30 动态画面在 12 Mbps 下已接近视觉无损，继续提高只会加重
-/// 公网链路排队，不会让操作员看得更清楚。
-const SCREEN_MAX_BITRATE_BPS: u32 = 12_000_000;
+/// 1080p60 动态画面在 16 Mbps 下保持清晰且不至于拖垮常规局域网/公网链路；
+/// 链路出现丢包或背压时自适应码控会自动快速回落。
+const SCREEN_MAX_BITRATE_BPS: u32 = 16_000_000;
 
 /// 每次升码率的乘数。
 ///
@@ -561,11 +561,12 @@ impl FrameConverter {
 fn build_components(
     capture: &CaptureBackend,
     force_software: bool,
+    target_fps: u32,
 ) -> Result<(FrameConverter, ScreenEncoder), ScreenStreamError> {
-    build_components_at_bitrate(capture, force_software, DEFAULT_BITRATE_BPS)
+    build_components_at_bitrate(capture, force_software, DEFAULT_BITRATE_BPS, target_fps)
 }
 
-/// 按指定码率创建转换器与编码器。
+/// 按指定码率与目标帧率创建转换器与编码器。
 ///
 /// 与 [`build_components`] 的唯一区别是码率可调，供自适应码率重建编码器
 /// 时复用；采集后端与软件/硬件编码的选择规则完全一致。
@@ -573,6 +574,7 @@ fn build_components_at_bitrate(
     capture: &CaptureBackend,
     force_software: bool,
     bitrate_bps: u32,
+    target_fps: u32,
 ) -> Result<(FrameConverter, ScreenEncoder), ScreenStreamError> {
     let width = capture.width();
     let height = capture.height();
@@ -592,7 +594,7 @@ fn build_components_at_bitrate(
             let config = MfEncoderConfig::new(
                 converter.width(),
                 converter.height(),
-                DEFAULT_FPS,
+                target_fps,
                 bitrate_bps,
             );
             // force_software=true 用于硬件卡死看门狗：跳过硬件枚举。
@@ -605,7 +607,7 @@ fn build_components_at_bitrate(
         }
         // WGC 和 GDI 的像素最终都在 CPU 内存里，走同一条转换与软件编码链路。
         CaptureBackend::Wgc(_) | CaptureBackend::Gdi(_) => {
-            let config = MfEncoderConfig::new(width, height, DEFAULT_FPS, bitrate_bps);
+            let config = MfEncoderConfig::new(width, height, target_fps, bitrate_bps);
             let converter = Nv12CpuConverter::new(width, height)?;
             let encoder = ScreenEncoder::new_software(capture.device(), capture.context(), config)?;
             Ok((FrameConverter::Cpu(converter), encoder))
@@ -800,6 +802,8 @@ pub struct ScreenStreamer {
     last_slot: Option<usize>,
     /// 静帧复送节拍器；模型对齐 rustdesk `static_refresh`。
     static_refresh: StaticRefreshPacer,
+    /// 当前管道的目标帧率，单位 fps；用于编码器配置与吞吐健康线。
+    target_fps: u32,
     /// 当前主循环的目标帧间隔；静帧复送按同一节拍推进。
     target_interval: Duration,
     /// 本拍已提交、等待 `poll` 后结算的帧；`None` 表示本拍没有提交。
@@ -978,18 +982,25 @@ fn reset_static_refresh_for_encoder(pacer: &mut StaticRefreshPacer, is_amf: bool
 }
 
 impl ScreenStreamer {
-    /// 创建完整管道：采集器 → 转换器 → 编码器。
+    /// 创建完整管道（使用默认帧率）：采集器 → 转换器 → 编码器。
     ///
     /// 首帧立即请求 IDR，避免打开页面后先收到一串无法解码的 P 帧。
     pub fn new() -> Result<Self, ScreenStreamError> {
+        Self::new_with_fps(DEFAULT_FPS)
+    }
+
+    /// 按指定目标帧率创建完整管道：确保 MFT 帧率、样本时长与码控预算与推流节拍一致。
+    pub fn new_with_fps(target_fps: u32) -> Result<Self, ScreenStreamError> {
+        let target_fps = target_fps.max(1);
         // 先试 DXGI；虚拟机 / Basic Display Adapter 会自动落到 GDI 兜底。
         let capture = create_capture_backend()?;
-        let (converter, mut encoder) = build_components(&capture, false)?;
+        let (converter, mut encoder) = build_components(&capture, false, target_fps)?;
         encoder.request_keyframe();
 
         info!(
             width = converter.width(),
             height = converter.height(),
+            target_fps,
             capture = capture.kind(),
             converter = converter.kind(),
             hardware = encoder.is_hardware(),
@@ -1021,9 +1032,9 @@ impl ScreenStreamer {
             submit_rejected: 0,
             last_slot: None,
             static_refresh,
-            // 目标帧间隔先按默认帧率给值，主循环每轮通过
-            // `set_target_interval` 覆盖成实际帧率。
-            target_interval: Duration::from_secs(1) / DEFAULT_FPS,
+            target_fps,
+            // 目标帧间隔按初始化帧率给值，主循环每轮也会通过 `set_target_interval` 同步。
+            target_interval: Duration::from_micros(1_000_000 / u64::from(target_fps)),
             pending_submit: None,
             last_output_at: now,
             idle_reused: 0,
@@ -1091,8 +1102,34 @@ impl ScreenStreamer {
     /// 传零值视为调用方尚未算好帧率，回退到默认帧率，避免复送间隔
     /// 变成 0 后每拍都提交。
     pub fn set_target_interval(&mut self, interval: Duration) {
-        self.target_interval =
-            if interval.is_zero() { Duration::from_secs(1) / DEFAULT_FPS } else { interval };
+        self.target_interval = if interval.is_zero() {
+            Duration::from_micros(1_000_000 / u64::from(self.target_fps.max(1)))
+        } else {
+            interval
+        };
+    }
+
+    /// 运行中热切换目标帧率：同步更新节拍间隔并按新帧率重建编码器（保留采集器与帧序号）。
+    pub fn set_target_fps(&mut self, fps: u32) -> Result<(), ScreenStreamError> {
+        let fps = fps.max(1);
+        if self.target_fps == fps {
+            return Ok(());
+        }
+        let previous_fps = self.target_fps;
+        self.target_fps = fps;
+        self.target_interval = Duration::from_micros(1_000_000 / u64::from(fps));
+        if let Err(error) = self.rebuild_encoder_at_bitrate(self.current_bitrate_bps) {
+            self.target_fps = previous_fps;
+            self.target_interval = Duration::from_micros(1_000_000 / u64::from(previous_fps));
+            return Err(error);
+        }
+        info!(previous_fps, target_fps = fps, "屏幕流目标帧率已动态切换");
+        Ok(())
+    }
+
+    /// 当前生效的目标帧率，单位 fps。
+    pub fn target_fps(&self) -> u32 {
+        self.target_fps
     }
 
     /// 推进一次采集/编码，返回本次可以发送的帧（按序号从旧到新）。
@@ -1401,7 +1438,13 @@ impl ScreenStreamer {
                 if changed {
                     let width = backend.capture.width();
                     let height = backend.capture.height();
-                    Self::rebuild_wgc_components(backend, &mut self.encoder, width, height)?;
+                    Self::rebuild_wgc_components(
+                        backend,
+                        &mut self.encoder,
+                        width,
+                        height,
+                        self.target_fps,
+                    )?;
                     // 重建后编码器是软件路径，但仍显式重置节拍器，保证窗口额度与
                     // 复送计数从干净状态起步。
                     reset_static_refresh_for_encoder(
@@ -1481,7 +1524,13 @@ impl ScreenStreamer {
                 if changed {
                     let width = backend.capture.width();
                     let height = backend.capture.height();
-                    Self::rebuild_gdi_components(backend, &mut self.encoder, width, height)?;
+                    Self::rebuild_gdi_components(
+                        backend,
+                        &mut self.encoder,
+                        width,
+                        height,
+                        self.target_fps,
+                    )?;
                     reset_static_refresh_for_encoder(
                         &mut self.static_refresh,
                         self.encoder.is_amf(),
@@ -1714,7 +1763,7 @@ impl ScreenStreamer {
     fn rebuild_encoder_at_bitrate(&mut self, bitrate_bps: u32) -> Result<(), ScreenStreamError> {
         let width = self.converter.width();
         let height = self.converter.height();
-        let config = MfEncoderConfig::new(width, height, DEFAULT_FPS, bitrate_bps);
+        let config = MfEncoderConfig::new(width, height, self.target_fps, bitrate_bps);
         // 硬件编码只在 DXGI 链路上成立；WGC/GDI 或已降级为软件编码时
         // 继续用软件编码，避免重建把刚踩过的硬件兼容问题带回来。
         let use_hardware =
@@ -1791,12 +1840,12 @@ impl ScreenStreamer {
         // 窗口必须同时满足「链路无压力」和「编码器吞吐达标」才算干净。
         // 帧率低的时候链路当然不会报错，只看传输信号会把「编码器跑不动」
         // 误判成「带宽有余量」，进而升档 → 重建 → 帧率更低（自激环）。
-        let throughput_ok = throughput_is_healthy(emitted_delta, window_elapsed, DEFAULT_FPS);
+        let throughput_ok = throughput_is_healthy(emitted_delta, window_elapsed, self.target_fps);
         if !throughput_ok {
             debug!(
                 emitted = emitted_delta,
                 window_secs = window_elapsed.as_secs_f64(),
-                target_fps = DEFAULT_FPS,
+                target_fps = self.target_fps,
                 "编码器吞吐未达标，本窗口不计入干净窗口"
             );
         }
@@ -1955,7 +2004,7 @@ impl ScreenStreamer {
         // 已经在软件编码的链路上继续保持软件编码，别把踩过的硬件兼容
         // 问题带回来；硬件链路上缩小分辨率不影响硬件编码可用性。
         let use_hardware = self.encoder.is_hardware();
-        let config = MfEncoderConfig::new(width, height, DEFAULT_FPS, self.current_bitrate_bps);
+        let config = MfEncoderConfig::new(width, height, self.target_fps, self.current_bitrate_bps);
         let mut encoder = if use_hardware {
             ScreenEncoder::new(self.capture.device(), self.capture.context(), config)?
         } else {
@@ -2020,7 +2069,8 @@ impl ScreenStreamer {
         &mut self,
         force_software: bool,
     ) -> Result<(), ScreenStreamError> {
-        let (converter, mut encoder) = build_components(&self.capture, force_software)?;
+        let (converter, mut encoder) =
+            build_components(&self.capture, force_software, self.target_fps)?;
         encoder.request_keyframe();
 
         self.converter = converter;
@@ -2047,7 +2097,7 @@ impl ScreenStreamer {
         // 「采集器新、转换器旧」的半成品状态。重建同样走「DXGI 优先、
         // GDI 兜底」，避免现场偶发的设备创建失败把整条流打死。
         let capture = create_capture_backend()?;
-        let (converter, mut encoder) = build_components(&capture, force_software)?;
+        let (converter, mut encoder) = build_components(&capture, force_software, self.target_fps)?;
         encoder.request_keyframe();
 
         self.capture = capture;
@@ -2079,7 +2129,7 @@ impl ScreenStreamer {
                 create_gdi_backend()?
             }
         };
-        let (converter, mut encoder) = build_components(&capture, false)?;
+        let (converter, mut encoder) = build_components(&capture, false, self.target_fps)?;
         encoder.request_keyframe();
 
         self.capture = capture;
@@ -2108,10 +2158,11 @@ impl ScreenStreamer {
         encoder: &mut ScreenEncoder,
         width: u32,
         height: u32,
+        target_fps: u32,
     ) -> Result<(), ScreenStreamError> {
         let converter = Nv12CpuConverter::new(width, height)?;
         backend.last_nv12.resize(nv12_buffer_len(width, height), 0);
-        let config = MfEncoderConfig::new(width, height, DEFAULT_FPS, DEFAULT_BITRATE_BPS);
+        let config = MfEncoderConfig::new(width, height, target_fps, DEFAULT_BITRATE_BPS);
         let mut new_encoder =
             ScreenEncoder::new_software(backend.device(), backend.context(), config)?;
         new_encoder.request_keyframe();
@@ -2129,9 +2180,10 @@ impl ScreenStreamer {
         encoder: &mut ScreenEncoder,
         width: u32,
         height: u32,
+        target_fps: u32,
     ) -> Result<(), ScreenStreamError> {
         let converter = Nv12CpuConverter::new(width, height)?;
-        let config = MfEncoderConfig::new(width, height, DEFAULT_FPS, DEFAULT_BITRATE_BPS);
+        let config = MfEncoderConfig::new(width, height, target_fps, DEFAULT_BITRATE_BPS);
         let mut new_encoder =
             ScreenEncoder::new_software(backend.device(), backend.context(), config)?;
         new_encoder.request_keyframe();

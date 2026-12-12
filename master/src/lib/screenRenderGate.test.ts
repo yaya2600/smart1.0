@@ -208,3 +208,35 @@ test("pendingMs 反映当前在途时长", () => {
   gate.frameRendered(first.ticket);
   assert.equal(gate.stats.pendingMs, 0);
 });
+
+test("多帧流水线模式允许并发在途到 maxInFlight，满载后才冻结", () => {
+  const { clock, advance } = fakeClock();
+  const gate = new ScreenRenderGate(clock, 3);
+
+  const t1 = gate.beginFrame(true);
+  advance(16);
+  const t2 = gate.beginFrame(false);
+  advance(16);
+  const t3 = gate.beginFrame(false);
+  assert.equal(t1.admit, true);
+  assert.equal(t2.admit, true);
+  assert.equal(t3.admit, true);
+  assert.equal(gate.inFlightCount, 3);
+  assert.equal(gate.state, "pending");
+
+  // 第 4 帧超出流水线深度才丢弃并切冻结。
+  const blocked = gate.beginFrame(false);
+  assert.equal(blocked.admit, false);
+  assert.equal(blocked.requestKeyframe, true);
+  assert.equal(gate.state, "frozen");
+
+  // 关键帧恢复后清旧在途并放行新帧。
+  const recovery = gate.beginFrame(true);
+  assert.equal(recovery.admit, true);
+  assert.equal(gate.inFlightCount, 1);
+  gate.frameRendered(t1.ticket); // 旧票据忽略
+  assert.equal(gate.inFlightCount, 1);
+  gate.frameRendered(recovery.ticket);
+  assert.equal(gate.inFlightCount, 0);
+  assert.equal(gate.state, "idle");
+});

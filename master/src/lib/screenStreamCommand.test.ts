@@ -166,3 +166,21 @@ test("下发时端点直接写入原始二进制载荷", async () => {
     [0x01, 0x0a, 0x29, 8, 0x31, 0x30, 0x2e, 0x30, 0x2e, 0x30, 0x2e, 0x35],
   );
 });
+
+test("启动载荷追加可选 targetFps 尾字节且兼容旧布局", () => {
+  // 端口 + 主机 + 帧率
+  assert.deepEqual(
+    Array.from(buildScreenStreamPayload(true, { port: 2601, host: "hi" }, 60)),
+    [0x01, 0x0a, 0x29, 2, 0x68, 0x69, 60],
+  );
+  // 仅端口 + 帧率（host_len 填 0）
+  assert.deepEqual(
+    Array.from(buildScreenStreamPayload(true, { port: 2601 }, 90)),
+    [0x01, 0x0a, 0x29, 0, 90],
+  );
+  // 无端点 + 帧率（port=0、host_len=0）
+  assert.deepEqual(Array.from(buildScreenStreamPayload(true, undefined, 60)), [0x01, 0, 0, 0, 60]);
+  // 越界帧率抛 RangeError
+  expectRangeError(() => buildScreenStreamPayload(true, undefined, 0), "帧率 0");
+  expectRangeError(() => buildScreenStreamPayload(true, undefined, 121), "帧率 121");
+});

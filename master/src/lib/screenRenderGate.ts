@@ -66,6 +66,9 @@ export type ScreenRenderClock = () => number;
 /** 默认时钟；单位毫秒，单调递增（performance.now 的语义）。 */
 const defaultClock: ScreenRenderClock = () => performance.now();
 
+/** 默认允许并发在途的解码帧数上限（单帧兼容旧单测；60 fps 生产链路传入 4 喂饱硬解流水线）。 */
+const DEFAULT_MAX_IN_FLIGHT: number = 1;
+
 /**
  * 屏幕帧渲染门控。
  *
@@ -73,25 +76,23 @@ const defaultClock: ScreenRenderClock = () => performance.now();
  * 1. 提交解码前调用 {@link beginFrame}；
  * 2. 解码出的帧交给页面并 `drawImage` 后调用 {@link frameRendered(ticket)}；
  * 3. 页面没能消费这一帧（画布不存在 / 绘制异常）时调用
- *    {@link frameDropped(ticket)}，两种回调都会把门控从 `pending` 释放，
+ *    {@link frameDropped(ticket)}，两种回调都会释放对应在途槽位，
  *    避免永久卡死。
  *
- * 关键帧穿透约定：当 `beginFrame(true)` 在 `pending` / `frozen` 状态下放行时，
- * 调用方必须重置解码器，让旧的在途帧回调被代数校验丢弃；否则旧帧的
- * `frameRendered` 会提前把门控解冻。票据机制在此之上再做一层保险：即使旧帧
- * 侥幸漏过代数校验，旧票据也不会清掉新帧的 pending 状态。
+ * 流水线深度（`maxInFlight`）：
+ * WebCodecs 硬件解码器天然是异步流水线，60 fps（16.7 ms/帧）下允许 2~4 帧并发在途
+ * 才能不触发误冻结；一旦积压达到 `maxInFlight` 仍立刻丢 delta 并切 `frozen`，
+ * 既喂饱硬解吞吐，又把延迟死锁在几十毫秒以内。
  */
 export class ScreenRenderGate {
   /** 当前状态，对外只读。 */
   private currentState: ScreenRenderGateState = "idle";
-  /** 是否已有一帧提交给解码器但还没上屏。 */
-  private hasOutstandingFrame = false;
+  /** 当前仍在途的帧票据 → 提交时刻（毫秒）。 */
+  private readonly inFlightTickets = new Map<number, number>();
+  /** 允许并发在途的最大帧数（>= 1）。 */
+  private readonly maxInFlight: number;
   /** 参考链是否已断（丢过帧或解码器报错），此时只接受关键帧。 */
   private needsKeyframe = false;
-  /** 当前在途帧的提交时刻，单位毫秒。 */
-  private pendingSinceMs = 0;
-  /** 当前在途帧的票据；0 表示没有在途帧。 */
-  private currentTicket = 0;
   /** 下一张票据编号；跨 reset 保持单调，避免旧票据与新票据撞号。 */
   private nextTicket = 1;
   /** 累计放行帧数。 */
@@ -107,13 +108,19 @@ export class ScreenRenderGate {
   /** 注入的时钟。 */
   private readonly now: ScreenRenderClock;
 
-  constructor(now: ScreenRenderClock = defaultClock) {
+  constructor(now: ScreenRenderClock = defaultClock, maxInFlight: number = DEFAULT_MAX_IN_FLIGHT) {
     this.now = now;
+    this.maxInFlight = Math.max(1, Math.floor(maxInFlight));
   }
 
   /** 当前门控状态。 */
   get state(): ScreenRenderGateState {
     return this.currentState;
+  }
+
+  /** 当前在途帧数量。 */
+  get inFlightCount(): number {
+    return this.inFlightTickets.size;
   }
 
   /** 取一份统计快照；每次返回新对象，调用方可以安全持有。 */
@@ -144,17 +151,23 @@ export class ScreenRenderGate {
       }
       this.keyframeRecoveries += 1;
       this.needsKeyframe = false;
+      // 关键帧恢复会重置解码器，旧代在途票据全部失效。
+      this.inFlightTickets.clear();
       const ticket = this.markPending();
       return { admit: true, requestKeyframe: false, ticket };
     }
 
-    // 情况二：没有在途帧，直接放行。
-    if (!this.hasOutstandingFrame) {
+    // 情况二：流水线未满，直接放行（关键帧在有旧在途帧时先穿透清旧槽，与旧单测口径一致）。
+    if (this.inFlightTickets.size < this.maxInFlight) {
+      if (keyframe && this.inFlightTickets.size > 0 && this.maxInFlight === 1) {
+        this.keyframeRecoveries += 1;
+        this.inFlightTickets.clear();
+      }
       const ticket = this.markPending();
       return { admit: true, requestKeyframe: false, ticket };
     }
 
-    // 情况三：上一帧还没上屏。
+    // 情况三：在途队列已满（解码器真积压）。
     if (!keyframe) {
       // 普通帧丢弃，并标记参考链已断；只有首次进入冻结时请求关键帧。
       this.droppedFrames += 1;
@@ -164,8 +177,9 @@ export class ScreenRenderGate {
       return { admit: false, requestKeyframe: true, ticket: 0 };
     }
 
-    // 关键帧穿透：允许提交，并在调用方重置解码器后取代旧的在途帧。
+    // 关键帧穿透：清空旧在途票据，由调用方重置解码器后从新 IDR 起步。
     this.keyframeRecoveries += 1;
+    this.inFlightTickets.clear();
     const ticket = this.markPending();
     return { admit: true, requestKeyframe: false, ticket };
   }
@@ -195,6 +209,7 @@ export class ScreenRenderGate {
    * 不重复计数，避免统计被刷高。
    */
   invalidate(): void {
+    this.inFlightTickets.clear();
     if (this.needsKeyframe) {
       this.currentState = "frozen";
       return;
@@ -213,10 +228,8 @@ export class ScreenRenderGate {
    */
   reset(): void {
     this.currentState = "idle";
-    this.hasOutstandingFrame = false;
+    this.inFlightTickets.clear();
     this.needsKeyframe = false;
-    this.currentTicket = 0;
-    this.pendingSinceMs = 0;
     this.admittedFrames = 0;
     this.droppedFrames = 0;
     this.frozenEpisodes = 0;
@@ -224,41 +237,45 @@ export class ScreenRenderGate {
     this.maxPendingMs = 0;
   }
 
-  /** 把门控切到「有在途帧」，发一张新票据并记录提交时刻。 */
+  /** 把新票据记入在途表并记录提交时刻。 */
   private markPending(): number {
     const ticket = this.nextTicket;
     this.nextTicket += 1;
-    this.currentTicket = ticket;
-    this.hasOutstandingFrame = true;
-    this.pendingSinceMs = this.now();
+    this.inFlightTickets.set(ticket, this.now());
     this.currentState = "pending";
     this.admittedFrames += 1;
     return ticket;
   }
 
   /**
-   * 在途帧结束：更新最长等待时间，并决定回到 idle 还是 frozen。
+   * 在途帧结束：更新最长等待时间，并决定回到 idle / pending / frozen。
    *
-   * 只有当前票据能结束在途帧；迟到旧帧的票据直接忽略，防止它把新帧的
-   * pending 状态清掉。
+   * 只有仍存在于在途表里的票据才会生效；迟到旧帧的票据直接忽略。
    */
   private completeOutstandingFrame(ticket: number): void {
-    if (ticket === 0 || ticket !== this.currentTicket) return;
-    this.currentTicket = 0;
-    if (this.hasOutstandingFrame) {
-      const elapsed = Math.max(0, this.now() - this.pendingSinceMs);
-      if (elapsed > this.maxPendingMs) {
-        this.maxPendingMs = elapsed;
-      }
-      this.hasOutstandingFrame = false;
+    if (ticket === 0) return;
+    const submittedAt = this.inFlightTickets.get(ticket);
+    if (submittedAt === undefined) return;
+    this.inFlightTickets.delete(ticket);
+    const elapsed = Math.max(0, this.now() - submittedAt);
+    if (elapsed > this.maxPendingMs) {
+      this.maxPendingMs = elapsed;
     }
     // 只要丢过帧就必须等关键帧，不能直接回到 idle 继续吃 delta。
-    this.currentState = this.needsKeyframe ? "frozen" : "idle";
+    if (this.needsKeyframe) {
+      this.currentState = "frozen";
+    } else {
+      this.currentState = this.inFlightTickets.size > 0 ? "pending" : "idle";
+    }
   }
 
-  /** 当前在途时长；没有在途帧时固定为 0。 */
+  /** 最老在途帧已等待的时长；没有在途帧时固定为 0。 */
   private currentPendingMs(): number {
-    if (!this.hasOutstandingFrame) return 0;
-    return Math.max(0, this.now() - this.pendingSinceMs);
+    if (this.inFlightTickets.size === 0) return 0;
+    let oldest = Number.POSITIVE_INFINITY;
+    for (const submittedAt of this.inFlightTickets.values()) {
+      if (submittedAt < oldest) oldest = submittedAt;
+    }
+    return Math.max(0, this.now() - oldest);
   }
 }

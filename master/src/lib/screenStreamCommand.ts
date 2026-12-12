@@ -53,6 +53,18 @@ const UINT16_HIGH_SHIFT = 8;
 /** 取低 8 位用的掩码。 */
 const BYTE_MASK = 0xff;
 
+/** 推流目标帧率下限，单位 fps（与 Specter `STREAM_TARGET_FPS_MIN` 对齐）。 */
+export const SCREEN_STREAM_FPS_MIN = 1;
+
+/** 推流目标帧率上限，单位 fps（与 Specter `STREAM_TARGET_FPS_MAX` 对齐）。 */
+export const SCREEN_STREAM_FPS_MAX = 120;
+
+/** 默认推流目标帧率，单位 fps（与 Specter `STREAM_TARGET_FPS_DEFAULT` 对齐）。 */
+export const SCREEN_STREAM_DEFAULT_FPS = 60;
+
+/** 界面提供的常用帧率档位。 */
+export const SCREEN_STREAM_FPS_PRESETS = [30, 60, 90] as const;
+
 /** 端口高字节在载荷中的下标。 */
 const SCREEN_UDP_PORT_HIGH_OFFSET = 1;
 
@@ -90,26 +102,45 @@ function portOnlyPayload(portHigh: number, portLow: number): Uint8Array {
   return payload;
 }
 
+/** 校验目标帧率；缺省时返回 undefined，非法值抛 RangeError。 */
+function validateTargetFps(targetFps?: number): number | undefined {
+  if (targetFps === undefined) return undefined;
+  if (
+    !Number.isInteger(targetFps) ||
+    targetFps < SCREEN_STREAM_FPS_MIN ||
+    targetFps > SCREEN_STREAM_FPS_MAX
+  ) {
+    throw new RangeError(
+      `屏幕流目标帧率非法：${String(targetFps)}，要求 ${SCREEN_STREAM_FPS_MIN}..=${SCREEN_STREAM_FPS_MAX} 的整数`,
+    );
+  }
+  return targetFps;
+}
+
 /**
  * 构造 2590 载荷。
  *
- * 停止动作恒为单字节 0x00，忽略端点：agent 收到停止后直接关闭管道。
- * 启动动作分三种形态：
- * - 没有端点 → 单字节 0x01，agent 用回调地址 + 默认端口（旧行为）；
- * - 只有端口 → 3 字节，端口按大端序 u16 写入；
- * - 端口 + 主机 → 3 字节之后再写 host_len 与 UTF-8 主机名。
- *
- * @param start true=启动推流，false=停止推流
- * @param endpoint 本机 Core 通告的 UDP 端点；缺失时保持旧行为
- * @returns 原始二进制载荷字节（经 `agent_send_raw` 直传，零 Base64）
- * @throws RangeError 端口不是 1..=65535 的整数
+ * 停止动作恒为单字节 0x00，忽略端点与帧率：agent 收到停止后直接关闭管道。
+ * 启动动作：
+ * - 不带 `targetFps` 时保持旧载荷形态（1 字节 / 3 字节 / 4+host_len 字节）；
+ * - 显式带 `targetFps`（1..=120）时按 `[1][port_hi][port_lo][host_len][host...][fps]` 编码，
+ *   老版本 agent 只读到 host 结尾自动忽略尾字节，新版本 agent 立即按指定帧率运行或热切换。
  */
-export function buildScreenStreamPayload(start: boolean, endpoint?: ScreenUdpEndpoint): Uint8Array {
+export function buildScreenStreamPayload(
+  start: boolean,
+  endpoint?: ScreenUdpEndpoint,
+  targetFps?: number,
+): Uint8Array {
   if (!start) {
     return Uint8Array.of(SCREEN_STREAM_ACTION_STOP);
   }
+  const fps = validateTargetFps(targetFps);
   if (endpoint === undefined) {
-    return Uint8Array.of(SCREEN_STREAM_ACTION_START);
+    if (fps === undefined) {
+      return Uint8Array.of(SCREEN_STREAM_ACTION_START);
+    }
+    // 无端点但显式指定了帧率：port=0、host_len=0 让 agent 回落默认端点并采纳尾字节 fps。
+    return Uint8Array.of(SCREEN_STREAM_ACTION_START, 0, 0, 0, fps);
   }
 
   const port = endpoint.port;
@@ -122,25 +153,29 @@ export function buildScreenStreamPayload(start: boolean, endpoint?: ScreenUdpEnd
   const portHigh = (port >> UINT16_HIGH_SHIFT) & BYTE_MASK;
   const portLow = port & BYTE_MASK;
 
-  // 主机名缺失或为空串：只写端口，agent 用回调地址补主机部分。
+  // 主机名缺失或为空串：不带 fps 时写 3 字节，带 fps 时补 host_len=0 + fps。
   const host = endpoint.host ?? "";
-  if (host === "") {
+  const hostBytes = host === "" ? new Uint8Array(0) : new TextEncoder().encode(host);
+  const usableHostBytes = hostBytes.length > SCREEN_UDP_HOST_MAX_BYTES ? new Uint8Array(0) : hostBytes;
+
+  if (usableHostBytes.length === 0 && fps === undefined) {
     return portOnlyPayload(portHigh, portLow);
   }
 
-  const hostBytes = new TextEncoder().encode(host);
-  // host_len 只有 1 字节。超长说明服务端通告异常：丢掉 host 退化为
-  // 「回调地址 + 端口」，宁可少一个可选字段，也不让整条推流失败。
-  if (hostBytes.length > SCREEN_UDP_HOST_MAX_BYTES) {
-    return portOnlyPayload(portHigh, portLow);
-  }
-
-  const payload = new Uint8Array(SCREEN_UDP_PAYLOAD_HEADER_LEN + hostBytes.length);
+  const extraFpsBytes = fps === undefined ? 0 : 1;
+  const payload = new Uint8Array(
+    SCREEN_UDP_PAYLOAD_HEADER_LEN + usableHostBytes.length + extraFpsBytes,
+  );
   payload[0] = SCREEN_STREAM_ACTION_START;
   payload[SCREEN_UDP_PORT_HIGH_OFFSET] = portHigh;
   payload[SCREEN_UDP_PORT_LOW_OFFSET] = portLow;
-  payload[SCREEN_UDP_HOST_LEN_OFFSET] = hostBytes.length;
-  payload.set(hostBytes, SCREEN_UDP_HOST_BYTES_OFFSET);
+  payload[SCREEN_UDP_HOST_LEN_OFFSET] = usableHostBytes.length;
+  if (usableHostBytes.length > 0) {
+    payload.set(usableHostBytes, SCREEN_UDP_HOST_BYTES_OFFSET);
+  }
+  if (fps !== undefined) {
+    payload[SCREEN_UDP_PAYLOAD_HEADER_LEN + usableHostBytes.length] = fps;
+  }
   return payload;
 }
 
@@ -183,18 +218,23 @@ export function setScreenStreamWith(
   agentId: string,
   start: boolean,
   endpoint?: ScreenUdpEndpoint,
+  targetFps?: number,
 ): Promise<AgentTaskQueued> {
   return gateway.sendRaw(
     agentId,
     Number(SCREEN_STREAM_COMMAND_ID),
-    buildScreenStreamPayload(start, endpoint),
-    start ? "screen-stream start" : "screen-stream stop",
+    buildScreenStreamPayload(start, endpoint, targetFps),
+    start ? (targetFps ? `screen-stream start (${targetFps}fps)` : "screen-stream start") : "screen-stream stop",
   );
 }
 
-/** 生产环境封装：启动推流，可携带本机 Core 通告的 UDP 端点。 */
-export function startScreenStream(agentId: string, endpoint?: ScreenUdpEndpoint): Promise<AgentTaskQueued> {
-  return setScreenStreamWith(defaultAgentGateway, agentId, true, endpoint);
+/** 生产环境封装：启动推流，可携带本机 Core 通告的 UDP 端点与目标帧率。 */
+export function startScreenStream(
+  agentId: string,
+  endpoint?: ScreenUdpEndpoint,
+  targetFps?: number,
+): Promise<AgentTaskQueued> {
+  return setScreenStreamWith(defaultAgentGateway, agentId, true, endpoint, targetFps);
 }
 
 /** 生产环境封装：停止推流（停止载荷永远是单字节，不需要端点）。 */

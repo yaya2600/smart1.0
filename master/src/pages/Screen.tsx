@@ -11,7 +11,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SessionRecord } from "../lib/sessionTypes";
 import { useSessions } from "../lib/useSessions";
 import { useScreenStream } from "../lib/useScreenStream";
-import { startScreenStream } from "../lib/screenStreamCommand";
+import {
+  SCREEN_STREAM_DEFAULT_FPS,
+  SCREEN_STREAM_FPS_PRESETS,
+  startScreenStream,
+} from "../lib/screenStreamCommand";
 import type { ScreenUdpEndpoint } from "../lib/screenStreamCommand";
 import { screenStreamStopGuard } from "../lib/screenStreamStopGuard";
 import {
@@ -29,6 +33,23 @@ import { useClipboardPanel } from "./screen/useClipboardPanel";
 import { ScreenStage } from "./screen/ScreenStage";
 import { ScreenFooter, type ScreenFooterProps } from "./screen/ScreenFooter";
 import { STATUS_LABEL } from "./screen/screenStatus";
+
+/** localStorage 键名：记住用户偏好的桌面流目标帧率档位。 */
+const SCREEN_TARGET_FPS_STORAGE_KEY = "smartlink:screen-target-fps";
+
+/** 读取已保存的目标帧率档位，非法值回落默认 60 fps。 */
+function loadPreferredTargetFps(): number {
+  try {
+    const raw = window.localStorage.getItem(SCREEN_TARGET_FPS_STORAGE_KEY);
+    const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
+    if ((SCREEN_STREAM_FPS_PRESETS as readonly number[]).includes(parsed)) {
+      return parsed;
+    }
+  } catch {
+    // localStorage 不可用时静默回落默认 60 fps。
+  }
+  return SCREEN_STREAM_DEFAULT_FPS;
+}
 
 /**
  * 屏幕监控视图（工作台 Agent 二级页签）。
@@ -53,6 +74,8 @@ export function Screen({
   const { sessions, error: sessionsError } = useSessions();
   // 2600 控制态：开启后画布鼠标与整页键盘都转发给目标机。
   const [controlling, setControlling] = useState(false);
+  // 推流目标帧率档位（30 / 60 / 90 fps，默认 60 fps），持久化到本地存储。
+  const [targetFps, setTargetFps] = useState<number>(loadPreferredTargetFps);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // 复用同一个 2D 上下文：每帧重新 getContext 会多一次查找
   const contextRef = useRef<CanvasRenderingContext2D | null>(null);
@@ -72,7 +95,11 @@ export function Screen({
         canvas.height = frame.displayHeight;
       }
       if (!contextRef.current) {
-        contextRef.current = canvas.getContext("2d");
+        // alpha:false 跳过透明通道混合，desynchronized:true 降低 Chromium 双缓冲合成延迟。
+        contextRef.current = canvas.getContext("2d", {
+          alpha: false,
+          desynchronized: true,
+        });
       }
       // VideoFrame 不在 lib.dom 的 CanvasImageSource 联合里（见 types/webcodecs.d.ts）
       contextRef.current?.drawImage(frame as unknown as CanvasImageSource, 0, 0);
@@ -156,9 +183,9 @@ export function Screen({
     // StrictMode 会先 setup → cleanup → setup。第二轮 setup 先撤销上一轮
     // 清理排队的 stop，否则 agent 会收到「start、start、stop」而刚出画面就断流。
     screenStreamStopGuard.cancel(agentId);
-    // 端点来自健康检查（screen_udp_port / screen_udp_host）；
-    // 取不到时传 undefined，保持单字节旧载荷，绝不因缺端点阻断推流。
-    startScreenStream(agentId, screenUdpEndpoint).catch((reason: unknown) => {
+    // 端点来自健康检查（screen_udp_port / screen_udp_host），同时携带目标帧率档位；
+    // 老版本 agent 自动忽略尾字节帧率，新版本按所选帧率启动或热切换。
+    startScreenStream(agentId, screenUdpEndpoint, targetFps).catch((reason: unknown) => {
       if (cancelled) return;
       const message = reason instanceof Error ? reason.message : String(reason);
       toast(`屏幕流启动失败：${message}`, "error");
@@ -171,6 +198,28 @@ export function Screen({
       screenStreamStopGuard.schedule(agentId);
     };
   }, [agentId, active, targetKnown, targetOffline, targetUnsupported, screenUdpEndpoint, toast]);
+
+  const handleTargetFpsChange = useCallback(
+    (nextFps: number) => {
+      if (nextFps === targetFps) return;
+      setTargetFps(nextFps);
+      try {
+        window.localStorage.setItem(SCREEN_TARGET_FPS_STORAGE_KEY, String(nextFps));
+      } catch {
+        // 存储受限时忽略持久化失败。
+      }
+      if (!active || !agentId || targetBlocked) return;
+      startScreenStream(agentId, screenUdpEndpoint, nextFps)
+        .then(() => {
+          toast(`已下发目标帧率 ${nextFps} fps`, "info");
+        })
+        .catch((reason: unknown) => {
+          const message = reason instanceof Error ? reason.message : String(reason);
+          toast(`切换帧率失败：${message}`, "error");
+        });
+    },
+    [active, agentId, screenUdpEndpoint, targetBlocked, targetFps, toast],
+  );
 
   // 切换目标或目标转离线时清空画布：旧帧不能留着冒充实时画面。
   useEffect(() => {
@@ -265,6 +314,8 @@ export function Screen({
         onOpenClipboard={() => clipboard.setOpen(true)}
         targetBlocked={targetBlocked}
         status={status}
+        targetFps={targetFps}
+        onTargetFpsChange={handleTargetFpsChange}
         onCapture={() => void captureSnapshot()}
         onSave={() => {
           if (snapshot) void saveSnapshot(snapshot);
