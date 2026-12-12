@@ -155,9 +155,9 @@ impl SpecterAgent {
                     continue;
                 }
 
-                // 屏幕 UDP 通道上的 KCP 会话（只有 Windows 建链后才有）。
+                // 屏幕 UDP 通道上的 KCP 会话（独立推流线程优先，其次内联 UDP）。
                 #[cfg(windows)]
-                let transport = self.screen_udp.as_ref().and_then(|udp| udp.kcp_session());
+                let transport = self.screen_kcp_session();
                 #[cfg(not(windows))]
                 let transport = None;
                 let result = dispatch::dispatch_with_transport(
@@ -201,13 +201,11 @@ impl SpecterAgent {
                 // 只有会话不可用 / 窗口满 / 包非法时才回落加密 HTTP 回调。
                 #[cfg(windows)]
                 {
-                    let outcome = self.screen_udp.as_mut().map(|udp| {
-                        udp.send_kcp_channel(
-                            super::kcp_channels::KCP_CHAN_FS_DOWNLOAD,
-                            request_id,
-                            &payload,
-                        )
-                    });
+                    let outcome = self.send_screen_kcp_channel(
+                        super::kcp_channels::KCP_CHAN_FS_DOWNLOAD,
+                        request_id,
+                        &payload,
+                    );
                     match outcome {
                         Some(SendOutcome::Accepted(_)) => continue,
                         Some(SendOutcome::WindowFull) => {

@@ -1086,32 +1086,32 @@ mod tests {
     fn shard_headers_mark_fragments_flags_and_sequences() {
         let mut channel = make_channel();
 
-        // 2048 字节 P 帧：RS(11,2) → 13 片。
+        // 2048 字节小 P 帧走紧凑分片 RS(2,2) → 4 片。
         let p_frame = frame_of(2048, 0x10);
         assert_eq!(channel.send_frame(&p_frame, false, T0).unwrap(), 0);
         let p_datagrams = channel.poll_outgoing();
-        assert_eq!(p_datagrams.len(), 13);
+        assert_eq!(p_datagrams.len(), 4);
         for (index, datagram) in p_datagrams.iter().enumerate() {
             let header = peek_header(datagram);
             assert_eq!(header.datagram_type, ScreenUdpDatagramType::Data);
             assert_eq!(header.frame_seq, 0);
             assert_eq!(header.frag_idx, index as u16);
-            assert_eq!(header.frag_cnt, 13);
+            assert_eq!(header.frag_cnt, 4);
             assert!(!header.is_idr());
             assert!(!header.is_retransmit());
             assert_eq!(header.is_last_fragment(), index == p_datagrams.len() - 1);
         }
 
-        // 2048 字节 I 帧：RS(104,21) → 125 片，每片都带 IDR 标志。
+        // 2048 字节小 I 帧走紧凑分片 RS(2,2) → 4 片，每片都带 IDR 标志。
         let i_frame = frame_of(2048, 0x40);
         assert_eq!(channel.send_frame(&i_frame, true, T0).unwrap(), 1);
         let i_datagrams = channel.poll_outgoing();
-        assert_eq!(i_datagrams.len(), 125);
+        assert_eq!(i_datagrams.len(), 4);
         for (index, datagram) in i_datagrams.iter().enumerate() {
             let header = peek_header(datagram);
             assert_eq!(header.frame_seq, 1);
             assert_eq!(header.frag_idx, index as u16);
-            assert_eq!(header.frag_cnt, 125);
+            assert_eq!(header.frag_cnt, 4);
             assert!(header.is_idr());
             assert!(!header.is_retransmit());
             assert_eq!(header.is_last_fragment(), index == i_datagrams.len() - 1);
@@ -1126,7 +1126,7 @@ mod tests {
 
         let seq = sender.send_frame(&frame, false, T0).unwrap();
         let datagrams = sender.poll_outgoing();
-        assert_eq!(datagrams.len(), 13);
+        assert_eq!(datagrams.len(), 4);
 
         let mut actions = Vec::new();
         for datagram in &datagrams {
@@ -1138,7 +1138,7 @@ mod tests {
         assert!(!is_idr);
         assert_eq!(bytes, frame);
         assert_eq!(receiver.stats().frames_delivered, 1);
-        assert_eq!(receiver.stats().datagrams_received, 13);
+        assert_eq!(receiver.stats().datagrams_received, 4);
         assert_eq!(receiver.stats().datagrams_rejected, 0);
     }
 
@@ -1150,9 +1150,9 @@ mod tests {
         sender.send_frame(&frame, false, T0).unwrap();
         let datagrams = sender.poll_outgoing();
 
-        // 丢一个数据片（下标 < 11），靠 2 片校验恢复。
+        // 丢一个数据片（RS(2,2) 下标 0 < 2），靠校验片恢复。
         for (index, datagram) in datagrams.iter().enumerate() {
-            if index == 3 {
+            if index == 0 {
                 continue;
             }
             receiver.on_datagram(datagram, T0);
@@ -1162,13 +1162,13 @@ mod tests {
         assert_eq!(bytes, frame);
         assert_eq!(receiver.stats().fec_recoveries, 1);
 
-        // 第二帧丢一个校验片（下标 >= 11），数据片齐全，不算 FEC 救回。
+        // 第二帧丢一个校验片（RS(2,2) 下标 3 >= 2），数据片齐全，不算 FEC 救回。
         let second = frame_of(2048, 0x77);
         let t1 = T0 + 200_000;
         sender.send_frame(&second, false, t1).unwrap();
         let datagrams = sender.poll_outgoing();
         for (index, datagram) in datagrams.iter().enumerate() {
-            if index == 12 {
+            if index == 3 {
                 continue;
             }
             receiver.on_datagram(datagram, t1);
@@ -1184,7 +1184,8 @@ mod tests {
     fn nack_requests_missing_shards_and_retransmits_them() {
         let mut sender = make_channel();
         let mut receiver = make_channel();
-        let frame = frame_of(2048, 0x99);
+        // 12,500 B 满额 P 帧对应 RS(11,2) 共 13 片，丢 3 个数据片验证 NACK 重传闭环。
+        let frame = frame_of(12_500, 0x99);
 
         sender.send_frame(&frame, false, T0).unwrap();
         let originals = sender.poll_outgoing();
@@ -1246,12 +1247,12 @@ mod tests {
 
         other.send_frame(&frame_of(2048, 0xAB), false, T0).unwrap();
         let datagrams = other.poll_outgoing();
-        assert_eq!(datagrams.len(), 13);
+        assert_eq!(datagrams.len(), 4);
 
         for datagram in &datagrams {
             assert!(receiver.on_datagram(datagram, T0).is_empty());
         }
-        assert_eq!(receiver.stats().datagrams_rejected, 13);
+        assert_eq!(receiver.stats().datagrams_rejected, 4);
         assert_eq!(receiver.stats().datagrams_received, 0);
     }
 
@@ -1521,9 +1522,9 @@ mod tests {
     fn send_frame_rejects_when_outbox_would_overflow() {
         use crate::screen::fec::FecProfile;
         let mut channel = make_channel();
-        let p_frame = frame_of(2048, 0x10);
-        let p_shards = FecProfile::p_frame().total_shards();
-        // 39 × 13 = 507，再加一帧的 13 片会超过 512 上限。
+        // 12,500 B P 帧走 RS(11,2)=13 片：39 × 13 = 507，再塞 13 片超过 512 上限。
+        let p_frame = frame_of(12_500, 0x10);
+        let p_shards = FecProfile::fit(false, false, p_frame.len()).total_shards();
         let full_frames = SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS / p_shards;
         for _ in 0..full_frames {
             channel.send_frame(&p_frame, false, T0).unwrap();
@@ -1534,8 +1535,8 @@ mod tests {
         let err = channel.send_frame(&p_frame, false, T0).unwrap_err();
         assert!(matches!(
             err,
-            ChannelError::OutboxFull { queued, incoming }
-                if queued == full_frames * p_shards && incoming == p_shards
+            ChannelError::OutboxFull { queued: q, incoming }
+                if q == full_frames * p_shards && incoming == p_shards
         ));
         // 被拒绝的帧不能推进序号，也不能半截入队。
         assert_eq!(channel.next_send_seq(), full_frames as u32);
@@ -1543,14 +1544,14 @@ mod tests {
     }
 
     #[test]
-    fn single_byte_frame_uses_full_profile_shard_count() {
+    fn single_byte_frame_uses_compact_profile_shard_count() {
         use crate::screen::fec::FecProfile;
-        // 即使只有 1 字节，也要按固定档位切满数据片 + 校验片。
+        // 1 字节小帧按紧凑 FEC 切为 RS(1,2)（3 包），避免白发 13 / 125 个空数据报。
         let mut channel = make_channel();
         assert_eq!(channel.send_frame(&[0xA5], false, T0).unwrap(), 0);
-        assert_eq!(channel.poll_outgoing().len(), FecProfile::p_frame().total_shards());
+        assert_eq!(channel.poll_outgoing().len(), FecProfile::fit(false, false, 1).total_shards());
         assert_eq!(channel.send_frame(&[0x5A], true, T0).unwrap(), 1);
-        assert_eq!(channel.poll_outgoing().len(), FecProfile::i_frame().total_shards());
+        assert_eq!(channel.poll_outgoing().len(), FecProfile::fit(true, false, 1).total_shards());
     }
 
     #[test]
@@ -1596,8 +1597,8 @@ mod tests {
     #[test]
     fn zero_parity_falls_back_to_legacy_profile() {
         // 旧发送端不写 flags bit3..7。接收端必须把 parity=0 当成旧版本，
-        // 用 frag_cnt 反查 RS(11,2)，否则 13 片的小帧会被误判。
-        let frame = frame_of(2048, 0x6C);
+        // 用 frag_cnt 反查 RS(11,2)，否则 13 片旧帧会被误判。
+        let frame = frame_of(12_500, 0x6C);
         let mut sender = make_channel();
         let mut receiver = make_channel();
         let seq = sender.send_frame(&frame, false, T0).unwrap();

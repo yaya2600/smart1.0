@@ -104,32 +104,36 @@ impl FecProfile {
         }
     }
 
-    /// 按帧长选参数：装得下就用原档位，装不下才按 1200 B/片动态扩数据片。
+    /// 按帧长选参数：小帧紧凑分片减少 UDP 包数，大帧按 1200 B/片动态扩数据片。
     ///
-    /// 为什么不是简单地把 `k` 固定成 `ceil(len/1200)`：
-    /// 1. P 帧通常只有几百字节到几 KB，原档位 RS(11,2) 已能满足 1200 B
-    ///    的限制；扩到 20 片以上只会拉长突发、放大尾丢概率，还让接收端
-    ///    对旧档位（13 / 125 片）的识别失效；
-    /// 2. 现有协议文档与单测都锚定 13 / 125 这两个片数，legacy-first 是
-    ///    兼容底线。
-    ///
-    /// 只有「按原档位切出来的单片 > 1200 B」时才扩片。此时：
-    /// - `k = ceil((4 + len) / 1200)`，保证每片不超过数据报载荷上限；
-    /// - `m = ceil(k * 原档位冗余千分比 / 1000)`，保持与原档位相同的抗丢包
-    ///   比例，夹在 2..=31（31 是 flags 能表达的上限）。
-    ///
-    /// 返回的参数仍可能让 [`encode`] 报 `FrameTooLarge`：`k + m` 受
-    /// GF(256) 的 255 片硬上限约束（约 300 KB 原始帧）。超过这个量级的
-    /// 单帧只能由编码侧降分辨率/降码率解决，不能靠继续加片。
+    /// 接收端通过 UDP 头 `flags` bit3..7 的 `parity` 与 `frag_cnt` 还原任意
+    /// `(k, m)`（`parity == 0` 仍兼容旧 13/125 固定档位），因此：
+    /// 1. 小帧不再强制填满 11 或 104 个数据片：2 KiB P 帧从 13 包压到 4 包，
+    ///    15 KiB I 帧从 125 包压到 16 包，60/90 fps 下大幅减少内核收发与加解密开销；
+    /// 2. 刚好落满 `legacy.data_shards` 时直接复用原档位；
+    /// 3. 超过 `legacy.data_shards * 1200` 时动态扩片，受 GF(256) 的 255 片硬上限约束。
     pub fn fit(is_idr: bool, aggressive: bool, frame_len: usize) -> Self {
         let legacy = Self::select(is_idr, aggressive);
         let payload_len = FRAME_LENGTH_PREFIX_LEN.saturating_add(frame_len);
-        if payload_len.div_ceil(legacy.data_shards) <= SCREEN_UDP_MAX_PAYLOAD {
+        // 至少 1 片：空帧不该走到这里的除零。
+        let needed_data = payload_len.div_ceil(SCREEN_UDP_MAX_PAYLOAD).max(1);
+
+        if needed_data < legacy.data_shards {
+            let parity_shards = if is_idr {
+                needed_data
+                    .saturating_mul(legacy.overhead_permille())
+                    .div_ceil(1000)
+                    .clamp(FEC_DYNAMIC_MIN_PARITY, legacy.parity_shards)
+            } else {
+                legacy.parity_shards
+            };
+            return Self { data_shards: needed_data, parity_shards };
+        }
+        if needed_data == legacy.data_shards {
             return legacy;
         }
 
-        // 至少 1 片：空帧不该走到这里的除零。
-        let mut data_shards = payload_len.div_ceil(SCREEN_UDP_MAX_PAYLOAD).max(1);
+        let mut data_shards = needed_data;
         let mut parity_shards = data_shards
             .saturating_mul(legacy.overhead_permille())
             .div_ceil(1000)
@@ -1156,16 +1160,35 @@ mod tests {
     }
 
     #[test]
-    fn fit_keeps_legacy_profile_for_small_frames() {
-        // 2048 B 的 P 帧按 RS(11,2) 切只有 187 B/片，远低于 1200 B 上限，
-        // 必须原样保留旧档位，否则 13 / 125 片的协议契约会失效。
-        assert_eq!(FecProfile::fit(false, false, 2048), FecProfile::p_frame());
-        assert_eq!(FecProfile::fit(true, false, 2048), FecProfile::i_frame());
-        // 临界值：124,328 B 的 IDR 按 104 片切刚好 1196 B/片，仍不扩片。
+    fn fit_compacts_small_frames_and_keeps_legacy_at_full_boundary() {
+        // 2048 B 的 P 帧只需 2 片数据片 + 2 片校验片（RS(2,2) 共 4 包，省去 9 个空包）。
+        assert_eq!(
+            FecProfile::fit(false, false, 2048),
+            FecProfile { data_shards: 2, parity_shards: 2 }
+        );
+        // 加冗余档位保持 3 片校验片。
+        assert_eq!(
+            FecProfile::fit(false, true, 2048),
+            FecProfile { data_shards: 2, parity_shards: 3 }
+        );
+        // 15 KiB 小 IDR 紧凑分片为 RS(13,3)，不再空拆 125 包。
+        assert_eq!(
+            FecProfile::fit(true, false, 15_000),
+            FecProfile { data_shards: 13, parity_shards: 3 }
+        );
+        // 落满 11 个数据片（12,500 B）与 104 个数据片（124,328 B）时对齐原档位。
+        assert_eq!(FecProfile::fit(false, false, 12_500), FecProfile::p_frame());
         assert_eq!(FecProfile::fit(true, false, 124_328), FecProfile::i_frame());
-        // 加冗余档位同理：P 帧 11 片、I 帧 104 片，小帧一律不扩。
-        assert_eq!(FecProfile::fit(false, true, 2048), FecProfile::p_frame_aggressive());
-        assert_eq!(FecProfile::fit(true, true, 2048), FecProfile::i_frame_aggressive());
+
+        // 紧凑分片编解码闭环验证：丢 2 片仍能完整恢复。
+        let frame = frame_of(2048);
+        let profile = FecProfile::fit(false, false, frame.len());
+        let encoded = encode(profile, &frame).unwrap();
+        assert_eq!(encoded.shards.len(), 4);
+        let shards =
+            vec![None, None, Some(encoded.shards[2].clone()), Some(encoded.shards[3].clone())];
+        let set = FecFrameSet::from_shards(profile, shards).unwrap();
+        assert_eq!(set.decode().unwrap(), frame);
     }
 
     #[test]

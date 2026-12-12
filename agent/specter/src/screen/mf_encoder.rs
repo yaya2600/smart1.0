@@ -690,7 +690,8 @@ impl MfH264Encoder {
                         profile = configured.profile,
                         sequence_header_bytes = configured.sequence_header.len(),
                         input_buffer_pool,
-                        "硬件 H.264 编码器就绪（NV12 回读输入，异步 MFT）"
+                        zero_copy = readback.is_none(),
+                        "硬件 H.264 编码器就绪（异步 MFT）"
                     );
                     return Ok(Self {
                         mft: configured.mft,
@@ -749,6 +750,11 @@ impl MfH264Encoder {
     /// 编码器上报的名称。
     pub fn encoder_name(&self) -> &str {
         &self.encoder_name
+    }
+
+    /// 是否采用 D3D11 显存零拷贝直通输入（无 GPU→CPU 回读）。
+    pub fn is_zero_copy(&self) -> bool {
+        self.readback.is_none()
     }
 
     /// 实际使用的 H.264 Profile 数值。

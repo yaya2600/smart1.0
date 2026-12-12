@@ -29,6 +29,11 @@ const SOFTWARE_ENCODER_ENV: &str = "SPECTER_SCREEN_SOFTWARE";
 /// 只供排障使用：即使编码器命中下面的崩溃名单，也仍然尝试硬件路径。
 const HARDWARE_ENCODER_ENV: &str = "SPECTER_SCREEN_HARDWARE";
 
+/// 强制硬件编码器走 NV12 CPU 回读输入的环境变量名。
+///
+/// 取值为 `1` / `true` / `yes` 时跳过 D3D11 显存零拷贝直通，用于排查特定驱动兼容性。
+const CPU_INPUT_ENCODER_ENV: &str = "SPECTER_SCREEN_CPU_INPUT";
+
 /// 已知会让宿主进程直接崩溃的硬件编码器名称片段。
 ///
 /// 2026-10-23 曾在本机 AMD 驱动上观测到 `AMDh264Encoder` 首次提交 DXGI
@@ -79,10 +84,8 @@ fn is_amf_encoder(name: &str) -> bool {
 
 /// 屏幕编码器：硬件优先，软件兜底。
 pub enum ScreenEncoder {
-    /// 硬件编码器（S6）：NV12 回读到 CPU 后进硬件 MFT。
-    ///
-    /// 保留硬件 MFT 做 H.264 编码（GPU 加速），但输入必须走内存样本：
-    /// 本机 AMD 驱动直读显存会产出全 0xFF 的无效码流。
+    /// 硬件编码器（S6）：非 AMD 显卡优先 D3D11 显存纹理零拷贝直通，AMD/AMF 或
+    /// 零拷贝探测失败时自动使用 NV12 CPU 回读输入进硬件 MFT。
     Hardware(MfH264Encoder),
     /// 软件编码器（S7）：NV12 回读到 CPU 后编码，兼容没有硬件编码的机器。
     Software(MfSoftwareH264Encoder),
@@ -93,13 +96,26 @@ impl ScreenEncoder {
     ///
     /// 选择顺序：
     /// 1. `SPECTER_SCREEN_SOFTWARE` 为真 → 直接软件；
-    /// 2. 硬件编码器名称命中崩溃名单 → 软件（`SPECTER_SCREEN_HARDWARE` 可强制覆盖）；
-    /// 3. 硬件枚举/协商失败 → 软件；
-    /// 4. 两条路都失败才返回错误。
+    /// 2. 未禁用零拷贝且非 AMD/AMF 硬件编码器 → D3D11 显存零拷贝硬件编码；
+    /// 3. AMD/AMF 硬件编码器或零拷贝初始化失败 → NV12 CPU 回读硬件编码；
+    /// 4. 硬件编码器命中崩溃名单或枚举/协商失败 → 软件编码兜底。
     pub fn new(
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
         config: MfEncoderConfig,
+    ) -> Result<Self, MfEncoderError> {
+        Self::new_with_options(device, context, config, true)
+    }
+
+    /// 创建编码器并显式控制是否允许 D3D11 显存零拷贝直通。
+    ///
+    /// 运行中若零拷贝硬件路径被看门狗判定无输出或输出脏包，上层可传入
+    /// `allow_zero_copy = false` 先降级到「NV12 回读硬件编码」，而非直接退回纯软件。
+    pub fn new_with_options(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        config: MfEncoderConfig,
+        allow_zero_copy: bool,
     ) -> Result<Self, MfEncoderError> {
         if env_flag(SOFTWARE_ENCODER_ENV) {
             tracing::info!(
@@ -107,6 +123,43 @@ impl ScreenEncoder {
                 "环境变量要求强制软件编码，跳过硬件编码器"
             );
             return Self::new_software(device, context, config);
+        }
+
+        if allow_zero_copy && !env_flag(CPU_INPUT_ENCODER_ENV) {
+            match MfH264Encoder::new(device, config) {
+                Ok(encoder) => {
+                    let name = encoder.encoder_name();
+                    if is_known_crashing_encoder(name) && !env_flag(HARDWARE_ENCODER_ENV) {
+                        tracing::warn!(
+                            encoder = name,
+                            "硬件编码器命中已知崩溃名单，改用软件编码器"
+                        );
+                        drop(encoder);
+                        return Self::new_software(device, context, config);
+                    }
+                    if is_amf_encoder(name) {
+                        // 本机 AMD/AMF 驱动直读 DXGI 显存纹理会产出全 0xFF 无效样本，
+                        // 直接回落到已验证稳定的 NV12 回读硬件编码路径。
+                        tracing::info!(
+                            encoder = name,
+                            "检测到 AMD/AMF 硬件编码器，自动改用 NV12 回读输入模式"
+                        );
+                        drop(encoder);
+                    } else {
+                        tracing::info!(
+                            encoder = name,
+                            "已启用 D3D11 显存零拷贝直通硬件 H.264 编码"
+                        );
+                        return Ok(Self::Hardware(encoder));
+                    }
+                }
+                Err(zero_copy_error) => {
+                    tracing::debug!(
+                        %zero_copy_error,
+                        "硬件零拷贝直通初始化失败，尝试 NV12 回读硬件编码"
+                    );
+                }
+            }
         }
 
         match MfH264Encoder::new_cpu_input(device, context, config) {
@@ -149,6 +202,11 @@ impl ScreenEncoder {
     /// 当前是否走硬件路径。
     pub fn is_hardware(&self) -> bool {
         matches!(self, Self::Hardware(_))
+    }
+
+    /// 当前是否为 D3D11 显存零拷贝直通硬件路径。
+    pub fn is_zero_copy_hardware(&self) -> bool {
+        matches!(self, Self::Hardware(encoder) if encoder.is_zero_copy())
     }
 
     /// 当前编码器是否属于 AMD/AMF 后端；软件编码器恒为 false。

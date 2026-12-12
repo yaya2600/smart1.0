@@ -13,7 +13,11 @@ import {
   RotateCw,
 } from "lucide-react";
 import type { ScreenStreamStatus } from "../../lib/useScreenStream";
-import { SCREEN_STREAM_FPS_PRESETS } from "../../lib/screenStreamCommand";
+import {
+  SCREEN_STREAM_FPS_PRESETS,
+  SCREEN_STREAM_RESOLUTION_PRESETS,
+  type ScreenResolutionHeight,
+} from "../../lib/screenStreamCommand";
 import { Button } from "../../components/ui/button";
 import { IconMonitor } from "../../components/icons";
 
@@ -49,6 +53,10 @@ export interface ScreenHeaderProps {
   targetFps: number;
   /** 切换目标帧率档位。 */
   onTargetFpsChange: (fps: number) => void;
+  /** 当前选择的分辨率上限档位（0=原画 / 1080 / 720）。 */
+  maxHeight: ScreenResolutionHeight;
+  /** 切换分辨率档位。 */
+  onMaxHeightChange: (maxHeight: ScreenResolutionHeight) => void;
   /** 下发 2510 抓图。 */
   onCapture: () => void;
   /** 保存当前预览原图。 */
@@ -87,6 +95,8 @@ export function ScreenHeader({
   status,
   targetFps,
   onTargetFpsChange,
+  maxHeight,
+  onMaxHeightChange,
   onCapture,
   onSave,
   onToggleControl,
@@ -206,6 +216,26 @@ export function ScreenHeader({
               onClick={() => onTargetFpsChange(fps)}
             >
               {fps}fps
+            </Button>
+          ))}
+        </div>
+        <div
+          className="flex items-center gap-0.5 rounded-md border border-[var(--border)] p-0.5"
+          role="group"
+          aria-label="输出分辨率档位"
+          title="压低高分辨率桌面输出高度可显著降低 GPU 编码耗时与带宽（GPU 实时缩放，热生效）"
+        >
+          {SCREEN_STREAM_RESOLUTION_PRESETS.map((preset) => (
+            <Button
+              key={preset.height}
+              type="button"
+              size="sm"
+              variant={maxHeight === preset.height ? "soft" : "ghost"}
+              className="h-6 px-2 text-[11px]"
+              disabled={!agentId || targetBlocked}
+              onClick={() => onMaxHeightChange(preset.height)}
+            >
+              {preset.label}
             </Button>
           ))}
         </div>

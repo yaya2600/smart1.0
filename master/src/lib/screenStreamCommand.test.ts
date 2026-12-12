@@ -184,3 +184,18 @@ test("启动载荷追加可选 targetFps 尾字节且兼容旧布局", () => {
   expectRangeError(() => buildScreenStreamPayload(true, undefined, 0), "帧率 0");
   expectRangeError(() => buildScreenStreamPayload(true, undefined, 121), "帧率 121");
 });
+
+test("启动载荷追加可选 maxHeight 分辨率编码字节（0=原画、1=1080p、2=720p）", () => {
+  assert.deepEqual(
+    Array.from(buildScreenStreamPayload(true, { port: 2601, host: "hi" }, 60, 0)),
+    [0x01, 0x0a, 0x29, 2, 0x68, 0x69, 60, 0],
+  );
+  assert.deepEqual(
+    Array.from(buildScreenStreamPayload(true, { port: 2601 }, 90, 1080)),
+    [0x01, 0x0a, 0x29, 0, 90, 1],
+  );
+  assert.deepEqual(
+    Array.from(buildScreenStreamPayload(true, undefined, undefined, 720)),
+    [0x01, 0, 0, 0, 60, 2],
+  );
+});

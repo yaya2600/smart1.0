@@ -13,10 +13,16 @@ import { useSessions } from "../lib/useSessions";
 import { useScreenStream } from "../lib/useScreenStream";
 import {
   SCREEN_STREAM_DEFAULT_FPS,
+  SCREEN_STREAM_DEFAULT_MAX_HEIGHT,
   SCREEN_STREAM_FPS_PRESETS,
+  SCREEN_STREAM_RESOLUTION_PRESETS,
   startScreenStream,
 } from "../lib/screenStreamCommand";
-import type { ScreenUdpEndpoint } from "../lib/screenStreamCommand";
+import type { ScreenResolutionHeight, ScreenUdpEndpoint } from "../lib/screenStreamCommand";
+import {
+  createScreenCanvasRenderer,
+  type ScreenCanvasRenderer,
+} from "../lib/screenWebglRenderer";
 import { screenStreamStopGuard } from "../lib/screenStreamStopGuard";
 import {
   screenStreamUnavailableReason,
@@ -37,6 +43,9 @@ import { STATUS_LABEL } from "./screen/screenStatus";
 /** localStorage 键名：记住用户偏好的桌面流目标帧率档位。 */
 const SCREEN_TARGET_FPS_STORAGE_KEY = "smartlink:screen-target-fps";
 
+/** localStorage 键名：记住用户偏好的桌面流输出分辨率档位（0=原画 / 1080 / 720）。 */
+const SCREEN_MAX_HEIGHT_STORAGE_KEY = "smartlink:screen-max-height";
+
 /** 读取已保存的目标帧率档位，非法值回落默认 60 fps。 */
 function loadPreferredTargetFps(): number {
   try {
@@ -49,6 +58,21 @@ function loadPreferredTargetFps(): number {
     // localStorage 不可用时静默回落默认 60 fps。
   }
   return SCREEN_STREAM_DEFAULT_FPS;
+}
+
+/** 读取已保存的分辨率上限档位，非法值回落默认原画。 */
+function loadPreferredMaxHeight(): ScreenResolutionHeight {
+  try {
+    const raw = window.localStorage.getItem(SCREEN_MAX_HEIGHT_STORAGE_KEY);
+    const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
+    const match = SCREEN_STREAM_RESOLUTION_PRESETS.find((preset) => preset.height === parsed);
+    if (match) {
+      return match.height;
+    }
+  } catch {
+    // localStorage 不可用时静默回落原画。
+  }
+  return SCREEN_STREAM_DEFAULT_MAX_HEIGHT;
 }
 
 /**
@@ -76,33 +100,38 @@ export function Screen({
   const [controlling, setControlling] = useState(false);
   // 推流目标帧率档位（30 / 60 / 90 fps，默认 60 fps），持久化到本地存储。
   const [targetFps, setTargetFps] = useState<number>(loadPreferredTargetFps);
+  // 推流分辨率上限档位（0=原画 / 1080p / 720p），持久化到本地存储。
+  const [maxHeight, setMaxHeight] = useState<ScreenResolutionHeight>(loadPreferredMaxHeight);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  // 复用同一个 2D 上下文：每帧重新 getContext 会多一次查找
-  const contextRef = useRef<CanvasRenderingContext2D | null>(null);
+  // 复用同一个画布渲染器（WebGL2/WebGL 纹理直绘优先，不可用自动回退 2D）。
+  const rendererRef = useRef<ScreenCanvasRenderer | null>(null);
+  // 跟踪渲染器绑定的画布实例：切换/重建 canvas 时自动重建渲染器。
+  const rendererCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  // 组件卸载时释放 GL 纹理与着色器，防止切页反复开关泄漏显存。
+  useEffect(() => {
+    return () => {
+      rendererRef.current?.dispose();
+      rendererRef.current = null;
+      rendererCanvasRef.current = null;
+    };
+  }, []);
 
   /**
    * 解码出的一帧画到 canvas。
    *
-   * 尺寸只在分辨率变化时改 canvas 属性；直接每帧写 width/height 会清空画布
-   * 并触发重排，表现为闪烁。
+   * 优先走 WebGL2/WebGL 显存纹理直绘，减少 2D 合成拷贝；绘制结束立刻 close() 释放解码器显存。
    */
   const onFrame = useCallback((frame: VideoFrame) => {
     try {
       const canvas = canvasRef.current;
       if (!canvas) return;
-      if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
-        canvas.width = frame.displayWidth;
-        canvas.height = frame.displayHeight;
+      if (!rendererRef.current || rendererCanvasRef.current !== canvas) {
+        rendererRef.current?.dispose();
+        rendererRef.current = createScreenCanvasRenderer(canvas);
+        rendererCanvasRef.current = canvas;
       }
-      if (!contextRef.current) {
-        // alpha:false 跳过透明通道混合，desynchronized:true 降低 Chromium 双缓冲合成延迟。
-        contextRef.current = canvas.getContext("2d", {
-          alpha: false,
-          desynchronized: true,
-        });
-      }
-      // VideoFrame 不在 lib.dom 的 CanvasImageSource 联合里（见 types/webcodecs.d.ts）
-      contextRef.current?.drawImage(frame as unknown as CanvasImageSource, 0, 0);
+      rendererRef.current?.draw(frame);
     } finally {
       // 不 close 会持续占用解码器显存，几秒内就能把解码队列撑爆
       frame.close();
@@ -183,9 +212,9 @@ export function Screen({
     // StrictMode 会先 setup → cleanup → setup。第二轮 setup 先撤销上一轮
     // 清理排队的 stop，否则 agent 会收到「start、start、stop」而刚出画面就断流。
     screenStreamStopGuard.cancel(agentId);
-    // 端点来自健康检查（screen_udp_port / screen_udp_host），同时携带目标帧率档位；
-    // 老版本 agent 自动忽略尾字节帧率，新版本按所选帧率启动或热切换。
-    startScreenStream(agentId, screenUdpEndpoint, targetFps).catch((reason: unknown) => {
+    // 端点来自健康检查（screen_udp_port / screen_udp_host），同时携带目标帧率与分辨率档位；
+    // 老版本 agent 自动忽略未识别尾字节，新版本按所选档位启动或热切换。
+    startScreenStream(agentId, screenUdpEndpoint, targetFps, maxHeight).catch((reason: unknown) => {
       if (cancelled) return;
       const message = reason instanceof Error ? reason.message : String(reason);
       toast(`屏幕流启动失败：${message}`, "error");
@@ -209,7 +238,7 @@ export function Screen({
         // 存储受限时忽略持久化失败。
       }
       if (!active || !agentId || targetBlocked) return;
-      startScreenStream(agentId, screenUdpEndpoint, nextFps)
+      startScreenStream(agentId, screenUdpEndpoint, nextFps, maxHeight)
         .then(() => {
           toast(`已下发目标帧率 ${nextFps} fps`, "info");
         })
@@ -218,14 +247,35 @@ export function Screen({
           toast(`切换帧率失败：${message}`, "error");
         });
     },
-    [active, agentId, screenUdpEndpoint, targetBlocked, targetFps, toast],
+    [active, agentId, maxHeight, screenUdpEndpoint, targetBlocked, targetFps, toast],
+  );
+
+  const handleMaxHeightChange = useCallback(
+    (nextMaxHeight: ScreenResolutionHeight) => {
+      if (nextMaxHeight === maxHeight) return;
+      setMaxHeight(nextMaxHeight);
+      try {
+        window.localStorage.setItem(SCREEN_MAX_HEIGHT_STORAGE_KEY, String(nextMaxHeight));
+      } catch {
+        // 存储受限时忽略持久化失败。
+      }
+      if (!active || !agentId || targetBlocked) return;
+      const label = nextMaxHeight === 0 ? "原画" : `${nextMaxHeight}p`;
+      startScreenStream(agentId, screenUdpEndpoint, targetFps, nextMaxHeight)
+        .then(() => {
+          toast(`已切换输出分辨率为 ${label}`, "info");
+        })
+        .catch((reason: unknown) => {
+          const message = reason instanceof Error ? reason.message : String(reason);
+          toast(`切换分辨率失败：${message}`, "error");
+        });
+    },
+    [active, agentId, maxHeight, screenUdpEndpoint, targetBlocked, targetFps, toast],
   );
 
   // 切换目标或目标转离线时清空画布：旧帧不能留着冒充实时画面。
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    contextRef.current?.clearRect(0, 0, canvas.width, canvas.height);
+    rendererRef.current?.clear();
   }, [agentId, targetOffline, targetUnsupported]);
 
   // 切换目标时清掉上一台机器的截图，避免把旧画面当成新目标的画面。
@@ -316,6 +366,8 @@ export function Screen({
         status={status}
         targetFps={targetFps}
         onTargetFpsChange={handleTargetFpsChange}
+        maxHeight={maxHeight}
+        onMaxHeightChange={handleMaxHeightChange}
         onCapture={() => void captureSnapshot()}
         onSave={() => {
           if (snapshot) void saveSnapshot(snapshot);

@@ -162,12 +162,12 @@ mod tests {
     #[test]
     fn poll_cycle_drains_every_datagram_of_a_sent_frame() {
         let mut channel = make_channel();
-        // 2048 字节 P 帧走 RS(11,2)：11 片数据 + 2 片校验 = 13 个数据报，
+        // 2048 字节小 P 帧走紧凑 RS(2,2)：2 片数据 + 2 片校验 = 4 个数据报，
         // 与 channel.rs 里的分片数断言保持一致。
         channel.send_frame(&frame_of(2048, 0x10), false, T0_US).unwrap();
 
         let cycle = poll_cycle(&mut channel, T0_US);
-        assert_eq!(cycle.outgoing.len(), 13);
+        assert_eq!(cycle.outgoing.len(), 4);
         // 首发帧不产生上层事件，事件列表必须为空。
         assert!(cycle.actions.is_empty());
 

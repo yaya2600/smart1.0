@@ -30,6 +30,8 @@ base64 = "0.22"
 red-cell-common = { path = "../../common", default-features = false }
 thiserror = "2.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
+# 屏幕 UDP 套接字调大内核收发缓冲（SO_SNDBUF / SO_RCVBUF = 4 MiB），防止高帧率突发分片丢包。
+socket2 = "0.6"
 tracing = "0.1"
 # 只用 fmt 输出；env-filter 会连带编译 regex（约 0.7 MB），载荷里不需要。
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi", "local-time"] }

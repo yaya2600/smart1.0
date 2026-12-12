@@ -19,13 +19,21 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use red_cell_common::demon::{ScreenFrame, ScreenFrameReassembler, ScreenReassemblyOutcome};
-use tokio::sync::watch;
-use tracing::{debug, info};
+use tokio::sync::{mpsc, watch};
+use tracing::{debug, info, warn};
 
 /// 统计日志的最小间隔。
 ///
 /// 每帧都打日志会把磁盘写满，5 秒一次足够复盘吞吐与失败趋势。
 const STATS_LOG_INTERVAL: Duration = Duration::from_secs(5);
+
+/// 实时订阅者的有序帧队列容量（帧数）。
+///
+/// 为什么用有界 `mpsc` 而不是单槽 `watch`：H.264 帧间存在 P 帧参考链，
+/// 60/90 fps 下如果 IPC 消费偶尔抖动 20 ms，单槽覆盖会静默丢掉一帧 P 帧，
+/// 直接导致后续整组 GOP 花屏或触发 freeze。16 帧在 60 fps 约 266 ms、90 fps
+/// 约 177 ms，既吸收前端短时抖动，又把最大排队延迟封死在有界范围内。
+const FRAME_SINK_SUBSCRIBER_CAPACITY: usize = 16;
 
 /// 单个 agent 的屏幕帧累计计数。
 ///
@@ -41,10 +49,10 @@ pub struct FrameSinkStats {
     pub malformed_frames: u64,
 }
 
-/// 单个 agent 的屏幕帧订阅句柄：零积压单槽推送 + 重复挂接代次取消。
+/// 单个 agent 的屏幕帧订阅句柄：有界有序推送队列 + 重复挂接代次取消。
 pub struct FrameSubscription {
-    /// 最新完整帧的 watch 接收端；无帧或 reset 时为 `None`。
-    pub frames: watch::Receiver<Option<Arc<ScreenFrame>>>,
+    /// 按到达顺序排列的完整帧接收端，避免 60/90 fps 下覆盖丢失中间 P 帧。
+    pub frames: mpsc::Receiver<Arc<ScreenFrame>>,
     /// 同 agent 重复挂接推送通道时的取消信号；`changed()` 触发即退出旧推送任务。
     pub cancel: watch::Receiver<u64>,
 }
@@ -57,8 +65,10 @@ struct AgentChannel {
     /// 用 `Arc` 保存，消费方取走的是同一份负载的引用，不会重复拷贝几十 KB
     /// 的 H.264 数据。
     latest: Option<Arc<ScreenFrame>>,
-    /// 单槽最新帧通知通道：无订阅者时仅做原子写，有订阅者时即时唤醒推送任务。
-    frame_tx: watch::Sender<Option<Arc<ScreenFrame>>>,
+    /// 当前活跃订阅者的有界有序发送端；无订阅者或对端已退出时为 `None`。
+    subscriber_tx: Option<mpsc::Sender<Arc<ScreenFrame>>>,
+    /// 订阅队列溢出后置位：丢弃后续残缺 P 帧，直到下一个关键帧（IDR）重新对齐参考链。
+    subscriber_needs_idr: bool,
     /// 推送订阅代次：重新 attach 时递增，令旧推送任务自动退出不泄漏。
     attach_gen: watch::Sender<u64>,
     /// 分片重组器，只服务这一个 agent。
@@ -78,11 +88,11 @@ struct AgentChannel {
 impl AgentChannel {
     /// 新建一个空状态。
     fn new() -> Self {
-        let (frame_tx, _) = watch::channel(None);
         let (attach_gen, _) = watch::channel(0u64);
         Self {
             latest: None,
-            frame_tx,
+            subscriber_tx: None,
+            subscriber_needs_idr: false,
             attach_gen,
             reassembler: ScreenFrameReassembler::new(),
             received_frames: 0,
@@ -93,14 +103,50 @@ impl AgentChannel {
         }
     }
 
-    /// 用新完整帧覆盖快照槽并唤醒实时推送订阅者。
+    /// 写入最新完整帧并按序投递给当前实时订阅者。
     ///
-    /// 旧帧直接释放：实时桌面只关心最新画面，保留历史既占内存又增加延迟。
-    fn store(&mut self, frame: ScreenFrame) {
+    /// 返回 `true` 表示订阅者队列已满并触发了断链丢帧，调用方应在释放锁后
+    /// 调用 [`FrameSink::request_keyframe`] 通知发端补发 IDR 恢复解码参考链。
+    fn store(&mut self, agent_id: u32, frame: ScreenFrame) -> bool {
         let shared = Arc::new(frame);
+        let is_keyframe = shared.flags.is_keyframe();
         self.latest = Some(Arc::clone(&shared));
         self.stored_frames += 1;
-        let _ = self.frame_tx.send(Some(shared));
+
+        let Some(tx) = self.subscriber_tx.as_ref() else {
+            return false;
+        };
+
+        if self.subscriber_needs_idr && !is_keyframe {
+            return false;
+        }
+
+        match tx.try_send(shared) {
+            Ok(()) => {
+                if is_keyframe {
+                    self.subscriber_needs_idr = false;
+                }
+                false
+            }
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                let first_overflow = !self.subscriber_needs_idr;
+                self.subscriber_needs_idr = true;
+                if first_overflow {
+                    warn!(
+                        %agent_id,
+                        capacity = FRAME_SINK_SUBSCRIBER_CAPACITY,
+                        "screen frame subscriber queue full; dropping delta frames and requesting IDR"
+                    );
+                }
+                // 首次溢出或关键帧自身也没挤进去时请求新的 IDR，避免队列恢复后一直空等。
+                first_overflow || is_keyframe
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.subscriber_tx = None;
+                self.subscriber_needs_idr = false;
+                false
+            }
+        }
     }
 
     /// 每 [`STATS_LOG_INTERVAL`] 打印一次汇总，避免逐帧刷日志。
@@ -195,19 +241,29 @@ impl FrameSink {
     /// 单分片帧（阶段 1a 的全部帧）不经过缓冲，直接写入。
     pub fn ingest(&self, agent_id: u32, frame: ScreenFrame) {
         let now_us = self.now_us();
-        let mut channels = self.lock_channels();
-        let channel = channels.entry(agent_id).or_insert_with(AgentChannel::new);
-        channel.received_frames += 1;
-        match channel.reassembler.feed(frame, now_us) {
-            Ok(ScreenReassemblyOutcome::Completed(complete)) => channel.store(complete),
-            Ok(ScreenReassemblyOutcome::Pending { .. }) => {}
-            Ok(ScreenReassemblyOutcome::Ignored) => {}
-            Err(error) => {
-                channel.malformed_frames += 1;
-                debug!(%agent_id, %error, "screen frame reassembly failed; dropped");
-            }
+        let need_idr = {
+            let mut channels = self.lock_channels();
+            let channel = channels.entry(agent_id).or_insert_with(AgentChannel::new);
+            channel.received_frames += 1;
+            let need_idr = match channel.reassembler.feed(frame, now_us) {
+                Ok(ScreenReassemblyOutcome::Completed(complete)) => {
+                    channel.store(agent_id, complete)
+                }
+                Ok(ScreenReassemblyOutcome::Pending { .. }) => false,
+                Ok(ScreenReassemblyOutcome::Ignored) => false,
+                Err(error) => {
+                    channel.malformed_frames += 1;
+                    debug!(%agent_id, %error, "screen frame reassembly failed; dropped");
+                    false
+                }
+            };
+            channel.maybe_log_stats(agent_id);
+            need_idr
+        };
+        // 释放 channels 锁后再登记 IDR 请求，避免跨锁顺序依赖。
+        if need_idr {
+            self.request_keyframe(agent_id);
         }
-        channel.maybe_log_stats(agent_id);
     }
 
     /// 记录一次帧头解析失败。
@@ -231,19 +287,38 @@ impl FrameSink {
         channels.get(&agent_id).and_then(|channel| channel.latest.clone())
     }
 
-    /// 订阅指定 agent 的最新屏幕帧推送（单槽 `watch`，零积压）。
+    /// 订阅指定 agent 的屏幕帧推送（有界有序 `mpsc`，保 P 帧完整不乱序）。
     ///
     /// 若该 agent 尚未推过帧会先建占位槽，保证前端在发 `2590 start` 前就能挂好通道；
-    /// 同 agent 重复订阅会自动递增代次取消旧推送任务。
+    /// 同 agent 重复订阅会自动递增代次取消旧推送任务。若槽内最新帧已是关键帧，
+    /// 会立即预塞进新队列缩短首帧等待；若最新帧是 P 帧，则主动登记一次 IDR 请求。
     #[must_use]
     pub fn subscribe(&self, agent_id: u32) -> FrameSubscription {
-        let mut channels = self.lock_channels();
-        let channel = channels.entry(agent_id).or_insert_with(AgentChannel::new);
-        channel.attach_gen.send_modify(|generation| *generation = generation.wrapping_add(1));
-        FrameSubscription {
-            frames: channel.frame_tx.subscribe(),
-            cancel: channel.attach_gen.subscribe(),
+        let (subscription, need_idr) = {
+            let mut channels = self.lock_channels();
+            let channel = channels.entry(agent_id).or_insert_with(AgentChannel::new);
+            channel.attach_gen.send_modify(|generation| *generation = generation.wrapping_add(1));
+            let (tx, rx) = mpsc::channel(FRAME_SINK_SUBSCRIBER_CAPACITY);
+            let mut need_idr = false;
+            if let Some(latest) = channel.latest.as_ref() {
+                if latest.flags.is_keyframe() {
+                    let _ = tx.try_send(Arc::clone(latest));
+                    channel.subscriber_needs_idr = false;
+                } else {
+                    // 槽里只有 P 帧：对新挂接的前端解码器无参考意义，直接触发一次 IDR 恢复。
+                    channel.subscriber_needs_idr = true;
+                    need_idr = true;
+                }
+            } else {
+                channel.subscriber_needs_idr = false;
+            }
+            channel.subscriber_tx = Some(tx);
+            (FrameSubscription { frames: rx, cancel: channel.attach_gen.subscribe() }, need_idr)
+        };
+        if need_idr {
+            self.request_keyframe(agent_id);
         }
+        subscription
     }
 
     /// 读取指定 agent 的累计统计；从未收到帧时返回全零。
@@ -272,7 +347,7 @@ impl FrameSink {
         if let Some(channel) = channels.get_mut(&agent_id) {
             channel.reassembler.reset();
             channel.latest = None;
-            let _ = channel.frame_tx.send(None);
+            channel.subscriber_needs_idr = false;
             debug!(%agent_id, "screen frame sink reset for new stream session");
         }
     }
@@ -536,31 +611,70 @@ mod tests {
         assert!(hub.take_keyframe_request(agent_id), "reset 只复位流会话状态，不丢待处理请求");
     }
 
-    /// WP-1.4：订阅者应在 ingest 写入完整帧时即刻收到 watch 通知，重复订阅取消旧代次。
+    /// 构造一个单分片的非关键帧（P 帧），用于验证有序队列与溢出 IDR 恢复。
+    fn single_fragment_delta_frame(frame_seq: u32, payload: &[u8]) -> ScreenFrame {
+        ScreenFrame {
+            frame_seq,
+            capture_ts_us: u64::from(frame_seq) * MICROS_PER_SECOND,
+            flags: ScreenFrameFlags::default(),
+            fragment_index: 0,
+            fragment_total: 1,
+            payload: payload.to_vec(),
+        }
+    }
+
+    /// 订阅者应按序收到所有 P 帧，重复订阅会取消旧代次并向新订阅者预塞最新关键帧。
     #[test]
-    fn subscribe_notifies_on_ingest_and_cancels_previous_generation() {
+    fn subscribe_delivers_ordered_frames_and_cancels_previous_generation() {
         let hub = FrameSink::new();
         let agent_id = 0xABCD_0001;
 
         let mut first = hub.subscribe(agent_id);
-        assert!(first.frames.borrow().is_none());
+        assert!(first.frames.try_recv().is_err());
 
-        let frame = ScreenFrame {
-            frame_seq: 1,
-            capture_ts_us: 0,
-            flags: red_cell_common::demon::ScreenFrameFlags::keyframe(),
-            fragment_index: 0,
-            fragment_total: 1,
-            payload: vec![0x00, 0x00, 0x00, 0x01, 0x67],
-        };
-        hub.ingest(agent_id, frame);
-        assert!(first.frames.has_changed().expect("watch open"));
-        let received = first.frames.borrow_and_update().clone().expect("应收到完整帧");
-        assert_eq!(received.frame_seq, 1);
+        hub.ingest(agent_id, single_fragment_frame(1, &[0x00, 0x00, 0x00, 0x01, 0x67]));
+        hub.ingest(agent_id, single_fragment_delta_frame(2, &[0x00, 0x00, 0x00, 0x01, 0x41]));
+        hub.ingest(agent_id, single_fragment_delta_frame(3, &[0x00, 0x00, 0x00, 0x01, 0x41]));
 
-        // 同 agent 第二次订阅必须触发第一次订阅的 cancel 信号，防止残留旧推送任务。
-        let second = hub.subscribe(agent_id);
+        assert_eq!(first.frames.try_recv().expect("应先收到关键帧 1").frame_seq, 1);
+        assert_eq!(first.frames.try_recv().expect("应按序收到 P 帧 2").frame_seq, 2);
+        assert_eq!(first.frames.try_recv().expect("应按序收到 P 帧 3").frame_seq, 3);
+
+        // 写入新关键帧后二次订阅，应取消旧代次并预塞最新关键帧。
+        hub.ingest(agent_id, single_fragment_frame(4, &[0x00, 0x00, 0x00, 0x01, 0x67]));
+        let mut second = hub.subscribe(agent_id);
         assert!(first.cancel.has_changed().expect("cancel watch open"));
-        assert!(second.frames.borrow().is_some());
+        assert_eq!(second.frames.try_recv().expect("新订阅应预塞最新关键帧").frame_seq, 4);
+    }
+
+    /// 订阅者队列满时应自动登记 IDR 请求，跳过残缺 P 帧，直到新关键帧恢复投递。
+    #[test]
+    fn subscriber_queue_overflow_requests_idr_and_recovers_on_keyframe() {
+        let hub = FrameSink::new();
+        let agent_id = 0xABCD_0002;
+        let mut sub = hub.subscribe(agent_id);
+
+        // 填满队列：第 0 帧为关键帧，后续全部为 P 帧。
+        hub.ingest(agent_id, single_fragment_frame(0, b"idr0"));
+        for seq in 1..FRAME_SINK_SUBSCRIBER_CAPACITY as u32 {
+            hub.ingest(agent_id, single_fragment_delta_frame(seq, b"delta"));
+        }
+        assert!(!hub.take_keyframe_request(agent_id), "队列未满时不应提前要关键帧");
+
+        // 再多推一帧 P 帧触发溢出，必须自动登记关键帧请求。
+        let overflow_seq = FRAME_SINK_SUBSCRIBER_CAPACITY as u32;
+        hub.ingest(agent_id, single_fragment_delta_frame(overflow_seq, b"overflow"));
+        assert!(hub.take_keyframe_request(agent_id), "溢出后必须请求 IDR 恢复参考链");
+
+        // 消费方清空队列后，发来的残缺 P 帧仍应被丢弃，不能喂给前端破坏参考链。
+        while sub.frames.try_recv().is_ok() {}
+        hub.ingest(agent_id, single_fragment_delta_frame(overflow_seq + 1, b"broken_delta"));
+        assert!(sub.frames.try_recv().is_err(), "新 IDR 到达前的残缺 P 帧应被跳过");
+
+        // 新的关键帧与紧随其后的 P 帧恢复正常按序投递。
+        hub.ingest(agent_id, single_fragment_frame(overflow_seq + 2, b"idr_recover"));
+        hub.ingest(agent_id, single_fragment_delta_frame(overflow_seq + 3, b"delta_ok"));
+        assert_eq!(sub.frames.try_recv().expect("恢复 IDR 应送达").frame_seq, overflow_seq + 2);
+        assert_eq!(sub.frames.try_recv().expect("恢复后 P 帧应送达").frame_seq, overflow_seq + 3);
     }
 }

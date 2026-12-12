@@ -62,8 +62,14 @@ pub const MAX_ACQUIRE_WAIT_MS: u32 = 100;
 ///
 /// 正常硬件编码器在收到首帧后的百毫秒级就会吐出码流。本机 AMDh264Encoder
 /// 实测会停在「送 1 帧后不再发 NeedInput」的状态；超过这个时限还没有输出，
-/// 说明当前驱动与这套调用方式不兼容，必须整条管道重建并强制软件编码。
+/// 说明当前驱动与这套调用方式不兼容，必须整条管道重建并降级。
 const HARDWARE_STALL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 零拷贝硬件直通连续吐出脏包（无 Annex-B 起始码）且零有效出帧时的快速降级阈值。
+///
+/// 部分驱动直读 D3D11 纹理会持续输出全 0xFF 样本；累计 5 帧即可判定零拷贝不兼容，
+/// 无需傻等 5 秒超时，立即退回 NV12 回读硬件编码。
+const ZERO_COPY_GARBAGE_FALLBACK_THRESHOLD: u64 = 5;
 
 /// DXGI 重绑连续失败多少次后，尝试切换到 WGC 采集后端。
 ///
@@ -265,6 +271,26 @@ impl ResolutionTier {
 /// 把边长对齐到 NV12 要求的偶数，并且不小于 2。
 fn align_nv12_dimension(value: u32) -> u32 {
     value.max(MIN_NV12_DIMENSION) & !1
+}
+
+/// 按用户指定的最大输出高度等比压低分辨率；原分辨率已不超过上限时原样返回。
+///
+/// 用于把 2K/4K 桌面在 GPU 视频处理器阶段直接降到 1080p / 720p，显著减少
+/// 显存带宽、编码耗时与 UDP 分片数。
+fn apply_max_height_cap(width: u32, height: u32, max_height: Option<u32>) -> (u32, u32) {
+    let base_width = align_nv12_dimension(width);
+    let base_height = align_nv12_dimension(height);
+    let Some(cap) = max_height else {
+        return (base_width, base_height);
+    };
+    if cap == 0 || base_height <= cap {
+        return (base_width, base_height);
+    }
+    let target_height = align_nv12_dimension(cap.max(RESOLUTION_MIN_HEIGHT_PX.min(base_height)))
+        .clamp(MIN_NV12_DIMENSION, base_height);
+    let target_width = align_nv12_dimension(base_width.saturating_mul(target_height) / base_height)
+        .clamp(MIN_NV12_DIMENSION, base_width);
+    (target_width, target_height)
 }
 
 /// 按档位计算**旋转后**的输出尺寸（编码器输入）。
@@ -561,36 +587,67 @@ impl FrameConverter {
 fn build_components(
     capture: &CaptureBackend,
     force_software: bool,
+    allow_zero_copy: bool,
     target_fps: u32,
+    max_output_height: Option<u32>,
 ) -> Result<(FrameConverter, ScreenEncoder), ScreenStreamError> {
-    build_components_at_bitrate(capture, force_software, DEFAULT_BITRATE_BPS, target_fps)
+    build_components_at_bitrate(
+        capture,
+        force_software,
+        allow_zero_copy,
+        DEFAULT_BITRATE_BPS,
+        target_fps,
+        max_output_height,
+    )
 }
 
-/// 按指定码率与目标帧率创建转换器与编码器。
+/// 按指定码率、目标帧率与分辨率上限创建转换器与编码器。
 ///
 /// 与 [`build_components`] 的唯一区别是码率可调，供自适应码率重建编码器
 /// 时复用；采集后端与软件/硬件编码的选择规则完全一致。
 fn build_components_at_bitrate(
     capture: &CaptureBackend,
     force_software: bool,
+    allow_zero_copy: bool,
     bitrate_bps: u32,
     target_fps: u32,
+    max_output_height: Option<u32>,
 ) -> Result<(FrameConverter, ScreenEncoder), ScreenStreamError> {
     let width = capture.width();
     let height = capture.height();
 
     match capture {
         CaptureBackend::Dxgi(_) => {
-            // 先建转换器：90°/270° 时它的输出宽高会与采集纹理互换，
-            // 编码器必须按**转换器输出尺寸**配置，否则 SPS 声明的分辨率
-            // 和 NV12 纹理对不上，接收端解出来是花屏。
-            let converter = Nv12Converter::new(
-                capture.device(),
-                capture.context(),
-                width,
-                height,
-                capture.rotation(),
-            )?;
+            // 先按旋转后尺寸叠加用户分辨率上限：若不需要缩放就走原生转换器，
+            // 需要缩放则在 GPU VideoProcessor 里直接下采样，不经过 CPU。
+            let (base_width, base_height) = if rotation_swaps_dimensions(capture.rotation()) {
+                (height, width)
+            } else {
+                (width, height)
+            };
+            let (out_width, out_height) =
+                apply_max_height_cap(base_width, base_height, max_output_height);
+            let converter = if out_width == align_nv12_dimension(base_width)
+                && out_height == align_nv12_dimension(base_height)
+            {
+                Nv12Converter::new(
+                    capture.device(),
+                    capture.context(),
+                    width,
+                    height,
+                    capture.rotation(),
+                )?
+            } else {
+                Nv12Converter::new_scaled(
+                    capture.device(),
+                    capture.context(),
+                    width,
+                    height,
+                    capture.rotation(),
+                    out_width,
+                    out_height,
+                )?
+            };
             let config = MfEncoderConfig::new(
                 converter.width(),
                 converter.height(),
@@ -601,7 +658,12 @@ fn build_components_at_bitrate(
             let encoder = if force_software {
                 ScreenEncoder::new_software(capture.device(), capture.context(), config)?
             } else {
-                ScreenEncoder::new(capture.device(), capture.context(), config)?
+                ScreenEncoder::new_with_options(
+                    capture.device(),
+                    capture.context(),
+                    config,
+                    allow_zero_copy,
+                )?
             };
             Ok((FrameConverter::Gpu(converter), encoder))
         }
@@ -772,6 +834,8 @@ pub struct ScreenStreamer {
     converter: FrameConverter,
     /// H.264 编码器（硬件优先，软件兜底）。
     encoder: ScreenEncoder,
+    /// 零拷贝硬件路径被看门狗判定异常后置位，后续重建固定走 NV12 回读硬件编码。
+    force_cpu_input_hardware: bool,
     /// 待发送帧队列，容量 2，满时丢最旧。
     queue: ScreenFrameQueue,
     /// 关键帧请求节流器（丢帧 250 ms、兜底 5 秒）。
@@ -915,6 +979,8 @@ pub struct ScreenStreamer {
     transport_signal_available: bool,
     /// 当前自适应分辨率档位；只对 DXGI 采集生效。
     current_resolution_tier: ResolutionTier,
+    /// 用户主动指定的最大输出高度（像素，例如 1080 或 720）；`None` 表示原生分辨率。
+    max_output_height: Option<u32>,
     /// 上一次分辨率评估时刻；与码率评估共用同一个 2 秒节拍。
     last_resolution_eval: Instant,
     /// 连续「干净窗口」计数，升分辨率需要攒够 6 个。
@@ -991,19 +1057,30 @@ impl ScreenStreamer {
 
     /// 按指定目标帧率创建完整管道：确保 MFT 帧率、样本时长与码控预算与推流节拍一致。
     pub fn new_with_fps(target_fps: u32) -> Result<Self, ScreenStreamError> {
+        Self::new_with_options(target_fps, None)
+    }
+
+    /// 按指定目标帧率与最大输出高度创建完整管道。
+    pub fn new_with_options(
+        target_fps: u32,
+        max_output_height: Option<u32>,
+    ) -> Result<Self, ScreenStreamError> {
         let target_fps = target_fps.max(1);
         // 先试 DXGI；虚拟机 / Basic Display Adapter 会自动落到 GDI 兜底。
         let capture = create_capture_backend()?;
-        let (converter, mut encoder) = build_components(&capture, false, target_fps)?;
+        let (converter, mut encoder) =
+            build_components(&capture, false, true, target_fps, max_output_height)?;
         encoder.request_keyframe();
 
         info!(
             width = converter.width(),
             height = converter.height(),
             target_fps,
+            max_output_height = ?max_output_height,
             capture = capture.kind(),
             converter = converter.kind(),
             hardware = encoder.is_hardware(),
+            zero_copy = encoder.is_zero_copy_hardware(),
             encoder = encoder.encoder_name(),
             "屏幕流管道已创建"
         );
@@ -1017,6 +1094,7 @@ impl ScreenStreamer {
             capture,
             converter,
             encoder,
+            force_cpu_input_hardware: false,
             queue: ScreenFrameQueue::new(),
             throttle: ScreenKeyframeThrottle::default(),
             frame_seq: 0,
@@ -1089,6 +1167,7 @@ impl ScreenStreamer {
             transport_signal_available: false,
             // 自适应分辨率从原生档位起步，第一次评估至少在 2 秒之后。
             current_resolution_tier: ResolutionTier::Native,
+            max_output_height,
             last_resolution_eval: now,
             resolution_clean_windows: 0,
             // 启动时编码器刚建好，按「刚重建过」处理，先给足预热时间。
@@ -1208,21 +1287,36 @@ impl ScreenStreamer {
         // 编码器忙时不要抓新帧：抓了也必须丢掉，只会白占一次 GPU 复制。
         self.pump_calls = self.pump_calls.saturating_add(1);
 
-        // 硬件卡死看门狗：已经送过帧却始终没有码流，说明当前驱动与这套
-        // 异步调用方式不兼容。重建管道并强制软件编码，保证产品能出图；
-        // 硬件兼容性问题单独立项排查，不阻塞上线。
-        if self.encoder.is_hardware()
+        // 硬件卡死 / 零拷贝脏包看门狗：
+        // - 若当前是 D3D11 显存零拷贝直通，先降级到 NV12 CPU 回读硬件编码（仍保 GPU 加速）；
+        // - 若已经是回读硬件编码仍无输出，再退回纯软件编码兜底。
+        let zero_copy_garbage = self.encoder.is_zero_copy_hardware()
+            && self.emitted_packets == 0
+            && self.encoder.garbage_outputs() >= ZERO_COPY_GARBAGE_FALLBACK_THRESHOLD;
+        let hardware_stalled = self.encoder.is_hardware()
             && self.submitted_frames > 0
             && self.emitted_packets == 0
-            && self.last_output_at.elapsed() >= HARDWARE_STALL_TIMEOUT
-        {
-            warn!(
-                encoder = self.encoder.encoder_name(),
-                submitted = self.submitted_frames,
-                timeout_secs = HARDWARE_STALL_TIMEOUT.as_secs(),
-                "硬件编码器长时间无输出，切换到软件编码"
-            );
-            self.rebuild_pipeline(true)?;
+            && self.last_output_at.elapsed() >= HARDWARE_STALL_TIMEOUT;
+        if zero_copy_garbage || hardware_stalled {
+            if self.encoder.is_zero_copy_hardware() {
+                warn!(
+                    encoder = self.encoder.encoder_name(),
+                    submitted = self.submitted_frames,
+                    garbage = self.encoder.garbage_outputs(),
+                    "硬件零拷贝直通无有效输出，自动回退到 NV12 回读硬件编码"
+                );
+                self.force_cpu_input_hardware = true;
+                self.submitted_frames = 0;
+                self.rebuild_pipeline_components(false)?;
+            } else {
+                warn!(
+                    encoder = self.encoder.encoder_name(),
+                    submitted = self.submitted_frames,
+                    timeout_secs = HARDWARE_STALL_TIMEOUT.as_secs(),
+                    "硬件编码器长时间无输出，切换到软件编码"
+                );
+                self.rebuild_pipeline(true)?;
+            }
         }
 
         // 关键帧请求超时保护：编码器若忽略请求，必须放行背压丢帧，
@@ -1769,7 +1863,12 @@ impl ScreenStreamer {
         let use_hardware =
             self.encoder.is_hardware() && matches!(self.capture, CaptureBackend::Dxgi(_));
         let mut encoder = if use_hardware {
-            ScreenEncoder::new(self.capture.device(), self.capture.context(), config)?
+            ScreenEncoder::new_with_options(
+                self.capture.device(),
+                self.capture.context(),
+                config,
+                !self.force_cpu_input_hardware,
+            )?
         } else {
             ScreenEncoder::new_software(self.capture.device(), self.capture.context(), config)?
         };
@@ -1990,7 +2089,9 @@ impl ScreenStreamer {
         } else {
             (capture_width, capture_height)
         };
-        let (width, height) = scale_dimensions(base_width, base_height, tier);
+        let (capped_width, capped_height) =
+            apply_max_height_cap(base_width, base_height, self.max_output_height);
+        let (width, height) = scale_dimensions(capped_width, capped_height, tier);
 
         let converter = Nv12Converter::new_scaled(
             self.capture.device(),
@@ -2006,7 +2107,12 @@ impl ScreenStreamer {
         let use_hardware = self.encoder.is_hardware();
         let config = MfEncoderConfig::new(width, height, self.target_fps, self.current_bitrate_bps);
         let mut encoder = if use_hardware {
-            ScreenEncoder::new(self.capture.device(), self.capture.context(), config)?
+            ScreenEncoder::new_with_options(
+                self.capture.device(),
+                self.capture.context(),
+                config,
+                !self.force_cpu_input_hardware,
+            )?
         } else {
             ScreenEncoder::new_software(self.capture.device(), self.capture.context(), config)?
         };
@@ -2069,8 +2175,13 @@ impl ScreenStreamer {
         &mut self,
         force_software: bool,
     ) -> Result<(), ScreenStreamError> {
-        let (converter, mut encoder) =
-            build_components(&self.capture, force_software, self.target_fps)?;
+        let (converter, mut encoder) = build_components(
+            &self.capture,
+            force_software,
+            !self.force_cpu_input_hardware,
+            self.target_fps,
+            self.max_output_height,
+        )?;
         encoder.request_keyframe();
 
         self.converter = converter;
@@ -2097,7 +2208,13 @@ impl ScreenStreamer {
         // 「采集器新、转换器旧」的半成品状态。重建同样走「DXGI 优先、
         // GDI 兜底」，避免现场偶发的设备创建失败把整条流打死。
         let capture = create_capture_backend()?;
-        let (converter, mut encoder) = build_components(&capture, force_software, self.target_fps)?;
+        let (converter, mut encoder) = build_components(
+            &capture,
+            force_software,
+            !self.force_cpu_input_hardware,
+            self.target_fps,
+            self.max_output_height,
+        )?;
         encoder.request_keyframe();
 
         self.capture = capture;
@@ -2129,7 +2246,8 @@ impl ScreenStreamer {
                 create_gdi_backend()?
             }
         };
-        let (converter, mut encoder) = build_components(&capture, false, self.target_fps)?;
+        let (converter, mut encoder) =
+            build_components(&capture, false, false, self.target_fps, self.max_output_height)?;
         encoder.request_keyframe();
 
         self.capture = capture;
@@ -2388,6 +2506,27 @@ impl ScreenStreamer {
         } else {
             false
         }
+    }
+
+    /// 返回当前用户配置的最大输出高度（像素）；`None` 表示原生分辨率。
+    pub fn max_output_height(&self) -> Option<u32> {
+        self.max_output_height
+    }
+
+    /// 运行中热切换最大输出高度上限（例如 原画 / 1080p / 720p）。
+    ///
+    /// DXGI 路径直接在 GPU VideoProcessor 重建缩放输出并补发 IDR；
+    /// 保持 UDP 通道与帧序号不断流。
+    pub fn set_max_output_height(
+        &mut self,
+        max_height: Option<u32>,
+    ) -> Result<(), ScreenStreamError> {
+        if self.max_output_height == max_height {
+            return Ok(());
+        }
+        self.max_output_height = max_height;
+        self.current_resolution_tier = ResolutionTier::Native;
+        self.rebuild_converter_at_resolution(ResolutionTier::Native)
     }
 
     /// 编码器是否已准备好接收下一帧。
@@ -2949,5 +3088,17 @@ mod tests {
         let pacer = StaticRefreshPacer::new();
         assert_eq!(pacer.repeat_outputs(), 0);
         assert_eq!(pacer.repeat_limit(), H264_REPEAT_LIMIT);
+    }
+
+    /// 用户指定最大高度上限时等比压低高分屏并保持偶数对齐，不超过上限时原样返回。
+    #[test]
+    fn apply_max_height_cap_scales_and_aligns_nv12() {
+        assert_eq!(apply_max_height_cap(3840, 2160, None), (3840, 2160));
+        assert_eq!(apply_max_height_cap(3840, 2160, Some(1080)), (1920, 1080));
+        assert_eq!(apply_max_height_cap(3840, 2160, Some(720)), (1280, 720));
+        assert_eq!(apply_max_height_cap(3440, 1440, Some(1080)), (2580, 1080));
+        assert_eq!(apply_max_height_cap(1920, 1080, Some(1080)), (1920, 1080));
+        assert_eq!(apply_max_height_cap(1366, 768, Some(1080)), (1366, 768));
+        assert_eq!(apply_max_height_cap(1920, 1080, Some(720)), (1280, 720));
     }
 }

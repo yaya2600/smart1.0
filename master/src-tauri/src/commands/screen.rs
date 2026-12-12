@@ -60,9 +60,10 @@ pub fn screen_keyframe(state: State<'_, Arc<Core>>, agent_id: String) -> Result<
 
 /// 订阅指定 agent 的屏幕流推送（Tauri Channel 原始二进制流，替代 33ms 轮询）。
 ///
-/// 后端通过 `FrameSink::subscribe` 挂上单槽 `watch`，每当 2590 回调或 UDP 中继
-/// 写入新完整帧即刻推送 `[1 字节 flags][H.264 Annex-B 负载]`；消费端慢时自然跳帧
-/// 只拿最新帧，同 agent 重复挂接自动取消旧任务，前端关闭通道时自然退出。
+/// 后端通过 `FrameSink::subscribe` 挂上有界有序队列，每当 2590 回调或 UDP 中继
+/// 写入新完整帧按序推送 `[1 字节 flags][H.264 Annex-B 负载]`，避免 60/90 fps
+/// 下覆盖丢失中间 P 帧；队列溢出时后端自动请求 IDR 恢复，同 agent 重复挂接自动
+/// 取消旧任务，前端关闭通道时自然退出。
 #[tauri::command]
 pub async fn screen_stream_attach(
     state: State<'_, Arc<Core>>,
@@ -74,29 +75,17 @@ pub async fn screen_stream_attach(
     tracing::info!(agent_id = %agent_id, "Agent 屏幕流推送通道已挂接");
 
     tauri::async_runtime::spawn(async move {
-        // 若挂接瞬间槽内已有最新帧，立即补发一帧缩短首帧等待。
-        let initial = sub.frames.borrow_and_update().clone();
-        if let Some(frame) = initial {
-            let wire = encode_wire_frame(frame.flags.bits(), &frame.payload);
-            if on_frame.send(tauri::ipc::InvokeResponseBody::Raw(wire)).is_err() {
-                return;
-            }
-        }
-
         loop {
             tokio::select! {
                 biased;
                 _ = sub.cancel.changed() => break,
-                changed = sub.frames.changed() => {
-                    if changed.is_err() {
+                maybe_frame = sub.frames.recv() => {
+                    let Some(frame) = maybe_frame else {
                         break;
-                    }
-                    let next = sub.frames.borrow_and_update().clone();
-                    if let Some(frame) = next {
-                        let wire = encode_wire_frame(frame.flags.bits(), &frame.payload);
-                        if on_frame.send(tauri::ipc::InvokeResponseBody::Raw(wire)).is_err() {
-                            break;
-                        }
+                    };
+                    let wire = encode_wire_frame(frame.flags.bits(), &frame.payload);
+                    if on_frame.send(tauri::ipc::InvokeResponseBody::Raw(wire)).is_err() {
+                        break;
                     }
                 }
             }

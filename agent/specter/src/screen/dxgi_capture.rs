@@ -178,6 +178,11 @@ pub struct DxgiCapture {
     height: u32,
     /// 当前是否持有一帧未释放。
     frame_held: bool,
+    /// 是否已经成功抓到过至少一帧有效桌面画面。
+    ///
+    /// 首次抓帧即使遇到 `LastPresentTime == 0` 也要放行，确保静止桌面能立即出首帧；
+    /// 一旦已有首帧，后续纯鼠标移动更新（无桌面像素变更）直接跳过以省下 GPU 编码开销。
+    has_captured_image: bool,
     /// 显示器方向。非 0° 时画面方向需要上层处理，当前版本只记录不旋转。
     rotation: DXGI_MODE_ROTATION,
 }
@@ -258,6 +263,7 @@ impl DxgiCapture {
                 width,
                 height,
                 frame_held: false,
+                has_captured_image: false,
                 rotation: desc.Rotation,
             })
         }
@@ -311,6 +317,7 @@ impl DxgiCapture {
         self.duplication = Some(duplication);
         self.width = width;
         self.height = height;
+        self.has_captured_image = false;
         self.rotation = desc.Rotation;
 
         tracing::info!(
@@ -370,6 +377,14 @@ impl DxgiCapture {
             return Err(DxgiCaptureError::Acquire(error));
         }
 
+        // 已有首帧后，过滤纯光标更新（LastPresentTime == 0 且 AccumulatedFrames == 0）：
+        // 此时桌面像素没有任何变化，立刻归还帧并返回 NoChange，省去无意义的 GPU 转换与编码。
+        if self.has_captured_image && info.LastPresentTime == 0 && info.AccumulatedFrames == 0 {
+            // SAFETY: AcquireNextFrame 已成功，必须立即配对调用 ReleaseFrame 归还桌面帧。
+            let _ = unsafe { duplication.ReleaseFrame() };
+            return Ok(CaptureOutcome::NoChange);
+        }
+
         let resource = match resource {
             Some(resource) => resource,
             None => {
@@ -394,6 +409,7 @@ impl DxgiCapture {
         unsafe { texture.GetDesc(&mut texture_desc) };
 
         self.frame_held = true;
+        self.has_captured_image = true;
         Ok(CaptureOutcome::Frame(CapturedFrame {
             texture,
             width: texture_desc.Width,

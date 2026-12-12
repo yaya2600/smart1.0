@@ -102,9 +102,17 @@ pub struct SpecterAgent {
     /// 生命周期由 `screen_bridge` 持有：2590 启动成功后创建，停止命令或推流管道销毁时置回 `None`。
     #[cfg(windows)]
     pub(in crate::agent) screen_udp: Option<screen_udp::ScreenUdpTransport>,
+    /// 屏幕 UDP 独立推流线程句柄；`Some` 表示已由专用 OS 线程接管采集/编码/UDP 收发。
+    ///
+    /// 脱离主循环后，HTTP `checkin`/`get_job`、终端命令和文件下载不再打断 60/90 fps 节拍。
+    #[cfg(windows)]
+    pub(in crate::agent) screen_worker: Option<screen_bridge::ScreenWorkerHandle>,
     /// 2590 命令显式下发的目标帧率（1..=120）；`None` 时走环境变量或默认值。
     #[cfg(windows)]
     pub(super) screen_target_fps: Option<u32>,
+    /// 2590 命令显式下发的最大输出高度（像素，如 1080/720）；`None` 表示原生分辨率。
+    #[cfg(windows)]
+    pub(super) screen_max_height: Option<u32>,
     /// Active ECDH session when `listener_pub_key` is set in config.
     ///
     /// When `Some`, all post-registration traffic uses AES-256-GCM session
@@ -170,7 +178,11 @@ impl SpecterAgent {
             #[cfg(windows)]
             screen_udp: None,
             #[cfg(windows)]
+            screen_worker: None,
+            #[cfg(windows)]
             screen_target_fps: None,
+            #[cfg(windows)]
+            screen_max_height: None,
             ecdh_session: None,
             last_task_at: None,
         })
@@ -278,19 +290,19 @@ impl SpecterAgent {
         let queued_before = self.kcp_push.len();
         #[cfg(windows)]
         {
-            // `screen_udp` 与 `kcp_push` 是 self 的两个不相交字段：同一作用域里
-            // 分别可变借用即可，不必把队列 take 出来再放回。
-            let stop = match self.screen_udp.as_mut() {
-                Some(udp) => self.kcp_push.drain(|channel, request_id, payload| {
+            // 优先走独立推流线程持有的共享 KCP 会话，其次走内联 `screen_udp`。
+            let stop = if let Some(worker) = self.screen_worker.as_ref().filter(|w| w.is_alive()) {
+                self.kcp_push.drain(|channel, request_id, payload| {
+                    worker.send_kcp_channel(channel, request_id, payload)
+                })
+            } else if let Some(udp) = self.screen_udp.as_mut() {
+                self.kcp_push.drain(|channel, request_id, payload| {
                     udp.send_kcp_channel(channel, request_id, payload)
-                }),
-                None => {
-                    if self.kcp_push.is_empty() {
-                        kcp_push::DrainStop::Drained
-                    } else {
-                        kcp_push::DrainStop::NoSession
-                    }
-                }
+                })
+            } else if self.kcp_push.is_empty() {
+                kcp_push::DrainStop::Drained
+            } else {
+                kcp_push::DrainStop::NoSession
             };
             if stop != kcp_push::DrainStop::Drained || queued_before > 0 {
                 debug!(

@@ -118,6 +118,12 @@ pub const SCREEN_UDP_MAX_TRACKED_AGENTS: usize = 256;
 /// 一个真正下线的 agent 一分钟后就会让出槽位，重新上线时重新建通道即可。
 const SCREEN_UDP_ENTRY_IDLE_TIMEOUT_US: u64 = 60_000_000;
 
+/// 屏幕 UDP 套接字目标内核收发缓冲大小（4 MiB）。
+///
+/// Windows 默认 UDP 缓冲约 64 KiB，60/90 fps 关键帧瞬间发出 100+ 分片时
+/// 容易直接顶爆内核缓冲导致无谓丢包与重传；放大到 4 MiB 足以吸收多帧突发。
+const SCREEN_UDP_SOCKET_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+
 /// 会话密钥来源。
 ///
 /// 抽成 trait 是为了让单元测试可以注入固定密钥，不必起数据库和 agent 注册表。
@@ -297,6 +303,25 @@ pub struct ScreenUdpServer<S> {
 ///
 /// 其余错误（权限不足、参数非法等）仍然按致命处理：继续循环只会空转刷日志，
 /// 交给 `main.rs` 的重启循环接手。
+/// 为屏幕 UDP 套接字尽力放大内核收发缓冲（`SO_RCVBUF` / `SO_SNDBUF`）。
+///
+/// 操作系统可能按全局上限裁剪或拒绝（例如容器内受限于 `rmem_max`），
+/// 因此失败只打警告不阻断监听启动。
+fn configure_udp_socket_buffers(socket: &UdpSocket) {
+    let sock_ref = socket2::SockRef::from(socket);
+    if let Err(error) = sock_ref.set_recv_buffer_size(SCREEN_UDP_SOCKET_BUFFER_BYTES) {
+        warn!(%error, target = SCREEN_UDP_SOCKET_BUFFER_BYTES, "screen udp SO_RCVBUF resize failed");
+    }
+    if let Err(error) = sock_ref.set_send_buffer_size(SCREEN_UDP_SOCKET_BUFFER_BYTES) {
+        warn!(%error, target = SCREEN_UDP_SOCKET_BUFFER_BYTES, "screen udp SO_SNDBUF resize failed");
+    }
+    debug!(
+        recv_buf = sock_ref.recv_buffer_size().unwrap_or(0),
+        send_buf = sock_ref.send_buffer_size().unwrap_or(0),
+        "screen udp socket kernel buffers configured"
+    );
+}
+
 fn is_recoverable_recv_error(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -315,6 +340,7 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
     /// 需要的话可以在 `bind` 之后读 `local_addr` 处理端口 0 的测试场景。
     pub async fn bind(addr: SocketAddr, keys: S, shutdown: ShutdownController) -> io::Result<Self> {
         let socket = UdpSocket::bind(addr).await?;
+        configure_udp_socket_buffers(&socket);
         Ok(Self { socket, keys, shutdown, clock: None, data_plane: None })
     }
 
@@ -1012,7 +1038,7 @@ mod tests {
     async fn p_frame_datagrams_land_in_sink() {
         let payload = test_payload(P_FRAME_LEN);
         let datagrams = p_frame_datagrams(AGENT_ID, &payload, T0_US);
-        assert_eq!(datagrams.len(), 13, "2048 字节 P 帧应切成 RS(11,2) 的 13 片");
+        assert_eq!(datagrams.len(), 4, "2048 字节 P 帧应切成紧凑 RS(2,2) 的 4 片");
 
         let hub = FrameSink::new();
         let keys = keys_for(AGENT_ID, &TEST_KEY);
@@ -1038,7 +1064,7 @@ mod tests {
         let mut sender = ScreenChannel::new(AGENT_ID, &TEST_KEY, T0_US).unwrap();
         sender.send_frame(&payload, true, T0_US).unwrap();
         let datagrams = sender.poll_outgoing();
-        assert_eq!(datagrams.len(), 125, "I 帧应使用 RS(104,21) 的 125 片");
+        assert_eq!(datagrams.len(), 3, "104 字节小 I 帧应切成紧凑 RS(1,2) 的 3 片");
 
         let hub = FrameSink::new();
         let keys = keys_for(AGENT_ID, &TEST_KEY);
@@ -1157,13 +1183,13 @@ mod tests {
         let payload = test_payload(P_FRAME_LEN);
         let mut datagrams = p_frame_datagrams(AGENT_ID, &payload, T0_US);
 
-        // 丢掉 frag_idx 10..=12：11 个数据片里缺 1 片、2 个校验片全丢，
-        // 剩下 10 片不足以还原 11 个数据片，FEC 救不回来。
+        // 仅保留第 0 片：2048 B P 帧采用紧凑 RS(2,2)（4 片），只到 1 片不足以还原
+        // 2 个数据片，FEC 救不回来，必须触发 NACK 与超时后的 IDR 请求。
         datagrams.retain(|datagram| {
             let (header, _) = ScreenUdpHeader::parse(datagram).unwrap();
-            header.frag_idx < 10
+            header.frag_idx == 0
         });
-        assert_eq!(datagrams.len(), 10);
+        assert_eq!(datagrams.len(), 1);
 
         let hub = FrameSink::new();
         let keys = keys_for(AGENT_ID, &TEST_KEY);

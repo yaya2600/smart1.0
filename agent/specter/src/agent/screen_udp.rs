@@ -40,6 +40,12 @@ const SCREEN_UDP_DEFAULT_PORT: u16 = 2601;
 /// 让操作系统挑一个空闲端口最省事，也避免和本机其他服务抢端口。
 const SCREEN_UDP_BIND_ADDR: &str = "0.0.0.0:0";
 
+/// 屏幕 UDP 套接字目标内核收发缓冲大小（4 MiB）。
+///
+/// Windows 默认 UDP 缓冲约 64 KiB，60/90 fps 关键帧突发放包容易触顶触发
+/// `WouldBlock` 或内核直接丢包；放大到 4 MiB 显著降低 NACK 与抖动。
+const SCREEN_UDP_SOCKET_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+
 /// 2590 启动载荷里「仅端口」形态的长度：动作 1 字节 + 端口 2 字节。
 const SCREEN_ENDPOINT_PORT_ONLY_LEN: usize = 3;
 
@@ -173,6 +179,7 @@ impl ScreenUdpTransport {
             warn!(%error, "屏幕 UDP 套接字无法设为非阻塞，退回 TCP 回调发送");
             return None;
         }
+        configure_udp_socket_buffers(&socket);
 
         // 第五步：建通道状态机。会话密钥必须与 teamserver 侧完全一致，
         // 否则 `ScreenKey::derive` 产出的两把钥匙对不上，所有包都会被判坏包。
@@ -417,6 +424,20 @@ impl ScreenUdpTransport {
         outcome
     }
 
+    /// 立即推进一拍 KCP 并排空发件箱，供独立推流线程响应主循环写包唤醒。
+    pub(super) fn flush_kcp_now(&mut self) {
+        let now = super::screen_udp_kcp::elapsed_ms();
+        if let Some(slot) = self.kcp.as_ref() {
+            match slot.lock() {
+                Ok(mut session) => {
+                    self.kcp_outbox.extend(session.tick(now));
+                }
+                Err(_) => warn!("KCP 会话锁中毒，跳过本次立即冲刷"),
+            }
+        }
+        self.flush_kcp_outbox();
+    }
+
     /// 推进 KCP lane 一拍。
     ///
     /// 节拍独立于屏幕帧：只要两次 tick 之间不短于 [`KCP_TICK_INTERVAL_MS`]
@@ -532,6 +553,24 @@ pub(super) fn parse_screen_endpoint(payload: &[u8]) -> Option<(Option<String>, u
         // 非法 UTF-8 说明载荷已经不可信，整体放弃，别把半个主机名发出去。
         Err(_) => None,
     }
+}
+
+/// 为屏幕 UDP 套接字尽力放大内核收发缓冲（`SO_SNDBUF` / `SO_RCVBUF`）。
+///
+/// 放大失败只打警告不阻断发流，避免受限环境下误退回 TCP 回调。
+fn configure_udp_socket_buffers(socket: &UdpSocket) {
+    let sock_ref = socket2::SockRef::from(socket);
+    if let Err(error) = sock_ref.set_send_buffer_size(SCREEN_UDP_SOCKET_BUFFER_BYTES) {
+        warn!(%error, target = SCREEN_UDP_SOCKET_BUFFER_BYTES, "屏幕 UDP SO_SNDBUF 扩容失败");
+    }
+    if let Err(error) = sock_ref.set_recv_buffer_size(SCREEN_UDP_SOCKET_BUFFER_BYTES) {
+        warn!(%error, target = SCREEN_UDP_SOCKET_BUFFER_BYTES, "屏幕 UDP SO_RCVBUF 扩容失败");
+    }
+    debug!(
+        send_buf = sock_ref.send_buffer_size().unwrap_or(0),
+        recv_buf = sock_ref.recv_buffer_size().unwrap_or(0),
+        "屏幕 UDP 套接字内核缓冲已配置"
+    );
 }
 
 /// 从回调 URL 里取主机名（不含端口）。
