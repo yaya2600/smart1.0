@@ -134,6 +134,31 @@ pub async fn listener_reload_tls(
         .map_err(to_command_error)
 }
 
+/// 打开系统文件选择框挑选 HTTPS 监听器的 PEM 证书或私钥文件。
+///
+/// `kind` 取 `"cert"` 或 `"key"`；用户取消选择时返回 `Ok(None)`。
+#[tauri::command]
+pub async fn listener_pick_tls_file(kind: String) -> Result<Option<String>, String> {
+    let (title, filter_name, extensions): (&str, &str, &[&str]) = match kind.trim() {
+        "cert" => {
+            ("选择 TLS 服务器证书 (PEM)", "证书文件 (*.crt, *.pem, *.cer)", &["crt", "pem", "cer"])
+        }
+        "key" => ("选择 TLS 私钥文件 (PEM)", "私钥文件 (*.key, *.pem)", &["key", "pem"]),
+        other => {
+            return Err(format!("INVALID_ARGS: listener_pick_tls_file 不支持的 kind `{other}`"));
+        }
+    };
+
+    let picked = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .add_filter(filter_name, extensions)
+        .add_filter("所有文件", &["*"])
+        .pick_file()
+        .await;
+
+    Ok(picked.map(|handle| handle.path().display().to_string()))
+}
+
 /// 组装一条会话命令；参数统一放在 JSON 对象里。
 fn session_command(name: &str, params: Map<String, Value>) -> CoreCommand {
     CoreCommand::SessionCommand { command: name.to_owned(), params: Value::Object(params) }

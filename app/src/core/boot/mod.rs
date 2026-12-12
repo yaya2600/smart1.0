@@ -180,7 +180,9 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
 
     let shutdown = listeners.shutdown_controller();
 
-    // 第五步：恢复上次运行中的 listener，再把库里尚未启动的条目录起来。
+    // 第五步：先为历史缺证书的 HTTPS listener 补签持久化自签证书，
+    // 再恢复上次运行中的 listener 并把库里尚未启动的条目拉起来。
+    listeners::backfill_missing_https_certs(&listeners, &options.data_dir).await;
     listeners.restore_running().await?;
     listeners::start_created_listeners(&listeners).await?;
 

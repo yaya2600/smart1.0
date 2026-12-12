@@ -4,6 +4,8 @@
 //! Phantom 构建脚本与构建任务状态。构建任务走后台 tokio 落库，工具链缺失时写进记录，绝不 panic。
 //! 产物落盘、库内只留路径与 SHA-256：SQLite 文件只随记录条数增长，不随产物大小增长。
 
+use std::path::Path;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use red_cell_common::operator::{
@@ -26,6 +28,7 @@ use smartlink_core::{next_task_id, now_rfc3339};
 use smartlink_edge::listeners::{ListenerManagerError, ListenerSummary};
 use tracing::{info, warn};
 
+use super::super::listener_tls::ensure_https_listener_cert;
 use super::Core;
 
 /// 未指定 agent 时的默认构建目标（主推 Specter，不再默认 Demon）。
@@ -85,20 +88,38 @@ fn i64_from_u64(value: u64) -> i64 {
 }
 
 /// 查询 listener；不存在与其他失败分开报码，三个命令共用。
+///
+/// 若命中 HTTPS 监听器但尚未持久化证书，这里顺手补签落盘并回写配置，
+/// 确保 Specter / Phantom 构建产物一定能读到 `PINNED_CERT_PEM`。
 async fn listener_summary(
     core: &Core,
     listener: &str,
     code: &str,
 ) -> Result<ListenerSummary, ToolError> {
-    match core.listeners.summary(listener).await {
-        Ok(summary) => Ok(summary),
+    let summary = match core.listeners.summary(listener).await {
+        Ok(summary) => summary,
         Err(ListenerManagerError::ListenerNotFound { .. }) => {
-            Err(ToolError::not_found(format!("listener '{listener}' not found")))
+            return Err(ToolError::not_found(format!("listener '{listener}' not found")));
         }
         Err(error) => {
-            Err(ToolError::api(code, format!("failed to look up listener '{listener}': {error}")))
+            return Err(ToolError::api(
+                code,
+                format!("failed to look up listener '{listener}': {error}"),
+            ));
         }
+    };
+
+    let mut config = summary.config.clone();
+    if ensure_https_listener_cert(Path::new(&core.data_dir), &mut config, false)? {
+        return core.listeners.update(config).await.map_err(|error| {
+            ToolError::api(
+                code,
+                format!("failed to persist auto-generated TLS cert for '{listener}': {error}"),
+            )
+        });
     }
+
+    Ok(summary)
 }
 
 /// CLI 短格式名映射到 Havoc 构建器长名。

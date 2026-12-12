@@ -5,9 +5,56 @@
 //! 永远停在 Created。单个失败只告警，不阻断启动：状态已落库为 Error，界面就是
 //! 修正配置的地方。
 
+use std::path::Path;
+
+use red_cell_common::ListenerConfig;
 use smartlink_core::database::listeners::ListenerStatus;
 use smartlink_edge::listeners::{ListenerManager, ListenerManagerError};
-use tracing::warn;
+use tracing::{info, warn};
+
+use super::super::listener_tls::ensure_https_listener_cert;
+
+/// 启动前为历史未配置证书的 HTTPS 监听器自动补签并持久化自签证书。
+///
+/// 必须在 `restore_running()` 与 `start_created_listeners()` 之前执行：
+/// 历史版本留空证书时只在内存里生成一次性证书，Specter / Phantom 构建时拿不到
+/// `PINNED_CERT_PEM` 导致无法握手；这里统一落盘并写回数据库后再启动监听。
+pub(super) async fn backfill_missing_https_certs(listeners: &ListenerManager, data_dir: &Path) {
+    let summaries = match listeners.list().await {
+        Ok(list) => list,
+        Err(error) => {
+            warn!(error = %error, "启动补签 HTTPS 证书时读取 listener 列表失败，跳过本次补签");
+            return;
+        }
+    };
+
+    for summary in summaries {
+        let ListenerConfig::Http(http) = &summary.config;
+        if !http.secure || http.cert.is_some() {
+            continue;
+        }
+        let mut updated = summary.config.clone();
+        match ensure_https_listener_cert(data_dir, &mut updated, false) {
+            Ok(true) => match listeners.update(updated).await {
+                Ok(_) => info!(
+                    listener = %summary.name,
+                    "已为历史 HTTPS 监听器补签并持久化自签证书"
+                ),
+                Err(error) => warn!(
+                    listener = %summary.name,
+                    error = %error,
+                    "回写历史 HTTPS 监听器持久化证书失败"
+                ),
+            },
+            Ok(false) => {}
+            Err(error) => warn!(
+                listener = %summary.name,
+                error = %error,
+                "为历史 HTTPS 监听器自动签发自签证书失败"
+            ),
+        }
+    }
+}
 
 /// 启动数据库里登记过、但状态仍是 Created 的 listener。
 ///

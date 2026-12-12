@@ -1,6 +1,6 @@
 // 监听器表单的通用文本字段：统一 label、必填标记、错误提示与无障碍属性。
 // 从原 ListenerDialog.tsx 抽出，供新建弹窗复用；后续若加编辑模式也直接复用。
-import type { ChangeEvent } from "react";
+import type { ChangeEvent, ReactNode } from "react";
 import { Input } from "../ui/input";
 
 /** 文本字段入参。 */
@@ -29,6 +29,8 @@ export interface TextFieldProps {
   autoFocus?: boolean;
   /** 是否只读 */
   readOnly?: boolean;
+  /** 输入框右侧可选操作按钮（例如文件浏览按钮） */
+  action?: ReactNode;
 }
 
 export function TextField({
@@ -44,6 +46,7 @@ export function TextField({
   hint,
   autoFocus = false,
   readOnly = false,
+  action,
 }: TextFieldProps) {
   const errorId = `${id}Error`;
   const className = [mono ? "mono" : "", error ? "is-invalid" : ""].filter(Boolean).join(" ");
@@ -59,21 +62,24 @@ export function TextField({
         {label}
         {required ? <span className="req">必填</span> : null}
       </label>
-      <Input
-        id={id}
-        className={className}
-        value={value}
-        placeholder={placeholder}
-        autoComplete="off"
-        spellCheck={false}
-        autoFocus={autoFocus}
-        inputMode={inputMode}
-        readOnly={readOnly}
-        aria-readonly={readOnly ? "true" : undefined}
-        aria-describedby={error ? errorId : undefined}
-        aria-invalid={error ? "true" : undefined}
-        onChange={handleChange}
-      />
+      <div className={action ? "flex items-center gap-1.5" : undefined}>
+        <Input
+          id={id}
+          className={className}
+          value={value}
+          placeholder={placeholder}
+          autoComplete="off"
+          spellCheck={false}
+          autoFocus={autoFocus}
+          inputMode={inputMode}
+          readOnly={readOnly}
+          aria-readonly={readOnly ? "true" : undefined}
+          aria-describedby={error ? errorId : undefined}
+          aria-invalid={error ? "true" : undefined}
+          onChange={handleChange}
+        />
+        {action}
+      </div>
       {hint && !error ? <p className="form-hint">{hint}</p> : null}
       <p className={error ? "field-error is-visible" : "field-error"} id={errorId}>
         {error ?? ""}

@@ -9,6 +9,7 @@
 // 编辑模式（P18b-2）由父级传入 initial 回填当前配置；名称只读，因为
 // listener_update 要求内层 config.name 与目标名一致，不允许隐式改名。
 import { useState, type FormEvent } from "react";
+import { FolderOpen, RotateCcw } from "lucide-react";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -19,6 +20,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { IconRadar } from "../icons";
+import { listenerPickTlsFile } from "../../lib/commands";
 import type { ListenerCreateInput, ListenerProtocolChoice } from "../../lib/listenerActions";
 import { TextField } from "./TextField";
 
@@ -93,6 +95,24 @@ export function ListenerDialog({
   const [keyPath, setKeyPath] = useState(initial?.keyPath ?? "");
   // 字段错误
   const [errors, setErrors] = useState<FieldErrors>({});
+
+  /** 打开系统文件选择器填充证书或私钥路径。 */
+  const pickTlsFile = (kind: "cert" | "key") => {
+    void listenerPickTlsFile(kind)
+      .then((picked) => {
+        if (!picked) return;
+        if (kind === "cert") {
+          setCertPath(picked);
+          clearError("cert");
+        } else {
+          setKeyPath(picked);
+          clearError("key");
+        }
+      })
+      .catch(() => {
+        // 对话框取消或异常时保持现有输入不变。
+      });
+  };
 
   /** 输入变化时清除该字段的旧错误。 */
   const clearError = (key: FieldKey) => {
@@ -246,33 +266,81 @@ export function ListenerDialog({
           </div>
 
           {protocol === "https" ? (
-            <div className="field-row">
-              <TextField
-                id="listenerCertPath"
-                label="证书路径"
-                mono
-                value={certPath}
-                placeholder="C:\\certs\\listener.crt"
-                hint="PEM 文件路径；两项都留空时由 Core 生成运行时自签证书（指纹每次启动会变化）。"
-                error={errors.cert}
-                onChange={(next) => {
-                  setCertPath(next);
-                  clearError("cert");
-                }}
-              />
-              <TextField
-                id="listenerKeyPath"
-                label="私钥路径"
-                mono
-                value={keyPath}
-                placeholder="C:\\certs\\listener.key"
-                error={errors.key}
-                onChange={(next) => {
-                  setKeyPath(next);
-                  clearError("key");
-                }}
-              />
-            </div>
+            <>
+              <div className="field-row">
+                <TextField
+                  id="listenerCertPath"
+                  label="证书路径（留空自动生成）"
+                  mono
+                  value={certPath}
+                  placeholder="留空自动生成持久化自签证书"
+                  hint="留空时自动生成并持久化到数据目录 certs/（Specter / Phantom 自动信任，重启指纹不变）。"
+                  error={errors.cert}
+                  action={
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-8 flex-none px-2"
+                      disabled={submitting}
+                      title="浏览选择 PEM 证书文件"
+                      onClick={() => pickTlsFile("cert")}
+                    >
+                      <FolderOpen className="size-3.5" />
+                    </Button>
+                  }
+                  onChange={(next) => {
+                    setCertPath(next);
+                    clearError("cert");
+                  }}
+                />
+                <TextField
+                  id="listenerKeyPath"
+                  label="私钥路径（留空自动生成）"
+                  mono
+                  value={keyPath}
+                  placeholder="留空自动生成持久化私钥"
+                  error={errors.key}
+                  action={
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-8 flex-none px-2"
+                      disabled={submitting}
+                      title="浏览选择 PEM 私钥文件"
+                      onClick={() => pickTlsFile("key")}
+                    >
+                      <FolderOpen className="size-3.5" />
+                    </Button>
+                  }
+                  onChange={(next) => {
+                    setKeyPath(next);
+                    clearError("key");
+                  }}
+                />
+              </div>
+              {certPath.trim() !== "" || keyPath.trim() !== "" ? (
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-xs text-muted-foreground"
+                    disabled={submitting}
+                    onClick={() => {
+                      setCertPath("");
+                      setKeyPath("");
+                      clearError("cert");
+                      clearError("key");
+                    }}
+                  >
+                    <RotateCcw className="size-3" />
+                    清空路径（保存时自动重新签发本地自签证书）
+                  </Button>
+                </div>
+              ) : null}
+            </>
           ) : null}
 
           <TextField
@@ -286,8 +354,8 @@ export function ListenerDialog({
           />
 
           <p className="form-note">
-            HTTP/HTTPS 监听器启动后才会绑定端口；HTTPS 指定证书后 Core 每 30
-            秒检查文件变更并热加载，未提供时生成运行时自签名证书。
+            HTTP/HTTPS 监听器启动后才会绑定端口；HTTPS 留空时自动签发持久化自签证书并落盘，
+            Specter / Phantom 生成载荷时自动固定信任；指定正式证书后每 30 秒检查文件变更并热加载。
           </p>
 
           <DialogFooter>

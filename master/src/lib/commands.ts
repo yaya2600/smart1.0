@@ -69,6 +69,8 @@ export const CMD = {
   listenerDelete: "listener_delete",
   /** 热加载运行中 HTTPS listener 的证书链与私钥。 */
   listenerReloadTls: "listener_reload_tls",
+  /** 弹出系统文件选择框挑选 TLS 证书或私钥 PEM 文件路径。 */
+  listenerPickTlsFile: "listener_pick_tls_file",
   /** 构建 payload。 */
   payloadBuild: "payload_build",
   /** payload 列表。 */
@@ -376,6 +378,11 @@ export function listenerReloadTls<T = unknown>(
   keyPem: string,
 ): Promise<T> {
   return call<T>(CMD.listenerReloadTls, { listenerId, certPem, keyPem });
+}
+
+/** 弹出系统文件选择框挑选 TLS 证书或私钥路径；用户取消返回 null。 */
+export function listenerPickTlsFile(kind: "cert" | "key"): Promise<string | null> {
+  return call<string | null>(CMD.listenerPickTlsFile, { kind });
 }
 
 /** 构建 payload。 */

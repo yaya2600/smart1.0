@@ -13,6 +13,8 @@
 //! `start`/`stop` → `start()`/`stop()`、`update` → `update()`、
 //! `delete` → `delete()`、`reload_tls` → `reload_tls_cert()`。
 
+use std::path::Path;
+
 use red_cell_common::ListenerConfig;
 use red_cell_common::operator::OperatorMessage;
 use serde_json::{Value, json};
@@ -23,6 +25,7 @@ use smartlink_edge::listeners::{
     ListenerEventAction, listener_event_for_action, listener_removed_event,
 };
 
+use super::super::listener_tls::{cleanup_managed_cert_files, ensure_https_listener_cert};
 use super::{Core, LOCAL_ACTOR};
 
 /// `mark` 命令里代表「上线 / 启动」的第一个别名；旧前端两套叫法都在用。
@@ -181,16 +184,22 @@ fn broadcast_listener(core: &Core, message: OperatorMessage) {
 }
 
 /// 创建 listener：参数即完整 `ListenerConfig`，成功后返回新摘要。
+///
+/// 若为 HTTPS 且未指定自定义证书路径，自动在 `<data_dir>/certs/` 生成并落盘
+/// 持久化自签证书（ECDSA P-256），保证重启指纹稳定且 Specter / Phantom 构建
+/// 时能自动内嵌固定证书。
 async fn create(core: &Core, params: &Value) -> Result<Value, ToolError> {
     // 协议标签由 `ListenerConfig` 的 serde 属性决定，这里不做二次解释。
     // 反序列化失败按参数错误返回，避免把 serde 的内部细节当成后端故障。
-    let config: ListenerConfig = serde_json::from_value(params.clone())
+    let mut config: ListenerConfig = serde_json::from_value(params.clone())
         .map_err(|error| ToolError::invalid(format!("listener 配置非法：{error}")))?;
 
     // 旧 REST 在写库前先卡名称：空名会让摘要、删除、启停全部失去锚点。
     if config.name().trim().is_empty() {
         return Err(ToolError::invalid("listener 名称不能为空"));
     }
+
+    ensure_https_listener_cert(Path::new(&core.data_dir), &mut config, false)?;
 
     // 先取出名字再移动配置，错误消息里仍然能带上具体 listener。
     let name = config.name().to_owned();
@@ -223,7 +232,7 @@ async fn start_stop(
 /// 整体替换 listener 配置，并在配置真的变化时把旧的 payload 构建记录标成过期。
 async fn update(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let name = param_name(params)?;
-    let config = config_from_params(params)?;
+    let mut config = config_from_params(params)?;
 
     // 旧 REST 要求路径上的名字与配置里的名字一致，这里同样拒绝隐式改名。
     if config.name() != name {
@@ -236,6 +245,15 @@ async fn update(core: &Core, params: &Value) -> Result<Value, ToolError> {
     // 更新语义是整份替换而不是字段合并；缺字段在反序列化阶段就会被拒绝。
     // 先取旧配置做快照：原样重提（或只改空白）不能把可下载的产物误标为过期。
     let old_config = core.listeners.summary(name).await.ok().map(|summary| summary.config);
+
+    // 若为 HTTPS 且新配置清空了证书路径，自动生成持久化自签证书：
+    // 旧配置原本有证书（用户主动清空意图重签）或回连主机变化时强制重签覆盖 SAN。
+    let force_regenerate = old_config.as_ref().is_some_and(|old| {
+        let ListenerConfig::Http(old_http) = old;
+        let ListenerConfig::Http(new_http) = &config;
+        old_http.cert.is_some() || old_http.hosts != new_http.hosts
+    });
+    ensure_https_listener_cert(Path::new(&core.data_dir), &mut config, force_regenerate)?;
 
     let summary = core
         .listeners
@@ -277,8 +295,13 @@ async fn update(core: &Core, params: &Value) -> Result<Value, ToolError> {
 /// 删除 listener；运行中的会先被停止（由 `ListenerManager` 内部处理）。
 async fn delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let name = param_name(params)?;
+    let previous_config = core.listeners.summary(name).await.ok().map(|summary| summary.config);
     // 删除前 manager 会先停掉运行中的监听器；不存在时返回 `ListenerNotFound`。
     core.listeners.delete(name).await.map_err(|error| manager_error("删除", Some(name), error))?;
+    // 仅清理本程序自动生成在 `<data_dir>/certs/` 的自签文件，用户自定义路径不动。
+    if let Some(config) = previous_config.as_ref() {
+        cleanup_managed_cert_files(Path::new(&core.data_dir), config);
+    }
     // 删除成功后再广播，避免「事件已发、删除却失败」的假象。
     broadcast_listener(core, listener_removed_event(LOCAL_ACTOR, name));
     // 旧 REST 返回 204 无正文；这里回显被删对象，便于前端直接更新本地列表。
@@ -355,6 +378,16 @@ pub(super) async fn control(
 ) -> Result<Value, ToolError> {
     // 与 `param_name` 共用同一归一化口径，命令通道与工具通道不会出现分歧。
     let name = normalize_name(name)?;
+
+    // 启动 HTTPS 监听器前兜底补齐持久化自签证书（兼容历史缺证书配置）。
+    if matches!(action, ListenerAction::Start)
+        && let Ok(existing) = core.listeners.summary(name).await
+    {
+        let mut config = existing.config;
+        if ensure_https_listener_cert(Path::new(&core.data_dir), &mut config, false)? {
+            let _ = core.listeners.update(config).await;
+        }
+    }
 
     let result = match action {
         // 启动会绑定端口并派生 accept 循环，失败原因以 ListenerManagerError 原样透出。
