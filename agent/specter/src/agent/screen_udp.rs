@@ -333,6 +333,9 @@ impl ScreenUdpTransport {
                                 }
                                 Err(_) => warn!("KCP 会话锁中毒，丢弃本个数据报"),
                             }
+                            // 会话可能刚收到完整消息或推进了接收窗口：立即唤醒阻塞在
+                            // SlTransportRecv 里的 BOF 线程，而不是等下一次轮询。
+                            crate::bof_transport::notify_transport_progress();
                         }
                         self.flush_kcp_outbox();
                         let mut kcp_replies: Vec<(u32, u32, Vec<u8>)> = Vec::new();

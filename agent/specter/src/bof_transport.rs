@@ -30,7 +30,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use red_cell_common::transport::kcp::{KCP_MSS_BYTES, KCP_SND_WND, KcpSession};
@@ -53,11 +53,12 @@ const TRANSPORT_REQUEST_ID_LEN: usize = 4;
 /// 返回 `0`，调用方死等。段头 `frg` 是 `u8`（最多 256 段）也在这里一并兜住。
 const MAX_MESSAGE_SEGMENTS: usize = KCP_SND_WND as usize;
 
-/// 收端无数据时的轮询间隔。
+/// 收端条件变量等待的兜底上限。
 ///
-/// 与 KCP tick 同一量级（10 ms）：BOF 线程阻塞在 `SlTransportRecv` 里时，
-/// 屏幕循环仍在别的线程推进 KCP，10 ms 轮询足够及时，也不会把 CPU 打满。
-const TRANSPORT_RECV_POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// 正常路径由屏幕 UDP 线程收到 KCP 数据报后调用 [`notify_transport_progress`]
+/// 立即唤醒；这里只防「通知遗漏或会话在别处被喂数据」时永久阻塞，兼顾及时性
+/// 与 CPU 占用。
+const TRANSPORT_RECV_FALLBACK_WAIT: Duration = Duration::from_secs(1);
 
 /// 参数或长度非法。
 const TRANSPORT_ERR_ARGUMENT: i32 = -2;
@@ -80,6 +81,50 @@ thread_local! {
     /// 同时读两条通道，取到别的通道的消息不能丢，只能先存着等对应通道来取。
     static BOF_STASH: RefCell<HashMap<u32, VecDeque<Vec<u8>>>> =
         RefCell::new(HashMap::new());
+}
+
+/// BOF 传输收端的唤醒状态：单调递增代数 + 条件变量。
+///
+/// 屏幕 UDP 线程每喂完一个 KCP 数据报就递增代数并 `notify_all`；BOF 线程在
+/// `SlTransportRecv` 里把「检查会话前读到的代数」与当前值比较，避免检查完到
+/// 进入等待之间发生通知造成的丢唤醒。
+fn transport_recv_notify() -> &'static (Mutex<u64>, Condvar) {
+    static NOTIFY: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
+    NOTIFY.get_or_init(|| (Mutex::new(0), Condvar::new()))
+}
+
+/// 通知等待中的 BOF 接收线程：KCP 会话可能刚收到新数据。
+pub(crate) fn notify_transport_progress() {
+    let (lock, condvar) = transport_recv_notify();
+    if let Ok(mut generation) = lock.lock() {
+        *generation = generation.wrapping_add(1);
+        condvar.notify_all();
+    }
+}
+
+/// 读取当前通知代数；用于在检查会话前做快照，防止丢唤醒。
+fn transport_progress_generation() -> u64 {
+    let (lock, _) = transport_recv_notify();
+    lock.lock().map(|generation| *generation).unwrap_or(0)
+}
+
+/// 等待通知代数变化、兜底超时或截止时间到达。
+fn wait_for_transport_progress(observed: u64, deadline: Instant) {
+    let (lock, condvar) = transport_recv_notify();
+    let Ok(mut generation) = lock.lock() else {
+        return;
+    };
+    while *generation == observed {
+        let now = Instant::now();
+        if now >= deadline {
+            return;
+        }
+        let wait = deadline.saturating_duration_since(now).min(TRANSPORT_RECV_FALLBACK_WAIT);
+        match condvar.wait_timeout(generation, wait) {
+            Ok((guard, _)) => generation = guard,
+            Err(_) => return,
+        }
+    }
 }
 
 /// 把 KCP 会话挂到当前线程（`None` 表示不提供传输，等价于 [`clear`]）。
@@ -262,6 +307,8 @@ pub(crate) unsafe extern "C" fn sl_transport_recv(
             continue;
         }
 
+        // 在检查会话前记录通知代数：检查之后、进入等待之前到达的通知不会丢。
+        let observed_generation = transport_progress_generation();
         let message = match session.lock() {
             Ok(mut session) => session.recv(),
             Err(_) => {
@@ -297,7 +344,7 @@ pub(crate) unsafe extern "C" fn sl_transport_recv(
                 if timeout_ms == 0 || Instant::now() >= deadline {
                     return TRANSPORT_NO_DATA;
                 }
-                std::thread::sleep(TRANSPORT_RECV_POLL_INTERVAL);
+                wait_for_transport_progress(observed_generation, deadline);
             }
         }
     }
@@ -556,6 +603,52 @@ mod tests {
         assert_eq!(
             send_on_session_with_request_id(&session, CHAN, Some(1), &[]),
             SendOutcome::Invalid
+        );
+    }
+
+    /// 收端阻塞期间由生产方喂入 KCP 数据报并 notify，应立即被唤醒取到消息，
+    /// 而不是等到兜底超时或整个 timeout_ms 到期。
+    #[test]
+    fn recv_wakes_on_notify_before_timeout() {
+        reset();
+        let key = [0x42u8; 32];
+        let session = Arc::new(Mutex::new(KcpSession::from_session_id(&key)));
+        let mut client = KcpSession::from_session_id(&key);
+        let payload = [0xABu8; 6];
+        let mut message = Vec::new();
+        message.extend_from_slice(&CHAN.to_le_bytes());
+        message.extend_from_slice(&payload);
+        assert_eq!(client.send(&message, 0), message.len());
+        let datagrams = client.tick(10);
+        assert!(!datagrams.is_empty(), "client tick 应产出 KCP 数据报");
+
+        let session_for_thread = Arc::clone(&session);
+        let handle = std::thread::spawn(move || {
+            install(Some(session_for_thread));
+            let mut buf = [0u8; 32];
+            let rc = unsafe { sl_transport_recv(CHAN, buf.as_mut_ptr(), buf.len(), 3000) };
+            clear();
+            (rc, buf)
+        });
+
+        // 给接收线程一点时间进入等待，再喂入数据报并唤醒。
+        std::thread::sleep(Duration::from_millis(30));
+        {
+            let mut guard = session.lock().unwrap();
+            for datagram in &datagrams {
+                let _ = guard.on_datagram(datagram, 20);
+            }
+        }
+        let wake_started = Instant::now();
+        notify_transport_progress();
+        let (rc, buf) = handle.join().unwrap();
+        let wake_elapsed = wake_started.elapsed();
+
+        assert_eq!(rc, i32::try_from(payload.len()).unwrap());
+        assert_eq!(&buf[..payload.len()], &payload);
+        assert!(
+            wake_elapsed < Duration::from_millis(500),
+            "条件变量通知应快速唤醒接收线程，实际耗时 {wake_elapsed:?}"
         );
     }
 }

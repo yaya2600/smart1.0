@@ -28,6 +28,10 @@ pub use crate::bof_context::{
     set_bof_stop_flag,
 };
 
+#[cfg(windows)]
+#[path = "coffeeldr_plan.rs"]
+mod bof_plan;
+
 // ─── Win32 export resolution cache (Windows) ──────────────────────────────
 //
 // BOF 同一份目标文件会被反复执行（内置截图/文件/进程类命令每次请求都会走一遍
@@ -206,9 +210,8 @@ pub fn coffee_execute(
 ) -> BofResult {
     use std::collections::HashMap;
 
-    // ── COFF structures ─────────────────────────────────────────────────
+    // ── COFF 常量 ───────────────────────────────────────────────────────
 
-    const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
     const IMAGE_REL_AMD64_ADDR64: u16 = 1;
     const IMAGE_REL_AMD64_ADDR32NB: u16 = 3;
     const IMAGE_REL_AMD64_REL32: u16 = 4;
@@ -217,223 +220,31 @@ pub fn coffee_execute(
     const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
     const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
 
-    const COFF_HEADER_SIZE: usize = 20;
-    const SECTION_HEADER_SIZE: usize = 40;
-    const SYMBOL_SIZE: usize = 18;
-
-    #[repr(C)]
-    #[derive(Debug, Clone, Copy)]
-    struct CoffHeader {
-        machine: u16,
-        number_of_sections: u16,
-        time_date_stamp: u32,
-        pointer_to_symbol_table: u32,
-        number_of_symbols: u32,
-        size_of_optional_header: u16,
-        characteristics: u16,
-    }
-
-    #[repr(C)]
-    #[derive(Debug, Clone, Copy)]
-    struct SectionHeader {
-        name: [u8; 8],
-        virtual_size: u32,
-        virtual_address: u32,
-        size_of_raw_data: u32,
-        pointer_to_raw_data: u32,
-        pointer_to_relocations: u32,
-        _pointer_to_linenumbers: u32,
-        number_of_relocations: u16,
-        _number_of_linenumbers: u16,
-        characteristics: u32,
-    }
-
-    #[repr(C)]
-    #[derive(Debug, Clone, Copy)]
-    struct CoffRelocation {
-        virtual_address: u32,
-        symbol_table_index: u32,
-        reloc_type: u16,
-    }
-
-    fn read_u16_le(data: &[u8], offset: usize) -> u16 {
-        u16::from_le_bytes([data[offset], data[offset + 1]])
-    }
-
-    fn read_u32_le(data: &[u8], offset: usize) -> u32 {
-        u32::from_le_bytes([data[offset], data[offset + 1], data[offset + 2], data[offset + 3]])
-    }
-
     /// Read a little-endian i32 from mapped section memory (for relocation addends).
     unsafe fn ptr_read_i32(addr: *mut u8) -> i32 {
         unsafe { i32::from_le_bytes([*addr, *addr.add(1), *addr.add(2), *addr.add(3)]) }
     }
 
-    // ── Parse COFF header ───────────────────────────────────────────────
-
-    if object_data.len() < COFF_HEADER_SIZE {
-        return BofResult {
-            callbacks: vec![BofCallback {
-                callback_type: BOF_COULD_NOT_RUN,
-                payload: Vec::new(),
-                request_id: 0,
-            }],
-        };
-    }
-
-    let header = CoffHeader {
-        machine: read_u16_le(object_data, 0),
-        number_of_sections: read_u16_le(object_data, 2),
-        time_date_stamp: read_u32_le(object_data, 4),
-        pointer_to_symbol_table: read_u32_le(object_data, 8),
-        number_of_symbols: read_u32_le(object_data, 12),
-        size_of_optional_header: read_u16_le(object_data, 16),
-        characteristics: read_u16_le(object_data, 18),
-    };
-
-    if header.machine != IMAGE_FILE_MACHINE_AMD64 {
-        warn!(machine = header.machine, "BOF: unsupported COFF machine type");
-        return BofResult {
-            callbacks: vec![BofCallback {
-                callback_type: BOF_COULD_NOT_RUN,
-                payload: Vec::new(),
-                request_id: 0,
-            }],
-        };
-    }
-
-    tracing::info!(
-        sections = header.number_of_sections,
-        symbols = header.number_of_symbols,
-        obj_size = object_data.len(),
-        "BOF: COFF header parsed"
-    );
-
-    let num_sections = header.number_of_sections as usize;
-    let sec_table_offset = COFF_HEADER_SIZE + header.size_of_optional_header as usize;
-    let sym_table_offset = header.pointer_to_symbol_table as usize;
-    let num_symbols = header.number_of_symbols as usize;
-
-    // 阶段计时起点：用于 debug 日志区分解析 / 导入解析 / 重定位 / 执行耗时。
+    // 阶段计时起点：包含元数据计划加载/缓存查找、节映像分配与导入解析。
     let started = std::time::Instant::now();
-
-    // ── Parse section headers ───────────────────────────────────────────
-
-    let mut sections = Vec::with_capacity(num_sections);
-    for i in 0..num_sections {
-        let off = sec_table_offset + i * SECTION_HEADER_SIZE;
-        if off + SECTION_HEADER_SIZE > object_data.len() {
-            return BofResult {
-                callbacks: vec![BofCallback {
-                    callback_type: BOF_COULD_NOT_RUN,
-                    payload: Vec::new(),
-                    request_id: 0,
-                }],
-            };
-        }
-
-        let mut name = [0u8; 8];
-        name.copy_from_slice(&object_data[off..off + 8]);
-        sections.push(SectionHeader {
-            name,
-            virtual_size: read_u32_le(object_data, off + 8),
-            virtual_address: read_u32_le(object_data, off + 12),
-            size_of_raw_data: read_u32_le(object_data, off + 16),
-            pointer_to_raw_data: read_u32_le(object_data, off + 20),
-            pointer_to_relocations: read_u32_le(object_data, off + 24),
-            _pointer_to_linenumbers: read_u32_le(object_data, off + 28),
-            number_of_relocations: read_u16_le(object_data, off + 32),
-            _number_of_linenumbers: read_u16_le(object_data, off + 34),
-            characteristics: read_u32_le(object_data, off + 36),
-        });
-    }
-
-    // ── Read string table ───────────────────────────────────────────────
-
-    let str_table_offset = sym_table_offset + num_symbols * SYMBOL_SIZE;
-    let get_symbol_name = |sym_offset: usize| -> String {
-        let name_bytes = &object_data[sym_offset..sym_offset + 8];
-        let first_four = read_u32_le(name_bytes, 0);
-        if first_four == 0 {
-            // Long name — offset into string table
-            let str_off = read_u32_le(name_bytes, 4) as usize;
-            let start = str_table_offset + str_off;
-            if start < object_data.len() {
-                let end = object_data[start..]
-                    .iter()
-                    .position(|&b| b == 0)
-                    .map_or(object_data.len(), |p| start + p);
-                String::from_utf8_lossy(&object_data[start..end]).to_string()
-            } else {
-                String::new()
-            }
-        } else {
-            // Short name — inline in 8-byte field
-            let end = name_bytes.iter().position(|&b| b == 0).unwrap_or(8);
-            String::from_utf8_lossy(&name_bytes[..end]).to_string()
-        }
+    let Some(plan) = bof_plan::load(object_data, function_name) else {
+        return BofResult {
+            callbacks: vec![BofCallback {
+                callback_type: BOF_COULD_NOT_RUN,
+                payload: Vec::new(),
+                request_id: 0,
+            }],
+        };
     };
-
-    /// 不分配 String 判断符号名是否等于 `expected`（短名内联 / 长名走字符串表）。
-    fn symbol_name_equals(
-        object_data: &[u8],
-        sym_offset: usize,
-        str_table_offset: usize,
-        expected: &str,
-    ) -> bool {
-        if sym_offset + 8 > object_data.len() {
-            return false;
-        }
-        let name_bytes = &object_data[sym_offset..sym_offset + 8];
-        let expected_bytes = expected.as_bytes();
-        if read_u32_le(name_bytes, 0) == 0 {
-            let str_off = read_u32_le(name_bytes, 4) as usize;
-            let Some(start) = str_table_offset.checked_add(str_off) else {
-                return false;
-            };
-            if start >= object_data.len() {
-                return false;
-            }
-            let end = object_data[start..]
-                .iter()
-                .position(|&b| b == 0)
-                .map_or(object_data.len(), |p| start + p);
-            &object_data[start..end] == expected_bytes
-        } else {
-            let end = name_bytes.iter().position(|&b| b == 0).unwrap_or(8);
-            &name_bytes[..end] == expected_bytes
-        }
-    }
 
     // ── Allocate memory for sections ────────────────────────────────────
 
     // 所有节合并到一块连续分配里：节间按 4KB 页对齐，只需一次 VirtualAlloc /
     // VirtualFree，也比逐节申请更不容易碎片化；节间距离天然在 ±2GB 内，
     // REL32 重定位与近跳板可达性不再依赖多次分配的就近性。
-    const SECTION_PAGE_SIZE: usize = 4096;
-
-    let mut section_sizes: Vec<usize> = Vec::with_capacity(num_sections);
     let mut total_section_bytes: usize = 0;
-    for sec in &sections {
-        let size = std::cmp::max(sec.size_of_raw_data, sec.virtual_size) as usize;
-        let aligned = if size == 0 {
-            0
-        } else {
-            let Some(aligned) = size
-                .checked_add(SECTION_PAGE_SIZE - 1)
-                .map(|value| value & !(SECTION_PAGE_SIZE - 1))
-            else {
-                return BofResult {
-                    callbacks: vec![BofCallback {
-                        callback_type: BOF_COULD_NOT_RUN,
-                        payload: Vec::new(),
-                        request_id: 0,
-                    }],
-                };
-            };
-            aligned
-        };
-        let Some(total) = total_section_bytes.checked_add(aligned) else {
+    for sec in &plan.sections {
+        let Some(total) = total_section_bytes.checked_add(sec.aligned_size) else {
             return BofResult {
                 callbacks: vec![BofCallback {
                     callback_type: BOF_COULD_NOT_RUN,
@@ -442,7 +253,6 @@ pub fn coffee_execute(
                 }],
             };
         };
-        section_sizes.push(aligned);
         total_section_bytes = total;
     }
 
@@ -471,10 +281,10 @@ pub fn coffee_execute(
         };
     }
 
-    let mut section_bases: Vec<*mut u8> = Vec::with_capacity(num_sections);
+    let mut section_bases: Vec<*mut u8> = Vec::with_capacity(plan.sections.len());
     let mut section_offset: usize = 0;
-    for (sec, aligned_size) in sections.iter().zip(section_sizes.iter()) {
-        if *aligned_size == 0 {
+    for sec in &plan.sections {
+        if sec.aligned_size == 0 {
             section_bases.push(std::ptr::null_mut());
             continue;
         }
@@ -482,7 +292,7 @@ pub fn coffee_execute(
         // SAFETY: section_offset 按 aligned_size 逐个累加，始终小于
         // total_section_bytes；section_region 非空且按页对齐。
         let base = unsafe { section_region.add(section_offset) };
-        section_offset += *aligned_size;
+        section_offset += sec.aligned_size;
 
         // Copy section data
         if sec.size_of_raw_data > 0 && sec.pointer_to_raw_data > 0 {
@@ -509,62 +319,18 @@ pub fn coffee_execute(
     let image_base: u64 =
         section_bases.iter().filter(|b| !b.is_null()).map(|&b| b as u64).min().unwrap_or(0);
 
-    // ── Build symbol table ──────────────────────────────────────────────
-
-    let mut symbol_values: Vec<u64> = Vec::with_capacity(num_symbols);
-    let mut external_symbols: HashMap<usize, String> = HashMap::new();
-    let mut entry_point: Option<*const u8> = None;
-
-    let mut sym_idx = 0usize;
-    while sym_idx < num_symbols {
-        let sym_off = sym_table_offset + sym_idx * SYMBOL_SIZE;
-        if sym_off + SYMBOL_SIZE > object_data.len() {
-            break;
-        }
-
-        let _value = read_u32_le(object_data, sym_off + 8);
-        let section_number = read_u16_le(object_data, sym_off + 12) as i16;
-        let _sym_type = read_u16_le(object_data, sym_off + 14);
-        let storage_class = object_data[sym_off + 16];
-        let aux_count = object_data[sym_off + 17] as usize;
-
-        let address = if section_number > 0 {
-            let sec_idx = (section_number - 1) as usize;
-            if sec_idx < section_bases.len() && !section_bases[sec_idx].is_null() {
-                let base = section_bases[sec_idx] as u64;
-                base + _value as u64
-            } else {
-                0
-            }
-        } else {
-            0
-        };
-
-        // Storage class 2 = IMAGE_SYM_CLASS_EXTERNAL
-        // 只有外部符号需要 String 名称；其余符号直接比较原始字节，避免每个
-        // 局部/节符号都分配一次 String。
-        if storage_class == 2 && section_number == 0 {
-            external_symbols.insert(sym_idx, get_symbol_name(sym_off));
-        }
-
-        // Check if this is our entry point
-        if section_number > 0
-            && symbol_name_equals(object_data, sym_off, str_table_offset, function_name)
-        {
-            entry_point = Some(address as *const u8);
-        }
-
-        symbol_values.push(address);
-
-        // Skip aux symbols
-        symbol_values.extend(std::iter::repeat_n(0u64, aux_count));
-        sym_idx = sym_idx.saturating_add(aux_count);
-        sym_idx += 1;
-    }
+    // 入口点地址依赖本次分配的节基址；计划里只缓存 (节下标, 节内偏移)。
+    let entry_point: Option<*const u8> = plan.entry_point.and_then(|(sec_idx, value)| {
+        section_bases
+            .get(sec_idx)
+            .filter(|base| !base.is_null())
+            .map(|&base| (base as u64 + u64::from(value)) as *const u8)
+    });
     let symbols_done = started.elapsed();
 
     // ── Resolve external imports ────────────────────────────────────────
 
+    let external_symbols = &plan.external_symbols;
     tracing::info!(external_count = external_symbols.len(), "BOF: resolving external imports");
     // Log resolved/missing counts after the loop below.
     // BOF output buffer — Beacon API callbacks (BeaconPrintf / BeaconOutput)
@@ -748,7 +514,7 @@ pub fn coffee_execute(
         })
     }
 
-    for (&sym_idx_key, sym_name) in &external_symbols {
+    for (&sym_idx_key, sym_name) in external_symbols {
         // MSVC 2022+ 会把 __ImageBase 写成外部符号：.pdata/.xdata 的 unwind
         // 描述表、以及访问全局变量时用的 image-relative 寻址都会引用它。
         // 它不是导入函数，不该进函数指针槽，直接解析成上面算出的映像起点。
@@ -950,92 +716,81 @@ pub fn coffee_execute(
     // ── Apply relocations ───────────────────────────────────────────────
 
     tracing::info!("BOF: applying relocations");
-    for (sec_idx, sec) in sections.iter().enumerate() {
-        if sec.number_of_relocations == 0 || section_bases[sec_idx].is_null() {
+    for reloc in &plan.relocations {
+        let Some(&base) = section_bases.get(reloc.section_idx) else {
+            continue;
+        };
+        if base.is_null() {
             continue;
         }
 
-        let reloc_offset = sec.pointer_to_relocations as usize;
-        for r in 0..sec.number_of_relocations as usize {
-            let roff = reloc_offset + r * 10; // each relocation entry is 10 bytes
-            if roff + 10 > object_data.len() {
-                break;
+        let sym_index = reloc.symbol_index;
+        let target_addr = if let Some(&imp_addr) = resolved_imports.get(&sym_index) {
+            imp_addr
+        } else if external_symbols.contains_key(&sym_index) {
+            // 外部符号没解析出地址时不能把 0 补进 patch site：`call rel32`
+            // 会跳到「rip 高位 + 0」的垃圾页，比直接失败危险得多；跳过，
+            // 让 BOF 走 missing symbol 失败路径。
+            warn!(
+                symbol_index = sym_index,
+                "BOF: relocation references unresolved external symbol, skipped"
+            );
+            continue;
+        } else if let Some(symbol) = plan.symbols.get(sym_index) {
+            match symbol.section_idx {
+                Some(sec_idx)
+                    if sec_idx < section_bases.len() && !section_bases[sec_idx].is_null() =>
+                {
+                    section_bases[sec_idx] as u64 + u64::from(symbol.value)
+                }
+                // 与原始 symbol_values 语义一致：无节/越界/空节符号地址为 0。
+                _ => 0,
             }
+        } else {
+            continue;
+        };
 
-            let reloc = CoffRelocation {
-                virtual_address: read_u32_le(object_data, roff),
-                symbol_table_index: read_u32_le(object_data, roff + 4),
-                reloc_type: read_u16_le(object_data, roff + 8),
-            };
+        let patch_addr = unsafe { base.add(reloc.virtual_address as usize) };
 
-            let sym_index = reloc.symbol_table_index as usize;
-            let target_addr = if let Some(&imp_addr) = resolved_imports.get(&sym_index) {
-                imp_addr
-            } else if external_symbols.contains_key(&sym_index) {
-                // 外部符号没解析出地址时 symbol_values 里是 0。把 0 补进
-                // `call rel32` 会让执行流跳到「rip 高位 + 0」的垃圾页，比直接
-                // 失败危险得多：这里跳过，让 BOF 走 missing symbol 失败路径。
-                warn!(
-                    symbol_index = sym_index,
-                    "BOF: relocation references unresolved external symbol, skipped"
-                );
-                continue;
-            } else if sym_index < symbol_values.len() {
-                symbol_values[sym_index]
-            } else {
-                continue;
-            };
-
-            let patch_addr = unsafe { section_bases[sec_idx].add(reloc.virtual_address as usize) };
-
-            match reloc.reloc_type {
-                IMAGE_REL_AMD64_REL32 => {
-                    // RIP-relative 32-bit displacement.
-                    //
-                    // IMPORTANT: the existing 4-byte value at the patch site is
-                    // an addend left by the compiler — typically the offset of a
-                    // variable within its section (e.g. `.data+0x10` to reach
-                    // the `output` global).  When the relocation references a
-                    // section symbol (value=0), this addend is the ONLY thing
-                    // identifying the specific variable.  We must ADD it to our
-                    // computed delta, not overwrite it.  For import/external
-                    // symbols the addend is 0, so this is always safe.
-                    let rip = patch_addr as u64 + 4; // next instruction
+        match reloc.reloc_type {
+            IMAGE_REL_AMD64_REL32 => {
+                // RIP-relative 32-bit displacement.
+                //
+                // IMPORTANT: the existing 4-byte value at the patch site is
+                // an addend left by the compiler — typically the offset of a
+                // variable within its section (e.g. `.data+0x10` to reach
+                // the `output` global).  When the relocation references a
+                // section symbol (value=0), this addend is the ONLY thing
+                // identifying the specific variable.  We must ADD it to our
+                // computed delta, not overwrite it.  For import/external
+                // symbols the addend is 0, so this is always safe.
+                let rip = patch_addr as u64 + 4; // next instruction
+                let addend = unsafe { ptr_read_i32(patch_addr) } as u64;
+                let delta = target_addr.wrapping_add(addend).wrapping_sub(rip) as i32;
+                unsafe {
+                    std::ptr::copy_nonoverlapping(delta.to_le_bytes().as_ptr(), patch_addr, 4);
+                }
+            }
+            IMAGE_REL_AMD64_ADDR64 => unsafe {
+                std::ptr::copy_nonoverlapping(target_addr.to_le_bytes().as_ptr(), patch_addr, 8);
+            },
+            IMAGE_REL_AMD64_ADDR32NB => {
+                // image-relative：写的是相对 __ImageBase 的 32 位 RVA，不是绝对 VA。
+                // 直接截断绝对地址会得到一个完全不沾边的位移，.pdata 一用就崩。
+                let delta = target_addr.wrapping_sub(image_base) as i32;
+                unsafe {
+                    std::ptr::copy_nonoverlapping(delta.to_le_bytes().as_ptr(), patch_addr, 4);
+                }
+            }
+            _ => {
+                // Also handle REL32_1 through REL32_5 (reloc types 5-9)
+                if reloc.reloc_type >= 5 && reloc.reloc_type <= 9 {
+                    let extra = (reloc.reloc_type - 4) as u64;
+                    let rip = patch_addr as u64 + 4 + extra;
                     let addend = unsafe { ptr_read_i32(patch_addr) } as u64;
                     let delta = target_addr.wrapping_add(addend).wrapping_sub(rip) as i32;
                     unsafe {
                         std::ptr::copy_nonoverlapping(delta.to_le_bytes().as_ptr(), patch_addr, 4);
-                    }
-                }
-                IMAGE_REL_AMD64_ADDR64 => unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        target_addr.to_le_bytes().as_ptr(),
-                        patch_addr,
-                        8,
-                    );
-                },
-                IMAGE_REL_AMD64_ADDR32NB => {
-                    // image-relative：写的是相对 __ImageBase 的 32 位 RVA，不是绝对 VA。
-                    // 直接截断绝对地址会得到一个完全不沾边的位移，.pdata 一用就崩。
-                    let delta = target_addr.wrapping_sub(image_base) as i32;
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(delta.to_le_bytes().as_ptr(), patch_addr, 4);
-                    }
-                }
-                _ => {
-                    // Also handle REL32_1 through REL32_5 (reloc types 5-9)
-                    if reloc.reloc_type >= 5 && reloc.reloc_type <= 9 {
-                        let extra = (reloc.reloc_type - 4) as u64;
-                        let rip = patch_addr as u64 + 4 + extra;
-                        let addend = unsafe { ptr_read_i32(patch_addr) } as u64;
-                        let delta = target_addr.wrapping_add(addend).wrapping_sub(rip) as i32;
-                        unsafe {
-                            std::ptr::copy_nonoverlapping(
-                                delta.to_le_bytes().as_ptr(),
-                                patch_addr,
-                                4,
-                            );
-                        }
                     }
                 }
             }
@@ -1044,11 +799,11 @@ pub fn coffee_execute(
 
     // ── Set executable memory protections ───────────────────────────────
 
-    for (i, sec) in sections.iter().enumerate() {
+    for (i, sec) in plan.sections.iter().enumerate() {
         if section_bases[i].is_null() {
             continue;
         }
-        let size = std::cmp::max(sec.size_of_raw_data, sec.virtual_size) as usize;
+        let size = sec.aligned_size;
         if size == 0 {
             continue;
         }
