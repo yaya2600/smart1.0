@@ -105,12 +105,14 @@ BOOL CoffeeProcessSymbol( PCOFFEE Coffee, LPSTR SymbolName, UINT16 SymbolType, P
         // this is an import symbol from Beacon: __imp_BeaconFUNCNAME
         SymFunction = SymbolName + COFF_PREP_SYMBOL_SIZE;
 
+        // 符号名哈希只与函数名有关：提到循环外只算一次，避免每个候选项重算。
+        DWORD SymFunctionHash = HashStringA( SymFunction );
         for ( DWORD i = 0 ;; i++ )
         {
             if ( ! BeaconApi[ i ].NameHash )
                 break;
 
-            if ( HashStringA( SymFunction ) == BeaconApi[ i ].NameHash )
+            if ( SymFunctionHash == BeaconApi[ i ].NameHash )
             {
                 //PUTS( "Found Beacon api function" )
                 *pFuncAddr = BeaconApi[ i ].Pointer;
@@ -144,12 +146,13 @@ BOOL CoffeeProcessSymbol( PCOFFEE Coffee, LPSTR SymbolName, UINT16 SymbolType, P
 #endif
 
         // we support a handful of functions that don't usually have the DLL
+        DWORD SymNameHash = HashStringA( SymName );
         for ( DWORD i = 0 ;; i++ )
         {
             if ( ! LdrApi[ i ].NameHash )
                 break;
 
-            if ( HashStringA( SymName ) == LdrApi[ i ].NameHash )
+            if ( SymNameHash == LdrApi[ i ].NameHash )
             {
                 *pFuncAddr = LdrApi[ i ].Pointer;
                 return TRUE;
@@ -196,12 +199,13 @@ BOOL CoffeeProcessSymbol( PCOFFEE Coffee, LPSTR SymbolName, UINT16 SymbolType, P
          */
         if ( hLibrary == Instance->Modules.Ntdll )
         {
+            DWORD SymNameHash = HashStringA( SymName );
             for ( DWORD i = 0 ;; i++ )
             {
                 if ( ! NtApi[ i ].NameHash )
                     break;
 
-                if ( HashStringA( SymName ) == NtApi[ i ].NameHash )
+                if ( SymNameHash == NtApi[ i ].NameHash )
                 {
                     *pFuncAddr = NtApi[ i ].Pointer;
                     return TRUE;

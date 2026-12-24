@@ -128,7 +128,8 @@ pub fn build_bof_jobs(
     Ok(jobs)
 }
 
-/// 按 4 MiB 分块追加 `CommandMemFile` job，保持 `total_size` 是整块长度。
+/// 按 `UPLOAD_MEMFILE_CHUNK_BYTES`（当前 8 MiB）分块追加 `CommandMemFile` job，
+/// 保持 `total_size` 是整块长度。
 fn push_memfile_chunks(
     jobs: &mut Vec<Job>,
     memfile_id: u32,

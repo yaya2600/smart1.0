@@ -28,6 +28,39 @@ pub use crate::bof_context::{
     set_bof_stop_flag,
 };
 
+// ─── Win32 export resolution cache (Windows) ──────────────────────────────
+//
+// BOF 同一份目标文件会被反复执行（内置截图/文件/进程类命令每次请求都会走一遍
+// 加载器）。外部符号解析原本每次都要重新做 GetModuleHandleA / LoadLibraryA /
+// GetProcAddress，且为每个符号分配 C 字符串；这里做进程级缓存，正结果复用、
+// 缺失结果不缓存（允许后续 DLL 加载后再解析）。
+
+/// 进程级 Win32 导出地址缓存：key 为符号类别 + 名称，value 为解析出的函数地址。
+#[cfg(windows)]
+fn win32_export_cache() -> &'static Mutex<std::collections::HashMap<String, u64>> {
+    static CACHE: std::sync::OnceLock<Mutex<std::collections::HashMap<String, u64>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 先查缓存；未命中时执行 `resolve` 并缓存正结果。
+#[cfg(windows)]
+fn resolve_win32_export_cached<F>(key: String, resolve: F) -> Option<u64>
+where
+    F: FnOnce() -> Option<u64>,
+{
+    if let Ok(cache) = win32_export_cache().lock()
+        && let Some(&addr) = cache.get(&key)
+    {
+        return Some(addr);
+    }
+    let addr = resolve()?;
+    if let Ok(mut cache) = win32_export_cache().lock() {
+        cache.insert(key, addr);
+    }
+    Some(addr)
+}
+
 // ─── VEH for BOF crash diagnostics (Windows) ──────────────────────────────
 //
 // Rust's catch_unwind CANNOT catch Windows hardware exceptions (access
@@ -281,6 +314,9 @@ pub fn coffee_execute(
     let sym_table_offset = header.pointer_to_symbol_table as usize;
     let num_symbols = header.number_of_symbols as usize;
 
+    // 阶段计时起点：用于 debug 日志区分解析 / 导入解析 / 重定位 / 执行耗时。
+    let started = std::time::Instant::now();
+
     // ── Parse section headers ───────────────────────────────────────────
 
     let mut sections = Vec::with_capacity(num_sections);
@@ -337,6 +373,37 @@ pub fn coffee_execute(
             String::from_utf8_lossy(&name_bytes[..end]).to_string()
         }
     };
+
+    /// 不分配 String 判断符号名是否等于 `expected`（短名内联 / 长名走字符串表）。
+    fn symbol_name_equals(
+        object_data: &[u8],
+        sym_offset: usize,
+        str_table_offset: usize,
+        expected: &str,
+    ) -> bool {
+        if sym_offset + 8 > object_data.len() {
+            return false;
+        }
+        let name_bytes = &object_data[sym_offset..sym_offset + 8];
+        let expected_bytes = expected.as_bytes();
+        if read_u32_le(name_bytes, 0) == 0 {
+            let str_off = read_u32_le(name_bytes, 4) as usize;
+            let Some(start) = str_table_offset.checked_add(str_off) else {
+                return false;
+            };
+            if start >= object_data.len() {
+                return false;
+            }
+            let end = object_data[start..]
+                .iter()
+                .position(|&b| b == 0)
+                .map_or(object_data.len(), |p| start + p);
+            &object_data[start..end] == expected_bytes
+        } else {
+            let end = name_bytes.iter().position(|&b| b == 0).unwrap_or(8);
+            &name_bytes[..end] == expected_bytes
+        }
+    }
 
     // ── Allocate memory for sections ────────────────────────────────────
 
@@ -420,7 +487,6 @@ pub fn coffee_execute(
             break;
         }
 
-        let sym_name = get_symbol_name(sym_off);
         let _value = read_u32_le(object_data, sym_off + 8);
         let section_number = read_u16_le(object_data, sym_off + 12) as i16;
         let _sym_type = read_u16_le(object_data, sym_off + 14);
@@ -440,12 +506,16 @@ pub fn coffee_execute(
         };
 
         // Storage class 2 = IMAGE_SYM_CLASS_EXTERNAL
+        // 只有外部符号需要 String 名称；其余符号直接比较原始字节，避免每个
+        // 局部/节符号都分配一次 String。
         if storage_class == 2 && section_number == 0 {
-            external_symbols.insert(sym_idx, sym_name.clone());
+            external_symbols.insert(sym_idx, get_symbol_name(sym_off));
         }
 
         // Check if this is our entry point
-        if sym_name == function_name && section_number > 0 {
+        if section_number > 0
+            && symbol_name_equals(object_data, sym_off, str_table_offset, function_name)
+        {
             entry_point = Some(address as *const u8);
         }
 
@@ -456,6 +526,7 @@ pub fn coffee_execute(
         sym_idx = sym_idx.saturating_add(aux_count);
         sym_idx += 1;
     }
+    let symbols_done = started.elapsed();
 
     // ── Resolve external imports ────────────────────────────────────────
 
@@ -618,25 +689,28 @@ pub fn coffee_execute(
         if !DIRECT_BARE_SYMBOLS.contains(&name) {
             return None;
         }
-        for dll in ["ntdll.dll\0", "kernel32.dll\0"] {
-            let module = unsafe {
-                windows_sys::Win32::System::LibraryLoader::GetModuleHandleA(dll.as_ptr())
-            };
-            if module.is_null() {
-                continue;
+        let key = format!("bare:{name}");
+        resolve_win32_export_cached(key, || {
+            for dll in ["ntdll.dll\0", "kernel32.dll\0"] {
+                let module = unsafe {
+                    windows_sys::Win32::System::LibraryLoader::GetModuleHandleA(dll.as_ptr())
+                };
+                if module.is_null() {
+                    continue;
+                }
+                let func_cstr = format!("{name}\0");
+                let proc = unsafe {
+                    windows_sys::Win32::System::LibraryLoader::GetProcAddress(
+                        module,
+                        func_cstr.as_ptr(),
+                    )
+                };
+                if let Some(addr) = proc {
+                    return Some(addr as usize as u64);
+                }
             }
-            let func_cstr = format!("{name}\0");
-            let proc = unsafe {
-                windows_sys::Win32::System::LibraryLoader::GetProcAddress(
-                    module,
-                    func_cstr.as_ptr(),
-                )
-            };
-            if let Some(addr) = proc {
-                return Some(addr as usize as u64);
-            }
-        }
-        None
+            None
+        })
     }
 
     for (&sym_idx_key, sym_name) in &external_symbols {
@@ -685,30 +759,31 @@ pub fn coffee_execute(
                 let dll_name = &import_name[..dollar_pos];
                 let func_name = &import_name[dollar_pos + 1..];
 
-                let dll_cstr = format!("{dll_name}\0");
-                let func_cstr = format!("{func_name}\0");
-
-                let module = unsafe {
-                    windows_sys::Win32::System::LibraryLoader::LoadLibraryA(dll_cstr.as_ptr())
-                };
-                if module.is_null() {
-                    missing_symbols.push(sym_name.clone());
-                    continue;
-                }
-
-                let proc = unsafe {
-                    windows_sys::Win32::System::LibraryLoader::GetProcAddress(
-                        module,
-                        func_cstr.as_ptr(),
-                    )
-                };
-                if let Some(addr) = proc {
+                let key = format!("dll:{dll_name}!{func_name}");
+                let resolved = resolve_win32_export_cached(key, || {
+                    let dll_cstr = format!("{dll_name}\0");
+                    let module = unsafe {
+                        windows_sys::Win32::System::LibraryLoader::LoadLibraryA(dll_cstr.as_ptr())
+                    };
+                    if module.is_null() {
+                        return None;
+                    }
+                    let func_cstr = format!("{func_name}\0");
+                    let proc = unsafe {
+                        windows_sys::Win32::System::LibraryLoader::GetProcAddress(
+                            module,
+                            func_cstr.as_ptr(),
+                        )
+                    };
+                    proc.map(|addr| addr as usize as u64)
+                });
+                if let Some(addr) = resolved {
                     match put_slot(
                         image_base,
                         &anchor_bases,
                         &mut near_pages,
                         &mut near_cursor,
-                        addr as usize as u64,
+                        addr,
                     ) {
                         Some(slot_addr) => {
                             resolved_imports.insert(sym_idx_key, slot_addr);
@@ -725,37 +800,44 @@ pub fn coffee_execute(
                 // 解析导入阶段就以 missing_symbols 失败。
                 // gdi32 必须带上：截图 BOF 用 GetDC / CreateDIBSection / BitBlt / SelectObject，
                 // 这些导出只在 gdi32，漏掉它截图 BOF 一样在解析阶段就 missing_symbols。
-                for dll in &["ntdll.dll\0", "kernel32.dll\0", "gdi32.dll\0", "user32.dll\0"] {
-                    let module = unsafe {
-                        windows_sys::Win32::System::LibraryLoader::GetModuleHandleA(dll.as_ptr())
-                    };
-                    if module.is_null() {
-                        continue;
-                    }
-                    let func_cstr = format!("{import_name}\0");
-                    let proc = unsafe {
-                        windows_sys::Win32::System::LibraryLoader::GetProcAddress(
-                            module,
-                            func_cstr.as_ptr(),
-                        )
-                    };
-                    if let Some(addr) = proc {
-                        match put_slot(
-                            image_base,
-                            &anchor_bases,
-                            &mut near_pages,
-                            &mut near_cursor,
-                            addr as usize as u64,
-                        ) {
-                            Some(slot_addr) => {
-                                resolved_imports.insert(sym_idx_key, slot_addr);
-                                break;
-                            }
-                            None => missing_symbols.push(sym_name.clone()),
+                let key = format!("search:{import_name}");
+                let resolved = resolve_win32_export_cached(key, || {
+                    for dll in &["ntdll.dll\0", "kernel32.dll\0", "gdi32.dll\0", "user32.dll\0"] {
+                        let module = unsafe {
+                            windows_sys::Win32::System::LibraryLoader::GetModuleHandleA(
+                                dll.as_ptr(),
+                            )
+                        };
+                        if module.is_null() {
+                            continue;
+                        }
+                        let func_cstr = format!("{import_name}\0");
+                        let proc = unsafe {
+                            windows_sys::Win32::System::LibraryLoader::GetProcAddress(
+                                module,
+                                func_cstr.as_ptr(),
+                            )
+                        };
+                        if let Some(addr) = proc {
+                            return Some(addr as usize as u64);
                         }
                     }
-                }
-                if !resolved_imports.contains_key(&sym_idx_key) {
+                    None
+                });
+                if let Some(addr) = resolved {
+                    match put_slot(
+                        image_base,
+                        &anchor_bases,
+                        &mut near_pages,
+                        &mut near_cursor,
+                        addr,
+                    ) {
+                        Some(slot_addr) => {
+                            resolved_imports.insert(sym_idx_key, slot_addr);
+                        }
+                        None => missing_symbols.push(sym_name.clone()),
+                    }
+                } else {
                     missing_symbols.push(sym_name.clone());
                 }
             }
@@ -830,6 +912,7 @@ pub fn coffee_execute(
 
         return BofResult { callbacks };
     }
+    let imports_done = started.elapsed();
 
     // ── Apply relocations ───────────────────────────────────────────────
 
@@ -974,6 +1057,7 @@ pub fn coffee_execute(
         entry_found = entry_point.is_some(),
         "BOF: memory protections set, ready to execute"
     );
+    let reloc_done = started.elapsed();
 
     // ── Execute the entry point ─────────────────────────────────────────
 
@@ -1122,6 +1206,14 @@ pub fn coffee_execute(
 
     // Clear TLS pointer — the bof_output Vec is about to go out of scope.
     BOF_OUTPUT_TLS.with(|cell| cell.set(std::ptr::null_mut()));
+
+    tracing::debug!(
+        symbols_us = u64::try_from(symbols_done.as_micros()).unwrap_or(u64::MAX),
+        imports_us = u64::try_from(imports_done.as_micros()).unwrap_or(u64::MAX),
+        reloc_us = u64::try_from(reloc_done.as_micros()).unwrap_or(u64::MAX),
+        total_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+        "BOF: loader phase timings"
+    );
 
     BofResult { callbacks }
 }
