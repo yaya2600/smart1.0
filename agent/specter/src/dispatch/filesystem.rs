@@ -3,6 +3,8 @@
 use std::io::Read as _;
 use std::time::UNIX_EPOCH;
 
+use super::MEMFILE_DISK_STAGING_THRESHOLD;
+
 /// 声明 total_size 的兜底天花板（16 GiB），见 dispatch::MAX_MEM_FILE_SIZE。
 ///
 /// 真正的内存保护线是 dispatch 侧的流式阈值；本常量只用于拒绝异常声明，
@@ -755,6 +757,25 @@ pub(super) fn handle_memfile(
             return memfile_ack(mem_file_id, request_id, false);
         }
     };
+
+    // 新建内存态条目之前检查累计上限，防止大量小 MemFile 并发/遗弃时撑爆内存。
+    if !mem_files.contains_key(&mem_file_id) && total_size <= MEMFILE_DISK_STAGING_THRESHOLD {
+        let in_memory_total: usize = mem_files
+            .values()
+            .filter(|file| !file.is_on_disk())
+            .map(super::MemFile::expected_size)
+            .sum();
+        if in_memory_total.saturating_add(total_size) > super::MAX_MEMFILE_MEMORY_TOTAL {
+            warn!(
+                mem_file_id,
+                total_size,
+                in_memory_total,
+                max = super::MAX_MEMFILE_MEMORY_TOTAL,
+                "MemFile: 内存态暂存总量超过上限 — 拒绝"
+            );
+            return memfile_ack(mem_file_id, request_id, false);
+        }
+    }
 
     // 后端在首个分块到达时按声明大小选定：小文件进内存，大文件落临时文件。
     // 建不出临时文件时 MemFile::new 返回 None，这里退化成 0 长度内存条目，

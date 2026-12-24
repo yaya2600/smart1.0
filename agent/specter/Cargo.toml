@@ -29,7 +29,7 @@ unwrap_used = "deny"
 base64 = "0.22"
 red-cell-common = { path = "../../common", default-features = false }
 thiserror = "2.0"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "net"] }
 # 屏幕 UDP 套接字调大内核收发缓冲（SO_SNDBUF / SO_RCVBUF = 4 MiB），防止高帧率突发分片丢包。
 socket2 = "0.6"
 tracing = "0.1"
@@ -109,3 +109,6 @@ cc = "1"
 # 集成测试在内存库上直接跑 core 的 DEMON_INIT 解析链路（版本化 InitSecrets）。
 smartlink-core = { path = "../../core" }
 red-cell-common = { path = "../../common" }
+# 测试里使用多线程 #[tokio::test]；生产主程序只用 current_thread (rt)，不把
+# rt-multi-thread 调度器编进 release 载荷。
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }

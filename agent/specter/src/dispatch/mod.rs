@@ -74,6 +74,13 @@ pub type PsScriptStore = Vec<u8>;
 /// 4 MiB 的分块不会引起明显的内存抖动。
 const MEMFILE_DISK_STAGING_THRESHOLD: usize = 8 * 1024 * 1024;
 
+/// 所有内存态 MemFile 条目的累计声明大小上限（64 MiB）。
+///
+/// 单个 MemFile 超过 [`MEMFILE_DISK_STAGING_THRESHOLD`] 会走临时文件，但多个
+/// 并发/遗弃的小 MemFile 仍可能累计占满内存；新条目创建前用本上限拒绝超额
+/// 声明，返回 nack 让下发的 teamserver 侧任务失败而不是把 agent 撑爆。
+const MAX_MEMFILE_MEMORY_TOTAL: usize = 64 * 1024 * 1024;
+
 /// 声明 total_size 的绝对上限（16 GiB）。
 ///
 /// 这是「防止恶意或损坏声明把磁盘写爆」的兜底天花板，不再是内存保护线——

@@ -48,6 +48,7 @@ unwrap_used = "deny"
 # 注：这里不设 panic = "abort"，因为 specter 的 BOF 加载器依赖 catch_unwind 兜住
 # 恶意模块的 panic，abort 会让它直接杀进程。
 [profile.release]
-opt-level = "s"
-lto = "thin"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
 strip = true

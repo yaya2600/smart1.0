@@ -384,7 +384,7 @@ fn average_ms(total: Duration, count: u64) -> f64 {
 fn packet_to_screen_frame(
     frame_seq: u32,
     capture_ts_us: u64,
-    packet: &EncodedPacket,
+    packet: EncodedPacket,
     is_hardware: bool,
 ) -> ScreenFrame {
     let base_flags =
@@ -396,7 +396,8 @@ fn packet_to_screen_frame(
         flags,
         fragment_index: 0,
         fragment_total: 1,
-        payload: packet.data.clone(),
+        // 直接移走编码器产出的码流缓冲，避免每帧再做一次整包 clone。
+        payload: packet.data,
     }
 }
 
@@ -1492,7 +1493,7 @@ impl ScreenStreamer {
                 self.keyframe_requested = false;
                 self.keyframe_requested_at_us = None;
             }
-            let frame = packet_to_screen_frame(self.frame_seq, now_us, &packet, is_hardware);
+            let frame = packet_to_screen_frame(self.frame_seq, now_us, packet, is_hardware);
             self.frame_seq = self.frame_seq.wrapping_add(1);
             self.emitted_packets = self.emitted_packets.saturating_add(1);
 
@@ -3108,7 +3109,7 @@ mod tests {
 
     #[test]
     fn packet_to_screen_frame_maps_keyframe_flag() {
-        let frame = packet_to_screen_frame(7, 42, &sample_packet(true), true);
+        let frame = packet_to_screen_frame(7, 42, sample_packet(true), true);
         assert_eq!(frame.frame_seq, 7);
         assert_eq!(frame.capture_ts_us, 42);
         assert!(frame.flags.is_keyframe());
@@ -3120,7 +3121,7 @@ mod tests {
 
     #[test]
     fn packet_to_screen_frame_maps_non_keyframe_flag() {
-        let frame = packet_to_screen_frame(8, 43, &sample_packet(false), false);
+        let frame = packet_to_screen_frame(8, 43, sample_packet(false), false);
         assert!(!frame.flags.is_keyframe());
         assert_eq!(frame.flags.is_hardware_encoder(), Some(false));
     }
