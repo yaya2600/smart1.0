@@ -48,7 +48,7 @@ v2 的三条不变量（违反任一条即回退到计划文档重新决策）�
 
 | 层 | 位置 | 职责 |
 |---|---|---|
-| L5 界面 | `master/` + `master/src-tauri/` | React 四视图（会话 / 终端 / 文件 / 屏幕）、Tauri command 薄壳 |
+| L5 界面 | `master/` + `master/src-tauri/` | React/TS 六主导航页（会话总览含统一工作台承载 Agent/SSH/RDP、监听管理、载荷生成、抓取结果、运行日志、系统设置）+ 全局右侧 AI 副驾驶面板、Tauri command 薄壳 |
 | L4 AI 编排 | `core/src/ai/` + `ai-core/` | provider 池、工具表、会话循环、知识库检索、危险动作确认 |
 | L3 Agent 业务 | `core/src/{agents,dispatch,listeners,payload_builder,sockets,screen,jobs,audit}` | agent 登记、任务队列、命令分发、载荷构建、投屏 |
 | L2 基础设施 | `core/src/{database,logging,config,events,crypto}` | SQLite(WAL)、日志、配置、`broadcast` 事件总线、密钥 |

@@ -29,7 +29,7 @@
 - 禁止 `cargo check --workspace`：显式 workspace 绕过 `default-members`，会强制编译 Linux-only 的
   `phantom` 而失败。
 - Windows 测试必须 `--test-threads=1`，并行会耗尽测试线程并报 os error 193 假失败。
-- 注释中文、比例 ≥30%，禁止魔数，`pub` 字段与 enum 每个值都有注释。
+- 注释中文、禁止魔数，`pub` 字段与 enum 每个值都有注释（完整代码规范见 [AGENTS.md](./AGENTS.md)「代码规范」一节，注释比例指标已作废）。
 
 ## Landing the Plane
 

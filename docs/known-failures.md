@@ -14,11 +14,8 @@ remove it. When a new persistent failure is confirmed, add it.
 grep -i "<test_name_or_keyword>" docs/known-failures.md
 ```
 
-If you get a match, link your work to the existing issue instead of creating a new one:
-
-```bash
-br dep add <existing-issue-id> <your-current-issue-id>
-```
+If you get a match, reuse the existing entry instead of adding a duplicate. 本仓库不引入外部 issue
+系统（beads 已移除）；跟踪信息写进条目里的日期与修复 commit 即可。
 
 ---
 
@@ -26,6 +23,8 @@ br dep add <existing-issue-id> <your-current-issue-id>
 
 （当前无已知未解决失败项。以下条目已于 2026-10-23 核查后移入 Resolved，关闭依据逐条附在
 Resolved 区对应小节内：bead 已 closed + 对应测试/代码在当前 HEAD 上已不存在或已迁移。）
+
+> 说明：Resolved 条目里的 `bead smartlink-*` / `br` 编号来自已移除的 beads 外部 issue 系统，仅作历史存档。
 
 ## Resolved (keep for 7 days, then remove)
 

@@ -36,16 +36,17 @@ not a regression you introduced.
 These tests bind to a real TCP/UDP port. When run in parallel with other port-binding tests
 on the same machine, `EADDRINUSE` causes them to fail.
 
-**Protected by**: nextest serial groups (see `.cargo/nextest.toml`, `[[profile.default.overrides]]`
-sections with `test-threads = 1`).
+**Protected by**: 当前测试流程一律串行执行：`cargo test -p <crate> --lib -- --test-threads=1`
+（Windows 还必须单线程，否则会触发 os error 193）。已删除的 nextest serial group 配置
+（`.cargo/nextest.toml`，随 D121 删除）不再是保护手段。
 
 **What to do if you see EADDRINUSE failures**:
-1. Check that the test is in the correct nextest serial group.
-2. If not, add it: edit `.cargo/nextest.toml` and add the test name to the relevant
-   `[[profile.default.overrides]]` block with `test-threads = 1`.
-3. File a beads issue with `zone:teamserver` if the serial group is missing.
+1. 先用 `--test-threads=1` 复跑确认不是并发运行导致的。
+2. 如果测试仍在单线程下冲突，检查它是否固定端口；优先改成绑定端口 0 由内核分配
+   （参考 `edge/src/listeners/tests/mod.rs` 的 `available_port()`）。
+3. 不在本仓库引入外部 issue 系统（beads 已移除）；把观察到的现象与日期记进本文件即可。
 
-**Known port-binding test groups**:
+**Historical port-binding test groups**（原 nextest 分组已随 teamserver 清退移除）：
 
 | nextest group | Tests covered | Reason |
 |---------------|--------------|--------|
@@ -67,7 +68,7 @@ same process.
 **Symptom**: Fails when the per-agent reconnect rate limiter from a previous test leaks into
 this test's window, causing it to be rate-limited before the expected reconnect cycle completes.
 
-**Tracking**: smartlink-dy2ld (open — rate limiter state isolation not yet fixed)
+**Tracking**: 历史 beads 编号 `smartlink-dy2ld`（beads 已移除；对应 rate limiter 已随 v2 删除）
 
 **Workaround**: Run in isolation. Do not treat a failure here as a regression unless you
 changed rate-limiter code.
@@ -77,7 +78,7 @@ changed rate-limiter code.
 ## Category 3 — Timing / sleep-dependent tests
 
 Tests that use `sleep` or `timeout` to wait for async events. They pass on fast machines
-but time out on loaded VMs (e.g. during a concurrent `cargo nextest run --workspace`).
+but time out on loaded VMs (e.g. during a concurrent `cargo test` run).
 
 **General rule**: If a test times out but passes in isolation, it is a flake. Do not widen
 the timeout in the test — file an issue to replace the `sleep` with a proper poll loop using
@@ -106,7 +107,7 @@ When you confirm a test is intermittently flaky (passes in isolation, fails in t
 or on repeated runs):
 
 1. Add an entry to this file under the appropriate category.
-2. Include: test file path, symptom, repro command, tracking issue ID (create one if needed).
+2. Include: test file path, symptom, repro command, first observed date（不引入外部 issue 系统）。
 3. Commit the update as part of the session that discovered the flake.
 
 ```bash
@@ -118,7 +119,6 @@ git commit -m "docs: add <test_name> to known-flaky-tests"
 
 ## Maintenance
 
-When a flaky test is fixed (serial group added, state isolation fixed, etc.):
+When a flaky test is fixed (state isolation fixed, port changed to ephemeral, etc.):
 - Remove it from this file.
-- Close or update the tracking beads issue.
 - Add a one-line entry to the "Resolved" section of `docs/known-failures.md` for 7 days.
