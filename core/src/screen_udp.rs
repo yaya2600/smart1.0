@@ -29,7 +29,6 @@ use red_cell_common::screen::crypto::SCREEN_KEY_LEN;
 use red_cell_common::screen::transport::{
     SCREEN_TRANSPORT_MAX_WAIT_US, SCREEN_UDP_RECV_BUFFER_LEN, ScreenClock, next_wait_us, poll_cycle,
 };
-use red_cell_common::screen::udp_header::ScreenUdpHeader;
 use red_cell_common::transport::kcp::KcpSession;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
@@ -41,8 +40,15 @@ use crate::dispatch::DownloadTracker;
 use crate::events::EventBus;
 use crate::frame_sink::{FrameSink, ScreenUdpMetrics};
 use crate::screen_udp_kcp_dispatch::{KCP_CHAN_RTT_PROBE, encode_kcp_v2_channel_message};
-use crate::screen_udp_kcp_lane::{KCP_LANE_TICK_US, now_ms, try_take_kcp};
+use crate::screen_udp_kcp_lane::{KCP_LANE_TICK_US, now_ms};
 use crate::shutdown::ShutdownController;
+
+mod ingest;
+
+use ingest::{
+    KCP_DISPATCH_QUEUE_CAPACITY, KCP_DISPATCH_SHUTDOWN_DRAIN, dispatch_kcp_worker,
+    drain_kcp_to_queue, establish_entry, ingest_datagram,
+};
 
 /// 屏幕流 UDP 监听端口默认值。
 ///
@@ -733,324 +739,12 @@ fn prune_idle_entries(entries: &mut HashMap<u32, AgentUdpEntry>, hub: &FrameSink
     }
 }
 
-/// 一条待派发的 KCP 完整消息：`agent_id` + 重组后的原始消息体。
-type KcpDispatchItem = (u32, Vec<u8>);
-
-/// KCP 派发队列容量。
-///
-/// 队列只吸收「一道数据报里重组出的多条消息」这种突发；1024 条远大于单包
-/// 可能携带的消息数。队列满时丢新消息：回执丢了下一次传输会重来，主循环
-/// 不能为了等一次落库停摆。
-const KCP_DISPATCH_QUEUE_CAPACITY: usize = 1024;
-
-/// 停机时等待派发队列排空的上限。
-const KCP_DISPATCH_SHUTDOWN_DRAIN: Duration = Duration::from_secs(5);
-
 /// 单次事件循环唤醒后批量抽干的 UDP 数据报上限。
 ///
 /// 60 fps 下单帧 P 帧约 13 片、I 帧约 125 片；每次 `recv_from` 唤醒后顺手用
 /// `try_recv_from` 最多连收 64 片，避免每片都重跑 `poll_cycle` 与 `tokio::select!` 定时器分配，
 /// 同时把单次批处理控制在几十微秒内不饿死停机与定时任务。
 const SCREEN_UDP_RECV_BATCH_MAX: usize = 64;
-
-/// 单写者消费 KCP 派发队列。
-///
-/// 必须只有一个消费者，且串行 `await` 每条派发：同一 agent 的下载 chunk 与
-/// close 回调在队列里保持到达顺序，换成 `tokio::spawn` 会打乱写入次序。
-async fn dispatch_kcp_worker(plane: KcpDataPlane, mut receiver: mpsc::Receiver<KcpDispatchItem>) {
-    while let Some((agent_id, message)) = receiver.recv().await {
-        crate::screen_udp_kcp_dispatch::dispatch_kcp_message(Some(&plane), agent_id, &message)
-            .await;
-    }
-    debug!("kcp dispatch worker stopped: queue closed");
-}
-
-/// 主循环处理一个入站数据报的统一入口。
-///
-/// 首次出现的 agent 不在主循环里同步等密钥：交给后台任务查询，首包暂存，
-/// 查回后由 `key_ready_rx` 分支补建通道；其余数据报直接进入常规处理路径。
-#[allow(clippy::too_many_arguments)]
-async fn ingest_datagram<S: ScreenSessionKeySource + 'static>(
-    entries: &mut HashMap<u32, AgentUdpEntry>,
-    keys: &Arc<S>,
-    hub: &FrameSink,
-    kcp_tx: Option<&mpsc::Sender<KcpDispatchItem>>,
-    pending_lookups: &mut HashMap<u32, PendingFirstDatagram>,
-    key_ready_tx: &mpsc::Sender<KeyLookupOutcome>,
-    datagram: &[u8],
-    peer: SocketAddr,
-    now_us: u64,
-) {
-    if defer_unknown_agent_datagram(
-        entries,
-        pending_lookups,
-        keys,
-        key_ready_tx,
-        datagram,
-        peer,
-        now_us,
-    ) {
-        return;
-    }
-    // `&Arc<S>` 经 Deref 直接拿到 `&S`，不必克隆。
-    let source: &S = keys;
-    handle_datagram(entries, source, hub, kcp_tx, datagram, peer, now_us).await;
-}
-
-/// 首次出现的 agent：发起后台密钥查询并暂存首个数据报，返回 `true` 表示已接管。
-///
-/// 返回 `false` 时数据报交回 `handle_datagram` 按原路径处理（KCP 段、已有通道、
-/// 表满、非法包头都不在这里拦）。后台查询期间该 agent 的后续数据报直接丢弃，
-/// 避免无界缓存；通道建立后缺失的分片由 NACK / IDR 补齐。
-fn defer_unknown_agent_datagram<S: ScreenSessionKeySource + 'static>(
-    entries: &HashMap<u32, AgentUdpEntry>,
-    pending_lookups: &mut HashMap<u32, PendingFirstDatagram>,
-    keys: &Arc<S>,
-    key_ready_tx: &mpsc::Sender<KeyLookupOutcome>,
-    datagram: &[u8],
-    peer: SocketAddr,
-    now_us: u64,
-) -> bool {
-    // KCP lane 必须由 `handle_kcp_datagram` 按 peer 反查条目，不能在这里建通道。
-    if try_take_kcp(datagram).is_some() {
-        return false;
-    }
-    let Ok((header, _)) = ScreenUdpHeader::parse(datagram) else {
-        return false;
-    };
-    let agent_id = header.agent_id;
-    if entries.contains_key(&agent_id) || entries.len() >= SCREEN_UDP_MAX_TRACKED_AGENTS {
-        return false;
-    }
-    if pending_lookups.contains_key(&agent_id) {
-        // 后台查询尚未返回：首个数据报已经暂存，重复分片不再堆积。
-        return true;
-    }
-    if pending_lookups.len() >= SCREEN_UDP_MAX_TRACKED_AGENTS {
-        // 在途查询已满：直接丢弃，不退回到主循环同步等密钥的旧路径。
-        debug!(%agent_id, %peer, "screen udp pending key lookup table full; datagram dropped");
-        return true;
-    }
-
-    let sender = key_ready_tx.clone();
-    let keys = Arc::clone(keys);
-    // 后台任务只查密钥、不碰主循环状态；结果经 channel 交回主循环处理。
-    tokio::spawn(async move {
-        let key = keys.session_key(agent_id).await;
-        let _ = sender.send((agent_id, key)).await;
-    });
-    pending_lookups.insert(
-        agent_id,
-        PendingFirstDatagram { datagram: datagram.to_vec(), peer, arrived_us: now_us },
-    );
-    true
-}
-
-/// 用已取到的会话密钥新建通道条目，并把触发建通道的数据报喂给状态机。
-///
-/// 调用方必须保证 `entries` 里尚无该 agent 的条目且未超跟踪上限。
-fn establish_entry(
-    entries: &mut HashMap<u32, AgentUdpEntry>,
-    hub: &FrameSink,
-    agent_id: u32,
-    session_key: Vec<u8>,
-    datagram: &[u8],
-    peer: SocketAddr,
-    now_us: u64,
-) {
-    let mut entry = match ScreenChannel::new(agent_id, &session_key, now_us) {
-        Ok(channel) => AgentUdpEntry {
-            channel,
-            peer,
-            last_seen_us: now_us,
-            idr_attempts: 0,
-            idr_backoff_until_us: 0,
-            session_key,
-            last_rtt_probe_us: 0,
-            kcp: None,
-            kcp_outbox: Vec::new(),
-        },
-        Err(error) => {
-            warn!(%agent_id, %peer, %error, "screen udp channel creation failed");
-            return;
-        }
-    };
-
-    info!(%agent_id, %peer, "screen udp channel established");
-    // 新流从 `frame_seq = 0` 开始，hub 侧必须丢掉上一轮的高水位记录，并立刻标记 UDP 活跃。
-    hub.reset(agent_id);
-    hub.set_udp_metrics(
-        agent_id,
-        ScreenUdpMetrics { udp_active: true, ..ScreenUdpMetrics::default() },
-    );
-
-    let actions = entry.channel.on_datagram(datagram, now_us);
-    for action in actions {
-        handle_action(&mut entry, action, hub, now_us);
-    }
-    entries.insert(agent_id, entry);
-}
-
-/// 处理一个入站数据报：解析包头 → 找到/新建通道 → 派发事件。
-///
-/// 检查顺序固定为「解析 → 已有通道 → 表满 → 取密钥」：表满时不去打数据库，
-/// 避免攻击者用随机 agent_id 放大查询。
-///
-/// 生产主循环的新 agent 走 [`ingest_datagram`] 的后台查询路径，不会走到这里
-/// 的密钥 await；保留此分支供单测与直接调用方使用。
-async fn handle_datagram<S: ScreenSessionKeySource>(
-    entries: &mut HashMap<u32, AgentUdpEntry>,
-    keys: &S,
-    hub: &FrameSink,
-    kcp_tx: Option<&mpsc::Sender<KcpDispatchItem>>,
-    datagram: &[u8],
-    peer: SocketAddr,
-    now_us: u64,
-) {
-    // KCP lane 排在屏幕头解析之前：它有自己的 24 字节段头，套屏幕头解析必然
-    // 失败。判别式同时要求「首字节是 KCP 标识」和「剩余字节能解出一个合法
-    // 段」，所以屏幕 IdrRequest（同样以 0x02 开头）不会被吞。
-    if let Some(packet) = try_take_kcp(datagram) {
-        handle_kcp_datagram(entries, keys, kcp_tx, packet, peer, now_us).await;
-        return;
-    }
-
-    // 包头是明文（`agent_id` / 分片信息必须在解密前就能读到），
-    // 解析失败说明包本身不合法，直接丢。
-    let (header, _payload) = match ScreenUdpHeader::parse(datagram) {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            debug!(%peer, %error, "screen udp datagram rejected at header parse");
-            return;
-        }
-    };
-    let agent_id = header.agent_id;
-
-    if let Some(entry) = entries.get_mut(&agent_id) {
-        // 公网环境下源端口可能变化（NAT 重绑定），以最新地址为准。
-        entry.peer = peer;
-        entry.last_seen_us = now_us;
-        let actions = entry.channel.on_datagram(datagram, now_us);
-        for action in actions {
-            handle_action(entry, action, hub, now_us);
-        }
-        return;
-    }
-
-    if entries.len() >= SCREEN_UDP_MAX_TRACKED_AGENTS {
-        warn!(
-            %agent_id,
-            %peer,
-            max = SCREEN_UDP_MAX_TRACKED_AGENTS,
-            "screen udp agent table full; datagram dropped"
-        );
-        return;
-    }
-
-    let Some(session_key) = keys.session_key(agent_id).await else {
-        debug!(%agent_id, %peer, "screen udp session key unavailable; datagram dropped");
-        return;
-    };
-
-    establish_entry(entries, hub, agent_id, session_key, datagram, peer, now_us);
-}
-
-/// 处理一个 KCP lane 数据报。
-///
-/// KCP 段头只有 `conv`（由会话密钥派生），没有 `agent_id`，所以先线性扫描
-/// 表、按源地址反查出 agent（上限 256 条，成本可以忽略）。会话按需创建，
-/// 收到的段直接喂给状态机，回包暂存在 `kcp_outbox` 里等主循环发出去。
-async fn handle_kcp_datagram<S: ScreenSessionKeySource>(
-    entries: &mut HashMap<u32, AgentUdpEntry>,
-    keys: &S,
-    kcp_tx: Option<&mpsc::Sender<KcpDispatchItem>>,
-    packet: &[u8],
-    peer: SocketAddr,
-    now_us: u64,
-) {
-    let target = entries.iter().find(|(_, entry)| entry.peer == peer).map(|(id, _)| *id);
-    let Some(agent_id) = target else {
-        // 屏幕 lane 还没见过这个地址。KCP 里没有 agent_id，无法冷启动建会话，
-        // 只能丢弃，等 agent 的屏幕保活包先把条目注册进表。
-        debug!(%peer, "kcp lane datagram from unknown peer; waiting for screen-lane announce");
-        return;
-    };
-
-    if entries.get(&agent_id).is_some_and(|entry| entry.kcp.is_none()) {
-        // 建通道时已把会话密钥缓存在条目里，优先直接复用，避免每个 agent 的
-        // 首个 KCP 段都在主循环里 await 一次数据库查询；只有密钥为空时才回退密钥源。
-        let stored_key =
-            entries.get(&agent_id).map(|entry| entry.session_key.clone()).unwrap_or_default();
-        let key = if stored_key.is_empty() {
-            let Some(key) = keys.session_key(agent_id).await else {
-                debug!(%agent_id, %peer, "kcp lane session key unavailable; datagram dropped");
-                return;
-            };
-            key
-        } else {
-            stored_key
-        };
-        let session = KcpSession::from_session_id(&key);
-        info!(%agent_id, %peer, conv = session.conv(), "kcp lane session established");
-        if let Some(entry) = entries.get_mut(&agent_id) {
-            entry.kcp = Some(session);
-        }
-    }
-
-    if let Some(entry) = entries.get_mut(&agent_id) {
-        // NAT 重绑定后源地址会变：以最新地址为准，回包也发回这里。
-        entry.peer = peer;
-        // KCP 包同样算该 agent 活着：否则纯文件传输期间屏幕通道 60 秒没包就
-        // 会被当作空闲会话回收，下一次传输又要重新等保活把条目注册回来。
-        entry.last_seen_us = now_us;
-        // 先喂段；仅在派发队列有空位时才调 `session.recv()`（C3）：
-        // 队列满时把消息留在 KCP 接收缓冲里，让 KCP 接收窗口自然收紧施加背压，
-        // 绝不先抽干再 `try_send` 静默丢弃已 ACK 的下载块。
-        if let Some(session) = entry.kcp.as_mut() {
-            let replies = session.on_datagram(packet, now_ms(now_us));
-            entry.kcp_outbox.extend(replies);
-            drain_kcp_to_queue(agent_id, session, kcp_tx);
-        }
-    }
-}
-
-/// 在派发队列有空位时把 KCP 已重组好的完整消息送入单写者 worker 队列（C3）。
-///
-/// - 队列满（`capacity() == 0`）时立即停手，消息保留在 `KcpSession` 接收队列中，
-///   由 KCP 窗口通告向对端施加自然背压，待 worker 消费释放空位后在下一拍继续抽出；
-/// - 未配置数据面（`kcp_tx` 为 `None`）时仅在实际有消息被丢弃时记一条告警，避免空告警刷屏。
-fn drain_kcp_to_queue(
-    agent_id: u32,
-    session: &mut KcpSession,
-    kcp_tx: Option<&mpsc::Sender<KcpDispatchItem>>,
-) {
-    let Some(sender) = kcp_tx else {
-        let mut dropped = 0usize;
-        while session.recv().is_some() {
-            dropped += 1;
-        }
-        if dropped > 0 {
-            warn!(%agent_id, count = dropped, "kcp dispatch queue unavailable; messages dropped");
-        }
-        return;
-    };
-    while sender.capacity() > 0 {
-        let Some(message) = session.recv() else {
-            break;
-        };
-        if let Err(error) = sender.try_send((agent_id, message)) {
-            match error {
-                mpsc::error::TrySendError::Full((agent_id, message)) => {
-                    warn!(%agent_id, bytes = message.len(), "kcp dispatch queue full; message dropped");
-                }
-                mpsc::error::TrySendError::Closed((agent_id, message)) => {
-                    warn!(%agent_id, bytes = message.len(), "kcp dispatch queue closed; message dropped");
-                }
-            }
-            break;
-        }
-    }
-}
 
 /// 处理通道状态机产出的单个事件。
 fn handle_action(entry: &mut AgentUdpEntry, action: ChannelAction, hub: &FrameSink, now_us: u64) {
@@ -1186,11 +880,12 @@ fn consume_operator_idr_request(entry: &mut AgentUdpEntry, hub: &FrameSink, now_
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use super::ingest::{defer_unknown_agent_datagram, drain_kcp_to_queue, handle_datagram};
     use super::*;
     use red_cell_common::screen::reassembly::{
         SCREEN_FRAME_DECODE_DEADLINE_US, SCREEN_FRAME_DROP_TIMEOUT_US,
     };
-    use red_cell_common::screen::udp_header::ScreenUdpDatagramType;
+    use red_cell_common::screen::udp_header::{ScreenUdpDatagramType, ScreenUdpHeader};
     use red_cell_common::transport::TRANSPORT_LANE_KCP;
     use red_cell_common::transport::kcp::{KCP_RCV_WND, KcpCommand, KcpSegment, derive_conv};
 
