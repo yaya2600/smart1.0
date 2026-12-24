@@ -407,38 +407,33 @@ pub fn coffee_execute(
 
     // ── Allocate memory for sections ────────────────────────────────────
 
-    let mut section_bases: Vec<*mut u8> = Vec::with_capacity(num_sections);
+    // 所有节合并到一块连续分配里：节间按 4KB 页对齐，只需一次 VirtualAlloc /
+    // VirtualFree，也比逐节申请更不容易碎片化；节间距离天然在 ±2GB 内，
+    // REL32 重定位与近跳板可达性不再依赖多次分配的就近性。
+    const SECTION_PAGE_SIZE: usize = 4096;
+
+    let mut section_sizes: Vec<usize> = Vec::with_capacity(num_sections);
+    let mut total_section_bytes: usize = 0;
     for sec in &sections {
         let size = std::cmp::max(sec.size_of_raw_data, sec.virtual_size) as usize;
-        if size == 0 {
-            section_bases.push(std::ptr::null_mut());
-            continue;
-        }
-
-        // SAFETY: allocating RW memory via VirtualAlloc.
-        let base = unsafe {
-            windows_sys::Win32::System::Memory::VirtualAlloc(
-                std::ptr::null(),
-                size,
-                windows_sys::Win32::System::Memory::MEM_COMMIT
-                    | windows_sys::Win32::System::Memory::MEM_RESERVE,
-                windows_sys::Win32::System::Memory::PAGE_READWRITE,
-            )
-        } as *mut u8;
-
-        if base.is_null() {
-            // Free already allocated sections
-            for &prev_base in &section_bases {
-                if !prev_base.is_null() {
-                    unsafe {
-                        windows_sys::Win32::System::Memory::VirtualFree(
-                            prev_base.cast(),
-                            0,
-                            windows_sys::Win32::System::Memory::MEM_RELEASE,
-                        );
-                    }
-                }
-            }
+        let aligned = if size == 0 {
+            0
+        } else {
+            let Some(aligned) = size
+                .checked_add(SECTION_PAGE_SIZE - 1)
+                .map(|value| value & !(SECTION_PAGE_SIZE - 1))
+            else {
+                return BofResult {
+                    callbacks: vec![BofCallback {
+                        callback_type: BOF_COULD_NOT_RUN,
+                        payload: Vec::new(),
+                        request_id: 0,
+                    }],
+                };
+            };
+            aligned
+        };
+        let Some(total) = total_section_bytes.checked_add(aligned) else {
             return BofResult {
                 callbacks: vec![BofCallback {
                     callback_type: BOF_COULD_NOT_RUN,
@@ -446,13 +441,55 @@ pub fn coffee_execute(
                     request_id: 0,
                 }],
             };
+        };
+        section_sizes.push(aligned);
+        total_section_bytes = total;
+    }
+
+    // 申请节映像区域：全空节时不分配，返回空指针由后续逻辑按零基址处理。
+    let section_region: *mut u8 = if total_section_bytes == 0 {
+        std::ptr::null_mut()
+    } else {
+        // SAFETY: 只申请可读写内存，大小已做溢出检查；失败返回空指针。
+        (unsafe {
+            windows_sys::Win32::System::Memory::VirtualAlloc(
+                std::ptr::null(),
+                total_section_bytes,
+                windows_sys::Win32::System::Memory::MEM_COMMIT
+                    | windows_sys::Win32::System::Memory::MEM_RESERVE,
+                windows_sys::Win32::System::Memory::PAGE_READWRITE,
+            )
+        }) as *mut u8
+    };
+    if total_section_bytes > 0 && section_region.is_null() {
+        return BofResult {
+            callbacks: vec![BofCallback {
+                callback_type: BOF_COULD_NOT_RUN,
+                payload: Vec::new(),
+                request_id: 0,
+            }],
+        };
+    }
+
+    let mut section_bases: Vec<*mut u8> = Vec::with_capacity(num_sections);
+    let mut section_offset: usize = 0;
+    for (sec, aligned_size) in sections.iter().zip(section_sizes.iter()) {
+        if *aligned_size == 0 {
+            section_bases.push(std::ptr::null_mut());
+            continue;
         }
+
+        // SAFETY: section_offset 按 aligned_size 逐个累加，始终小于
+        // total_section_bytes；section_region 非空且按页对齐。
+        let base = unsafe { section_region.add(section_offset) };
+        section_offset += *aligned_size;
 
         // Copy section data
         if sec.size_of_raw_data > 0 && sec.pointer_to_raw_data > 0 {
             let src_start = sec.pointer_to_raw_data as usize;
-            let src_end = src_start + sec.size_of_raw_data as usize;
-            if src_end <= object_data.len() {
+            if let Some(src_end) = src_start.checked_add(sec.size_of_raw_data as usize)
+                && src_end <= object_data.len()
+            {
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         object_data[src_start..src_end].as_ptr(),
@@ -469,8 +506,6 @@ pub fn coffee_execute(
     // COFF 没有 PE 头里的 ImageBase 字段：整个 BOF 的「映像」就是这里分配的一组节。
     // 取所有非空节基址的最小值当 __ImageBase —— ADDR32NB（image-relative）重定位与
     // .pdata/.xdata 的 unwind 描述表都以它为原点。
-    // 注：各节是分别 VirtualAlloc 的，彼此距离依赖系统分配的就近性；这与下面
-    // REL32 位移天然要求的「±2GB 内」是同一个前提，Havoc CoffeeLdr 同此做法。
     let image_base: u64 =
         section_bases.iter().filter(|b| !b.is_null()).map(|&b| b as u64).min().unwrap_or(0);
 
@@ -889,15 +924,13 @@ pub fn coffee_execute(
         });
 
         // Cleanup
-        for &base in &section_bases {
-            if !base.is_null() {
-                unsafe {
-                    windows_sys::Win32::System::Memory::VirtualFree(
-                        base.cast(),
-                        0,
-                        windows_sys::Win32::System::Memory::MEM_RELEASE,
-                    );
-                }
+        if !section_region.is_null() {
+            unsafe {
+                windows_sys::Win32::System::Memory::VirtualFree(
+                    section_region.cast(),
+                    0,
+                    windows_sys::Win32::System::Memory::MEM_RELEASE,
+                );
             }
         }
         for &page in &near_pages {
@@ -1181,15 +1214,13 @@ pub fn coffee_execute(
 
     // ── Cleanup ─────────────────────────────────────────────────────────
 
-    for &base in &section_bases {
-        if !base.is_null() {
-            unsafe {
-                windows_sys::Win32::System::Memory::VirtualFree(
-                    base.cast(),
-                    0,
-                    windows_sys::Win32::System::Memory::MEM_RELEASE,
-                );
-            }
+    if !section_region.is_null() {
+        unsafe {
+            windows_sys::Win32::System::Memory::VirtualFree(
+                section_region.cast(),
+                0,
+                windows_sys::Win32::System::Memory::MEM_RELEASE,
+            );
         }
     }
 

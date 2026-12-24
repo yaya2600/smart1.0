@@ -915,3 +915,21 @@ fn rportfwd_object_resolves_imports_and_runs() {
         result.callbacks.iter().map(|c| c.callback_type).collect::<Vec<_>>()
     );
 }
+
+/// 连续多次执行同一个真实 BOF：验证导出解析缓存、单块节映像分配与释放路径在
+/// 重复调用下保持稳定（无符号丢失、无分配失败）。
+#[cfg(windows)]
+#[test]
+fn rportfwd_object_repeated_execution_is_stable() {
+    let obj = include_bytes!("../bofs/rportfwd/rportfwd.o");
+    for run in 0..5 {
+        let result = coffee_execute("go", obj, &[], false);
+        assert!(
+            !result.callbacks.iter().any(|c| {
+                c.callback_type == BOF_SYMBOL_NOT_FOUND || c.callback_type == BOF_COULD_NOT_RUN
+            }),
+            "run {run} failed: {:?}",
+            result.callbacks.iter().map(|c| c.callback_type).collect::<Vec<_>>()
+        );
+    }
+}
