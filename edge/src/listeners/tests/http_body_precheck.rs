@@ -85,7 +85,7 @@ async fn http_listener_rejects_demon_packet_at_pre_filter() -> Result<(), Box<dy
     // Send a valid Demon init packet — non-legacy listener must reject it.
     let response = Client::new()
         .post(format!("http://127.0.0.1:{port}/"))
-        .body(valid_demon_init_body(0x9999_AAAA, key, iv))
+        .body(legacy_demon_init_body(0x9999_AAAA, key, iv))
         .send()
         .await?;
 

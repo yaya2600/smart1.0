@@ -14,7 +14,7 @@ use std::time::Duration;
 use super::{ListenerManager, ListenerManagerError, ListenerStatus, ListenerSummary};
 use red_cell_common::AgentEncryptionInfo;
 use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH, encrypt_agent_data};
-use red_cell_common::demon::{DemonCommand, DemonEnvelope};
+use red_cell_common::demon::{ArchonEnvelope, DemonCommand, DemonEnvelope};
 use red_cell_common::operator::ListenerInfo;
 use red_cell_common::{HttpListenerConfig, ListenerConfig, ListenerProtocol};
 use reqwest::Client;
@@ -25,6 +25,10 @@ use smartlink_core::SocketRelayManager;
 use smartlink_core::database::PersistedListenerState;
 use tokio::time::sleep;
 use zeroize::Zeroizing;
+
+/// 测试用 Archon 每构建随机魔数；所有 HTTP 监听器现强制 Archon 头部布局
+/// （size | agent_id | magic），init / callback / reconnect 必须使用同一个魔数。
+const TEST_ARCHON_MAGIC: u32 = 0xA5A5_5A5A;
 
 /// Generate a non-degenerate test key from a seed byte.
 fn test_key(seed: u8) -> [u8; AGENT_KEY_LENGTH] {
@@ -251,9 +255,9 @@ fn valid_demon_request_body(agent_id: u32) -> Vec<u8> {
     ]
     .concat();
 
-    DemonEnvelope::new(agent_id, payload)
+    ArchonEnvelope::new(agent_id, TEST_ARCHON_MAGIC, payload)
         .unwrap_or_else(|error| {
-            panic!("failed to build valid demon request body: {error}");
+            panic!("failed to build valid archon request body: {error}");
         })
         .to_bytes()
 }
@@ -295,11 +299,12 @@ fn sample_agent_info(
         working_hours: Some(0b101010),
         first_call_in: "2026-03-09T19:00:00Z".to_owned(),
         last_call_in: "2026-03-09T19:01:00Z".to_owned(),
-        archon_magic: None,
+        archon_magic: Some(TEST_ARCHON_MAGIC),
     }
 }
 
-fn valid_demon_init_body(
+/// 构造 Demon INIT 命令的明文载荷（与头布局无关）。
+fn demon_init_payload(
     agent_id: u32,
     key: [u8; AGENT_KEY_LENGTH],
     iv: [u8; AGENT_IV_LENGTH],
@@ -332,17 +337,38 @@ fn valid_demon_init_body(
 
     let encrypted = red_cell_common::crypto::encrypt_agent_data(&key, &iv, &metadata)
         .expect("metadata encryption should succeed");
-    let payload = [
+    [
         u32::from(DemonCommand::DemonInit).to_be_bytes().as_slice(),
         7_u32.to_be_bytes().as_slice(),
         key.as_slice(),
         iv.as_slice(),
         encrypted.as_slice(),
     ]
-    .concat();
+    .concat()
+}
 
+/// 构造 Archon 头布局的 INIT 请求体（当前所有 HTTP 监听器只接受此布局）。
+fn valid_demon_init_body(
+    agent_id: u32,
+    key: [u8; AGENT_KEY_LENGTH],
+    iv: [u8; AGENT_IV_LENGTH],
+) -> Vec<u8> {
+    let payload = demon_init_payload(agent_id, key, iv);
+    ArchonEnvelope::new(agent_id, TEST_ARCHON_MAGIC, payload)
+        .unwrap_or_else(|error| panic!("failed to build archon init request body: {error}"))
+        .to_bytes()
+}
+
+/// 构造旧版 Demon 头布局的 INIT 请求体（0xDEADBEEF 指纹），
+/// 仅供断言非 legacy 监听器必须返回 404 的用例使用。
+fn legacy_demon_init_body(
+    agent_id: u32,
+    key: [u8; AGENT_KEY_LENGTH],
+    iv: [u8; AGENT_IV_LENGTH],
+) -> Vec<u8> {
+    let payload = demon_init_payload(agent_id, key, iv);
     DemonEnvelope::new(agent_id, payload)
-        .unwrap_or_else(|error| panic!("failed to build demon init request body: {error}"))
+        .unwrap_or_else(|error| panic!("failed to build legacy demon init request body: {error}"))
         .to_bytes()
 }
 
@@ -406,8 +432,8 @@ fn valid_demon_multi_callback_body(
         [first.0.to_be_bytes().as_slice(), first.1.to_be_bytes().as_slice(), encrypted.as_slice()]
             .concat();
 
-    DemonEnvelope::new(agent_id, payload)
-        .unwrap_or_else(|error| panic!("failed to build demon callback request body: {error}"))
+    ArchonEnvelope::new(agent_id, TEST_ARCHON_MAGIC, payload)
+        .unwrap_or_else(|error| panic!("failed to build archon callback request body: {error}"))
         .to_bytes()
 }
 
@@ -424,11 +450,12 @@ fn add_length_prefixed_utf16(buf: &mut Vec<u8>, value: &str) {
 }
 
 fn add_checkin_u32(buf: &mut Vec<u8>, value: u32) {
-    buf.extend_from_slice(&value.to_le_bytes());
+    // Archon / Demon 的 CHECKIN 内层数值字段为大端（PayloadEndian::Be）。
+    buf.extend_from_slice(&value.to_be_bytes());
 }
 
 fn add_checkin_u64(buf: &mut Vec<u8>, value: u64) {
-    buf.extend_from_slice(&value.to_le_bytes());
+    buf.extend_from_slice(&value.to_be_bytes());
 }
 
 fn add_checkin_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {

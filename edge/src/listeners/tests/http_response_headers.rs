@@ -1,7 +1,7 @@
 use super::*;
 use axum::http::StatusCode;
 use red_cell_common::HttpListenerResponseConfig;
-use red_cell_common::crypto::decrypt_agent_data_at_offset;
+use red_cell_common::crypto::{ctr_blocks_for_len, decrypt_agent_data_at_offset};
 use red_cell_common::demon::{DemonCommand, DemonMessage};
 
 #[tokio::test]
@@ -157,11 +157,13 @@ async fn http_listener_reconnect_ack_does_not_advance_ctr_offset()
 
     assert_eq!(reconnect_response.status(), StatusCode::OK);
     let reconnect_bytes = reconnect_response.bytes().await?;
-    // Legacy mode: reconnect ACK also uses offset 0.
-    let decrypted = decrypt_agent_data_at_offset(&key, &iv, 0, &reconnect_bytes)?;
+    // Archon 单调 CTR：init ACK 的 4 字节已把偏移推进 1 个块；reconnect ACK 在
+    // 当前偏移加密但不再推进，所以用偏移 1 能解出 agent_id，注册表偏移保持 1。
+    let reconnect_offset = ctr_blocks_for_len(4);
+    let decrypted = decrypt_agent_data_at_offset(&key, &iv, reconnect_offset, &reconnect_bytes)?;
 
     assert_eq!(decrypted.as_slice(), &agent_id.to_le_bytes());
-    assert_eq!(registry.ctr_offset(agent_id).await?, 0);
+    assert_eq!(registry.ctr_offset(agent_id).await?, reconnect_offset);
 
     manager.stop("edge-http-reconnect").await?;
     Ok(())
