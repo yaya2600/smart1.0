@@ -75,13 +75,20 @@ impl CommandDispatcher {
     ) {
         if include_get_job {
             let get_job_registry = registry.clone();
+            let get_job_events = events.clone();
             self.register_handler(
                 u32::from(DemonCommand::CommandGetJob),
                 move |agent_id, request_id, _| {
                     let registry = get_job_registry.clone();
+                    let events = get_job_events.clone();
                     Box::pin(async move {
-                        super::dispatcher_runtime::handle_get_job(&registry, agent_id, request_id)
-                            .await
+                        super::dispatcher_runtime::handle_get_job_with_events(
+                            &registry,
+                            Some(&events),
+                            agent_id,
+                            request_id,
+                        )
+                        .await
                     })
                 },
             );

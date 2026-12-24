@@ -123,6 +123,31 @@ const SCREEN_MIN_BITRATE_BPS: u32 = 1_500_000;
 /// 链路出现丢包或背压时自适应码控会自动快速回落。
 const SCREEN_MAX_BITRATE_BPS: u32 = 16_000_000;
 
+/// 码率参考基准分辨率像素数：1080p（1920 × 1080）。
+const BITRATE_REFERENCE_PIXELS: f64 = 1920.0 * 1080.0;
+
+/// 码率参考基准帧率：60 fps（对应 `DEFAULT_BITRATE_BPS` = 8 Mbps）。
+const BITRATE_REFERENCE_FPS: f64 = 60.0;
+
+/// 像素量缩放幂次：H.264 所需码率随像素数次线性增长（约 0.75 次方）。
+const BITRATE_PIXEL_EXPONENT: f64 = 0.75;
+
+/// 帧率缩放幂次：帧率翻倍时帧间冗余提高，码率约按 0.5 次方增长。
+const BITRATE_FPS_EXPONENT: f64 = 0.5;
+
+/// 按实际输出分辨率与目标帧率计算合理的初始目标码率（bit/s）。
+///
+/// 以 1080p60 = 8 Mbps 为锚点：720p30 约 3.1 Mbps（省带宽、缩 IDR 体积），
+/// 1080p90 约 9.8 Mbps，2K/4K60 最高 16 Mbps（保小字清晰）。
+fn recommended_bitrate_bps(width: u32, height: u32, fps: u32) -> u32 {
+    let pixels =
+        f64::from(width.max(MIN_NV12_DIMENSION)) * f64::from(height.max(MIN_NV12_DIMENSION));
+    let pixel_scale = (pixels / BITRATE_REFERENCE_PIXELS).powf(BITRATE_PIXEL_EXPONENT);
+    let fps_scale = (f64::from(fps.max(1)) / BITRATE_REFERENCE_FPS).powf(BITRATE_FPS_EXPONENT);
+    let raw = (f64::from(DEFAULT_BITRATE_BPS) * pixel_scale * fps_scale).round() as u32;
+    raw.clamp(SCREEN_MIN_BITRATE_BPS, SCREEN_MAX_BITRATE_BPS)
+}
+
 /// 每次升码率的乘数。
 ///
 /// 取 1.1 是「慢升」：升得太快会把刚探测到的余量一次吃光，随后立刻
@@ -520,6 +545,30 @@ impl CaptureBackend {
             Self::Gdi(_) => "gdi",
         }
     }
+
+    /// 当前采集的显示器下标（0=主屏）；非 DXGI 兜底后端恒返回 0。
+    fn monitor_index(&self) -> u8 {
+        match self {
+            Self::Dxgi(capture) => u8::try_from(capture.monitor_index()).unwrap_or(0),
+            Self::Wgc(_) | Self::Gdi(_) => 0,
+        }
+    }
+
+    /// 检测到的显示器总数；非 DXGI 兜底后端恒返回 1。
+    fn monitor_count(&self) -> u8 {
+        match self {
+            Self::Dxgi(capture) => u8::try_from(capture.monitor_count()).unwrap_or(1).max(1),
+            Self::Wgc(_) | Self::Gdi(_) => 1,
+        }
+    }
+
+    /// 当前显示器在虚拟桌面坐标系中的矩形区域（供 2600 输入坐标映射）。
+    fn desktop_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        match self {
+            Self::Dxgi(capture) => Some(capture.desktop_rect().as_tuple()),
+            Self::Wgc(_) | Self::Gdi(_) => None,
+        }
+    }
 }
 
 /// 帧转换器：DXGI 路径走 GPU，GDI 路径走 CPU。
@@ -591,11 +640,12 @@ fn build_components(
     target_fps: u32,
     max_output_height: Option<u32>,
 ) -> Result<(FrameConverter, ScreenEncoder), ScreenStreamError> {
+    // 传 0 让底层按实际输出分辨率 × 目标帧率自动计算最匹配的初始码率。
     build_components_at_bitrate(
         capture,
         force_software,
         allow_zero_copy,
-        DEFAULT_BITRATE_BPS,
+        0,
         target_fps,
         max_output_height,
     )
@@ -648,6 +698,11 @@ fn build_components_at_bitrate(
                     out_height,
                 )?
             };
+            let bitrate_bps = if bitrate_bps == 0 {
+                recommended_bitrate_bps(converter.width(), converter.height(), target_fps)
+            } else {
+                bitrate_bps
+            };
             let config = MfEncoderConfig::new(
                 converter.width(),
                 converter.height(),
@@ -669,6 +724,11 @@ fn build_components_at_bitrate(
         }
         // WGC 和 GDI 的像素最终都在 CPU 内存里，走同一条转换与软件编码链路。
         CaptureBackend::Wgc(_) | CaptureBackend::Gdi(_) => {
+            let bitrate_bps = if bitrate_bps == 0 {
+                recommended_bitrate_bps(width, height, target_fps)
+            } else {
+                bitrate_bps
+            };
             let config = MfEncoderConfig::new(width, height, target_fps, bitrate_bps);
             let converter = Nv12CpuConverter::new(width, height)?;
             let encoder = ScreenEncoder::new_software(capture.device(), capture.context(), config)?;
@@ -683,7 +743,7 @@ fn build_components_at_bitrate(
 /// 的降级顺序。失败原因必须完整记日志：现场就是靠 `0x887A0004` 才定位到
 /// Basic Display Adapter 不支持 Desktop Duplication；WGC 在虚拟机上实测
 /// 单帧回读约 6 ms，比 GDI 的 160 ms 快约 25 倍。
-fn create_capture_backend() -> Result<CaptureBackend, ScreenStreamError> {
+fn create_capture_backend(monitor_index: usize) -> Result<CaptureBackend, ScreenStreamError> {
     // 排障开关：真机 DXGI 正常时也要能单独验证降级链路，
     // 否则兜底代码只有到虚拟机上才会第一次执行。
     match std::env::var("SPECTER_SCREEN_CAPTURE") {
@@ -698,7 +758,7 @@ fn create_capture_backend() -> Result<CaptureBackend, ScreenStreamError> {
         _ => {}
     }
 
-    match DxgiCapture::new() {
+    match DxgiCapture::new_for_monitor(monitor_index) {
         Ok(capture) => Ok(CaptureBackend::Dxgi(capture)),
         Err(error) => {
             warn!(
@@ -981,6 +1041,8 @@ pub struct ScreenStreamer {
     current_resolution_tier: ResolutionTier,
     /// 用户主动指定的最大输出高度（像素，例如 1080 或 720）；`None` 表示原生分辨率。
     max_output_height: Option<u32>,
+    /// 当前采集的目标显示器下标（0=主屏，1..N=副屏）。
+    monitor_index: u8,
     /// 上一次分辨率评估时刻；与码率评估共用同一个 2 秒节拍。
     last_resolution_eval: Instant,
     /// 连续「干净窗口」计数，升分辨率需要攒够 6 个。
@@ -1060,14 +1122,25 @@ impl ScreenStreamer {
         Self::new_with_options(target_fps, None)
     }
 
-    /// 按指定目标帧率与最大输出高度创建完整管道。
+    /// 按指定目标帧率与最大输出高度创建完整管道（默认主屏 0）。
     pub fn new_with_options(
         target_fps: u32,
         max_output_height: Option<u32>,
     ) -> Result<Self, ScreenStreamError> {
+        Self::new_with_monitor(target_fps, max_output_height, 0)
+    }
+
+    /// 按指定目标帧率、最大输出高度与显示器下标创建完整管道。
+    pub fn new_with_monitor(
+        target_fps: u32,
+        max_output_height: Option<u32>,
+        monitor_index: u8,
+    ) -> Result<Self, ScreenStreamError> {
         let target_fps = target_fps.max(1);
         // 先试 DXGI；虚拟机 / Basic Display Adapter 会自动落到 GDI 兜底。
-        let capture = create_capture_backend()?;
+        let capture = create_capture_backend(usize::from(monitor_index))?;
+        let actual_monitor_index = capture.monitor_index();
+        crate::dispatch::input::set_active_monitor_rect(capture.desktop_rect());
         let (converter, mut encoder) =
             build_components(&capture, false, true, target_fps, max_output_height)?;
         encoder.request_keyframe();
@@ -1077,6 +1150,8 @@ impl ScreenStreamer {
             height = converter.height(),
             target_fps,
             max_output_height = ?max_output_height,
+            monitor_index = actual_monitor_index,
+            monitor_count = capture.monitor_count(),
             capture = capture.kind(),
             converter = converter.kind(),
             hardware = encoder.is_hardware(),
@@ -1088,6 +1163,8 @@ impl ScreenStreamer {
         // 复送上限按编码后端分档；先建好节拍器再整体移动进结构体。
         let static_refresh =
             StaticRefreshPacer::with_repeat_limit(repeat_limit_for_encoder(encoder.is_amf()));
+        let initial_bitrate_bps =
+            recommended_bitrate_bps(converter.width(), converter.height(), target_fps);
 
         let now = Instant::now();
         Ok(Self {
@@ -1157,7 +1234,7 @@ impl ScreenStreamer {
             // 首帧已经请求 IDR，视为在途，第一次提交不会被背压判据拦下。
             keyframe_requested: true,
             keyframe_requested_at_us: Some(0),
-            current_bitrate_bps: DEFAULT_BITRATE_BPS,
+            current_bitrate_bps: initial_bitrate_bps,
             last_bitrate_eval: now,
             last_bitrate_send_failures: 0,
             last_bitrate_dropped_frames: 0,
@@ -1168,6 +1245,7 @@ impl ScreenStreamer {
             // 自适应分辨率从原生档位起步，第一次评估至少在 2 秒之后。
             current_resolution_tier: ResolutionTier::Native,
             max_output_height,
+            monitor_index: actual_monitor_index,
             last_resolution_eval: now,
             resolution_clean_windows: 0,
             // 启动时编码器刚建好，按「刚重建过」处理，先给足预热时间。
@@ -1197,12 +1275,19 @@ impl ScreenStreamer {
         let previous_fps = self.target_fps;
         self.target_fps = fps;
         self.target_interval = Duration::from_micros(1_000_000 / u64::from(fps));
-        if let Err(error) = self.rebuild_encoder_at_bitrate(self.current_bitrate_bps) {
+        let next_bitrate =
+            recommended_bitrate_bps(self.converter.width(), self.converter.height(), fps);
+        if let Err(error) = self.rebuild_encoder_at_bitrate(next_bitrate) {
             self.target_fps = previous_fps;
             self.target_interval = Duration::from_micros(1_000_000 / u64::from(previous_fps));
             return Err(error);
         }
-        info!(previous_fps, target_fps = fps, "屏幕流目标帧率已动态切换");
+        info!(
+            previous_fps,
+            target_fps = fps,
+            bitrate_bps = next_bitrate,
+            "屏幕流目标帧率已动态切换"
+        );
         Ok(())
     }
 
@@ -2105,7 +2190,8 @@ impl ScreenStreamer {
         // 已经在软件编码的链路上继续保持软件编码，别把踩过的硬件兼容
         // 问题带回来；硬件链路上缩小分辨率不影响硬件编码可用性。
         let use_hardware = self.encoder.is_hardware();
-        let config = MfEncoderConfig::new(width, height, self.target_fps, self.current_bitrate_bps);
+        let next_bitrate = recommended_bitrate_bps(width, height, self.target_fps);
+        let config = MfEncoderConfig::new(width, height, self.target_fps, next_bitrate);
         let mut encoder = if use_hardware {
             ScreenEncoder::new_with_options(
                 self.capture.device(),
@@ -2120,6 +2206,7 @@ impl ScreenStreamer {
 
         self.converter = FrameConverter::Gpu(converter);
         self.encoder = encoder;
+        self.current_bitrate_bps = next_bitrate;
         self.current_resolution_tier = tier;
         // 记录升档重建时刻，冷却期内不再触发下一次自适应重建。
         self.last_adaptive_rebuild_at = Instant::now();
@@ -2207,7 +2294,8 @@ impl ScreenStreamer {
         // 先全部建好再替换：中途失败时旧管道仍然完整，不会留下
         // 「采集器新、转换器旧」的半成品状态。重建同样走「DXGI 优先、
         // GDI 兜底」，避免现场偶发的设备创建失败把整条流打死。
-        let capture = create_capture_backend()?;
+        let capture = create_capture_backend(usize::from(self.monitor_index))?;
+        let actual_monitor_index = capture.monitor_index();
         let (converter, mut encoder) = build_components(
             &capture,
             force_software,
@@ -2217,6 +2305,8 @@ impl ScreenStreamer {
         )?;
         encoder.request_keyframe();
 
+        self.monitor_index = actual_monitor_index;
+        crate::dispatch::input::set_active_monitor_rect(capture.desktop_rect());
         self.capture = capture;
         self.converter = converter;
         self.encoder = encoder;
@@ -2560,6 +2650,51 @@ impl ScreenStreamer {
     /// 当前编码码率，单位 bit/s。
     pub fn bitrate_bps(&self) -> u32 {
         self.current_bitrate_bps
+    }
+
+    /// 当前采集的显示器下标（0=主屏，1..N=副屏）。
+    pub fn monitor_index(&self) -> u8 {
+        self.capture.monitor_index()
+    }
+
+    /// 当前目标机检测到的显示器总数（至少为 1）。
+    pub fn monitor_count(&self) -> u8 {
+        self.capture.monitor_count()
+    }
+
+    /// 运行中热切换采集的显示器（0=主屏，1..N=副屏），并同步刷新鼠标坐标映射区域。
+    pub fn set_monitor_index(&mut self, monitor_index: u8) -> Result<(), ScreenStreamError> {
+        if self.monitor_index == monitor_index {
+            return Ok(());
+        }
+        let previous = self.monitor_index;
+        self.monitor_index = monitor_index;
+        let force_software = !self.encoder.is_hardware();
+        if let Err(error) = self.rebuild_pipeline(force_software) {
+            self.monitor_index = previous;
+            return Err(error);
+        }
+        self.current_bitrate_bps = recommended_bitrate_bps(
+            self.converter.width(),
+            self.converter.height(),
+            self.target_fps,
+        );
+        info!(
+            previous_monitor = previous,
+            monitor_index = self.monitor_index,
+            monitor_count = self.monitor_count(),
+            width = self.converter.width(),
+            height = self.converter.height(),
+            "屏幕流已热切换显示器"
+        );
+        Ok(())
+    }
+}
+
+impl Drop for ScreenStreamer {
+    fn drop(&mut self) {
+        // 停止推流后清空活动显示器矩形，避免后续单点输入被旧屏幕区域约束。
+        crate::dispatch::input::set_active_monitor_rect(None);
     }
 }
 
@@ -3100,5 +3235,23 @@ mod tests {
         assert_eq!(apply_max_height_cap(1920, 1080, Some(1080)), (1920, 1080));
         assert_eq!(apply_max_height_cap(1366, 768, Some(1080)), (1366, 768));
         assert_eq!(apply_max_height_cap(1920, 1080, Some(720)), (1280, 720));
+    }
+
+    /// 推荐初始码率随分辨率与帧率单调增长并落在合法上下界内。
+    #[test]
+    fn recommended_bitrate_scales_with_resolution_and_fps() {
+        let p720_30 = recommended_bitrate_bps(1280, 720, 30);
+        let p720_60 = recommended_bitrate_bps(1280, 720, 60);
+        let p1080_60 = recommended_bitrate_bps(1920, 1080, 60);
+        let p1080_90 = recommended_bitrate_bps(1920, 1080, 90);
+        let p4k_60 = recommended_bitrate_bps(3840, 2160, 60);
+
+        assert!(p720_30 >= SCREEN_MIN_BITRATE_BPS);
+        assert!(p720_30 < p720_60);
+        assert!(p720_60 < p1080_60);
+        assert_eq!(p1080_60, DEFAULT_BITRATE_BPS);
+        assert!(p1080_60 < p1080_90);
+        assert!(p1080_90 <= p4k_60);
+        assert_eq!(p4k_60, SCREEN_MAX_BITRATE_BPS);
     }
 }

@@ -656,10 +656,20 @@ export function FileBrowser({ agentId, active = true }: FileBrowserProps) {
 
   // ── 底部状态条进度计算 ───────────────────────────────────────────────────────
   const activeProgress = useMemo(() => {
+    const speedPart =
+      transfer.speedBytesPerSec && transfer.speedBytesPerSec > 0
+        ? ` · ${formatBytes(transfer.speedBytesPerSec)}/s`
+        : "";
     if (transfer.busy === "upload" && transfer.uploadPercent !== null) {
+      const p = transfer.progress;
+      const bytesPart =
+        p && p.totalBytes > 0
+          ? ` · ${formatBytes(p.transferredBytes)} / ${formatBytes(p.totalBytes)}`
+          : "";
+      const percent = p && p.totalBytes > 0 ? p.percent : transfer.uploadPercent;
       return {
-        label: `上传中 ${transfer.uploadPercent}%${transfer.uploadLabel ? ` · ${transfer.uploadLabel}` : ""}`,
-        percent: transfer.uploadPercent,
+        label: `上传中 ${percent}%${bytesPart}${speedPart}${transfer.uploadLabel ? ` · ${transfer.uploadLabel}` : ""}`,
+        percent,
         failed: false,
       };
     }
@@ -672,13 +682,13 @@ export function FileBrowser({ agentId, active = true }: FileBrowserProps) {
             ? ` · ${p.label}`
             : "";
       return {
-        label: `下载中 ${p.percent}%${bytesPart}`,
+        label: `下载中 ${p.percent}%${bytesPart}${speedPart}`,
         percent: p.totalBytes > 0 ? p.percent : 100,
         failed: p.failed,
       };
     }
     return null;
-  }, [transfer.busy, transfer.progress, transfer.uploadLabel, transfer.uploadPercent]);
+  }, [transfer.busy, transfer.progress, transfer.speedBytesPerSec, transfer.uploadLabel, transfer.uploadPercent]);
 
   const historyCount = transfer.history.records.length;
   const remoteBannerError = remotePane.error ?? sessionsError;
@@ -1004,6 +1014,18 @@ export function FileBrowser({ agentId, active = true }: FileBrowserProps) {
               />
             </div>
             <span className="sftp-progress-text">{activeProgress.label}</span>
+            {transfer.canCancel ? (
+              <Button
+                variant="danger-soft"
+                size="sm"
+                type="button"
+                className="h-5 shrink-0 px-2 text-[11px]"
+                onClick={transfer.cancelTransfer}
+                title="取消当前文件传输并清理未派发分块"
+              >
+                取消
+              </Button>
+            ) : null}
           </div>
         ) : (
           <span className="sftp-status-hint">

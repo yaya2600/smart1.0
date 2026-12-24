@@ -332,7 +332,7 @@ impl MfEncoderConfig {
         if self.width == 0 || self.height == 0 {
             return Err(MfEncoderError::InvalidConfig("宽高不能为 0"));
         }
-        if self.width % 2 != 0 || self.height % 2 != 0 {
+        if !self.width.is_multiple_of(2) || !self.height.is_multiple_of(2) {
             return Err(MfEncoderError::InvalidConfig("NV12 要求宽高都是偶数"));
         }
         if self.fps == 0 || self.fps > MAX_FPS {

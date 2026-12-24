@@ -199,3 +199,18 @@ test("启动载荷追加可选 maxHeight 分辨率编码字节（0=原画、1=10
     [0x01, 0, 0, 0, 60, 2],
   );
 });
+
+test("启动载荷追加可选 monitorIndex 显示器下标字节（0=屏1、1=屏2）", () => {
+  assert.deepEqual(
+    Array.from(buildScreenStreamPayload(true, { port: 2601, host: "hi" }, 60, 1080, 1)),
+    [0x01, 0x0a, 0x29, 2, 0x68, 0x69, 60, 1, 1],
+  );
+  assert.deepEqual(
+    Array.from(buildScreenStreamPayload(true, undefined, undefined, undefined, 2)),
+    [0x01, 0, 0, 0, 60, 0, 2],
+  );
+  expectRangeError(
+    () => buildScreenStreamPayload(true, { port: 2601 }, 60, 0, 16),
+    "显示器下标 16",
+  );
+});

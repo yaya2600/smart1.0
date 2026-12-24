@@ -169,10 +169,10 @@ pub mod native {
             let luid = unsafe { *luid_list.add(i as usize) };
 
             // If filtering by LUID, skip non-matching sessions.
-            if let Some(target) = target_luid {
-                if luid.LowPart != target {
-                    continue;
-                }
+            if let Some(target) = target_luid
+                && luid.LowPart != target
+            {
+                continue;
             }
 
             if let Ok(session) = collect_session(lsa_handle, kerb_package_id, &luid) {

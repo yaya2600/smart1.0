@@ -4,7 +4,7 @@
 //! 嵌入统一工作台时由 `SessionStatusBar` 内联渲染，与「AGENT / 主机 / 就绪 / 提示」
 //! 合并成单行状态条，不再底部叠两行浪费屏幕空间。
 
-import type { EncodeBackendMode, ScreenStats } from "../../lib/useScreenStream";
+import type { EncodeBackendMode, ScreenStats, ScreenUdpMetrics } from "../../lib/useScreenStream";
 import { formatCodecLabel } from "../../lib/screenDecoder";
 import { formatBytes } from "../../lib/payloadFormat";
 
@@ -20,6 +20,8 @@ export interface ScreenFooterProps {
   stats: ScreenStats;
   /** 首帧耗时文案（如 `123 ms`）；未收到帧时由页面传 `--`。 */
   firstFrameText: string;
+  /** 屏幕 UDP 实时传输遥测（含往返延迟 RTT 与 FEC/NACK 计数）。 */
+  udpMetrics?: ScreenUdpMetrics | null;
 }
 
 /** 拼接可读编码文案，如 `H.264 硬件 (High@5.0)` 或 `H.264 软件 (Main@4.0)`。 */
@@ -48,16 +50,36 @@ export function ScreenFooterInline({
   decodeText,
   stats,
   firstFrameText,
+  udpMetrics = null,
 }: ScreenFooterProps) {
   const encodeSummary = formatEncodeSummary(codec, encoderMode);
   const encodeTitle = codec
     ? `编码格式：${encodeSummary}（WebCodecs 参数 ${codec}）`
     : "尚未收到关键帧 SPS";
+  const resolutionText =
+    stats.width && stats.height ? `${stats.width}×${stats.height}` : "--";
+  const latencyText =
+    udpMetrics?.udpActive
+      ? udpMetrics.rttMs !== null
+        ? `${udpMetrics.rttMs} ms`
+        : "UDP"
+      : "--";
+  const latencyTitle = udpMetrics?.udpActive
+    ? `UDP/KCP 实时通道活跃 · RTT ${udpMetrics.rttMs !== null ? `${udpMetrics.rttMs} ms` : "采样中"} · FEC 救回 ${udpMetrics.fecRecoveries} · NACK ${udpMetrics.nacksSent} · UDP 丢帧 ${udpMetrics.framesDropped}`
+    : "当前未走 UDP 实时通道或尚未建链";
   return (
     <span className="workbench-status-metrics tabular-nums">
       <span title={encodeTitle}>
         编码 <span className="mono">{encodeSummary}</span>
         <span className="screen-foot-weak"> / 解码 {decodeText}</span>
+      </span>
+      <span className="status-sep" aria-hidden="true" />
+      <span title="当前实际解码输出分辨率（切分辨率档位或切屏后实时刷新）">
+        分辨率 <span className="mono">{resolutionText}</span>
+      </span>
+      <span className="status-sep" aria-hidden="true" />
+      <span title={latencyTitle}>
+        延迟 <span className="mono">{latencyText}</span>
       </span>
       <span className="status-sep" aria-hidden="true" />
       <span>

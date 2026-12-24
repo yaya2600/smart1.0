@@ -214,6 +214,24 @@ fn parse_screen_max_height(payload: &[u8]) -> Option<Option<u32>> {
     }
 }
 
+/// 从 2590 启动载荷尾部解析可选的显示器下标（0=主屏，1..15=副屏）。
+///
+/// 布局：`...[4+host_len]=fps [4+host_len+1]=res_code [4+host_len+2]=monitor_index`。
+/// 老版本 master 不带该字节，返回 `None` 后沿用当前值或默认主屏 0。
+fn parse_screen_monitor_index(payload: &[u8]) -> Option<u8> {
+    const MAX_MONITOR_INDEX: u8 = 15;
+    if payload.first().copied() != Some(SCREEN_ACTION_START) {
+        return None;
+    }
+    if payload.len() <= SCREEN_START_HEADER_LEN {
+        return None;
+    }
+    let host_len = usize::from(payload[3]);
+    let mon_offset = SCREEN_START_HEADER_LEN.checked_add(host_len)?.checked_add(2)?;
+    let raw = *payload.get(mon_offset)?;
+    (raw <= MAX_MONITOR_INDEX).then_some(raw)
+}
+
 /// 推流开始时请求 1 ms 系统定时器粒度。
 ///
 /// 只调整当前进程的计时精度；系统不支持时返回非 0，推流仍可继续，
@@ -264,6 +282,8 @@ enum ScreenWorkerCommand {
     SetFps(u32),
     /// 运行中热切换最大输出高度（`None`=原画，`Some(1080)`/`Some(720)`）。
     SetMaxHeight(Option<u32>),
+    /// 运行中热切换采集的目标显示器（0=主屏，1..N=副屏）。
+    SetMonitor(u8),
     /// 主循环刚向共享 KCP 会话写入了回调包，立刻唤醒线程把 UDP 数据报冲刷出去。
     FlushKcp,
     /// 优雅停止推流并释放 DXGI/MF 与 UDP 套接字。
@@ -286,6 +306,8 @@ pub(super) struct ScreenWorkerHandle {
     target_fps: u32,
     /// 最近一次下发给线程的最大输出高度，用于重复命令去重。
     max_output_height: Option<u32>,
+    /// 最近一次下发给线程的显示器下标，用于重复命令去重。
+    monitor_index: u8,
     /// 操作系统线程句柄；停流或 `Drop` 时 join 回收，避免 COM 资源悬挂。
     join: Option<std::thread::JoinHandle<()>>,
 }
@@ -359,6 +381,15 @@ impl ScreenWorkerHandle {
         }
         self.max_output_height = max_height;
         let _ = self.cmd_tx.send(ScreenWorkerCommand::SetMaxHeight(max_height));
+    }
+
+    /// 热切换推流线程的目标显示器下标。
+    fn set_monitor_index(&mut self, monitor_index: u8) {
+        if self.monitor_index == monitor_index {
+            return;
+        }
+        self.monitor_index = monitor_index;
+        let _ = self.cmd_tx.send(ScreenWorkerCommand::SetMonitor(monitor_index));
     }
 
     /// 通知推流线程退出并同步等待其释放资源。
@@ -448,6 +479,7 @@ fn spawn_screen_worker(
     request_id: u32,
     initial_fps: u32,
     initial_max_height: Option<u32>,
+    initial_monitor_index: u8,
     udp: super::screen_udp::ScreenUdpTransport,
 ) -> std::io::Result<ScreenWorkerHandle> {
     let kcp = udp.kcp_session();
@@ -461,6 +493,7 @@ fn spawn_screen_worker(
                 request_id,
                 initial_fps,
                 initial_max_height,
+                initial_monitor_index,
                 udp,
                 cmd_rx,
                 worker_alive,
@@ -474,6 +507,7 @@ fn spawn_screen_worker(
         alive,
         target_fps: initial_fps,
         max_output_height: initial_max_height,
+        monitor_index: initial_monitor_index,
         join: Some(join),
     })
 }
@@ -484,6 +518,7 @@ fn run_screen_worker_thread(
     request_id: u32,
     mut current_fps: u32,
     initial_max_height: Option<u32>,
+    initial_monitor_index: u8,
     mut udp: super::screen_udp::ScreenUdpTransport,
     cmd_rx: std_mpsc::Receiver<ScreenWorkerCommand>,
     alive: Arc<AtomicBool>,
@@ -493,13 +528,24 @@ fn run_screen_worker_thread(
     let _alive_guard = AliveGuard(alive);
     let _timer_guard = HighResTimerGuard::enter();
 
-    let mut streamer = match ScreenStreamer::new_with_options(current_fps, initial_max_height) {
+    let mut streamer = match ScreenStreamer::new_with_monitor(
+        current_fps,
+        initial_max_height,
+        initial_monitor_index,
+    ) {
         Ok(streamer) => streamer,
         Err(error) => {
             warn!(request_id, %error, "屏幕流独立线程启动失败（采集器/编码器不可用）");
             return;
         }
     };
+
+    // 推流建链后立即上报当前显示器总数与活动屏下标，供前端顶栏展示切屏按钮。
+    let _ = udp.send_kcp_channel(
+        super::kcp_channels::KCP_CHAN_RTT_PROBE,
+        0,
+        &[streamer.monitor_count(), streamer.monitor_index()],
+    );
 
     let mut interval = frame_interval(current_fps);
     let mut acquire_wait_ms = stream_acquire_wait_ms(interval);
@@ -574,6 +620,35 @@ fn run_screen_worker_thread(
                                     max_output_height = ?new_max_height,
                                     %error,
                                     "屏幕流独立线程热切换分辨率档位失败"
+                                );
+                            }
+                        }
+                    }
+                }
+                Ok(ScreenWorkerCommand::SetMonitor(new_monitor)) => {
+                    if streamer.monitor_index() != new_monitor {
+                        match streamer.set_monitor_index(new_monitor) {
+                            Ok(()) => {
+                                let _ = udp.send_kcp_channel(
+                                    super::kcp_channels::KCP_CHAN_RTT_PROBE,
+                                    0,
+                                    &[streamer.monitor_count(), streamer.monitor_index()],
+                                );
+                                info!(
+                                    request_id,
+                                    monitor_index = streamer.monitor_index(),
+                                    monitor_count = streamer.monitor_count(),
+                                    width = streamer.width(),
+                                    height = streamer.height(),
+                                    "屏幕流独立线程已热切换显示器"
+                                );
+                            }
+                            Err(error) => {
+                                warn!(
+                                    request_id,
+                                    monitor_index = new_monitor,
+                                    %error,
+                                    "屏幕流独立线程热切换显示器失败"
                                 );
                             }
                         }
@@ -691,6 +766,26 @@ fn run_screen_worker_thread(
                         }
                         break;
                     }
+                    Ok(ScreenWorkerCommand::SetMonitor(new_monitor)) => {
+                        if streamer.monitor_index() != new_monitor
+                            && streamer.set_monitor_index(new_monitor).is_ok()
+                        {
+                            let _ = udp.send_kcp_channel(
+                                super::kcp_channels::KCP_CHAN_RTT_PROBE,
+                                0,
+                                &[streamer.monitor_count(), streamer.monitor_index()],
+                            );
+                            info!(
+                                request_id,
+                                monitor_index = streamer.monitor_index(),
+                                monitor_count = streamer.monitor_count(),
+                                width = streamer.width(),
+                                height = streamer.height(),
+                                "屏幕流独立线程已热切换显示器"
+                            );
+                        }
+                        break;
+                    }
                     Err(std_mpsc::RecvTimeoutError::Timeout) => break,
                 }
             }
@@ -795,6 +890,10 @@ impl SpecterAgent {
         if let Some(max_height) = requested_max_height {
             self.screen_max_height = max_height;
         }
+        let requested_monitor = parse_screen_monitor_index(payload);
+        if let Some(monitor_index) = requested_monitor {
+            self.screen_monitor_index = monitor_index;
+        }
 
         if let Some(worker) = self.screen_worker.as_mut() {
             let mut updated = false;
@@ -808,6 +907,12 @@ impl SpecterAgent {
                 && worker.max_output_height != max_height
             {
                 worker.set_max_output_height(max_height);
+                updated = true;
+            }
+            if let Some(monitor_index) = requested_monitor
+                && worker.monitor_index != monitor_index
+            {
+                worker.set_monitor_index(monitor_index);
                 updated = true;
             }
             if !updated {
@@ -853,6 +958,19 @@ impl SpecterAgent {
                     }
                 }
             }
+            if let Some(monitor_index) = requested_monitor
+                && streamer.monitor_index() != monitor_index
+            {
+                match streamer.set_monitor_index(monitor_index) {
+                    Ok(()) => {
+                        info!(request_id, monitor_index, "屏幕流运行中已切换显示器");
+                        updated = true;
+                    }
+                    Err(error) => {
+                        warn!(request_id, monitor_index, %error, "屏幕流热切换显示器失败");
+                    }
+                }
+            }
             if !updated {
                 info!(request_id, "屏幕流已在运行，忽略重复启动");
             }
@@ -861,10 +979,11 @@ impl SpecterAgent {
 
         let fps = self.effective_screen_target_fps();
         let max_height = self.screen_max_height;
+        let monitor_index = self.screen_monitor_index;
 
         // 优先尝试建立 UDP 并交给独立 OS 线程：不受主循环 HTTP checkin / shell / download 阻塞。
         if let Some(udp) = self.try_open_screen_udp(payload) {
-            match spawn_screen_worker(request_id, fps, max_height, udp) {
+            match spawn_screen_worker(request_id, fps, max_height, monitor_index, udp) {
                 Ok(worker) => {
                     self.screen_worker = Some(worker);
                     self.screen_request_id = request_id;
@@ -881,7 +1000,7 @@ impl SpecterAgent {
             }
         }
 
-        match ScreenStreamer::new_with_options(fps, max_height) {
+        match ScreenStreamer::new_with_monitor(fps, max_height, monitor_index) {
             Ok(streamer) => {
                 info!(
                     request_id,

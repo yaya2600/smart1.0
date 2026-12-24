@@ -30,6 +30,26 @@ use super::{Response, error_output_response};
 #[cfg(windows)]
 const CLIPBOARD_BOF_OBJECT: &[u8] = include_bytes!("../../bofs/clipboard/clipboard.o");
 
+/// 屏幕 UDP/KCP 实时剪切板通道直通入口：跳过 BOF 加载直接执行原生 Win32 剪切板操作，
+/// 返回编码后的 2610 响应字节以立刻经 KCP 回传 core。
+pub(crate) fn apply_raw_clipboard_request(payload: &[u8]) -> Option<Vec<u8>> {
+    let request = match clipboard::decode_request(payload) {
+        Ok(request) => request,
+        Err(error) => {
+            warn!(%error, "KCP 实时 2610 剪切板请求解码失败");
+            return None;
+        }
+    };
+    let response = imp::apply(&request);
+    match clipboard::encode_response(&response) {
+        Ok(encoded) => Some(encoded),
+        Err(error) => {
+            warn!(%error, "KCP 实时 2610 剪切板回执编码失败");
+            None
+        }
+    }
+}
+
 /// 处理一条 `CommandClipboard`（2610）任务。
 ///
 /// 解码失败说明服务端和 agent 的协议版本不一致，走 `BeaconOutput` 错误包；

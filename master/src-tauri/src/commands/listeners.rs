@@ -37,6 +37,8 @@ const SESSION_LISTENER_UPDATE: &str = "listener.update";
 const SESSION_LISTENER_DELETE: &str = "listener.delete";
 /// 会话命令名：热加载运行中 HTTPS listener 的证书链与私钥。
 const SESSION_LISTENER_RELOAD_TLS: &str = "listener.reload_tls";
+/// 会话命令名：导出 HTTPS listener 的 PEM 证书正文与默认文件名。
+const SESSION_LISTENER_EXPORT_TLS_CERT: &str = "listener.export_tls_cert";
 
 /// listener 列表。
 ///
@@ -157,6 +159,49 @@ pub async fn listener_pick_tls_file(kind: String) -> Result<Option<String>, Stri
         .await;
 
     Ok(picked.map(|handle| handle.path().display().to_string()))
+}
+
+/// 一键导出指定 HTTPS 监听器的 PEM 证书到本地文件（弹出系统另存为对话框）。
+///
+/// 返回 `{ saved: true, path }` 或 `{ saved: false }`（用户取消）。
+#[tauri::command]
+pub async fn listener_export_tls_cert(
+    state: State<'_, Arc<Core>>,
+    listener_id: String,
+) -> Result<Value, String> {
+    let params =
+        listener_name_param(&listener_id, "listener_export_tls_cert").map_err(to_command_error)?;
+    let dispatch = dispatcher(state.inner());
+    let exported = dispatch
+        .dispatch(session_command(SESSION_LISTENER_EXPORT_TLS_CERT, params))
+        .await
+        .map_err(to_command_error)?;
+
+    let cert_pem = exported
+        .get("cert_pem")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "EXPORT_FAILED: 后端未返回证书 PEM 正文".to_owned())?;
+    let default_name = exported.get("filename").and_then(Value::as_str).unwrap_or("listener.crt");
+
+    let target = rfd::AsyncFileDialog::new()
+        .set_title("导出监听器 TLS 证书 (PEM)")
+        .set_file_name(default_name)
+        .add_filter("PEM 证书 (*.crt, *.pem)", &["crt", "pem"])
+        .add_filter("所有文件", &["*"])
+        .save_file()
+        .await;
+
+    let Some(handle) = target else {
+        return Ok(serde_json::json!({ "saved": false }));
+    };
+
+    let path = handle.path().to_path_buf();
+    std::fs::write(&path, cert_pem.as_bytes())
+        .map_err(|error| format!("EXPORT_FAILED: 写入证书文件失败：{error}"))?;
+    Ok(serde_json::json!({
+        "saved": true,
+        "path": path.display().to_string(),
+    }))
 }
 
 /// 组装一条会话命令；参数统一放在 JSON 对象里。

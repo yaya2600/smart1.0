@@ -46,6 +46,17 @@ pub async fn agent_upload_file(
     state.upload_agent_bytes(&agent_id, &remote_path, &bytes).await.map_err(to_command_error)
 }
 
+/// 取消指定 agent 队列中尚未派发的文件上传分块任务。
+#[tauri::command]
+pub async fn agent_upload_cancel(
+    state: State<'_, Arc<Core>>,
+    agent_id: String,
+    task_id: String,
+) -> Result<Value, String> {
+    let removed = state.cancel_agent_task(&agent_id, &task_id).await.map_err(to_command_error)?;
+    Ok(serde_json::json!({ "cancelled": true, "removedJobs": removed }))
+}
+
 /// 从 agent 下载文件。
 ///
 /// 返回体含 `task_id` 与传输记录；真正的文件字节随后落进 loot 存储。

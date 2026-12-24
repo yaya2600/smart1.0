@@ -12,8 +12,11 @@ use tracing::{info, warn};
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
-/// Default download chunk size for HTTP transport (512 KB, matches Demon).
-pub const DOWNLOAD_CHUNK_SIZE: usize = 0x80000;
+/// Default download chunk size per loop tick (2 MiB, 4x larger than Demon's 512 KB).
+///
+/// 走 KCP 2515 时会自动切成 `MAX_KCP_WRITE_DATA`（~150 KB）子包并受发送队列背压控制；
+/// 走 HTTP 回落时整批合并进单次 POST 发送，大幅降低大文件下载的往返次数。
+pub const DOWNLOAD_CHUNK_SIZE: usize = 2 * 1024 * 1024;
 
 /// Download mode constants matching the Demon wire protocol.
 pub const DOWNLOAD_MODE_OPEN: u32 = 0;
@@ -333,19 +336,22 @@ mod tests {
 
     #[test]
     fn push_chunks_splits_large_file_into_kcp_sized_writes() {
-        // 512 KB 是 HTTP 一轮的读取上限；切成 KCP 子包后应得到 4 条 WRITE
-        // （150380 × 3 + 73148）加 1 条 CLOSE。
+        // 2 MiB 是单轮读取上限；按 MAX_KCP_WRITE_DATA 切分后应得到 ceil(2MiB / 150380) 条 WRITE
+        // 加 1 条 CLOSE。
         let content: Vec<u8> = (0..DOWNLOAD_CHUNK_SIZE).map(|i| (i % 251) as u8).collect();
         let mut tracker = DownloadTracker::new();
         let (file, path) = temp_file_with_content(&content);
         let file_id = tracker.add(file, 77, content.len() as u64);
 
+        let expected_writes = DOWNLOAD_CHUNK_SIZE.div_ceil(MAX_KCP_WRITE_DATA);
+        let expected_last_len = DOWNLOAD_CHUNK_SIZE - (expected_writes - 1) * MAX_KCP_WRITE_DATA;
+
         let fs_cmd_id = 15;
         let packets = tracker.push_chunks(fs_cmd_id);
-        assert_eq!(packets.len(), 5, "512 KB 应切成 4 条 WRITE + 1 条 CLOSE");
+        assert_eq!(packets.len(), expected_writes + 1, "2 MiB 应切成完整 WRITE 子包 + 1 条 CLOSE");
 
         let mut reassembled = Vec::with_capacity(content.len());
-        for packet in &packets[..4] {
+        for packet in &packets[..expected_writes] {
             let payload = &packet.payload;
             assert!(payload.len() >= DOWNLOAD_WRITE_HEADER_LEN);
             let mode = u32::from_le_bytes(payload[4..8].try_into().expect("mode"));
@@ -361,11 +367,14 @@ mod tests {
             assert!(len <= MAX_KCP_WRITE_DATA, "子包数据不得超过 KCP 窗口上限");
             reassembled.extend_from_slice(&payload[DOWNLOAD_WRITE_HEADER_LEN..]);
         }
-        assert_eq!(packets[3].payload.len() - DOWNLOAD_WRITE_HEADER_LEN, 73148);
+        assert_eq!(
+            packets[expected_writes - 1].payload.len() - DOWNLOAD_WRITE_HEADER_LEN,
+            expected_last_len
+        );
         assert_eq!(reassembled, content, "切包后必须能无损拼回原文件");
 
         // 最后一条是 CLOSE，reason 为 FINISHED。
-        let close_payload = &packets[4].payload;
+        let close_payload = &packets[expected_writes].payload;
         let close_mode = u32::from_le_bytes(close_payload[4..8].try_into().expect("mode"));
         assert_eq!(close_mode, DOWNLOAD_MODE_CLOSE);
 

@@ -89,6 +89,11 @@ impl PhantomState {
         self.kill_date
     }
 
+    /// 是否存在正在进行的文件下载或分块上传（供三档自适应心跳切换 20 ms 极速轮询）。
+    pub(crate) fn has_active_transfers(&self) -> bool {
+        !self.downloads.is_empty() || !self.mem_files.is_empty()
+    }
+
     /// Return the working-hours bitmask set dynamically by the teamserver, if any.
     pub(crate) fn working_hours(&self) -> Option<i32> {
         self.working_hours

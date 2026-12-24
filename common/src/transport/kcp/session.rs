@@ -53,6 +53,11 @@ impl KcpSession {
         self.sender.conv
     }
 
+    /// 当前平滑往返时延（SRTT），单位毫秒；尚未采到首个 ACK 样本时为 0。
+    pub fn srtt_ms(&self) -> u32 {
+        self.sender.rto.srtt
+    }
+
     /// 把用户字节切段入队，返回本次被接受的字节数。
     ///
     /// 整条要么全部入队（返回 `bytes.len()`），要么整条拒收（返回 0）：窗口

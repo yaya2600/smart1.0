@@ -12,12 +12,44 @@ use std::path::{Path, PathBuf};
 
 use red_cell_common::config::HttpListenerCertConfig;
 use red_cell_common::tls::{
-    TlsKeyAlgorithm, load_tls_identity_from_files, resolve_or_persist_tls_identity,
-    validate_tls_not_expired,
+    TlsKeyAlgorithm, inspect_tls_cert_pem, load_tls_identity_from_files,
+    resolve_or_persist_tls_identity, validate_tls_not_expired,
 };
 use red_cell_common::{HttpListenerConfig, ListenerConfig, ListenerTlsConfig};
+use serde::Serialize;
 use smartlink_core::ai::types::ToolError;
 use tracing::{info, warn};
+
+/// 证书来源类型：系统自动托管或自签证书。
+const TLS_SOURCE_SELF_SIGNED: &str = "self_signed";
+
+/// 证书来源类型：用户指定的正式 CA 或外部自定义证书。
+const TLS_SOURCE_CUSTOM: &str = "custom";
+
+/// 监听器列表与详情附带的 TLS 证书元信息摘要。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ListenerTlsCertSummary {
+    /// 证书来源：`self_signed`（自动/自签）或 `custom`（用户自定义/正式 CA）。
+    pub source: &'static str,
+    /// 证书文件路径（若有）。
+    pub cert_path: Option<String>,
+    /// 主题 DN（例如 `CN=127.0.0.1`）。
+    pub subject: String,
+    /// 签发者 DN。
+    pub issuer: String,
+    /// 是否自签（主题与签发者 DN 一致）。
+    pub self_signed: bool,
+    /// 生效起始时间（RFC 3339 UTC）。
+    pub not_before: String,
+    /// 过期截止时间（RFC 3339 UTC）。
+    pub not_after: String,
+    /// 距离过期的剩余天数；`<= 0` 表示已过期。
+    pub days_remaining: i64,
+    /// 叶子证书 DER 的 SHA-256 指纹（大写冒号分隔）。
+    pub sha256_fingerprint: String,
+    /// Subject Alternative Name 列表。
+    pub sans: Vec<String>,
+}
 
 /// 自动生成证书在数据目录下的子目录名。
 const LISTENER_CERTS_SUBDIR: &str = "certs";
@@ -243,6 +275,89 @@ pub(crate) fn ensure_https_listener_cert(
     Ok(true)
 }
 
+/// 解析 HTTPS 监听器的当前磁盘证书元信息；明文 HTTP、未落盘或解析失败时返回 `None`。
+pub(crate) fn inspect_listener_tls_cert(
+    data_dir: &Path,
+    config: &ListenerConfig,
+) -> Option<ListenerTlsCertSummary> {
+    let ListenerConfig::Http(http) = config;
+    if !http.secure {
+        return None;
+    }
+    let tls = http.cert.as_ref()?;
+    let cert_path = Path::new(&tls.cert);
+    let cert_pem = match std::fs::read(cert_path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            warn!(
+                listener = %http.name,
+                path = %cert_path.display(),
+                error = %error,
+                "读取监听器 TLS 证书文件失败，跳过证书摘要"
+            );
+            return None;
+        }
+    };
+    let info = match inspect_tls_cert_pem(&cert_pem) {
+        Ok(info) => info,
+        Err(error) => {
+            warn!(
+                listener = %http.name,
+                path = %cert_path.display(),
+                error = %error,
+                "解析监听器 TLS 证书失败，跳过证书摘要"
+            );
+            return None;
+        }
+    };
+
+    let certs_dir = listener_certs_dir(data_dir);
+    let cert_abs = std::path::absolute(cert_path).unwrap_or_else(|_| cert_path.to_path_buf());
+    let is_managed = cert_abs.starts_with(&certs_dir);
+    let source =
+        if is_managed || info.self_signed { TLS_SOURCE_SELF_SIGNED } else { TLS_SOURCE_CUSTOM };
+
+    Some(ListenerTlsCertSummary {
+        source,
+        cert_path: Some(tls.cert.clone()),
+        subject: info.subject,
+        issuer: info.issuer,
+        self_signed: info.self_signed,
+        not_before: info.not_before,
+        not_after: info.not_after,
+        days_remaining: info.days_remaining,
+        sha256_fingerprint: info.sha256_fingerprint,
+        sans: info.sans,
+    })
+}
+
+/// 读取 HTTPS 监听器的 PEM 证书全文，供前端一键导出证书文件。
+pub(crate) fn read_listener_tls_cert_pem(
+    config: &ListenerConfig,
+) -> Result<(String, String), ToolError> {
+    let ListenerConfig::Http(http) = config;
+    if !http.secure {
+        return Err(ToolError::invalid(format!(
+            "监听器 `{}` 为明文 HTTP，没有 TLS 证书",
+            http.name
+        )));
+    }
+    let Some(tls) = http.cert.as_ref() else {
+        return Err(ToolError::api(
+            TLS_CERT_ERROR_CODE,
+            format!("监听器 `{}` 尚未落盘持久化 TLS 证书，请先启动或重新保存配置", http.name),
+        ));
+    };
+    let cert_pem = std::fs::read_to_string(&tls.cert).map_err(|error| {
+        ToolError::api(
+            TLS_CERT_ERROR_CODE,
+            format!("读取监听器 `{}` 证书文件 {} 失败：{error}", http.name, tls.cert),
+        )
+    })?;
+    let filename = format!("{}.crt", cert_file_stem(&http.name));
+    Ok((cert_pem, filename))
+}
+
 /// 删除监听器时顺手清理本程序托管在 `<data_dir>/certs/` 下的自动生成证书。
 ///
 /// 绝不触碰用户自行指定在其它目录的正式 CA 证书文件。
@@ -376,6 +491,32 @@ mod tests {
         let ListenerConfig::Http(inner) = &custom;
         assert_eq!(inner.cert.as_ref().unwrap().cert, "/custom/fullchain.pem");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_and_export_self_signed_cert_metadata() {
+        let dir = std::env::temp_dir()
+            .join(format!("smartlink-listener-tls-inspect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut cfg = sample_https_config("https-inspect", vec!["127.0.0.1", "c2.local"]);
+        assert!(ensure_https_listener_cert(&dir, &mut cfg, false).unwrap());
+
+        let summary = inspect_listener_tls_cert(&dir, &cfg).expect("应解析出自签证书元信息");
+        assert_eq!(summary.source, TLS_SOURCE_SELF_SIGNED);
+        assert!(summary.self_signed);
+        assert!(summary.days_remaining > 0);
+        // SHA-256 为 32 字节 = 32*2 + 31 个冒号 = 95 字符。
+        assert_eq!(summary.sha256_fingerprint.len(), 95);
+        assert!(summary.sans.iter().any(|s| s == "127.0.0.1"));
+        assert!(summary.sans.iter().any(|s| s == "c2.local"));
+
+        let (pem, filename) = read_listener_tls_cert_pem(&cfg).expect("应能读取 PEM 证书");
+        assert_eq!(filename, "https-inspect.crt");
+        assert!(pem.contains("BEGIN CERTIFICATE"));
+
+        cleanup_managed_cert_files(&dir, &cfg);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

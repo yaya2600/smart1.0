@@ -5,7 +5,7 @@
 //! 不积压延迟；无订阅者时零推送开销。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { CMD, screenKeyframe } from "./commands";
+import { CMD, screenKeyframe, screenStats } from "./commands";
 import { ScreenDecoder } from "./screenDecoder";
 import type { DecodeAcceleration, KeyframeRequestReason } from "./screenDecoder";
 import { ScreenRenderGate } from "./screenRenderGate";
@@ -39,6 +39,27 @@ const FIRST_FRAME_TIMEOUT_MS = 20000;
 /** 统计窗口，单位毫秒。每秒汇总一次，避免每帧都触发 React 重渲染。 */
 const STATS_WINDOW_MS = 1000;
 
+/** UDP 遥测（RTT / 显示器数量）轮询周期，单位毫秒。 */
+const UDP_METRICS_POLL_MS = 2000;
+
+/** 后端 `screen_stats` 返回的屏幕 UDP 通道实时遥测。 */
+export interface ScreenUdpMetrics {
+  /** 当前是否已建立活跃的 UDP 屏幕通道。 */
+  udpActive: boolean;
+  /** KCP 测得的平滑往返时延（毫秒）；尚未采到样本或未走 UDP 时为 null。 */
+  rttMs: number | null;
+  /** UDP 通道累计因重组超时丢弃的帧数。 */
+  framesDropped: number;
+  /** FEC 纠删码成功救回的帧数。 */
+  fecRecoveries: number;
+  /** 发出的 NACK 重传请求次数。 */
+  nacksSent: number;
+  /** 目标机当前检测到的显示器总数（至少为 1）。 */
+  monitorCount: number;
+  /** 目标机当前正在采集的显示器下标（0=屏1，1=屏2...）。 */
+  activeMonitor: number;
+}
+
 /**
  * WebCodecs 硬件解码允许并发在途的帧数上限。
  *
@@ -63,6 +84,10 @@ export interface ScreenStats {
   droppedFrames: number;
   /** 进入冻结状态的次数；一次连续冻结只计一次。 */
   frozenEpisodes: number;
+  /** 当前实际解码画面宽度（像素）；尚未出帧时为 null。 */
+  width: number | null;
+  /** 当前实际解码画面高度（像素）；尚未出帧时为 null。 */
+  height: number | null;
 }
 
 /** 统计初值：切换 agent 时复位。 */
@@ -74,6 +99,8 @@ const EMPTY_STATS: ScreenStats = {
   firstFrameMs: null,
   droppedFrames: 0,
   frozenEpisodes: 0,
+  width: null,
+  height: null,
 };
 
 /** hook 返回值。 */
@@ -90,6 +117,8 @@ export interface UseScreenStreamResult {
   encoderMode: EncodeBackendMode;
   /** 实时统计。 */
   stats: ScreenStats;
+  /** UDP 实时遥测（RTT / FEC / 多屏数量）；未建链或尚未拉取时为 null。 */
+  udpMetrics: ScreenUdpMetrics | null;
   /** 重连：停掉当前轮询，重新请求关键帧并恢复拉取。 */
   restart: () => void;
   /**
@@ -136,6 +165,7 @@ export function useScreenStream(
   const [encoderMode, setEncoderMode] = useState<EncodeBackendMode>(null);
   const [decodeAcceleration, setDecodeAcceleration] = useState<DecodeAcceleration | null>(null);
   const [stats, setStats] = useState<ScreenStats>(EMPTY_STATS);
+  const [udpMetrics, setUdpMetrics] = useState<ScreenUdpMetrics | null>(null);
   // 自增一次就重跑连接 effect，实现「重连」而不需要额外的状态机
   const [restartToken, setRestartToken] = useState(0);
 
@@ -164,6 +194,7 @@ export function useScreenStream(
       setEncoderMode(null);
       setDecodeAcceleration(null);
       setStats(EMPTY_STATS);
+      setUdpMetrics(null);
       return;
     }
 
@@ -186,6 +217,8 @@ export function useScreenStream(
     let windowBytes = 0;
     let windowStart = startedAt;
     let firstFrameMs: number | null = null;
+    let decodedWidth: number | null = null;
+    let decodedHeight: number | null = null;
     /** 最近一次拉帧失败的原因；仅用于首帧超时文案，不直接上屏。 */
     let lastFetchError: string | null = null;
 
@@ -195,25 +228,44 @@ export function useScreenStream(
     setEncoderMode(null);
     setDecodeAcceleration(null);
     setStats(EMPTY_STATS);
+    setUdpMetrics(null);
+
+    const pollUdpMetrics = () => {
+      void screenStats<ScreenUdpMetrics>(agentId)
+        .then((metrics) => {
+          if (disposed || !metrics) return;
+          setUdpMetrics(metrics);
+        })
+        .catch(() => {
+          // 遥测查询是只读旁路，失败不打断主画面。
+        });
+    };
+    pollUdpMetrics();
+    const udpMetricsTimer = setInterval(pollUdpMetrics, UDP_METRICS_POLL_MS);
 
     /** 把累计值算成每秒指标并推给界面。 */
-    const publishStats = () => {
+    const publishStats = (force = false) => {
       const now = performance.now();
       const elapsed = now - windowStart;
-      if (elapsed < STATS_WINDOW_MS) return;
+      if (!force && elapsed < STATS_WINDOW_MS) return;
       const gateStats = gate.stats;
+      const safeElapsed = Math.max(elapsed, 1);
       setStats({
         frames: totalFrames,
         bytes: totalBytes,
-        fps: Math.round((windowFrames * 1000) / elapsed),
-        bitrateKbps: Math.round((windowBytes * 8) / elapsed),
+        fps: Math.round((windowFrames * 1000) / safeElapsed),
+        bitrateKbps: Math.round((windowBytes * 8) / safeElapsed),
         firstFrameMs,
         droppedFrames: gateStats.droppedFrames,
         frozenEpisodes: gateStats.frozenEpisodes,
+        width: decodedWidth,
+        height: decodedHeight,
       });
-      windowStart = now;
-      windowFrames = 0;
-      windowBytes = 0;
+      if (elapsed >= STATS_WINDOW_MS) {
+        windowStart = now;
+        windowFrames = 0;
+        windowBytes = 0;
+      }
     };
 
     /** 请求 Rust 侧登记一次关键帧；失败静默，不影响主链路。 */
@@ -244,6 +296,14 @@ export function useScreenStream(
         // 画面上挂着，操作员会误判成流仍然是死的。
         setError(null);
         setStatus("streaming");
+        // 记录当前实际解码分辨率（切 720p/1080p/原画或多屏时立即反映到底部状态栏）。
+        const nextWidth = frame.displayWidth || frame.codedWidth || null;
+        const nextHeight = frame.displayHeight || frame.codedHeight || null;
+        if (nextWidth !== decodedWidth || nextHeight !== decodedHeight) {
+          decodedWidth = nextWidth;
+          decodedHeight = nextHeight;
+          publishStats(true);
+        }
         let delivered = true;
         try {
           // 页面负责 close()；这里只负责转交
@@ -391,6 +451,7 @@ export function useScreenStream(
       disposed = true;
       channel.onmessage = () => {};
       if (firstFrameTimer !== undefined) clearTimeout(firstFrameTimer);
+      clearInterval(udpMetricsTimer);
       decoder.close();
       pendingTickets.length = 0;
     };
@@ -398,5 +459,5 @@ export function useScreenStream(
 
   const restart = useCallback(() => setRestartToken((value) => value + 1), []);
 
-  return { status, error, codec, encoderMode, decodeAcceleration, stats, restart, requestKeyframe };
+  return { status, error, codec, encoderMode, decodeAcceleration, stats, udpMetrics, restart, requestKeyframe };
 }

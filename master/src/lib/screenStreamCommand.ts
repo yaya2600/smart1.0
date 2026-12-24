@@ -147,14 +147,29 @@ function encodeResolutionCode(maxHeight?: ScreenResolutionHeight): number | unde
   throw new RangeError(`屏幕流分辨率档位非法：${String(maxHeight)}，要求 0 / 1080 / 720`);
 }
 
+/** 允许下发的显示器下标上限（0=屏1 .. 15=屏16，与 Specter `parse_screen_monitor_index` 对齐）。 */
+const SCREEN_MONITOR_INDEX_MAX = 15;
+
+/** 校验显示器下标；缺省返回 undefined，非法值抛 RangeError。 */
+function validateMonitorIndex(monitorIndex?: number): number | undefined {
+  if (monitorIndex === undefined) return undefined;
+  if (!Number.isInteger(monitorIndex) || monitorIndex < 0 || monitorIndex > SCREEN_MONITOR_INDEX_MAX) {
+    throw new RangeError(
+      `屏幕流显示器下标非法：${String(monitorIndex)}，要求 0..=${SCREEN_MONITOR_INDEX_MAX} 的整数`,
+    );
+  }
+  return monitorIndex;
+}
+
 /**
  * 构造 2590 载荷。
  *
- * 停止动作恒为单字节 0x00，忽略端点、帧率与分辨率：agent 收到停止后直接关闭管道。
+ * 停止动作恒为单字节 0x00，忽略端点、帧率、分辨率与显示器下标：agent 收到停止后直接关闭管道。
  * 启动动作：
- * - 不带 `targetFps` 与 `maxHeight` 时保持旧载荷形态（1 字节 / 3 字节 / 4+host_len 字节）；
+ * - 不带 `targetFps`、`maxHeight` 与 `monitorIndex` 时保持旧载荷形态（1 字节 / 3 字节 / 4+host_len 字节）；
  * - 带 `targetFps` 时按 `[1][port_hi][port_lo][host_len][host...][fps]` 编码；
- * - 再带 `maxHeight` 时末尾追加 1 字节分辨率编码（`0`=原画、`1`=1080p、`2`=720p），
+ * - 再带 `maxHeight` 时末尾追加 1 字节分辨率编码（`0`=原画、`1`=1080p、`2`=720p）；
+ * - 再带 `monitorIndex` 时末尾追加 1 字节显示器下标（`0`=屏1、`1`=屏2...），
  *   老版本 agent 自动忽略未识别尾字节，新版本 agent 实时生效。
  */
 export function buildScreenStreamPayload(
@@ -162,21 +177,27 @@ export function buildScreenStreamPayload(
   endpoint?: ScreenUdpEndpoint,
   targetFps?: number,
   maxHeight?: ScreenResolutionHeight,
+  monitorIndex?: number,
 ): Uint8Array {
   if (!start) {
     return Uint8Array.of(SCREEN_STREAM_ACTION_STOP);
   }
   const fps = validateTargetFps(targetFps);
   const resCode = encodeResolutionCode(maxHeight);
-  // 携带分辨率字节时必须同时写入前置 fps 字节，保持 `[4+host_len]=fps, [4+host_len+1]=res_code` 对齐。
-  const effectiveFps = resCode !== undefined ? (fps ?? SCREEN_STREAM_DEFAULT_FPS) : fps;
+  const monIndex = validateMonitorIndex(monitorIndex);
+  // 携带显示器下标时必须同时写入前置 fps 与 res_code，保证尾字节偏移严格对齐。
+  const effectiveResCode = monIndex !== undefined ? (resCode ?? SCREEN_RESOLUTION_CODE_NATIVE) : resCode;
+  const effectiveFps = effectiveResCode !== undefined ? (fps ?? SCREEN_STREAM_DEFAULT_FPS) : fps;
 
   if (endpoint === undefined) {
     if (effectiveFps === undefined) {
       return Uint8Array.of(SCREEN_STREAM_ACTION_START);
     }
-    if (resCode !== undefined) {
-      return Uint8Array.of(SCREEN_STREAM_ACTION_START, 0, 0, 0, effectiveFps, resCode);
+    if (monIndex !== undefined && effectiveResCode !== undefined) {
+      return Uint8Array.of(SCREEN_STREAM_ACTION_START, 0, 0, 0, effectiveFps, effectiveResCode, monIndex);
+    }
+    if (effectiveResCode !== undefined) {
+      return Uint8Array.of(SCREEN_STREAM_ACTION_START, 0, 0, 0, effectiveFps, effectiveResCode);
     }
     // 无端点但显式指定了帧率：port=0、host_len=0 让 agent 回落默认端点并采纳尾字节 fps。
     return Uint8Array.of(SCREEN_STREAM_ACTION_START, 0, 0, 0, effectiveFps);
@@ -201,7 +222,10 @@ export function buildScreenStreamPayload(
     return portOnlyPayload(portHigh, portLow);
   }
 
-  const extraBytes = (effectiveFps === undefined ? 0 : 1) + (resCode === undefined ? 0 : 1);
+  const extraBytes =
+    (effectiveFps === undefined ? 0 : 1) +
+    (effectiveResCode === undefined ? 0 : 1) +
+    (monIndex === undefined ? 0 : 1);
   const payload = new Uint8Array(
     SCREEN_UDP_PAYLOAD_HEADER_LEN + usableHostBytes.length + extraBytes,
   );
@@ -215,8 +239,11 @@ export function buildScreenStreamPayload(
   if (effectiveFps !== undefined) {
     payload[SCREEN_UDP_PAYLOAD_HEADER_LEN + usableHostBytes.length] = effectiveFps;
   }
-  if (resCode !== undefined) {
-    payload[SCREEN_UDP_PAYLOAD_HEADER_LEN + usableHostBytes.length + 1] = resCode;
+  if (effectiveResCode !== undefined) {
+    payload[SCREEN_UDP_PAYLOAD_HEADER_LEN + usableHostBytes.length + 1] = effectiveResCode;
+  }
+  if (monIndex !== undefined) {
+    payload[SCREEN_UDP_PAYLOAD_HEADER_LEN + usableHostBytes.length + 2] = monIndex;
   }
   return payload;
 }
@@ -262,26 +289,37 @@ export function setScreenStreamWith(
   endpoint?: ScreenUdpEndpoint,
   targetFps?: number,
   maxHeight?: ScreenResolutionHeight,
+  monitorIndex?: number,
 ): Promise<AgentTaskQueued> {
   const resTag = maxHeight ? ` ${maxHeight}p` : "";
   const fpsTag = targetFps ? `${targetFps}fps` : "";
-  const suffix = fpsTag || resTag ? ` (${`${fpsTag}${resTag}`.trim()})` : "";
+  const monTag = monitorIndex !== undefined ? ` screen#${monitorIndex + 1}` : "";
+  const suffix = fpsTag || resTag || monTag ? ` (${`${fpsTag}${resTag}${monTag}`.trim()})` : "";
   return gateway.sendRaw(
     agentId,
     Number(SCREEN_STREAM_COMMAND_ID),
-    buildScreenStreamPayload(start, endpoint, targetFps, maxHeight),
+    buildScreenStreamPayload(start, endpoint, targetFps, maxHeight, monitorIndex),
     start ? `screen-stream start${suffix}` : "screen-stream stop",
   );
 }
 
-/** 生产环境封装：启动推流，可携带本机 Core 通告的 UDP 端点、目标帧率与分辨率档位。 */
+/** 生产环境封装：启动推流，可携带本机 Core 通告的 UDP 端点、目标帧率、分辨率档位与显示器下标。 */
 export function startScreenStream(
   agentId: string,
   endpoint?: ScreenUdpEndpoint,
   targetFps?: number,
   maxHeight?: ScreenResolutionHeight,
+  monitorIndex?: number,
 ): Promise<AgentTaskQueued> {
-  return setScreenStreamWith(defaultAgentGateway, agentId, true, endpoint, targetFps, maxHeight);
+  return setScreenStreamWith(
+    defaultAgentGateway,
+    agentId,
+    true,
+    endpoint,
+    targetFps,
+    maxHeight,
+    monitorIndex,
+  );
 }
 
 /** 生产环境封装：停止推流（停止载荷永远是单字节，不需要端点）。 */

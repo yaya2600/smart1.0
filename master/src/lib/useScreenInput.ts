@@ -21,8 +21,8 @@ import {
 import { InputTracker, codeToVk, normalizeCoord, normalizeWheel, releaseAllBatches } from "./screenInputKeys";
 import { resolveKeyDown } from "./screenInputIntent";
 
-/** 合批窗口，单位毫秒。约一帧：既压住命令条数，又不让人感觉到延迟。 */
-export const INPUT_FLUSH_INTERVAL_MS = 16;
+/** 合批窗口，单位毫秒。8 ms（125 Hz）配合 UDP/KCP 实时直传，兼顾跟手度与低发包量。 */
+export const INPUT_FLUSH_INTERVAL_MS = 8;
 
 /** 连续失败时的提示节流，单位毫秒。否则 16 ms 一批会让 toast 刷屏。 */
 export const INPUT_ERROR_THROTTLE_MS = 2000;
@@ -42,6 +42,10 @@ export interface ScreenInputParams {
   onError: (message: string) => void;
   /** ESC 急停回调：由页面负责把控制态关掉。 */
   onEscape?: () => void;
+  /** 控制态按下 Ctrl+V 时触发，供页面把本地剪贴板先同步到目标机。 */
+  onBeforePaste?: () => void;
+  /** 控制态按下 Ctrl+C 时触发，供页面延迟拉取目标剪贴板回本地。 */
+  onAfterCopy?: () => void;
 }
 
 /**
@@ -50,7 +54,15 @@ export interface ScreenInputParams {
  * 事件来源分两处：鼠标绑在 canvas 上（只有画面区域能点），键盘绑在 window 上
  * （控制态下整页键盘都属于目标机，包括 F 键与方向键）。
  */
-export function useScreenInput({ agentId, enabled, canvasRef, onError, onEscape }: ScreenInputParams): void {
+export function useScreenInput({
+  agentId,
+  enabled,
+  canvasRef,
+  onError,
+  onEscape,
+  onBeforePaste,
+  onAfterCopy,
+}: ScreenInputParams): void {
   // 按键记账：既是 DOM 去重，也是「全部抬起」的依据
   const trackerRef = useRef<InputTracker>(new InputTracker());
   // 批次序号；只用于日志与调试，按 u32 回绕
@@ -69,9 +81,13 @@ export function useScreenInput({ agentId, enabled, canvasRef, onError, onEscape 
   const agentIdRef = useRef(agentId);
   const errorRef = useRef(onError);
   const escapeRef = useRef(onEscape);
+  const beforePasteRef = useRef(onBeforePaste);
+  const afterCopyRef = useRef(onAfterCopy);
   agentIdRef.current = agentId;
   errorRef.current = onError;
   escapeRef.current = onEscape;
+  beforePasteRef.current = onBeforePaste;
+  afterCopyRef.current = onAfterCopy;
 
   /** 单批失败提示：节流后交给页面 toast，绝不中断后续批次。 */
   const reportError = useCallback((reason: unknown) => {
@@ -240,6 +256,13 @@ export function useScreenInput({ agentId, enabled, canvasRef, onError, onEscape 
       }
       // 记账去重：按住不放的重复 keydown 已经在上面的 repeat 分支挡掉，
       // 这里再挡一次「先按左 Shift 再按右 Shift」之类不会误判
+      if (event.ctrlKey && !event.altKey && !event.metaKey) {
+        if (event.code === "KeyV") {
+          beforePasteRef.current?.();
+        } else if (event.code === "KeyC") {
+          afterCopyRef.current?.();
+        }
+      }
       if (trackerRef.current.keyDown(intent.vk)) {
         enqueue({ kind: "key", vk: intent.vk, down: true });
       }

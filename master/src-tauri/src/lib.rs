@@ -307,6 +307,7 @@ pub fn run() {
             commands::agents::agent_output,
             commands::agents::agent_kill,
             commands::files::agent_upload_file,
+            commands::files::agent_upload_cancel,
             commands::files::agent_download,
             // 3b-2：listener 域改走会话命令直调。
             commands::listeners::listener_list,
@@ -316,6 +317,7 @@ pub fn run() {
             commands::listeners::listener_delete,
             commands::listeners::listener_reload_tls,
             commands::listeners::listener_pick_tls_file,
+            commands::listeners::listener_export_tls_cert,
             // 3b-3：payload 域改走会话命令直调。
             commands::payloads::payload_build,
             commands::payloads::payload_list,
@@ -362,6 +364,7 @@ pub fn run() {
             commands::screen::screen_frame,
             commands::screen::screen_stream_attach,
             commands::screen::screen_keyframe,
+            commands::screen::screen_stats,
             // 3b-5：AI run 改走 AiRuntime 直调，流式 token 走 ai:token 事件。
             commands::ai::ai_run,
             commands::ai::ai_cancel,

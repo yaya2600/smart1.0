@@ -1,11 +1,20 @@
+use std::collections::HashMap;
+
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tracing::warn;
 
 use red_cell_common::demon::{DemonCommand, DemonMessage, DemonPackage};
+use serde_json::Value;
 
-use super::{AgentRegistry, CommandDispatchError, CommandDispatcher, DemonCallbackPackage};
-use crate::TeamserverError;
+use super::{
+    AgentRegistry, CommandDispatchError, CommandDispatcher, DemonCallbackPackage,
+    agent_response_event,
+};
+use crate::{EventBus, TeamserverError};
+
+/// `CommandMemFile` 载荷头最小长度：`[mem_file_id: 4][total_size: 8][chunk_len: 4]`。
+const MEMFILE_PROGRESS_HEADER_LEN: usize = 16;
 
 impl CommandDispatcher {
     /// Dispatch a single parsed callback package.
@@ -65,8 +74,21 @@ impl CommandDispatcher {
     }
 }
 
+/// 旧版无事件总线的 GET_JOB 入口，现仅单测使用；生产注册已改走
+/// [`handle_get_job_with_events`]。
+#[cfg(test)]
 pub async fn handle_get_job(
     registry: &AgentRegistry,
+    agent_id: u32,
+    request_id: u32,
+) -> Result<Option<Vec<u8>>, CommandDispatchError> {
+    handle_get_job_with_events(registry, None, agent_id, request_id).await
+}
+
+/// 派发待执行任务并在发送 `CommandMemFile` 上传分块时广播实时字节进度事件。
+pub async fn handle_get_job_with_events(
+    registry: &AgentRegistry,
+    events: Option<&EventBus>,
     agent_id: u32,
     request_id: u32,
 ) -> Result<Option<Vec<u8>>, CommandDispatchError> {
@@ -108,6 +130,28 @@ pub async fn handle_get_job(
         return Ok(Some(no_job.to_bytes().map_err(TeamserverError::from)?));
     }
 
+    // 收集本次派发涉及的 MemFile 上传任务（task_id -> total_size），供实时上传进度条消费。
+    let memfile_cmd = u32::from(DemonCommand::CommandMemFile);
+    let mut upload_totals: HashMap<String, (u64, u32)> = HashMap::new();
+    for job in &jobs {
+        if job.command == memfile_cmd
+            && !job.task_id.is_empty()
+            && job.payload.len() >= MEMFILE_PROGRESS_HEADER_LEN
+        {
+            let total_size = u64::from_le_bytes([
+                job.payload[4],
+                job.payload[5],
+                job.payload[6],
+                job.payload[7],
+                job.payload[8],
+                job.payload[9],
+                job.payload[10],
+                job.payload[11],
+            ]);
+            upload_totals.insert(job.task_id.clone(), (total_size, job.request_id));
+        }
+    }
+
     // ECDH agents have no AES session key; the outer AES-256-GCM seal in
     // `process_ecdh_session` already provides confidentiality.
     let skip_aes = registry.is_ecdh_transport(agent_id).await;
@@ -125,6 +169,29 @@ pub async fn handle_get_job(
             request_id: job.request_id,
             payload,
         });
+    }
+
+    if let Some(bus) = events {
+        for (task_id, (total_size, req_id)) in upload_totals {
+            let remaining = registry.remaining_memfile_bytes_for_task(agent_id, &task_id).await;
+            let sent = total_size.saturating_sub(remaining);
+            if let Ok(mut event) =
+                agent_response_event(agent_id, memfile_cmd, req_id, "Info", "upload progress", None)
+            {
+                if let red_cell_common::operator::OperatorMessage::AgentResponse(ref mut msg) =
+                    event
+                {
+                    msg.info.extra.insert("TaskID".to_owned(), Value::String(task_id));
+                    msg.info
+                        .extra
+                        .insert("CurrentSize".to_owned(), Value::String(sent.to_string()));
+                    msg.info
+                        .extra
+                        .insert("ExpectedSize".to_owned(), Value::String(total_size.to_string()));
+                }
+                let _ = bus.broadcast(event);
+            }
+        }
     }
 
     Ok(Some(DemonMessage::new(packages).to_bytes()?))

@@ -48,7 +48,12 @@ fn status_message(status: ClipboardStatus) -> &'static str {
     }
 }
 
-pub(super) async fn handle_clipboard_callback(
+/// 处理 2610 剪切板回调：解码、落库并广播。
+///
+/// 与其余三个 KCP 回调（2515 / 2530 / 2560 / 2600）一致，需经
+/// `dispatch::mod` 按 `pub(crate)` 转发给 `screen_udp_kcp_dispatch`，
+/// 所以这里必须对 crate 可见，不能只对 `dispatch` 子树可见。
+pub(crate) async fn handle_clipboard_callback(
     registry: &AgentRegistry,
     database: &Database,
     events: &EventBus,

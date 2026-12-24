@@ -40,7 +40,8 @@ pub(super) fn parse_bytes_le(buf: &[u8], offset: &mut usize) -> Result<Vec<u8>, 
 }
 
 pub(super) fn decode_utf16le_null(bytes: &[u8]) -> String {
-    let words: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let words: Vec<u16> =
+        bytes.as_chunks::<2>().0.iter().copied().map(u16::from_le_bytes).collect();
     String::from_utf16_lossy(&words).trim_end_matches('\0').to_string()
 }
 

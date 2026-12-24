@@ -25,7 +25,10 @@ use smartlink_edge::listeners::{
     ListenerEventAction, listener_event_for_action, listener_removed_event,
 };
 
-use super::super::listener_tls::{cleanup_managed_cert_files, ensure_https_listener_cert};
+use super::super::listener_tls::{
+    cleanup_managed_cert_files, ensure_https_listener_cert, inspect_listener_tls_cert,
+    read_listener_tls_cert_pem,
+};
 use super::{Core, LOCAL_ACTOR};
 
 /// `mark` 命令里代表「上线 / 启动」的第一个别名；旧前端两套叫法都在用。
@@ -80,6 +83,8 @@ pub(super) async fn handle(
         "listener.access" | "listener.set_access" => removed_access(command, params),
         // TLS 证书热加载，对齐旧 `POST /listeners/{name}/tls-cert`。
         "listener.reload_tls" => reload_tls(core, params).await,
+        // 导出 HTTPS 监听器的 PEM 证书内容，供前端一键保存或分发固定证书。
+        "listener.export_tls_cert" => export_tls_cert(core, params).await,
         // 不认识的命令交回上层，继续匹配其它业务模块。
         _ => return None,
     };
@@ -153,12 +158,32 @@ fn config_from_params(params: &Value) -> Result<ListenerConfig, ToolError> {
         .map_err(|error| ToolError::invalid(format!("listener 配置非法：{error}")))
 }
 
-/// 列出全部 listener；返回裸数组，与旧 `GET /listeners` 的 `Vec<ListenerSummary>` 同形。
+/// 序列化单条 `ListenerSummary` 并附加实时解析的 `tls_cert` 元信息（仅 HTTPS 监听器非空）。
+fn serialize_summary_with_tls(
+    core: &Core,
+    summary: &smartlink_edge::listeners::ListenerSummary,
+) -> Result<Value, ToolError> {
+    let mut value = serialize(summary, "listener 摘要")?;
+    if let Value::Object(ref mut obj) = value
+        && let Some(cert_info) =
+            inspect_listener_tls_cert(Path::new(&core.data_dir), &summary.config)
+    {
+        obj.insert("tls_cert".to_owned(), serialize(&cert_info, "listener TLS 证书摘要")?);
+    }
+    Ok(value)
+}
+
+/// 列出全部 listener；返回裸数组，与旧 `GET /listeners` 的 `Vec<ListenerSummary>` 同形，
+/// 并为 HTTPS 监听器附加解析后的 `tls_cert` 证书详情。
 async fn list(core: &Core) -> Result<Value, ToolError> {
     // 元素是 `ListenerSummary`，含运行态 `state` 与持久化 `config`，由 manager 统一拼装。
     let summaries =
         core.listeners.list().await.map_err(|error| manager_error("列出", None, error))?;
-    serialize(&summaries, "listener 列表")
+    let mut out = Vec::with_capacity(summaries.len());
+    for summary in &summaries {
+        out.push(serialize_summary_with_tls(core, summary)?);
+    }
+    Ok(Value::Array(out))
 }
 
 /// 查询单个 listener 摘要；名字不存在时由仓储层给出 `ListenerNotFound`。
@@ -170,7 +195,23 @@ async fn show(core: &Core, params: &Value) -> Result<Value, ToolError> {
         .summary(name)
         .await
         .map_err(|error| manager_error("查询", Some(name), error))?;
-    serialize(&summary, "listener 摘要")
+    serialize_summary_with_tls(core, &summary)
+}
+
+/// 导出指定 HTTPS 监听器的 PEM 证书全文与建议文件名。
+async fn export_tls_cert(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let name = param_name(params)?;
+    let summary = core
+        .listeners
+        .summary(name)
+        .await
+        .map_err(|error| manager_error("查询", Some(name), error))?;
+    let (cert_pem, filename) = read_listener_tls_cert_pem(&summary.config)?;
+    Ok(json!({
+        "name": summary.name,
+        "filename": filename,
+        "cert_pem": cert_pem,
+    }))
 }
 
 /// 把 listener 生命周期事件广播到进程内总线，供事件流页等订阅者实时展示。

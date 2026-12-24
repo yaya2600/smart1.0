@@ -11,8 +11,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchAgentOutput, sendClipboard } from "../../lib/agentApi";
 import { pickClipboardResponse } from "../../lib/clipboardCodec";
+import { onAgentEvent } from "../../lib/events";
 
-/** 轮询间隔，单位毫秒。取值与 2510 截图保持一致，避免两条链路节奏不同。 */
+/** 兜底轮询间隔，单位毫秒。主路径由 `onAgentEvent` 即时唤醒，此间隔仅在事件丢失时兜底。 */
 export const CLIPBOARD_POLL_INTERVAL_MS = 1000;
 
 /** 等待回执的总时限，单位毫秒。X11 Set 需要等 selection 交接，15 秒足够。 */
@@ -63,11 +64,6 @@ export interface ScreenClipboardController {
   writeClipboard: (text: string) => Promise<void>;
   /** 清空结果与错误（切换目标时调用）。 */
   reset: () => void;
-}
-
-/** 轮询等待。 */
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**
@@ -141,25 +137,48 @@ export function useScreenClipboard({
 
         await sendClipboard(agentId, op, text);
 
-        const deadline = Date.now() + CLIPBOARD_TIMEOUT_MS;
-        while (Date.now() < deadline) {
-          await sleep(CLIPBOARD_POLL_INTERVAL_MS);
-          const page = await fetchAgentOutput(agentId);
-          const hit = pickClipboardResponse(page.entries, baselineId);
-          if (!hit) continue;
-          const status = statusFromResponseType(hit.response_type);
-          const next: ClipboardResult = {
-            op,
-            status,
-            text: hit.output,
-            message: hit.message,
-            receivedAt: hit.received_at,
-          };
-          setResult(next);
-          toast(hit.message, toneFromStatus(status));
-          return;
+        // 优先走 `agent:event` 事件即时唤醒（配合 KCP 2610 实测 ~10~30ms），
+        // 每 1000ms 兜底检查一次以防事件丢失。
+        let wakeup: (() => void) | null = null;
+        let off: (() => void) | null = null;
+        const waitNext = () =>
+          new Promise<void>((resolve) => {
+            const timer = window.setTimeout(() => {
+              wakeup = null;
+              resolve();
+            }, CLIPBOARD_POLL_INTERVAL_MS);
+            wakeup = () => {
+              window.clearTimeout(timer);
+              wakeup = null;
+              resolve();
+            };
+          });
+        try {
+          off = await onAgentEvent<unknown>(() => {
+            wakeup?.();
+          });
+          const deadline = Date.now() + CLIPBOARD_TIMEOUT_MS;
+          while (Date.now() < deadline) {
+            await waitNext();
+            const page = await fetchAgentOutput(agentId);
+            const hit = pickClipboardResponse(page.entries, baselineId);
+            if (!hit) continue;
+            const status = statusFromResponseType(hit.response_type);
+            const next: ClipboardResult = {
+              op,
+              status,
+              text: hit.output,
+              message: hit.message,
+              receivedAt: hit.received_at,
+            };
+            setResult(next);
+            toast(hit.message, toneFromStatus(status));
+            return;
+          }
+          throw new Error("15 秒内没有收到剪切板回执；目标可能已离线或忽略了 2610");
+        } finally {
+          off?.();
         }
-        throw new Error("15 秒内没有收到剪切板回执；目标可能已离线或忽略了 2610");
       } catch (cause) {
         // 本地 RangeError（超限 / Get 带文本）与网络错误走同一出口，
         // 页面只需要一句可读的原因。

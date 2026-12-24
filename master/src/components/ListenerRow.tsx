@@ -6,6 +6,7 @@
 // - 编辑        → listener_update（弹窗由页面层打开，保存时整体替换配置）
 // - 删除        → listener_delete（运行中的会先停止）
 // - 证书        → listener_reload_tls（只对运行中的 HTTPS 监听器开放）
+import { Copy, Download } from "lucide-react";
 import {
   bindAddress,
   bindTransport,
@@ -21,9 +22,11 @@ import {
   stateDetail,
   targetAddress,
   targetMeta,
+  tlsCertBadge,
 } from "../lib/listenerFormat";
 import type { ListenerActionKind } from "../lib/listenerActions";
 import type { ApiListenerSummary } from "../lib/listenerTypes";
+import { Button } from "./ui/button";
 import { TableRow, TableCell } from "./ui/table";
 
 /** 单行入参：监听器摘要 + 行内写操作回调。 */
@@ -42,6 +45,10 @@ export interface ListenerRowProps {
   onDelete: (listener: ApiListenerSummary) => void;
   /** 打开证书热加载弹窗 */
   onReloadTls: (listener: ApiListenerSummary) => void;
+  /** 复制证书 SHA-256 指纹 */
+  onCopyFingerprint?: (listener: ApiListenerSummary, fingerprint: string) => void;
+  /** 一键导出证书 PEM 文件 */
+  onExportCert?: (listener: ApiListenerSummary) => void;
 }
 
 export function ListenerRow({
@@ -52,6 +59,8 @@ export function ListenerRow({
   onEdit,
   onDelete,
   onReloadTls,
+  onCopyFingerprint,
+  onExportCert,
 }: ListenerRowProps) {
   const status = listenerStatus(listener);
   // 真实错误单独着色；无错误时保持普通辅助文本
@@ -64,6 +73,13 @@ export function ListenerRow({
   const busy = pending !== undefined;
   // 证书热加载的前置条件：运行中 + HTTPS；两项都不满足时按钮禁用
   const tls = isListenerTls(listener);
+  const certBadge = tlsCertBadge(listener);
+  const certToneClass =
+    certBadge?.tone === "danger"
+      ? "text-rose-500 font-medium"
+      : certBadge?.tone === "warn"
+        ? "text-amber-500 font-medium"
+        : "opacity-80";
   const certDisabled = busy || !running || !tls;
   // 禁用原因要具体：未运行与明文 HTTP 是两种不同的限制
   const certHint = !running
@@ -86,7 +102,40 @@ export function ListenerRow({
         <span className={`listener-proto ${protocolClass(listener.protocol)}`}>
           {protocolLabel(listener.protocol)}
         </span>
-        <div className="cell-secondary">{protocolDetail(listener)}</div>
+        {certBadge ? (
+          <div className="cell-secondary mt-0.5 flex flex-wrap items-center gap-1" title={certBadge.tooltip}>
+            <span>TLS · {certBadge.sourceLabel}</span>
+            <span className={certToneClass}>({certBadge.expiryLabel})</span>
+            {onCopyFingerprint ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-5 px-1 text-[11px]"
+                title={`点击复制 SHA-256 指纹：\n${certBadge.fingerprint}`}
+                onClick={() => onCopyFingerprint(listener, certBadge.fingerprint)}
+              >
+                <Copy className="size-3" />
+                指纹
+              </Button>
+            ) : null}
+            {onExportCert ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-5 px-1 text-[11px]"
+                title="一键导出 PEM 证书文件 (.crt)"
+                onClick={() => onExportCert(listener)}
+              >
+                <Download className="size-3" />
+                导出
+              </Button>
+            ) : null}
+          </div>
+        ) : (
+          <div className="cell-secondary">{protocolDetail(listener)}</div>
+        )}
       </TableCell>
       <TableCell className="col-bind" data-label="绑定地址">
         <div className="cell-primary mono" title={bind}>

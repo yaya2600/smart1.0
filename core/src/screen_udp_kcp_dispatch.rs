@@ -20,8 +20,8 @@
 use thiserror::Error;
 
 use crate::dispatch::{
-    PAYLOAD_ENDIAN, PayloadEndian, handle_filesystem_callback, handle_mem_file_callback,
-    handle_screen_input_callback, handle_transfer_callback,
+    PAYLOAD_ENDIAN, PayloadEndian, handle_clipboard_callback, handle_filesystem_callback,
+    handle_mem_file_callback, handle_screen_input_callback, handle_transfer_callback,
 };
 use crate::screen_udp::KcpDataPlane;
 
@@ -50,8 +50,28 @@ pub(crate) const KCP_CHAN_TRANSFER: u32 = 2530;
 /// 通道号：2560 内存文件原生回调体。
 pub(crate) const KCP_CHAN_MEMFILE: u32 = 2560;
 
-/// 通道号：2600 输入回执。
-pub(crate) const KCP_CHAN_SCREEN_INPUT: u32 = 2600;
+/// 通道号：2600 输入回执（上行）与键鼠输入批次（下行）。
+pub const KCP_CHAN_SCREEN_INPUT: u32 = 2600;
+
+/// 通道号：2605 静默 RTT 探针，仅用于触发 KCP ACK 采样实时往返时延，不落库不广播。
+pub const KCP_CHAN_RTT_PROBE: u32 = 2605;
+
+/// 通道号：2610 剪切板请求（下行）与响应（上行），实时走 UDP/KCP 替代 HTTP 轮询。
+pub const KCP_CHAN_CLIPBOARD: u32 = 2610;
+
+/// 按 v2 通道头格式封装一条下行 KCP 消息：`[chan | V2_FLAG LE][request_id LE][payload]`。
+pub(crate) fn encode_kcp_v2_channel_message(
+    channel: u32,
+    request_id: u32,
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut out =
+        Vec::with_capacity(KCP_CHANNEL_HEADER_LEN + KCP_CHANNEL_REQUEST_ID_LEN + payload.len());
+    out.extend_from_slice(&(channel | KCP_CHANNEL_V2_FLAG).to_le_bytes());
+    out.extend_from_slice(&request_id.to_le_bytes());
+    out.extend_from_slice(payload);
+    out
+}
 
 /// KCP 通道消息的拆头错误。
 #[derive(Debug, Error)]
@@ -86,7 +106,12 @@ pub(crate) enum KcpChannelMessageError {
 fn is_known_channel(channel: u32) -> bool {
     matches!(
         channel,
-        KCP_CHAN_FS_DOWNLOAD | KCP_CHAN_TRANSFER | KCP_CHAN_MEMFILE | KCP_CHAN_SCREEN_INPUT
+        KCP_CHAN_FS_DOWNLOAD
+            | KCP_CHAN_TRANSFER
+            | KCP_CHAN_MEMFILE
+            | KCP_CHAN_SCREEN_INPUT
+            | KCP_CHAN_RTT_PROBE
+            | KCP_CHAN_CLIPBOARD
     )
 }
 
@@ -190,6 +215,29 @@ pub(crate) async fn dispatch_kcp_message(
                 .scope(
                     PayloadEndian::Le,
                     handle_screen_input_callback(agent_id, request_id, payload),
+                )
+                .await
+        }
+        KCP_CHAN_RTT_PROBE => {
+            // 上行若带 `[monitor_count, active_monitor]`（≥2 字节），刷新目标显示器拓扑供前端多屏切换。
+            if payload.len() >= 2 {
+                crate::frame_sink::FrameSink::global()
+                    .set_monitor_info(agent_id, payload[0], payload[1]);
+            }
+            return;
+        }
+        KCP_CHAN_CLIPBOARD => {
+            PAYLOAD_ENDIAN
+                .scope(
+                    PayloadEndian::Le,
+                    handle_clipboard_callback(
+                        &plane.registry,
+                        &plane.database,
+                        &plane.events,
+                        agent_id,
+                        request_id,
+                        payload,
+                    ),
                 )
                 .await
         }

@@ -31,9 +31,11 @@ import {
   supportsScreenStream,
 } from "../lib/screenCapability";
 import { useToast } from "../components/ui/toast";
+import { sendScreenInput } from "../lib/agentApi";
+import { encodeInputBatch, type InputEvent } from "../lib/screenInput";
 import { useScreenInput } from "../lib/useScreenInput";
 import { useScreenSnapshot } from "../lib/useScreenSnapshot";
-import { ScreenHeader } from "./screen/ScreenHeader";
+import { ScreenHeader, type ScreenShortcutPreset } from "./screen/ScreenHeader";
 import { ScreenClipboardPanel } from "./screen/ScreenClipboardPanel";
 import { useClipboardPanel } from "./screen/useClipboardPanel";
 import { ScreenStage } from "./screen/ScreenStage";
@@ -102,6 +104,12 @@ export function Screen({
   const [targetFps, setTargetFps] = useState<number>(loadPreferredTargetFps);
   // 推流分辨率上限档位（0=原画 / 1080p / 720p），持久化到本地存储。
   const [maxHeight, setMaxHeight] = useState<ScreenResolutionHeight>(loadPreferredMaxHeight);
+  // 当前目标显示器下标（0=屏1，1=屏2...），切换目标会话时回到主屏 0。
+  const [monitorIndex, setMonitorIndex] = useState<number>(0);
+  // 全屏沉浸控制状态。
+  const [fullscreen, setFullscreen] = useState(false);
+  const panelRef = useRef<HTMLElement>(null);
+  const shortcutSeqRef = useRef(0x7000_0000);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   // 复用同一个画布渲染器（WebGL2/WebGL 纹理直绘优先，不可用自动回退 2D）。
   const rendererRef = useRef<ScreenCanvasRenderer | null>(null);
@@ -175,8 +183,27 @@ export function Screen({
   const targetCanClipboard = Boolean(selectedOption && selectedOption.active && selectedOption.clipboard);
 
   // 不可见时传空串：useScreenStream 只在 agentId 非空时拉帧，隐藏标签不会继续吃 GPU。
-  const { status, error, codec, encoderMode, decodeAcceleration, stats, restart, requestKeyframe } =
-    useScreenStream(active ? streamAgentId : "", onFrame);
+  const {
+    status,
+    error,
+    codec,
+    encoderMode,
+    decodeAcceleration,
+    stats,
+    udpMetrics,
+    restart,
+    requestKeyframe,
+  } = useScreenStream(active ? streamAgentId : "", onFrame);
+
+  const monitorCount = udpMetrics?.monitorCount ?? 1;
+  // 监听浏览器原生全屏状态变化（例如按 ESC 或系统快捷键退出全屏时同步按钮文案）。
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setFullscreen(document.fullscreenElement === panelRef.current);
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
+  }, []);
 
   const toast = useToast();
 
@@ -214,11 +241,13 @@ export function Screen({
     screenStreamStopGuard.cancel(agentId);
     // 端点来自健康检查（screen_udp_port / screen_udp_host），同时携带目标帧率与分辨率档位；
     // 老版本 agent 自动忽略未识别尾字节，新版本按所选档位启动或热切换。
-    startScreenStream(agentId, screenUdpEndpoint, targetFps, maxHeight).catch((reason: unknown) => {
-      if (cancelled) return;
-      const message = reason instanceof Error ? reason.message : String(reason);
-      toast(`屏幕流启动失败：${message}`, "error");
-    });
+    startScreenStream(agentId, screenUdpEndpoint, targetFps, maxHeight, monitorIndex).catch(
+      (reason: unknown) => {
+        if (cancelled) return;
+        const message = reason instanceof Error ? reason.message : String(reason);
+        toast(`屏幕流启动失败：${message}`, "error");
+      },
+    );
     return () => {
       cancelled = true;
       // 离开页面必须停流：否则 agent 会一直采集/编码，白烧 GPU 和带宽。
@@ -238,7 +267,7 @@ export function Screen({
         // 存储受限时忽略持久化失败。
       }
       if (!active || !agentId || targetBlocked) return;
-      startScreenStream(agentId, screenUdpEndpoint, nextFps, maxHeight)
+      startScreenStream(agentId, screenUdpEndpoint, nextFps, maxHeight, monitorIndex)
         .then(() => {
           toast(`已下发目标帧率 ${nextFps} fps`, "info");
         })
@@ -247,7 +276,7 @@ export function Screen({
           toast(`切换帧率失败：${message}`, "error");
         });
     },
-    [active, agentId, maxHeight, screenUdpEndpoint, targetBlocked, targetFps, toast],
+    [active, agentId, maxHeight, monitorIndex, screenUdpEndpoint, targetBlocked, targetFps, toast],
   );
 
   const handleMaxHeightChange = useCallback(
@@ -261,7 +290,7 @@ export function Screen({
       }
       if (!active || !agentId || targetBlocked) return;
       const label = nextMaxHeight === 0 ? "原画" : `${nextMaxHeight}p`;
-      startScreenStream(agentId, screenUdpEndpoint, targetFps, nextMaxHeight)
+      startScreenStream(agentId, screenUdpEndpoint, targetFps, nextMaxHeight, monitorIndex)
         .then(() => {
           toast(`已切换输出分辨率为 ${label}`, "info");
         })
@@ -270,8 +299,64 @@ export function Screen({
           toast(`切换分辨率失败：${message}`, "error");
         });
     },
-    [active, agentId, maxHeight, screenUdpEndpoint, targetBlocked, targetFps, toast],
+    [active, agentId, maxHeight, monitorIndex, screenUdpEndpoint, targetBlocked, targetFps, toast],
   );
+
+  const handleMonitorChange = useCallback(
+    (nextMonitor: number) => {
+      if (nextMonitor === monitorIndex) return;
+      setMonitorIndex(nextMonitor);
+      if (!active || !agentId || targetBlocked) return;
+      startScreenStream(agentId, screenUdpEndpoint, targetFps, maxHeight, nextMonitor)
+        .then(() => {
+          toast(`已切换至显示器 屏 ${nextMonitor + 1}`, "info");
+        })
+        .catch((reason: unknown) => {
+          const message = reason instanceof Error ? reason.message : String(reason);
+          toast(`切换显示器失败：${message}`, "error");
+        });
+    },
+    [active, agentId, maxHeight, monitorIndex, screenUdpEndpoint, targetBlocked, targetFps, toast],
+  );
+
+  const handleSendShortcut = useCallback(
+    (preset: ScreenShortcutPreset) => {
+      if (!agentId || !targetCanControl) return;
+      const events: InputEvent[] = [];
+      for (const vk of preset.vks) {
+        events.push({ kind: "key", vk, down: true });
+      }
+      for (let idx = preset.vks.length - 1; idx >= 0; idx -= 1) {
+        const vk = preset.vks[idx];
+        if (vk !== undefined) events.push({ kind: "key", vk, down: false });
+      }
+      const seq = shortcutSeqRef.current;
+      shortcutSeqRef.current = (seq + 1) >>> 0;
+      const payload = encodeInputBatch(seq, events);
+      void sendScreenInput(agentId, payload)
+        .then(() => {
+          toast(`已发送组合键：${preset.keysHint}`, "info");
+        })
+        .catch((reason: unknown) => {
+          const message = reason instanceof Error ? reason.message : String(reason);
+          toast(`发送组合键失败：${message}`, "error");
+        });
+    },
+    [agentId, targetCanControl, toast],
+  );
+
+  const handleToggleFullscreen = useCallback(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    if (document.fullscreenElement === panel) {
+      void document.exitFullscreen().catch(() => {});
+      return;
+    }
+    void panel.requestFullscreen().catch((reason: unknown) => {
+      const message = reason instanceof Error ? reason.message : String(reason);
+      toast(`进入全屏失败：${message}`, "warn");
+    });
+  }, [toast]);
 
   // 切换目标或目标转离线时清空画布：旧帧不能留着冒充实时画面。
   useEffect(() => {
@@ -279,10 +364,11 @@ export function Screen({
   }, [agentId, targetOffline, targetUnsupported]);
 
   // 切换目标时清掉上一台机器的截图，避免把旧画面当成新目标的画面。
-  // 同时强制退出控制态：换会话必须重新确认，不能一换机器就自动接管键鼠。
+  // 同时强制退出控制态并切回主屏 0：换会话必须重新确认，不能一换机器就自动接管键鼠。
   useEffect(() => {
     resetSnapshot();
     setControlling(false);
+    setMonitorIndex(0);
   }, [agentId, resetSnapshot]);
 
   // 目标掉线、家族不支持输入或工作台切到别的标签时自动收手：否则 window 上的键盘监听还在，
@@ -322,8 +408,8 @@ export function Screen({
       onMetricsChange(null);
       return;
     }
-    onMetricsChange({ codec, encoderMode, decodeText, stats, firstFrameText });
-  }, [active, codec, decodeText, encoderMode, firstFrameText, onMetricsChange, stats]);
+    onMetricsChange({ codec, encoderMode, decodeText, stats, firstFrameText, udpMetrics });
+  }, [active, codec, decodeText, encoderMode, firstFrameText, onMetricsChange, stats, udpMetrics]);
 
   useEffect(() => {
     if (!onMetricsChange) return;
@@ -347,7 +433,11 @@ export function Screen({
   }, [controlling, targetCanControl, resetSnapshot, toast]);
 
   return (
-    <section className="panel screen-panel is-embedded" aria-label="屏幕监控">
+    <section
+      ref={panelRef}
+      className={fullscreen ? "panel screen-panel is-embedded bg-[var(--bg)]" : "panel screen-panel is-embedded"}
+      aria-label="屏幕监控"
+    >
       <ScreenHeader
         agentId={agentId}
         tone={tone}
@@ -368,6 +458,12 @@ export function Screen({
         onTargetFpsChange={handleTargetFpsChange}
         maxHeight={maxHeight}
         onMaxHeightChange={handleMaxHeightChange}
+        monitorCount={monitorCount}
+        monitorIndex={monitorIndex}
+        onMonitorChange={handleMonitorChange}
+        onSendShortcut={handleSendShortcut}
+        fullscreen={fullscreen}
+        onToggleFullscreen={handleToggleFullscreen}
         onCapture={() => void captureSnapshot()}
         onSave={() => {
           if (snapshot) void saveSnapshot(snapshot);
@@ -396,13 +492,14 @@ export function Screen({
         onRestart={restart}
       />
 
-      {onMetricsChange ? null : (
+      {onMetricsChange && !fullscreen ? null : (
         <ScreenFooter
           codec={codec}
           encoderMode={encoderMode}
           decodeText={decodeText}
           stats={stats}
           firstFrameText={firstFrameText}
+          udpMetrics={udpMetrics}
         />
       )}
     </section>

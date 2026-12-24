@@ -245,14 +245,14 @@ impl SpecterAgent {
             }
 
             // Poll active sockets, listeners, relays, and SOCKS clients.
-            if self.socket_state.has_active_connections() {
-                if let Err(e) = self.socket_state.poll().await {
-                    warn!(
-                        agent_id = format_args!("0x{:08X}", self.agent_id),
-                        error = %e,
-                        "socket poll failed"
-                    );
-                }
+            if self.socket_state.has_active_connections()
+                && let Err(e) = self.socket_state.poll().await
+            {
+                warn!(
+                    agent_id = format_args!("0x{:08X}", self.agent_id),
+                    error = %e,
+                    "socket poll failed"
+                );
             }
 
             // Send any pending socket responses back to the teamserver.
@@ -271,14 +271,14 @@ impl SpecterAgent {
 
             // Poll connected SMB pivots for child agent responses (mirrors
             // Demon's PivotPush).
-            if self.pivot_state.has_active_pivots() {
-                if let Err(e) = self.poll_pivots().await {
-                    warn!(
-                        agent_id = format_args!("0x{:08X}", self.agent_id),
-                        error = %e,
-                        "pivot poll failed"
-                    );
-                }
+            if self.pivot_state.has_active_pivots()
+                && let Err(e) = self.poll_pivots().await
+            {
+                warn!(
+                    agent_id = format_args!("0x{:08X}", self.agent_id),
+                    error = %e,
+                    "pivot poll failed"
+                );
             }
 
             // Send any pending pivot responses back to the teamserver.
@@ -498,12 +498,14 @@ impl SpecterAgent {
             .collect()
     }
 
-    /// Compute the sleep delay in milliseconds, applying adaptive interactive
-    /// burst clamping (300 ms for 30 s after any real task) and jitter.
+    /// Compute the sleep delay in milliseconds, applying adaptive transfer/interactive
+    /// burst clamping (20 ms during file transfer, 80 ms hot 10s, 300 ms warm 30s) and jitter.
     pub(super) fn compute_sleep_delay(&self) -> u64 {
         let base = u64::from(self.config.sleep_delay_ms);
-        if self.is_interactive_burst_active() && base > super::INTERACTIVE_SLEEP_MS {
-            return super::INTERACTIVE_SLEEP_MS;
+        if let Some(cap) = self.adaptive_sleep_cap_ms()
+            && base > cap
+        {
+            return cap;
         }
         if self.config.sleep_jitter == 0 || base == 0 {
             return base;
@@ -591,11 +593,19 @@ mod tests {
             SpecterConfig { sleep_delay_ms: 5_000, sleep_jitter: 20, ..Default::default() };
         let mut agent = SpecterAgent::new(config).expect("agent");
 
-        // 刚收到真实任务：自动降至 300ms 快速交互模式。
+        // 1. 刚收到真实任务（前 10 秒热交互）：自动降至 80ms 极速交互模式。
         agent.mark_interactive_activity();
+        assert_eq!(agent.compute_sleep_delay(), super::super::HOT_INTERACTIVE_SLEEP_MS);
+
+        // 2. 10~30 秒温交互期：平滑回落到 300ms。
+        agent.last_task_at = Some(
+            std::time::Instant::now()
+                - super::super::HOT_INTERACTIVE_WINDOW
+                - std::time::Duration::from_secs(1),
+        );
         assert_eq!(agent.compute_sleep_delay(), super::super::INTERACTIVE_SLEEP_MS);
 
-        // 窗口过期后恢复正常基线（含 jitter）。
+        // 3. 窗口过期后恢复正常基线（含 jitter）。
         agent.last_task_at = Some(
             std::time::Instant::now()
                 - super::super::INTERACTIVE_BURST_WINDOW

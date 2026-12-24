@@ -9,11 +9,17 @@ use tracing::{debug, info, warn};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-/// 交互式突发窗口（秒）：收到非空任务后在该窗口内将心跳自动降为 `INTERACTIVE_SLEEP_MS`，
-/// 避免交互终端每次敲命令都要苦等默认 5s+ 休眠。
+/// 热交互突发窗口（秒）：收到非空任务后的前 10 秒内降到 `HOT_INTERACTIVE_SLEEP_MS`，
+/// 让交互终端与文件浏览响应接近实时。
+pub(super) const HOT_INTERACTIVE_WINDOW: Duration = Duration::from_secs(10);
+/// 热交互窗口内的极速回连间隔（毫秒）。
+pub(super) const HOT_INTERACTIVE_SLEEP_MS: u64 = 80;
+/// 交互式突发窗口（秒）：10~30 秒平滑回落到 `INTERACTIVE_SLEEP_MS`，30 秒后恢复基线休眠。
 pub(super) const INTERACTIVE_BURST_WINDOW: Duration = Duration::from_secs(30);
-/// 交互式突发窗口内的快速回连间隔（毫秒）。
+/// 交互式温窗口内的回连间隔（毫秒）。
 pub(super) const INTERACTIVE_SLEEP_MS: u64 = 300;
+/// 文件上传或下载进行中的极速回连间隔（毫秒），消除大文件分块之间的空闲等待。
+pub(super) const ACTIVE_TRANSFER_SLEEP_MS: u64 = 20;
 
 use crate::metadata::{
     base_address, domain_name, hostname, is_elevated, local_ip, os_build, os_major, os_minor,
@@ -113,6 +119,9 @@ pub struct SpecterAgent {
     /// 2590 命令显式下发的最大输出高度（像素，如 1080/720）；`None` 表示原生分辨率。
     #[cfg(windows)]
     pub(super) screen_max_height: Option<u32>,
+    /// 2590 命令显式下发的显示器下标（0=主屏，1..N=副屏）。
+    #[cfg(windows)]
+    pub(super) screen_monitor_index: u8,
     /// Active ECDH session when `listener_pub_key` is set in config.
     ///
     /// When `Some`, all post-registration traffic uses AES-256-GCM session
@@ -183,6 +192,8 @@ impl SpecterAgent {
             screen_target_fps: None,
             #[cfg(windows)]
             screen_max_height: None,
+            #[cfg(windows)]
+            screen_monitor_index: 0,
             ecdh_session: None,
             last_task_at: None,
         })
@@ -329,9 +340,24 @@ impl SpecterAgent {
         self.last_task_at = Some(Instant::now());
     }
 
-    /// 判断当前是否仍处于交互式快速心跳窗口内。
-    pub(super) fn is_interactive_burst_active(&self) -> bool {
-        self.last_task_at.is_some_and(|at| at.elapsed() < INTERACTIVE_BURST_WINDOW)
+    /// 计算当前应生效的交互/传输加速睡眠上限（毫秒）；空闲时返回 `None` 走配置基线。
+    ///
+    /// 三档平滑回落：
+    /// 1. 有活跃文件上传（`mem_files` 非空）或下载（`downloads` 非空）→ 20 ms；
+    /// 2. 收到真实任务 10 秒内（热交互）→ 80 ms；
+    /// 3. 收到真实任务 10~30 秒内（温交互）→ 300 ms。
+    pub(super) fn adaptive_sleep_cap_ms(&self) -> Option<u64> {
+        if !self.downloads.is_empty() || !self.mem_files.is_empty() {
+            return Some(ACTIVE_TRANSFER_SLEEP_MS);
+        }
+        let elapsed = self.last_task_at?.elapsed();
+        if elapsed < HOT_INTERACTIVE_WINDOW {
+            Some(HOT_INTERACTIVE_SLEEP_MS)
+        } else if elapsed < INTERACTIVE_BURST_WINDOW {
+            Some(INTERACTIVE_SLEEP_MS)
+        } else {
+            None
+        }
     }
 
     /// Return the agent ID.

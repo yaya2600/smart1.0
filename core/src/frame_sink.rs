@@ -14,12 +14,13 @@
 //! 回调处理器与 UDP 中继必须看到同一份状态。测试可以调用 [`FrameSink::new`]
 //! 建独立实例，互不影响。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use red_cell_common::demon::{ScreenFrame, ScreenFrameReassembler, ScreenReassemblyOutcome};
-use tokio::sync::{mpsc, watch};
+use serde::Serialize;
+use tokio::sync::{Notify, mpsc, watch};
 use tracing::{debug, info, warn};
 
 /// 统计日志的最小间隔。
@@ -34,6 +35,57 @@ const STATS_LOG_INTERVAL: Duration = Duration::from_secs(5);
 /// 直接导致后续整组 GOP 花屏或触发 freeze。16 帧在 60 fps 约 266 ms、90 fps
 /// 约 177 ms，既吸收前端短时抖动，又把最大排队延迟封死在有界范围内。
 const FRAME_SINK_SUBSCRIBER_CAPACITY: usize = 16;
+
+/// 每个 agent 允许排队的下行 KCP 实时消息上限（条）。
+///
+/// 128 条在 125 Hz 输入频率下约 1 秒缓冲；超限时拒绝入队并让上层回落 HTTP，
+/// 避免异常高频输入撑爆内存。
+const SCREEN_KCP_DOWNLINK_CAPACITY: usize = 128;
+
+/// 单条等待通过屏幕 UDP/KCP 通道下发给 agent 的实时消息（例如 2600 键鼠输入）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KcpDownlinkMessage {
+    /// KCP 业务通道号（例如 `2600` 屏幕输入）。
+    pub channel: u32,
+    /// 请求序号（v2 头字段，输入批次无回执时为 0）。
+    pub request_id: u32,
+    /// 业务层原始二进制载荷。
+    pub payload: Vec<u8>,
+}
+
+/// 屏幕 UDP 通道的实时传输遥测快照（供前端底栏展示延迟与链路质量）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenUdpMetrics {
+    /// 当前是否已建立活跃的 UDP 屏幕通道。
+    pub udp_active: bool,
+    /// KCP 测得的平滑往返时延（毫秒）；尚未采到样本或未走 UDP 时为 `None`。
+    pub rtt_ms: Option<u32>,
+    /// UDP 通道累计因重组超时丢弃的帧数。
+    pub frames_dropped: u64,
+    /// FEC 纠删码成功救回的帧数。
+    pub fec_recoveries: u64,
+    /// 发出的 NACK 重传请求次数。
+    pub nacks_sent: u64,
+    /// 目标机当前检测到的可用显示器总数（至少为 1）。
+    pub monitor_count: u8,
+    /// 目标机当前正在推流的显示器下标（0=主屏，1..N=副屏）。
+    pub active_monitor: u8,
+}
+
+impl Default for ScreenUdpMetrics {
+    fn default() -> Self {
+        Self {
+            udp_active: false,
+            rtt_ms: None,
+            frames_dropped: 0,
+            fec_recoveries: 0,
+            nacks_sent: 0,
+            monitor_count: 1,
+            active_monitor: 0,
+        }
+    }
+}
 
 /// 单个 agent 的屏幕帧累计计数。
 ///
@@ -83,6 +135,10 @@ struct AgentChannel {
     last_log_at: Instant,
     /// 上一次打印统计日志时的 `stored_frames`，用来算瞬时 fps。
     last_log_stored: u64,
+    /// 最近一次由 UDP 服务上报的传输遥测快照（含是否活跃与实时 RTT）。
+    udp_metrics: ScreenUdpMetrics,
+    /// 等待通过 UDP/KCP 通道即时下发给 agent 的消息队列（2600 键鼠输入等）。
+    downlink_queue: VecDeque<KcpDownlinkMessage>,
 }
 
 impl AgentChannel {
@@ -100,6 +156,8 @@ impl AgentChannel {
             malformed_frames: 0,
             last_log_at: Instant::now(),
             last_log_stored: 0,
+            udp_metrics: ScreenUdpMetrics::default(),
+            downlink_queue: VecDeque::new(),
         }
     }
 
@@ -207,6 +265,8 @@ pub struct FrameSink {
     keyframe_requests: Arc<Mutex<HashMap<u32, KeyframeRequest>>>,
     /// 进程/实例启动时刻，用来生成单调微秒时间戳。
     started_at: Instant,
+    /// 下行 KCP 队列唤醒器：有新的 2600 输入等消息入队时立即唤醒 UDP 主循环。
+    downlink_notify: Arc<Notify>,
 }
 
 impl Default for FrameSink {
@@ -223,6 +283,7 @@ impl FrameSink {
             channels: Arc::new(Mutex::new(HashMap::new())),
             keyframe_requests: Arc::new(Mutex::new(HashMap::new())),
             started_at: Instant::now(),
+            downlink_notify: Arc::new(Notify::new()),
         }
     }
 
@@ -433,6 +494,95 @@ impl FrameSink {
     fn now_us(&self) -> u64 {
         let micros = self.started_at.elapsed().as_micros();
         u64::try_from(micros).unwrap_or(u64::MAX)
+    }
+
+    /// 写入指定 agent 的 UDP 通道遥测快照（由 `ScreenUdpServer` 定时刷新）。
+    ///
+    /// 保留已有 `monitor_count` / `active_monitor`：显示器元数据由 agent 经 KCP 上报，
+    /// 定时遥测刷新不应将其覆盖回默认值。
+    pub fn set_udp_metrics(&self, agent_id: u32, mut metrics: ScreenUdpMetrics) {
+        let mut channels = self.lock_channels();
+        let channel = channels.entry(agent_id).or_insert_with(AgentChannel::new);
+        if metrics.monitor_count == 0 {
+            metrics.monitor_count = channel.udp_metrics.monitor_count.max(1);
+            metrics.active_monitor = channel.udp_metrics.active_monitor;
+        }
+        channel.udp_metrics = metrics;
+    }
+
+    /// 更新指定 agent 上报的显示器总数与当前采集屏下标（来自 KCP 2605 上行遥测）。
+    pub fn set_monitor_info(&self, agent_id: u32, monitor_count: u8, active_monitor: u8) {
+        let mut channels = self.lock_channels();
+        let channel = channels.entry(agent_id).or_insert_with(AgentChannel::new);
+        let count = monitor_count.max(1);
+        channel.udp_metrics.monitor_count = count;
+        channel.udp_metrics.active_monitor = active_monitor.min(count.saturating_sub(1));
+    }
+
+    /// 标记指定 agent 的 UDP 通道已断开并清空未发出的实时下行消息。
+    pub fn clear_udp_active(&self, agent_id: u32) {
+        let mut channels = self.lock_channels();
+        if let Some(channel) = channels.get_mut(&agent_id) {
+            channel.udp_metrics.udp_active = false;
+            channel.udp_metrics.rtt_ms = None;
+            channel.downlink_queue.clear();
+        }
+    }
+
+    /// 读取指定 agent 的最新 UDP 传输遥测快照。
+    #[must_use]
+    pub fn udp_metrics(&self, agent_id: u32) -> ScreenUdpMetrics {
+        let channels = self.lock_channels();
+        channels
+            .get(&agent_id)
+            .map_or_else(ScreenUdpMetrics::default, |channel| channel.udp_metrics)
+    }
+
+    /// 尝试把一条实时消息排入指定 agent 的 UDP/KCP 下行队列并立即唤醒 UDP 主循环。
+    ///
+    /// 返回 `Ok(())` 表示已成功走实时通道（无需再走 HTTP 300ms 轮询）；
+    /// 返回 `Err(payload)` 表示该 agent 当前没有活跃 UDP 通道或下行队列已满，
+    /// 调用方原样拿回 `payload` 回落到 HTTP 任务队列。
+    pub fn try_enqueue_kcp_downlink(
+        &self,
+        agent_id: u32,
+        channel: u32,
+        request_id: u32,
+        payload: Vec<u8>,
+    ) -> Result<(), Vec<u8>> {
+        let enqueued = {
+            let mut channels = self.lock_channels();
+            let Some(entry) = channels.get_mut(&agent_id) else {
+                return Err(payload);
+            };
+            if !entry.udp_metrics.udp_active
+                || entry.downlink_queue.len() >= SCREEN_KCP_DOWNLINK_CAPACITY
+            {
+                return Err(payload);
+            }
+            entry.downlink_queue.push_back(KcpDownlinkMessage { channel, request_id, payload });
+            true
+        };
+        if enqueued {
+            self.downlink_notify.notify_one();
+        }
+        Ok(())
+    }
+
+    /// 取走指定 agent 的全部待发下行 KCP 消息（由 `ScreenUdpServer` 每拍调用）。
+    #[must_use]
+    pub fn take_kcp_downlinks(&self, agent_id: u32) -> Vec<KcpDownlinkMessage> {
+        let mut channels = self.lock_channels();
+        let Some(entry) = channels.get_mut(&agent_id) else {
+            return Vec::new();
+        };
+        entry.downlink_queue.drain(..).collect()
+    }
+
+    /// 返回下行队列唤醒器，供 `ScreenUdpServer::run` 接入 `tokio::select!` 毫秒级响应。
+    #[must_use]
+    pub fn downlink_notifier(&self) -> Arc<Notify> {
+        Arc::clone(&self.downlink_notify)
     }
 
     /// 加锁；锁中毒时取回内部数据继续运行（帧槽不应该因一次 panic 失效）。

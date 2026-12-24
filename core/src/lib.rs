@@ -27,7 +27,7 @@ pub mod platform;
 pub mod preflight;
 pub mod remote;
 pub mod screen_udp;
-mod screen_udp_kcp_dispatch;
+pub mod screen_udp_kcp_dispatch;
 mod screen_udp_kcp_lane;
 pub mod shutdown;
 pub mod sockets;
@@ -57,7 +57,7 @@ pub use demon::{
     ParsedDemonPacket,
 };
 pub use events::{EventBus, EventReceiver};
-pub use frame_sink::{FrameSink, FrameSinkStats};
+pub use frame_sink::{FrameSink, FrameSinkStats, KcpDownlinkMessage, ScreenUdpMetrics};
 pub use logging::{LoggingGuard, LoggingInitError, init_tracing};
 pub use payload_builder::{PayloadBuildError, PayloadBuilderService};
 pub use preflight::{PreflightError, run as run_preflight};
@@ -96,8 +96,9 @@ pub const MAX_AGENT_MESSAGE_LEN: usize = 100 * 1024 * 1024;
 /// 限制为 8 个（约 32 MiB 明文）既保证吞吐，又把单次响应控制在安全范围。
 pub const MAX_JOBS_PER_DISPATCH: usize = 8;
 
-/// 单个 MemFile 上传分块大小：4 MiB。
+/// 单个 MemFile 上传分块大小：8 MiB。
 ///
 /// 大文件上传不一次性塞进单个 job（会同时撑爆请求体、堆内存和 agent 内存），
-/// 而是按这个粒度切块入队。取 4 MiB 的权衡：足够摊薄协议开销，又让队列水位控制保持灵敏。
-pub const UPLOAD_MEMFILE_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+/// 而是按 8 MiB 切块入队（单次 8 个 job 约 64 MiB，仍在 100 MiB 消息上限内），
+/// 配合 Specter 传输期 20 ms 快速轮询把上传吞吐翻倍。
+pub const UPLOAD_MEMFILE_CHUNK_BYTES: usize = 8 * 1024 * 1024;

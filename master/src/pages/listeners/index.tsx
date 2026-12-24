@@ -29,6 +29,7 @@ import {
   type ListenerActionKind,
   type ListenerCreateInput,
 } from "../../lib/listenerActions";
+import { listenerExportTlsCert } from "../../lib/commands";
 import { isListenerRunning } from "../../lib/listenerFormat";
 import type { ApiListenerSummary } from "../../lib/listenerTypes";
 import { useClientPager } from "../../lib/useClientPager";
@@ -162,6 +163,28 @@ export function Listeners() {
     setEditTarget(listener);
   };
 
+  /** 一键复制证书 SHA-256 指纹到剪贴板。 */
+  const handleCopyFingerprint = async (listener: ApiListenerSummary, fingerprint: string) => {
+    try {
+      await navigator.clipboard.writeText(fingerprint);
+      toast(`已复制 ${listener.name} 证书 SHA-256 指纹`, "info");
+    } catch (err) {
+      toast(`复制指纹失败：${listenerErrorMessage(err)}`, "error");
+    }
+  };
+
+  /** 一键导出 HTTPS 监听器的 PEM 证书到本地磁盘。 */
+  const handleExportCert = async (listener: ApiListenerSummary) => {
+    try {
+      const result = await listenerExportTlsCert(listener.name);
+      if (result.saved) {
+        toast(`证书已导出：${result.path ?? `${listener.name}.crt`}`, "info");
+      }
+    } catch (err) {
+      toast(`导出证书失败：${listenerErrorMessage(err)}`, "error");
+    }
+  };
+
   /** 确认删除：Core 会先停止运行中的监听器，再做永久删除。 */
   const handleDelete = async () => {
     const target = deleteTarget;
@@ -273,6 +296,8 @@ export function Listeners() {
         onEdit={openEdit}
         onDelete={openDelete}
         onReloadTls={openReloadTls}
+        onCopyFingerprint={(listener, fp) => void handleCopyFingerprint(listener, fp)}
+        onExportCert={(listener) => void handleExportCert(listener)}
         onRetry={() => void refresh()}
         onCreate={() => setCreateOpen(true)}
         onClearFilter={() => setFilter("all")}

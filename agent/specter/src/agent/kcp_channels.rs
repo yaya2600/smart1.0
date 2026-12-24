@@ -24,10 +24,13 @@ pub(crate) const KCP_CHAN_TRANSFER: u32 = 2530;
 pub(crate) const KCP_CHAN_MEMFILE: u32 = 2560;
 
 /// 屏幕输入（鼠标 / 键盘）通道（core 侧 `KCP_CHAN_SCREEN_INPUT`）。
-///
-/// 目前 Specter 未接入，保留原因同 [`KCP_CHAN_TRANSFER`]。
-#[allow(dead_code)]
 pub(crate) const KCP_CHAN_SCREEN_INPUT: u32 = 2600;
+
+/// 静默 RTT 探针通道（core 侧 `KCP_CHAN_RTT_PROBE`），仅用于维持 KCP 往返时延采样。
+pub(crate) const KCP_CHAN_RTT_PROBE: u32 = 2605;
+
+/// 剪切板请求/回执通道（core 侧 `KCP_CHAN_CLIPBOARD`）。
+pub(crate) const KCP_CHAN_CLIPBOARD: u32 = 2610;
 
 /// 通道头 v2 标志（core 侧 `KCP_CHANNEL_V2_FLAG`）。
 ///

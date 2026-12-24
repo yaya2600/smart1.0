@@ -51,6 +51,8 @@ export const CMD = {
   agentKill: "agent_kill",
   /** 向 agent 上传本地文件（只传路径，Rust 进程内直接读盘入队，零 Base64）。 */
   agentUploadFile: "agent_upload_file",
+  /** 取消指定 agent 队列中尚未派发的上传任务。 */
+  agentUploadCancel: "agent_upload_cancel",
   /** 从 agent 下载文件。 */
   agentDownload: "agent_download",
   /** 列本地目录（文件视图左栏）。 */
@@ -71,6 +73,8 @@ export const CMD = {
   listenerReloadTls: "listener_reload_tls",
   /** 弹出系统文件选择框挑选 TLS 证书或私钥 PEM 文件路径。 */
   listenerPickTlsFile: "listener_pick_tls_file",
+  /** 导出指定 HTTPS 监听器的 PEM 证书文件到本地磁盘。 */
+  listenerExportTlsCert: "listener_export_tls_cert",
   /** 构建 payload。 */
   payloadBuild: "payload_build",
   /** payload 列表。 */
@@ -81,6 +85,8 @@ export const CMD = {
   screenStreamAttach: "screen_stream_attach",
   /** 请求该 agent 立刻出关键帧（参考链断裂后恢复用）。 */
   screenKeyframe: "screen_keyframe",
+  /** 查询屏幕 UDP 通道实时遥测（活跃状态、KCP RTT、丢帧与 FEC 统计）。 */
+  screenStats: "screen_stats",
   /** loot 分页列表（截图 / 文件等抓取结果）。 */
   lootList: "loot_list",
   /** 单条 loot 的原始字节正文（Tauri 2 ipc::Response 直传 ArrayBuffer，零 Base64）。 */
@@ -331,6 +337,17 @@ export function agentUploadFile<T = unknown>(params: {
   return call<T>(CMD.agentUploadFile, params);
 }
 
+/** 取消指定 agent 队列中尚未派发的上传任务。 */
+export function agentUploadCancel(
+  agentId: string,
+  taskId: string,
+): Promise<{ cancelled: boolean; removedJobs: number }> {
+  return call<{ cancelled: boolean; removedJobs: number }>(CMD.agentUploadCancel, {
+    agentId,
+    taskId,
+  });
+}
+
 /** 从 agent 下载文件。 */
 export function agentDownload<T = unknown>(params: Record<string, unknown>): Promise<T> {
   return call<T>(CMD.agentDownload, params);
@@ -385,6 +402,13 @@ export function listenerPickTlsFile(kind: "cert" | "key"): Promise<string | null
   return call<string | null>(CMD.listenerPickTlsFile, { kind });
 }
 
+/** 一键导出指定 HTTPS 监听器的 PEM 证书到本地文件（弹出另存为对话框）。 */
+export function listenerExportTlsCert(
+  listenerId: string,
+): Promise<{ saved: boolean; path?: string }> {
+  return call<{ saved: boolean; path?: string }>(CMD.listenerExportTlsCert, { listenerId });
+}
+
 /** 构建 payload。 */
 export function payloadBuild<T = unknown>(params: Record<string, unknown>): Promise<T> {
   return call<T>(CMD.payloadBuild, params);
@@ -393,6 +417,11 @@ export function payloadBuild<T = unknown>(params: Record<string, unknown>): Prom
 /** payload 列表。 */
 export function payloadList<T = unknown>(params?: Record<string, unknown>): Promise<T> {
   return call<T>(CMD.payloadList, params);
+}
+
+/** 查询指定 agent 的屏幕 UDP 传输遥测快照（含实时 RTT）。 */
+export function screenStats<T = unknown>(agentId: string): Promise<T> {
+  return call<T>(CMD.screenStats, { agentId });
 }
 
 /** 取一帧屏幕画面。 */

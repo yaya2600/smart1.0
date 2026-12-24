@@ -51,10 +51,8 @@ pub(super) async fn connect_socks_target(
             format!("{hostname}:{port}")
         }
         4 if host.len() == 16 => {
-            let segments: Vec<u16> = host
-                .chunks_exact(2)
-                .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
-                .collect();
+            let segments: Vec<u16> =
+                host.as_chunks::<2>().0.iter().copied().map(u16::from_be_bytes).collect();
             format!(
                 "{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{port}",
                 segments[0],

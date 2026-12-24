@@ -318,6 +318,7 @@ impl ScreenUdpTransport {
                     // KCP lane 必须先分流：同一个 socket 上的 KCP 包交给
                     // `ScreenChannel` 会被判坏包，把拒绝计数刷成噪音。
                     if let Some(datagram) = super::screen_udp_kcp::try_take_kcp(&buffer[..length]) {
+                        let mut inbound_messages = Vec::new();
                         if let Some(slot) = self.kcp.as_ref() {
                             match slot.lock() {
                                 Ok(mut session) => {
@@ -325,11 +326,24 @@ impl ScreenUdpTransport {
                                     let replies = session
                                         .on_datagram(datagram, super::screen_udp_kcp::elapsed_ms());
                                     self.kcp_outbox.extend(replies);
+                                    // 抽干服务端主动下发的实时下行消息（例如 2600 键鼠输入与 RTT 探针）。
+                                    while let Some(msg) = session.recv() {
+                                        inbound_messages.push(msg);
+                                    }
                                 }
                                 Err(_) => warn!("KCP 会话锁中毒，丢弃本个数据报"),
                             }
                         }
                         self.flush_kcp_outbox();
+                        let mut kcp_replies: Vec<(u32, u32, Vec<u8>)> = Vec::new();
+                        for msg in inbound_messages {
+                            if let Some(reply) = handle_kcp_downlink_message(&msg) {
+                                kcp_replies.push(reply);
+                            }
+                        }
+                        for (chan, req_id, payload) in kcp_replies {
+                            let _ = self.send_kcp_channel(chan, req_id, &payload);
+                        }
                         continue;
                     }
                     let actions = self.channel.on_datagram(&buffer[..length], now_us);
@@ -552,6 +566,49 @@ pub(super) fn parse_screen_endpoint(payload: &[u8]) -> Option<(Option<String>, u
         Ok(_) => Some((None, port)),
         // 非法 UTF-8 说明载荷已经不可信，整体放弃，别把半个主机名发出去。
         Err(_) => None,
+    }
+}
+
+/// 分派服务端经由屏幕 UDP/KCP 主动下发的实时下行消息（例如 2600 键鼠输入、2610 剪切板与 RTT 探针）。
+///
+/// 线格式与上行一致：`[chan | V2_FLAG LE u32][request_id LE u32][payload]`（兼容 v1 无 request_id）。
+/// 若消息需要即时回包（例如 2610 剪切板回执），返回 `Some((channel, request_id, payload))`。
+fn handle_kcp_downlink_message(message: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    const CHAN_HEAD_LEN: usize = 4;
+    const V2_HEAD_LEN: usize = 8;
+    if message.len() < CHAN_HEAD_LEN {
+        return None;
+    }
+    let word = u32::from_le_bytes([message[0], message[1], message[2], message[3]]);
+    let is_v2 = word & super::kcp_channels::KCP_CHANNEL_V2_FLAG != 0;
+    let channel = if is_v2 { word & !super::kcp_channels::KCP_CHANNEL_V2_FLAG } else { word };
+    let (request_id, body) = if is_v2 {
+        if message.len() < V2_HEAD_LEN {
+            return None;
+        }
+        let req_id = u32::from_le_bytes([message[4], message[5], message[6], message[7]]);
+        (req_id, &message[V2_HEAD_LEN..])
+    } else {
+        (0, &message[CHAN_HEAD_LEN..])
+    };
+
+    match channel {
+        super::kcp_channels::KCP_CHAN_SCREEN_INPUT => {
+            crate::dispatch::input::apply_raw_input_batch(body);
+            None
+        }
+        super::kcp_channels::KCP_CHAN_CLIPBOARD => {
+            let reply = crate::dispatch::clipboard::apply_raw_clipboard_request(body)?;
+            Some((super::kcp_channels::KCP_CHAN_CLIPBOARD, request_id, reply))
+        }
+        super::kcp_channels::KCP_CHAN_RTT_PROBE => {
+            // 仅触发 KCP 层 ACK 采样 RTT，无需额外业务处理。
+            None
+        }
+        other => {
+            debug!(channel = other, bytes = body.len(), "忽略未订阅的 KCP 下行通道消息");
+            None
+        }
     }
 }
 

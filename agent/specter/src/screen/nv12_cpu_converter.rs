@@ -92,7 +92,10 @@ pub struct Nv12CpuConverter {
 impl Nv12CpuConverter {
     /// 创建转换器。
     pub fn new(width: u32, height: u32) -> Result<Self, Nv12CpuError> {
-        if width == 0 || height == 0 || width % NV12_ALIGNMENT != 0 || height % NV12_ALIGNMENT != 0
+        if width == 0
+            || height == 0
+            || !width.is_multiple_of(NV12_ALIGNMENT)
+            || !height.is_multiple_of(NV12_ALIGNMENT)
         {
             return Err(Nv12CpuError::InvalidDimensions { width, height });
         }
@@ -175,29 +178,22 @@ fn convert_planes(bgra: &[u8], width: u32, height: u32, out: &mut [u8]) {
         let (luma_top, luma_bottom) = luma_rows.split_at_mut(w);
 
         // 内层：一次处理左右相邻的两个像素（上排两个 + 下排两个 = 一个 2×2 块）。
-        for (((top_pair, bottom_pair), (luma_top_pair, luma_bottom_pair)), uv_pair) in top
-            .chunks_exact(BYTES_PER_PIXEL * 2)
-            .zip(bottom.chunks_exact(BYTES_PER_PIXEL * 2))
-            .zip(
-                luma_top
-                    .chunks_exact_mut(NV12_ALIGNMENT as usize)
-                    .zip(luma_bottom.chunks_exact_mut(NV12_ALIGNMENT as usize)),
-            )
-            .zip(uv_row.chunks_exact_mut(NV12_ALIGNMENT as usize))
+        for (((top_pair, bottom_pair), (luma_top_pair, luma_bottom_pair)), uv_pair) in
+            top.as_chunks::<{ BYTES_PER_PIXEL * 2 }>()
+                .0
+                .iter()
+                .zip(bottom.as_chunks::<{ BYTES_PER_PIXEL * 2 }>().0.iter())
+                .zip(
+                    luma_top.as_chunks_mut::<{ NV12_ALIGNMENT as usize }>().0.iter_mut().zip(
+                        luma_bottom.as_chunks_mut::<{ NV12_ALIGNMENT as usize }>().0.iter_mut(),
+                    ),
+                )
+                .zip(uv_row.as_chunks_mut::<{ NV12_ALIGNMENT as usize }>().0.iter_mut())
         {
-            // 切片长度由 chunks_exact 保证；else 分支只是给编译器一个合法的兜底。
-            let [blue0, green0, red0, _, blue1, green1, red1, _] = top_pair else {
-                continue;
-            };
-            let [blue2, green2, red2, _, blue3, green3, red3, _] = bottom_pair else {
-                continue;
-            };
-            let [luma0, luma1] = luma_top_pair else {
-                continue;
-            };
-            let [luma2, luma3] = luma_bottom_pair else {
-                continue;
-            };
+            let [blue0, green0, red0, _, blue1, green1, red1, _] = top_pair;
+            let [blue2, green2, red2, _, blue3, green3, red3, _] = bottom_pair;
+            let [luma0, luma1] = luma_top_pair;
+            let [luma2, luma3] = luma_bottom_pair;
 
             let (red0, green0, blue0) = (*red0 as i32, *green0 as i32, *blue0 as i32);
             let (red1, green1, blue1) = (*red1 as i32, *green1 as i32, *blue1 as i32);
@@ -215,9 +211,7 @@ fn convert_planes(bgra: &[u8], width: u32, height: u32, out: &mut [u8]) {
             let blue = (blue0 + blue1 + blue2 + blue3 + 2) >> 2;
 
             // 一个 2×2 块对应 UV 平面上的一个字节对（U、V 交错）。
-            let [uv_u, uv_v] = uv_pair else {
-                continue;
-            };
+            let [uv_u, uv_v] = uv_pair;
             *uv_u = chroma(CHROMA_BLUE_R, CHROMA_BLUE_G, CHROMA_BLUE_B, red, green, blue);
             *uv_v = chroma(CHROMA_RED_R, CHROMA_RED_G, CHROMA_RED_B, red, green, blue);
         }

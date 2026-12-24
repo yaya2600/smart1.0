@@ -36,7 +36,7 @@ mod native {
     /// Returns the pipe handle and the raw init data on success.
     pub fn pipe_connect(pipe_name_utf16: &[u8]) -> Result<(usize, Vec<u8>), PipeError> {
         let wide: Vec<u16> =
-            pipe_name_utf16.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+            pipe_name_utf16.as_chunks::<2>().0.iter().copied().map(u16::from_le_bytes).collect();
 
         // Ensure NUL-terminated for CreateFileW.
         let mut wide_nul = wide.clone();

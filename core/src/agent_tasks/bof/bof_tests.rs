@@ -42,26 +42,26 @@ fn memfile_id(job: &Job) -> u32 {
 
 #[test]
 fn bof_is_chunked_then_inline_execute_is_appended() {
-    let bof = vec![0x4D; UPLOAD_MEMFILE_CHUNK_BYTES + 16];
+    // 单个 MemFile 分块已放大到 8 MiB，与 BOF 体积上限相同：合法 BOF 最多占
+    // 一个分块，此时序列为 1 条 CommandMemFile + 1 条 CommandInlineExecute。
+    let bof = vec![0x4D; UPLOAD_MEMFILE_CHUNK_BYTES];
     let jobs = build_bof_jobs(&bof_task(&bof, &[]), 0x2F, "2026-11-21T00:00:00Z", "op")
         .expect("bof should encode");
 
-    assert_eq!(jobs.len(), 3);
+    assert_eq!(jobs.len(), 2);
     assert_eq!(jobs[0].command, u32::from(DemonCommand::CommandMemFile));
-    assert_eq!(jobs[1].command, u32::from(DemonCommand::CommandMemFile));
-    assert_eq!(jobs[2].command, u32::from(DemonCommand::CommandInlineExecute));
-    assert_eq!(jobs[2].request_id, 0x2F);
-    assert_eq!(memfile_id(&jobs[0]), memfile_id(&jobs[1]));
+    assert_eq!(jobs[1].command, u32::from(DemonCommand::CommandInlineExecute));
+    assert_eq!(jobs[1].request_id, 0x2F);
     assert_eq!(
         u64::from_le_bytes(jobs[0].payload[4..12].try_into().unwrap()),
         u64::try_from(bof.len()).unwrap()
     );
 
-    let (name, bof_id, _params_id, flags) = inline_fields(&jobs[2].payload);
+    let (name, bof_id, _params_id, flags) = inline_fields(&jobs[1].payload);
     assert_eq!(name, DEFAULT_BOF_FUNCTION);
     assert_eq!(bof_id, memfile_id(&jobs[0]));
     assert_eq!(flags, BOF_FLAGS_AGENT_DEFAULT);
-    assert_eq!(jobs[2].payload.len(), 4 + name.len() + 12);
+    assert_eq!(jobs[1].payload.len(), 4 + name.len() + 12);
 }
 
 #[test]

@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { localFsStat, lootList, lootSaveToDir } from "../../lib/commands.ts";
+import { agentUploadCancel, localFsStat, lootList, lootSaveToDir } from "../../lib/commands.ts";
 import { awaitTransferWith, describeTransferError, type TransferDirection } from "../../lib/fileTransfer.ts";
 import { onAgentEvent } from "../../lib/events.ts";
 import { useToast } from "../../components/ui/toast.tsx";
@@ -63,8 +63,14 @@ export interface FileTransferState {
   uploadPercent: number | null;
   /** 上传进度旁的文字说明。 */
   uploadLabel: string;
-  /** 下载进度；没有事件时为 null。 */
+  /** 当前传输字节进度（上传与下载共用事件驱动更新）；空闲为 null。 */
   progress: TransferProgress | null;
+  /** 当前传输瞬时/平均速率（字节/秒）；尚未算出时为 null。 */
+  speedBytesPerSec: number | null;
+  /** 是否允许取消当前传输。 */
+  canCancel: boolean;
+  /** 取消当前进行中的传输（上传同时清理后端未派发队列）。 */
+  cancelTransfer: () => void;
   /** 开始串行上传指定文件（省略时使用当前选中的本地文件）。 */
   upload: (overrideEntries?: readonly LocalEntry[]) => Promise<void>;
   /** 开始串行下载指定文件（省略时使用当前选中的远端文件）。 */
@@ -92,11 +98,17 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
   const [uploadPercent, setUploadPercent] = useState<number | null>(null);
   const [uploadLabel, setUploadLabel] = useState("");
   const [progress, setProgress] = useState<TransferProgress | null>(null);
+  const [speedBytesPerSec, setSpeedBytesPerSec] = useState<number | null>(null);
 
-  /** 当前正在等待的下载任务 id；事件回调据此过滤无关进度。 */
+  /** 当前正在等待的任务 id（上传与下载共用）；事件回调据此过滤无关进度。 */
   const activeTaskRef = useRef<string>("");
+  /** 当前文件开始传输时间戳（ms），用于换算字节速率。 */
+  const transferStartedAtRef = useRef<number>(0);
+  /** 用户主动点击取消时的中断标记与唤醒器。 */
+  const cancelRequestedRef = useRef<boolean>(false);
+  const cancelRejectRef = useRef<((reason: Error) => void) | null>(null);
 
-  // 下载进度只认事件推送：订阅一次，任务 id 不匹配的事件直接丢弃。
+  // 字节进度只认事件推送：上传（MemFile 派发）与下载（逐块写盘）共用同一事件格式。
   useEffect(() => {
     let off: (() => void) | null = null;
     let cancelled = false;
@@ -105,7 +117,17 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
       const taskId = activeTaskRef.current;
       if (!taskId) return;
       const record = findProgressRecord(payload, taskId, 0);
-      if (record !== null) setProgress(toProgress(record));
+      if (record !== null) {
+        const next = toProgress(record);
+        setProgress(next);
+        if (next.totalBytes > 0) {
+          setUploadPercent(next.percent);
+        }
+        const elapsedSec = (performance.now() - transferStartedAtRef.current) / 1000;
+        if (elapsedSec > 0.15 && next.transferredBytes > 0) {
+          setSpeedBytesPerSec(Math.round(next.transferredBytes / elapsedSec));
+        }
+      }
     }).then((unlisten) => {
       if (cancelled) {
         unlisten();
@@ -151,12 +173,54 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
     [agentId, pushRecord, target],
   );
 
-  /** 上传单个文件：取 stat → 把本地路径交给 Rust 直接读盘入队 → 等回执（零 Base64）。 */
+  /** 取消当前进行中的传输：若为上传且有 taskId，同步清理后端未派发分块。 */
+  const cancelTransfer = useCallback(() => {
+    if (busy === null) return;
+    cancelRequestedRef.current = true;
+    const activeTask = activeTaskRef.current;
+    if (busy === "upload" && activeTask && target?.agentId) {
+      void agentUploadCancel(target.agentId, activeTask).catch(() => {});
+    }
+    const reject = cancelRejectRef.current;
+    cancelRejectRef.current = null;
+    if (reject) {
+      reject(new Error("用户已取消传输"));
+    }
+  }, [busy, target]);
+
+  /** 等待任务完成事件，同时响应用户主动取消。 */
+  const awaitCancellable = useCallback(
+    async (taskId: string, direction: TransferDirection): Promise<void> => {
+      if (cancelRequestedRef.current) {
+        throw new Error("用户已取消传输");
+      }
+      const cancelPromise = new Promise<never>((_resolve, reject) => {
+        cancelRejectRef.current = reject;
+      });
+      try {
+        await Promise.race([awaitTransferWith(agentEventSource, taskId, direction), cancelPromise]);
+      } finally {
+        cancelRejectRef.current = null;
+      }
+    },
+    [],
+  );
+
+  /** 上传单个文件：取 stat → 把本地路径交给 Rust 直接读盘入队 → 等字节进度与回执（零 Base64）。 */
   const uploadOne = useCallback(
     async (active: NonNullable<typeof target>, entry: LocalEntry): Promise<void> => {
       const stat = await localFsStat<unknown>(entry.path);
       const sizeBytes = statSizeOf(stat, entry.size);
       const remotePath = joinRemotePath(active.remoteDir, entry.name);
+      transferStartedAtRef.current = performance.now();
+      setSpeedBytesPerSec(null);
+      setProgress({
+        percent: 0,
+        transferredBytes: 0,
+        totalBytes: sizeBytes ?? 0,
+        label: entry.name,
+        failed: false,
+      });
       const result = await agentTransport.upload({
         agentId: active.agentId,
         localPath: entry.path,
@@ -164,7 +228,12 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
       });
       const taskId = extractTaskId(result);
       if (taskId === null) throw new Error("上传命令没有返回任务 id，无法等待回执");
-      await awaitTransferWith(agentEventSource, taskId, "upload");
+      activeTaskRef.current = taskId;
+      try {
+        await awaitCancellable(taskId, "upload");
+      } finally {
+        activeTaskRef.current = "";
+      }
       pushRecord({
         id: nextTransferId(),
         at: Date.now(),
@@ -177,19 +246,24 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
         agentId: active.agentId,
       });
     },
-    [pushRecord],
+    [awaitCancellable, pushRecord],
   );
 
-  /** 上传：逐个文件串行执行；单个失败即停止并保留失败历史。 */
+  /** 上传：逐个文件串行执行；单个失败或取消即停止并保留历史。 */
   const upload = useCallback(
     async (overrideEntries?: readonly LocalEntry[]) => {
       const items = overrideEntries ?? uploadEntries;
       if (!target || items.length === 0 || busy !== null) return;
+      cancelRequestedRef.current = false;
       setBusy("upload");
       setUploadPercent(0);
+      setSpeedBytesPerSec(null);
       try {
         const total = items.length;
         for (let index = 0; index < total; index += 1) {
+          if (cancelRequestedRef.current) {
+            throw new Error("用户已取消传输");
+          }
           const entry = items[index];
           setUploadLabel(`${index + 1}/${total} 个文件 · ${entry.name}`);
           setUploadPercent(Math.round((index / total) * UPLOAD_PERCENT_FULL));
@@ -210,11 +284,18 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
         toast(`已上传 ${total} 个文件`, "info");
         reloadRemote(target.remoteDir);
       } catch (error) {
-        toast(`上传失败：${describeTransferError(error)}`, "error");
+        if (cancelRequestedRef.current) {
+          toast("已取消文件上传", "warn");
+        } else {
+          toast(`上传失败：${describeTransferError(error)}`, "error");
+        }
       } finally {
+        cancelRequestedRef.current = false;
         setBusy(null);
         setUploadPercent(null);
         setUploadLabel("");
+        setProgress(null);
+        setSpeedBytesPerSec(null);
       }
     },
     [busy, recordFailure, reloadRemote, target, toast, uploadEntries, uploadOne],
@@ -224,12 +305,14 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
   const downloadOne = useCallback(
     async (active: NonNullable<typeof target>, entry: RemoteEntry): Promise<void> => {
       const remotePath = joinRemotePath(active.remoteDir, entry.name);
+      transferStartedAtRef.current = performance.now();
+      setSpeedBytesPerSec(null);
       const result = await agentTransport.download({ agentId: active.agentId, remotePath });
       const taskId = extractTaskId(result);
       if (taskId === null) throw new Error("下载命令没有返回任务 id，无法等待回执");
       activeTaskRef.current = taskId;
       try {
-        await awaitTransferWith(agentEventSource, taskId, "download");
+        await awaitCancellable(taskId, "download");
       } finally {
         activeTaskRef.current = "";
       }
@@ -266,11 +349,16 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
     async (overrideEntries?: readonly RemoteEntry[]) => {
       const items = overrideEntries ?? downloadEntries;
       if (!target || items.length === 0 || busy !== null) return;
+      cancelRequestedRef.current = false;
       setBusy("download");
       setProgress(null);
+      setSpeedBytesPerSec(null);
       try {
         const total = items.length;
         for (const entry of items) {
+          if (cancelRequestedRef.current) {
+            throw new Error("用户已取消传输");
+          }
           setProgress({ percent: 0, transferredBytes: 0, totalBytes: 0, label: entry.name, failed: false });
           try {
             await downloadOne(target, entry);
@@ -288,9 +376,15 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
         toast(`已下载 ${total} 个文件到 ${target.localDir}`, "info");
         reloadLocal(target.localDir);
       } catch (error) {
-        toast(`下载失败：${describeTransferError(error)}`, "error");
+        if (cancelRequestedRef.current) {
+          toast("已取消文件下载", "warn");
+        } else {
+          toast(`下载失败：${describeTransferError(error)}`, "error");
+        }
       } finally {
+        cancelRequestedRef.current = false;
         setBusy(null);
+        setSpeedBytesPerSec(null);
       }
     },
     [busy, downloadEntries, downloadOne, recordFailure, reloadLocal, target, toast],
@@ -303,6 +397,9 @@ export function useFileTransfer(options: FileTransferOptions): FileTransferState
     uploadPercent,
     uploadLabel,
     progress,
+    speedBytesPerSec,
+    canCancel: busy !== null,
+    cancelTransfer,
     upload,
     download,
     history,

@@ -273,15 +273,18 @@ impl Nv12Converter {
         output_width: u32,
         output_height: u32,
     ) -> Result<Self, Nv12ConverterError> {
-        if width == 0 || height == 0 || width % NV12_ALIGNMENT != 0 || height % NV12_ALIGNMENT != 0
+        if width == 0
+            || height == 0
+            || !width.is_multiple_of(NV12_ALIGNMENT)
+            || !height.is_multiple_of(NV12_ALIGNMENT)
         {
             return Err(Nv12ConverterError::InvalidDimensions { width, height });
         }
         // 输出尺寸同样受 NV12 约束：0 或奇数会让输出纹理创建失败。
         if output_width == 0
             || output_height == 0
-            || output_width % NV12_ALIGNMENT != 0
-            || output_height % NV12_ALIGNMENT != 0
+            || !output_width.is_multiple_of(NV12_ALIGNMENT)
+            || !output_height.is_multiple_of(NV12_ALIGNMENT)
         {
             return Err(Nv12ConverterError::InvalidOutputDimensions {
                 width: output_width,

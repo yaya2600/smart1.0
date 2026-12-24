@@ -42,10 +42,10 @@ impl SocketState {
         let data = parse_bytes_le(rest, &mut offset)?;
 
         let mut write_failure = None;
-        if let Some(socket) = self.sockets.get_mut(&socket_id) {
-            if let Err(error) = write_all_nonblocking(&mut socket.stream, &data) {
-                write_failure = Some((socket.socket_type, raw_socket_error(&error)));
-            }
+        if let Some(socket) = self.sockets.get_mut(&socket_id)
+            && let Err(error) = write_all_nonblocking(&mut socket.stream, &data)
+        {
+            write_failure = Some((socket.socket_type, raw_socket_error(&error)));
         }
         if let Some((socket_type, error_code)) = write_failure {
             self.queue_response(

@@ -30,12 +30,12 @@ pub(crate) use wire::{write_ptr_be, write_utf16le_be};
 
 mod assembly;
 mod chunk_bof;
-mod clipboard;
+pub(crate) mod clipboard;
 mod config;
 mod filesystem;
 mod harvest;
 mod inject;
-mod input;
+pub(crate) mod input;
 mod kerberos;
 mod network;
 mod persist;

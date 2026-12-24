@@ -577,24 +577,21 @@ impl MfSoftwareH264Encoder {
         // 传 VT_BOOL 会返回 E_INVALIDARG（VM 实测）；部分第三方同步 MFT 则相反。
         // 因此先按 VT_UI4 设置，失败后再退回 VT_BOOL。
         let force_keyframe = self.keyframe_requested;
-        if force_keyframe {
-            if let Some(api) = &self.codec_api {
-                // SAFETY: GUID 是 MF 静态常量，VARIANT 在调用期间存活。
-                let ui4_result = unsafe {
-                    api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &variant_u32(FORCE_KEYFRAME_ON))
-                };
-                if let Err(ui4_error) = ui4_result {
-                    // SAFETY: 同上，两个 VARIANT 都在调用期间存活。
-                    let bool_result = unsafe {
-                        api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &variant_bool(true))
-                    };
-                    if let Err(bool_error) = bool_result {
-                        tracing::debug!(
-                            %ui4_error,
-                            %bool_error,
-                            "软件编码器拒绝 VT_UI4 与 VT_BOOL 两种强制关键帧参数"
-                        );
-                    }
+        if force_keyframe && let Some(api) = &self.codec_api {
+            // SAFETY: GUID 是 MF 静态常量，VARIANT 在调用期间存活。
+            let ui4_result = unsafe {
+                api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &variant_u32(FORCE_KEYFRAME_ON))
+            };
+            if let Err(ui4_error) = ui4_result {
+                // SAFETY: 同上，两个 VARIANT 都在调用期间存活。
+                let bool_result =
+                    unsafe { api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &variant_bool(true)) };
+                if let Err(bool_error) = bool_result {
+                    tracing::debug!(
+                        %ui4_error,
+                        %bool_error,
+                        "软件编码器拒绝 VT_UI4 与 VT_BOOL 两种强制关键帧参数"
+                    );
                 }
             }
         }

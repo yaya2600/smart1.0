@@ -8,10 +8,31 @@
 //! 每批都回执会把控制通道刷满。只有解码失败或 `SendInput` 注入条数
 //! 不符才走错误回执，让操作员立刻看到原因。
 
+use std::sync::Mutex;
+
 use tracing::{debug, warn};
 
 use super::DispatchResult;
 use super::error_output_response;
+
+/// 当前正在推流的显示器桌面矩形 `(left, top, right, bottom)`。
+///
+/// 多显示器场景下，画布传来的 `0..=65535` 坐标相对于当前被采集的那块屏幕；
+/// 注入 `SendInput(MOUSEEVENTF_VIRTUALDESK)` 前按该矩形换算到整块虚拟桌面坐标，
+/// 避免双屏时点击全部偏移到两块屏拼接后的错误位置。
+static ACTIVE_MONITOR_RECT: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
+
+/// 更新当前屏幕流对应的显示器矩形（停流或切回单屏未知区域时传 `None`）。
+pub(crate) fn set_active_monitor_rect(rect: Option<(i32, i32, i32, i32)>) {
+    let mut slot = ACTIVE_MONITOR_RECT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *slot = rect;
+}
+
+/// 读取当前屏幕流对应的显示器矩形。
+#[cfg(windows)]
+fn active_monitor_rect() -> Option<(i32, i32, i32, i32)> {
+    *ACTIVE_MONITOR_RECT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// 单次 `SendInput` 提交的 `INPUT` 条数上限。
 ///
@@ -61,6 +82,23 @@ pub(super) fn handle_input(payload: &[u8]) -> DispatchResult {
             warn!(seq = batch.seq, %message, "CommandInput: 注入失败");
             error_output_response(&message)
         }
+    }
+}
+
+/// 屏幕 UDP/KCP 实时输入通道专用直通入口：跳过 BOF 加载开销，直接调用原生 `SendInput`。
+///
+/// 在 125 Hz 鼠标移动和键盘敲击下，每次事件都重新加载 COFF BOF 会平白增加延迟；
+/// 直接解码并调用原生 `imp::apply` 可将单批处理时间控制在 0.1 ms 以内。
+pub(crate) fn apply_raw_input_batch(payload: &[u8]) {
+    let batch = match red_cell_common::input::decode(payload) {
+        Ok(batch) => batch,
+        Err(error) => {
+            warn!(%error, "KCP 实时 2600 输入批次解码失败");
+            return;
+        }
+    };
+    if let Err(message) = imp::apply(&batch) {
+        warn!(seq = batch.seq, %message, "KCP 实时 2600 输入注入失败");
     }
 }
 
@@ -142,8 +180,117 @@ mod imp {
         MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
         MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
 
-    use super::SEND_INPUT_CHUNK_EVENTS;
+    use super::{SEND_INPUT_CHUNK_EVENTS, active_monitor_rect};
+
+    /// Windows `MOUSEEVENTF_ABSOLUTE` 坐标最大值（0..=65535）。
+    const VIRTUAL_DESK_MAX: f64 = 65_535.0;
+
+    /// Windows 虚拟键码常量：Ctrl / Alt / Delete，用于识别 Ctrl+Alt+Del 组合键。
+    const VK_CONTROL: u16 = 0x11;
+    const VK_LCONTROL: u16 = 0xA2;
+    const VK_RCONTROL: u16 = 0xA3;
+    const VK_MENU: u16 = 0x12;
+    const VK_LMENU: u16 = 0xA4;
+    const VK_RMENU: u16 = 0xA5;
+    const VK_DELETE: u16 = 0x2E;
+
+    /// 识别批次是否表达 `Ctrl + Alt + Del` 安全注意序列（SAS）组合键。
+    fn is_ctrl_alt_del_chord(batch: &InputBatch) -> bool {
+        let mut has_ctrl = false;
+        let mut has_alt = false;
+        let mut has_del = false;
+        for event in &batch.events {
+            if let InputEvent::Key { vk, down: true } = event {
+                match *vk {
+                    VK_CONTROL | VK_LCONTROL | VK_RCONTROL => has_ctrl = true,
+                    VK_MENU | VK_LMENU | VK_RMENU => has_alt = true,
+                    VK_DELETE => has_del = true,
+                    _ => {}
+                }
+            }
+        }
+        has_ctrl && has_alt && has_del
+    }
+
+    /// 通过动态加载 `sas.dll!SendSAS(FALSE)` 触发系统级 Ctrl+Alt+Del 安全注意序列。
+    ///
+    /// Windows 安全机制禁止用户态 `SendInput` 触发锁屏/UAC 界面的 Ctrl+Alt+Del；
+    /// 当 agent 运行在 SYSTEM/服务权限且策略允许模拟 SAS 时，调用 `SendSAS` 可真正唤起安全桌面。
+    fn try_send_sas() -> bool {
+        // windows-sys 0.59 把 `FreeLibrary` 归在 Foundation 模块下，不在 LibraryLoader 里。
+        use windows_sys::Win32::Foundation::FreeLibrary;
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
+        type SendSasFn = unsafe extern "system" fn(i32);
+
+        // SAFETY: `sas.dll` 与 `SendSAS` 均为合法以 NUL 结尾的静态 ASCII 字符串；
+        // 成功加载后在函数返回前配对调用 `FreeLibrary` 释放句柄。
+        unsafe {
+            let module = LoadLibraryA(c"sas.dll".as_ptr().cast());
+            if module.is_null() {
+                return false;
+            }
+            let proc = GetProcAddress(module, c"SendSAS".as_ptr().cast());
+            let invoked = if let Some(raw_fn) = proc {
+                let send_sas: SendSasFn = std::mem::transmute(raw_fn);
+                // AsUser = FALSE (0)：请求服务态向当前活动会话注入 SAS。
+                send_sas(0);
+                true
+            } else {
+                false
+            };
+            FreeLibrary(module);
+            invoked
+        }
+    }
+
+    /// 将当前显示器画布内的归一化坐标 `(x, y)` 换算到整块虚拟桌面的 `0..=65535` 坐标。
+    fn map_rect_to_virtual(
+        x: u16,
+        y: u16,
+        mon: (i32, i32, i32, i32),
+        virt: (i32, i32, i32, i32),
+    ) -> (i32, i32) {
+        let (mon_left, mon_top, mon_right, mon_bottom) = mon;
+        let (virt_left, virt_top, virt_width, virt_height) = virt;
+        let mon_w = (mon_right - mon_left).max(1);
+        let mon_h = (mon_bottom - mon_top).max(1);
+        if virt_width <= 1 || virt_height <= 1 {
+            return (i32::from(x), i32::from(y));
+        }
+        let px =
+            f64::from(mon_left) + (f64::from(x) / VIRTUAL_DESK_MAX) * f64::from((mon_w - 1).max(0));
+        let py =
+            f64::from(mon_top) + (f64::from(y) / VIRTUAL_DESK_MAX) * f64::from((mon_h - 1).max(0));
+        let nx = ((px - f64::from(virt_left)) * VIRTUAL_DESK_MAX / f64::from(virt_width - 1))
+            .round()
+            .clamp(0.0, VIRTUAL_DESK_MAX) as i32;
+        let ny = ((py - f64::from(virt_top)) * VIRTUAL_DESK_MAX / f64::from(virt_height - 1))
+            .round()
+            .clamp(0.0, VIRTUAL_DESK_MAX) as i32;
+        (nx, ny)
+    }
+
+    /// 结合当前活动显示器矩形与 Windows 虚拟桌面尺寸换算绝对鼠标坐标。
+    fn resolve_virtual_mouse_coords(x: u16, y: u16) -> (i32, i32) {
+        let Some(mon) = active_monitor_rect() else {
+            return (i32::from(x), i32::from(y));
+        };
+        // SAFETY: `GetSystemMetrics` 只读取只读系统度量常量，无指针参数。
+        let virt = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        map_rect_to_virtual(x, y, mon, virt)
+    }
 
     /// `INPUT` 结构体的字节数；`SendInput` 要求按结构大小传参。
     const INPUT_SIZE_BYTES: i32 = size_of::<INPUT>() as i32;
@@ -228,11 +375,12 @@ mod imp {
         for event in &batch.events {
             match event {
                 InputEvent::MouseMoveAbsolute { x, y } => {
-                    // 归一化坐标直接喂 ABSOLUTE|VIRTUALDESK：0 是虚拟桌面最左/最上，
-                    // 65535 是最右/最下，无需按分辨率换算。
+                    // 多屏场景下把当前被采显示器的归一化坐标映射到整块虚拟桌面范围，
+                    // 单屏时两者重合，结果与原始 `(x, y)` 一致。
+                    let (vx, vy) = resolve_virtual_mouse_coords(*x, *y);
                     inputs.push(mouse_event(
-                        i32::from(*x),
-                        i32::from(*y),
+                        vx,
+                        vy,
                         0,
                         MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                     ));
@@ -262,6 +410,20 @@ mod imp {
 
     /// 展开整批事件并分片提交给 `SendInput`；任一分片条数不符即中止。
     pub(super) fn apply(batch: &InputBatch) -> Result<(), String> {
+        if is_ctrl_alt_del_chord(batch) {
+            if try_send_sas() {
+                tracing::info!(
+                    seq = batch.seq,
+                    "CommandInput: 检测到 Ctrl+Alt+Del，已调用 sas.dll!SendSAS"
+                );
+                return Ok(());
+            }
+            tracing::warn!(
+                seq = batch.seq,
+                "CommandInput: sas.dll!SendSAS 不可用，回落普通 SendInput（普通用户权限下可能被系统忽略）"
+            );
+        }
+
         let inputs = expand(batch);
 
         debug!(seq = batch.seq, inputs = inputs.len(), "CommandInput: 事件展开完成，开始注入");
@@ -301,6 +463,49 @@ mod imp {
             let mut inputs = Vec::new();
             push_text(&mut inputs, "😀");
             assert_eq!(inputs.len(), 4);
+        }
+
+        /// 多屏映射：左右双 1080p 屏中，屏 2 中心映射到虚拟桌面右侧中心（约 75% 处）。
+        #[test]
+        fn multi_monitor_coord_maps_into_target_monitor_rect() {
+            let virt = (0, 0, 3840, 1080);
+            let mon1 = (0, 0, 1920, 1080);
+            let mon2 = (1920, 0, 3840, 1080);
+
+            let (x1_left, y1_top) = map_rect_to_virtual(0, 0, mon1, virt);
+            assert_eq!((x1_left, y1_top), (0, 0));
+
+            let (x2_left, y2_top) = map_rect_to_virtual(0, 0, mon2, virt);
+            assert!((x2_left - 32_776).abs() <= 20, "x2_left={x2_left}");
+            assert_eq!(y2_top, 0);
+
+            let (x2_right, y2_bottom) = map_rect_to_virtual(65_535, 65_535, mon2, virt);
+            assert_eq!((x2_right, y2_bottom), (65_535, 65_535));
+        }
+
+        /// Ctrl+Alt+Del 识别只对同时按下三键的组合生效，不误伤普通快捷键。
+        #[test]
+        fn detects_ctrl_alt_del_chord_accurately() {
+            let cad = InputBatch {
+                seq: 1,
+                events: vec![
+                    InputEvent::Key { vk: VK_LCONTROL, down: true },
+                    InputEvent::Key { vk: VK_LMENU, down: true },
+                    InputEvent::Key { vk: VK_DELETE, down: true },
+                    InputEvent::Key { vk: VK_DELETE, down: false },
+                ],
+            };
+            assert!(is_ctrl_alt_del_chord(&cad));
+
+            let task_mgr = InputBatch {
+                seq: 2,
+                events: vec![
+                    InputEvent::Key { vk: VK_LCONTROL, down: true },
+                    InputEvent::Key { vk: 0xA0, down: true },
+                    InputEvent::Key { vk: 0x1B, down: true },
+                ],
+            };
+            assert!(!is_ctrl_alt_del_chord(&task_mgr));
         }
 
         /// 侧键 X1/X2 共用 XDOWN/XUP，靠 mouseData 区分。

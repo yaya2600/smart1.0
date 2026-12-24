@@ -239,13 +239,13 @@ pub(super) fn persist_startup_folder(
 
     match op {
         PhantomPersistOp::Install => {
-            if let Some(existing) = read_existing_text(&script_path)? {
-                if existing == startup_script_contents(command) {
-                    return Ok(format!(
-                        "startup folder persistence already present at {}",
-                        script_path.display()
-                    ));
-                }
+            if let Some(existing) = read_existing_text(&script_path)?
+                && existing == startup_script_contents(command)
+            {
+                return Ok(format!(
+                    "startup folder persistence already present at {}",
+                    script_path.display()
+                ));
             }
 
             write_text_file(&script_path, &startup_script_contents(command))?;
@@ -507,7 +507,7 @@ fn persist_registry_run_key_impl(op: PhantomPersistOp, command: &str) -> Result<
         }
 
         let utf16: Vec<u16> =
-            buffer.chunks_exact(2).map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]])).collect();
+            buffer.as_chunks::<2>().0.iter().copied().map(u16::from_le_bytes).collect();
         Ok(Some(String::from_utf16_lossy(&utf16).trim_end_matches('\0').to_string()))
     }
 
@@ -579,13 +579,13 @@ fn persist_registry_run_key_stub(
 ) -> Result<String, String> {
     match op {
         PhantomPersistOp::Install => {
-            if let Some(existing) = read_existing_text(value_path)? {
-                if existing == command {
-                    return Ok(format!(
-                        "registry run key persistence already present at {}",
-                        value_path.display()
-                    ));
-                }
+            if let Some(existing) = read_existing_text(value_path)?
+                && existing == command
+            {
+                return Ok(format!(
+                    "registry run key persistence already present at {}",
+                    value_path.display()
+                ));
             }
             write_text_file(value_path, command)?;
             Ok(format!("registry run key persistence installed at {}", value_path.display()))

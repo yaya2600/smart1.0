@@ -200,6 +200,24 @@ impl Core {
         dispatch::transfer::upload_bytes(self, agent_id, remote_path, content).await
     }
 
+    /// 取消指定 agent 队列中属于 `task_id` 的全部未派发任务（如大文件上传中途取消）。
+    pub async fn cancel_agent_task(
+        &self,
+        agent_id: &str,
+        task_id: &str,
+    ) -> Result<usize, smartlink_core::ai::types::ToolError> {
+        let parsed = smartlink_core::parse_agent_id(agent_id).map_err(|error| {
+            smartlink_core::ai::types::ToolError::invalid(format!("agent_id 不合法：{error}"))
+        })?;
+        let trimmed = task_id.trim();
+        if trimmed.is_empty() {
+            return Err(smartlink_core::ai::types::ToolError::invalid("task_id 不能为空"));
+        }
+        self.agents.cancel_jobs_by_task_id(parsed, trimmed).await.map_err(|error| {
+            smartlink_core::ai::types::ToolError::api("CANCEL_TASK_FAILED", error.to_string())
+        })
+    }
+
     /// 直接按原始二进制载荷把一条 agent 任务排进队列（零 Base64）。
     pub async fn enqueue_raw_agent_command(
         &self,

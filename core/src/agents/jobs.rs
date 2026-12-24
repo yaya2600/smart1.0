@@ -153,6 +153,49 @@ impl AgentRegistry {
         jobs.len()
     }
 
+    /// 取消指定 agent 队列中属于 `task_id` 的全部未派发任务（用于中途取消大文件上传）。
+    ///
+    /// 返回实际移除的队列任务条数。
+    #[instrument(skip(self), fields(agent_id = format_args!("0x{:08X}", agent_id), task_id))]
+    pub async fn cancel_jobs_by_task_id(
+        &self,
+        agent_id: u32,
+        task_id: &str,
+    ) -> Result<usize, TeamserverError> {
+        let entry =
+            self.entry(agent_id).await.ok_or(TeamserverError::AgentNotFound { agent_id })?;
+        let mut jobs = entry.jobs.lock().await;
+        let before = jobs.len();
+        jobs.retain(|job| job.task_id != task_id);
+        Ok(before.saturating_sub(jobs.len()))
+    }
+
+    /// 统计指定 `task_id` 尚在队列中等待派发的 `CommandMemFile` 分块总字节数。
+    ///
+    /// `CommandMemFile` 载荷头布局：`[mem_file_id: u32 LE][total_size: u64 LE][chunk_len: u32 LE][data...]`。
+    pub async fn remaining_memfile_bytes_for_task(&self, agent_id: u32, task_id: &str) -> u64 {
+        const MEMFILE_HEADER_LEN: usize = 16;
+        let Some(entry) = self.entry(agent_id).await else { return 0 };
+        let memfile_cmd = u32::from(red_cell_common::demon::DemonCommand::CommandMemFile);
+        let jobs = entry.jobs.lock().await;
+        jobs.iter()
+            .filter(|job| {
+                job.task_id == task_id
+                    && job.command == memfile_cmd
+                    && job.payload.len() >= MEMFILE_HEADER_LEN
+            })
+            .map(|job| {
+                let len = u32::from_le_bytes([
+                    job.payload[12],
+                    job.payload[13],
+                    job.payload[14],
+                    job.payload[15],
+                ]);
+                u64::from(len)
+            })
+            .sum()
+    }
+
     /// Return a snapshot of the current queued jobs for an agent.
     #[instrument(skip(self), fields(agent_id = format_args!("0x{:08X}", agent_id)))]
     pub async fn queued_jobs(&self, agent_id: u32) -> Result<Vec<Job>, TeamserverError> {

@@ -50,6 +50,10 @@ export interface ListenerTableProps {
   onDelete: (listener: ApiListenerSummary) => void;
   /** 打开证书热加载弹窗 */
   onReloadTls: (listener: ApiListenerSummary) => void;
+  /** 复制证书 SHA-256 指纹 */
+  onCopyFingerprint?: (listener: ApiListenerSummary, fingerprint: string) => void;
+  /** 一键导出证书 PEM 文件 */
+  onExportCert?: (listener: ApiListenerSummary) => void;
   /** 首次加载失败后的重试 */
   onRetry: () => void;
   /** 空态直接打开新建监听器弹窗 */
@@ -72,6 +76,8 @@ export function ListenerTable({
   onEdit,
   onDelete,
   onReloadTls,
+  onCopyFingerprint,
+  onExportCert,
   onRetry,
   onCreate,
   onClearFilter,
@@ -111,6 +117,8 @@ export function ListenerTable({
               onEdit={onEdit}
               onDelete={onDelete}
               onReloadTls={onReloadTls}
+              onCopyFingerprint={onCopyFingerprint}
+              onExportCert={onExportCert}
             />
           ))}
         </TableBody>

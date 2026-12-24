@@ -59,6 +59,30 @@ export interface ApiListenerConfigEnvelope {
   config?: ApiListenerRuntimeConfig;
 }
 
+/** HTTPS 监听器的 X.509 证书元信息摘要（由后端实时解析磁盘 PEM 证书返回）。 */
+export interface ApiListenerTlsCertInfo {
+  /** 证书来源：self_signed（自签/托管）或 custom（用户自定义/正式 CA） */
+  source: "self_signed" | "custom" | string;
+  /** 证书文件路径 */
+  cert_path?: string | null;
+  /** 证书主题 DN */
+  subject: string;
+  /** 证书签发者 DN */
+  issuer: string;
+  /** 是否自签证书 */
+  self_signed: boolean;
+  /** 生效时间（RFC 3339） */
+  not_before: string;
+  /** 过期时间（RFC 3339） */
+  not_after: string;
+  /** 剩余有效天数（<=0 表示已过期） */
+  days_remaining: number;
+  /** 证书 DER 的 SHA-256 指纹（大写冒号分隔） */
+  sha256_fingerprint: string;
+  /** SAN 列表（DNS / IP） */
+  sans: string[];
+}
+
 /** `GET /api/v1/listeners` 的单条记录。 */
 export interface ApiListenerSummary {
   /** 监听器名，例如 default */
@@ -69,4 +93,6 @@ export interface ApiListenerSummary {
   state: ApiListenerState;
   /** 完整配置；旧版本服务端可能缺省 */
   config?: ApiListenerConfigEnvelope;
+  /** HTTPS 监听器解析出的 TLS 证书详情；明文 HTTP 或未落盘时缺失 */
+  tls_cert?: ApiListenerTlsCertInfo | null;
 }

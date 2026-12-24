@@ -254,11 +254,73 @@ pub(crate) async fn enqueue_raw_command(
     if command_id == u32::from(DemonCommand::CommandInput) {
         red_cell_common::input::decode(&payload)
             .map_err(|error| ToolError::invalid(format!("2600 输入批次二进制载荷无效：{error}")))?;
+        // 优先走实时 UDP/KCP 通道直传 Specter（延迟从 ~300 ms 降至 ~10 ms），
+        // UDP 未建链或满载时无缝回落下面的 HTTP 任务队列。
+        match core.screen.try_enqueue_kcp_downlink(
+            parsed_agent_id,
+            smartlink_core::screen_udp_kcp_dispatch::KCP_CHAN_SCREEN_INPUT,
+            0,
+            payload,
+        ) {
+            Ok(()) => {
+                return Ok(json!({
+                    "task_id": "udp-kcp",
+                    "queued_jobs": 1,
+                    "transport": "udp-kcp"
+                }));
+            }
+            Err(returned_payload) => {
+                return enqueue_raw_command_via_http(
+                    core,
+                    parsed_agent_id,
+                    command_id,
+                    command_line,
+                    returned_payload,
+                )
+                .await;
+            }
+        }
     } else if command_id == u32::from(DemonCommand::CommandClipboard) {
         red_cell_common::clipboard::decode_request(&payload)
             .map_err(|error| ToolError::invalid(format!("2610 剪贴板二进制载荷无效：{error}")))?;
+        // 屏幕 UDP/KCP 已建链时优先直传 2610 剪贴板，消除 HTTP 轮询往返延迟；失败自动回落 HTTP。
+        match core.screen.try_enqueue_kcp_downlink(
+            parsed_agent_id,
+            smartlink_core::screen_udp_kcp_dispatch::KCP_CHAN_CLIPBOARD,
+            0,
+            payload,
+        ) {
+            Ok(()) => {
+                return Ok(json!({
+                    "task_id": "udp-kcp-clipboard",
+                    "queued_jobs": 1,
+                    "transport": "udp-kcp"
+                }));
+            }
+            Err(returned_payload) => {
+                return enqueue_raw_command_via_http(
+                    core,
+                    parsed_agent_id,
+                    command_id,
+                    command_line,
+                    returned_payload,
+                )
+                .await;
+            }
+        }
     }
 
+    enqueue_raw_command_via_http(core, parsed_agent_id, command_id, command_line, payload).await
+}
+
+/// 经 HTTP 任务队列下发原始二进制命令（非 2600 或 UDP 未就绪时的回落路径）。
+async fn enqueue_raw_command_via_http(
+    core: &Core,
+    parsed_agent_id: u32,
+    command_id: u32,
+    command_line: &str,
+    payload: Vec<u8>,
+) -> Result<Value, ToolError> {
     if command_id == u32::from(DemonCommand::CommandScreenStream) {
         smartlink_core::FrameSink::global().reset(parsed_agent_id);
     }

@@ -56,6 +56,60 @@ export function protocolDetail(listener: ApiListenerSummary): string {
   return runtimeConfig(listener).secure ? "TLS" : "明文";
 }
 
+/** 证书临期告警阈值（天）：剩余天数不大于该值时标黄提示。 */
+export const TLS_CERT_EXPIRING_SOON_DAYS = 30;
+
+/** 监听器列表展示的 TLS 证书徽标信息。 */
+export interface ListenerTlsBadge {
+  /** 证书来源文案：「自签」或「自定义」。 */
+  sourceLabel: string;
+  /** 剩余有效期文案（如「剩 88 天」/「已过期」）。 */
+  expiryLabel: string;
+  /** 视觉状态：ok=正常、warn=临期标黄、danger=过期标红。 */
+  tone: "ok" | "warn" | "danger";
+  /** 完整 SHA-256 指纹（大写冒号分隔）。 */
+  fingerprint: string;
+  /** 截断后的短指纹（前 14 位），便于行内紧凑显示。 */
+  shortFingerprint: string;
+  /** 悬停详述（含主题、签发者、SAN、截止日期与完整 SHA-256 指纹）。 */
+  tooltip: string;
+}
+
+/** 提取 HTTPS 监听器的证书详情展示模型；非 TLS 或无证书元信息时返回 null。 */
+export function tlsCertBadge(listener: ApiListenerSummary): ListenerTlsBadge | null {
+  const cert = listener.tls_cert;
+  if (!cert || !isListenerTls(listener)) {
+    return null;
+  }
+  const sourceLabel = cert.source === "custom" ? "自定义" : "自签";
+  const days = cert.days_remaining;
+  const expired = days <= 0;
+  const expiringSoon = !expired && days <= TLS_CERT_EXPIRING_SOON_DAYS;
+  const tone: "ok" | "warn" | "danger" = expired ? "danger" : expiringSoon ? "warn" : "ok";
+  const expiryLabel = expired ? "已过期" : `剩 ${days} 天`;
+  const shortFingerprint =
+    cert.sha256_fingerprint.length > 14
+      ? `${cert.sha256_fingerprint.slice(0, 14)}…`
+      : cert.sha256_fingerprint;
+  const sansLine = cert.sans.length > 0 ? `\nSAN：${cert.sans.join(", ")}` : "";
+  const tooltip = [
+    `类型：${sourceLabel}证书（${cert.self_signed ? "自签" : "CA 签发"}）`,
+    `主题：${cert.subject}`,
+    `签发：${cert.issuer}`,
+    `过期：${cert.not_after}（${expiryLabel}）`,
+    `SHA-256：${cert.sha256_fingerprint}`,
+  ].join("\n") + sansLine;
+
+  return {
+    sourceLabel,
+    expiryLabel,
+    tone,
+    fingerprint: cert.sha256_fingerprint,
+    shortFingerprint,
+    tooltip,
+  };
+}
+
 /** 暴露方式文案：直连或经重定向器。 */
 export function exposureLabel(listener: ApiListenerSummary): string {
   if (listener.protocol.toLowerCase() !== "http") {

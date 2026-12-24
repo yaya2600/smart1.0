@@ -58,6 +58,14 @@ pub fn screen_keyframe(state: State<'_, Arc<Core>>, agent_id: String) -> Result<
     Ok(json!({ "requested": true }))
 }
 
+/// 查询指定 agent 的屏幕 UDP 传输遥测（是否活跃、KCP 实时 RTT、丢帧与 FEC 救回计数）。
+#[tauri::command]
+pub fn screen_stats(state: State<'_, Arc<Core>>, agent_id: String) -> Result<Value, String> {
+    let id = parse_agent_id(&agent_id)?;
+    let metrics = state.screen.udp_metrics(id);
+    serde_json::to_value(metrics).map_err(|error| format!("序列化屏幕统计失败：{error}"))
+}
+
 /// 订阅指定 agent 的屏幕流推送（Tauri Channel 原始二进制流，替代 33ms 轮询）。
 ///
 /// 后端通过 `FrameSink::subscribe` 挂上有界有序队列，每当 2590 回调或 UDP 中继

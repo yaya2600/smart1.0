@@ -157,7 +157,27 @@ pub enum DxgiCaptureError {
     },
 }
 
-/// Windows 主屏采集器。
+/// 单个显示器在 Windows 虚拟桌面坐标系中的矩形区域（单位像素）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorRect {
+    /// 左边界 X 坐标（副屏在主屏左侧时可为负数）。
+    pub left: i32,
+    /// 上边界 Y 坐标（副屏在主屏上方时可为负数）。
+    pub top: i32,
+    /// 右边界 X 坐标（不含）。
+    pub right: i32,
+    /// 下边界 Y 坐标（不含）。
+    pub bottom: i32,
+}
+
+impl MonitorRect {
+    /// 转为四元组 `(left, top, right, bottom)`，供输入坐标映射使用。
+    pub fn as_tuple(self) -> (i32, i32, i32, i32) {
+        (self.left, self.top, self.right, self.bottom)
+    }
+}
+
+/// Windows 桌面采集器（支持主屏及多显示器切换）。
 ///
 /// 单个实例对应一个桌面复制会话。DXGI 全系统最多允许 4 个并发会话，
 /// 因此全进程只应创建一个实例并复用。
@@ -176,6 +196,12 @@ pub struct DxgiCapture {
     width: u32,
     /// 采集高度，构造时从复制描述里读出，单位像素。
     height: u32,
+    /// 当前采集的显示器下标（0 恒为主屏，1..N 为副屏）。
+    monitor_index: usize,
+    /// 本机检测到的可用显示器总数（至少为 1）。
+    monitor_count: usize,
+    /// 当前显示器在虚拟桌面坐标系中的边界矩形。
+    desktop_rect: MonitorRect,
     /// 当前是否持有一帧未释放。
     frame_held: bool,
     /// 是否已经成功抓到过至少一帧有效桌面画面。
@@ -188,17 +214,23 @@ pub struct DxgiCapture {
 }
 
 impl DxgiCapture {
-    /// 创建主屏采集器。
+    /// 创建主屏（显示器 0）采集器。
     ///
     /// 选屏规则：遍历所有适配器的所有输出，取桌面坐标覆盖 (0,0) 的那个（Windows 的主显示器）；
     /// 若都不覆盖原点，退化为第一个可用输出。
     pub fn new() -> Result<Self, DxgiCaptureError> {
+        Self::new_for_monitor(0)
+    }
+
+    /// 创建指定显示器下标的采集器（0=主屏，1..N=副屏；越界自动回退主屏）。
+    pub fn new_for_monitor(monitor_index: usize) -> Result<Self, DxgiCaptureError> {
         // SAFETY: 以下调用只使用本函数内创建的 COM 对象，参数均为栈上有效指针；
         // 返回的接口在 self 生命周期内保持存活。
         unsafe {
             let factory: IDXGIFactory1 =
                 CreateDXGIFactory1().map_err(DxgiCaptureError::FactoryCreation)?;
-            let (adapter, output) = select_primary_output(&factory)?;
+            let (adapter, output, desktop_rect, actual_index, monitor_count) =
+                select_output_by_index(&factory, monitor_index)?;
 
             let mut device: Option<ID3D11Device> = None;
             let mut context: Option<ID3D11DeviceContext> = None;
@@ -252,8 +284,10 @@ impl DxgiCapture {
             tracing::info!(
                 width,
                 height,
+                monitor_index = actual_index,
+                monitor_count,
                 feature_level = format_args!("0x{:X}", level.0),
-                "DXGI 主屏采集已就绪"
+                "DXGI 显示器采集已就绪"
             );
 
             Ok(Self {
@@ -262,6 +296,9 @@ impl DxgiCapture {
                 duplication: Some(duplication),
                 width,
                 height,
+                monitor_index: actual_index,
+                monitor_count,
+                desktop_rect,
                 frame_held: false,
                 has_captured_image: false,
                 rotation: desc.Rotation,
@@ -283,13 +320,13 @@ impl DxgiCapture {
         if self.frame_held {
             self.frame_held = false;
             // SAFETY: 只在会话仍存在时调用；返回值只用于排障。
-            if let Some(duplication) = self.duplication.as_ref() {
-                if let Err(error) = unsafe { duplication.ReleaseFrame() } {
-                    tracing::debug!(
-                        hr = format_args!("0x{:08X}", error.code().0 as u32),
-                        "失效会话释放旧帧失败，继续重绑"
-                    );
-                }
+            if let Some(duplication) = self.duplication.as_ref()
+                && let Err(error) = unsafe { duplication.ReleaseFrame() }
+            {
+                tracing::debug!(
+                    hr = format_args!("0x{:08X}", error.code().0 as u32),
+                    "失效会话释放旧帧失败，继续重绑"
+                );
             }
         }
 
@@ -301,7 +338,8 @@ impl DxgiCapture {
         // SAFETY: 工厂只用于枚举输出，返回的接口在函数结束前保持有效。
         let factory: IDXGIFactory1 =
             unsafe { CreateDXGIFactory1().map_err(DxgiCaptureError::FactoryCreation)? };
-        let (_adapter, output) = select_primary_output(&factory)?;
+        let (_adapter, output, desktop_rect, actual_index, monitor_count) =
+            select_output_by_index(&factory, self.monitor_index)?;
         let duplication = create_duplication(&self.device, &output)?;
 
         // SAFETY: duplication 刚创建且有效，GetDesc 只写入栈上结构体。
@@ -317,6 +355,9 @@ impl DxgiCapture {
         self.duplication = Some(duplication);
         self.width = width;
         self.height = height;
+        self.monitor_index = actual_index;
+        self.monitor_count = monitor_count;
+        self.desktop_rect = desktop_rect;
         self.has_captured_image = false;
         self.rotation = desc.Rotation;
 
@@ -463,6 +504,21 @@ impl DxgiCapture {
     pub fn rotation(&self) -> DXGI_MODE_ROTATION {
         self.rotation
     }
+
+    /// 当前采集的显示器下标（0=主屏，1..N=副屏）。
+    pub fn monitor_index(&self) -> usize {
+        self.monitor_index
+    }
+
+    /// 当前检测到的可用显示器总数。
+    pub fn monitor_count(&self) -> usize {
+        self.monitor_count
+    }
+
+    /// 当前显示器在虚拟桌面坐标系中的矩形区域。
+    pub fn desktop_rect(&self) -> MonitorRect {
+        self.desktop_rect
+    }
 }
 
 impl Drop for DxgiCapture {
@@ -470,13 +526,13 @@ impl Drop for DxgiCapture {
         // 退出时若还持有帧，尽量归还，避免桌面复制会话残留锁定。
         if self.frame_held {
             // SAFETY: duplication 在 Drop 时仍然有效。
-            if let Some(duplication) = self.duplication.as_ref() {
-                if let Err(error) = unsafe { duplication.ReleaseFrame() } {
-                    tracing::warn!(
-                        hr = format_args!("0x{:08X}", error.code().0 as u32),
-                        "退出时释放桌面帧失败"
-                    );
-                }
+            if let Some(duplication) = self.duplication.as_ref()
+                && let Err(error) = unsafe { duplication.ReleaseFrame() }
+            {
+                tracing::warn!(
+                    hr = format_args!("0x{:08X}", error.code().0 as u32),
+                    "退出时释放桌面帧失败"
+                );
             }
             self.frame_held = false;
         }
@@ -512,13 +568,15 @@ fn create_duplication(
         output1.DuplicateOutput(device).map_err(DxgiCaptureError::DuplicationCreation)
     }
 }
-/// 遍历适配器与输出，返回主屏所在的适配器和输出。
+/// 遍历适配器与输出，按「主屏排第 0 位，其余副屏依次排列」返回指定下标的显示输出。
 ///
 /// 选中适配器很重要：D3D11 设备必须建在该适配器上，否则 `DuplicateOutput` 会失败。
-fn select_primary_output(
+/// 请求下标越界时自动回退到索引 0（主屏），避免显示器热拔出导致整条屏幕流中断。
+fn select_output_by_index(
     factory: &IDXGIFactory1,
-) -> Result<(IDXGIAdapter1, IDXGIOutput), DxgiCaptureError> {
-    let mut fallback: Option<(IDXGIAdapter1, IDXGIOutput)> = None;
+    requested_index: usize,
+) -> Result<(IDXGIAdapter1, IDXGIOutput, MonitorRect, usize, usize), DxgiCaptureError> {
+    let mut outputs: Vec<(IDXGIAdapter1, IDXGIOutput, MonitorRect, bool)> = Vec::new();
 
     for adapter_index in 0..MAX_ADAPTERS {
         // SAFETY: factory 有效；索引越界时 DXGI 返回 DXGI_ERROR_NOT_FOUND。
@@ -535,36 +593,63 @@ fn select_primary_output(
                 Err(_) => break,
             };
 
-            if is_primary_output(&output) {
-                tracing::info!(adapter_index, output_index, "已选中主显示器输出");
-                return Ok((adapter, output));
-            }
-            if fallback.is_none() {
-                fallback = Some((adapter.clone(), output));
-            }
+            let Some((rect, is_primary)) = inspect_output_rect(&output) else {
+                continue;
+            };
+            outputs.push((adapter.clone(), output, rect, is_primary));
         }
     }
 
-    match fallback {
-        Some(pair) => {
-            tracing::warn!("没有找到覆盖桌面原点的输出，退化为第一个可用输出");
-            Ok(pair)
-        }
-        None => Err(DxgiCaptureError::NoOutput),
+    if outputs.is_empty() {
+        return Err(DxgiCaptureError::NoOutput);
     }
+
+    // 把主屏固定换到第 0 位，保证 index=0 永远对应主显示器，兼容旧协议。
+    if let Some(primary_pos) = outputs.iter().position(|entry| entry.3)
+        && primary_pos != 0
+    {
+        let primary = outputs.remove(primary_pos);
+        outputs.insert(0, primary);
+    }
+
+    let total_count = outputs.len();
+    let actual_index = if requested_index < total_count {
+        requested_index
+    } else {
+        tracing::warn!(
+            requested_index,
+            total_count,
+            "请求的显示器下标超出当前屏幕数，自动回退主屏（0）"
+        );
+        0
+    };
+    let (adapter, output, rect, _) = outputs.swap_remove(actual_index);
+    tracing::info!(
+        monitor_index = actual_index,
+        monitor_count = total_count,
+        left = rect.left,
+        top = rect.top,
+        right = rect.right,
+        bottom = rect.bottom,
+        "已选中 DXGI 显示器输出"
+    );
+    Ok((adapter, output, rect, actual_index, total_count))
 }
 
-/// 判断输出是否为主显示器：桌面坐标覆盖 (0,0)。
-fn is_primary_output(output: &IDXGIOutput) -> bool {
+/// 读取输出的桌面矩形区域并判定是否为主显示器（覆盖桌面原点 `(0,0)`）。
+fn inspect_output_rect(output: &IDXGIOutput) -> Option<(MonitorRect, bool)> {
     // SAFETY: output 有效，GetDesc 只写栈上结构体。
-    let desc = unsafe { output.GetDesc() };
-    let desc = match desc {
-        Ok(desc) => desc,
-        Err(_) => return false,
-    };
+    let desc = unsafe { output.GetDesc() }.ok()?;
     let rect = desc.DesktopCoordinates;
-    rect.left <= PRIMARY_ORIGIN
+    if rect.right <= rect.left || rect.bottom <= rect.top {
+        return None;
+    }
+    let is_primary = rect.left <= PRIMARY_ORIGIN
         && rect.top <= PRIMARY_ORIGIN
         && rect.right > PRIMARY_ORIGIN
-        && rect.bottom > PRIMARY_ORIGIN
+        && rect.bottom > PRIMARY_ORIGIN;
+    Some((
+        MonitorRect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+        is_primary,
+    ))
 }

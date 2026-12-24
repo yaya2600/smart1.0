@@ -12,13 +12,25 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_RSA_SHA256};
+use serde::Serialize;
+use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use time::OffsetDateTime;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use x509_parser::extensions::GeneralName;
 use x509_parser::prelude::FromDer as _;
 use zeroize::Zeroizing;
+
+/// 每天秒数，用于将证书剩余有效秒数折算为自然天数。
+const SECONDS_PER_DAY: i64 = 86_400;
+
+/// IPv4 地址字节长度（用于解析 X.509 SAN 中的 IPAddress 字段）。
+const IPV4_BYTES_LEN: usize = 4;
+
+/// IPv6 地址字节长度（用于解析 X.509 SAN 中的 IPAddress 字段）。
+const IPV6_BYTES_LEN: usize = 16;
 
 use crate::config::HttpListenerCertConfig;
 
@@ -120,6 +132,101 @@ pub enum TlsError {
     /// OS entropy source failed while generating random TLS validity period.
     #[error("failed to read random bytes from OS entropy source")]
     CertGeneration,
+}
+
+/// 解析后的 X.509 叶子证书元信息，供监听管理列表与指纹校验展示。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TlsCertInfo {
+    /// 证书主题 DN（例如 `CN=127.0.0.1`）。
+    pub subject: String,
+    /// 证书签发者 DN。
+    pub issuer: String,
+    /// 是否自签（主题与签发者 DN 完全一致）。
+    pub self_signed: bool,
+    /// 生效起始时间（RFC 3339 UTC）。
+    pub not_before: String,
+    /// 过期截止时间（RFC 3339 UTC）。
+    pub not_after: String,
+    /// 距离过期的剩余天数；`<= 0` 表示已过期。
+    pub days_remaining: i64,
+    /// 叶子证书 DER 的 SHA-256 指纹（大写冒号分隔，如 `AA:BB:...`）。
+    pub sha256_fingerprint: String,
+    /// Subject Alternative Name（DNS 与 IP）列表。
+    pub sans: Vec<String>,
+}
+
+/// 将 Unix 秒时间戳格式化为 RFC 3339 字符串；超出范围时回退纯数字。
+fn format_unix_rfc3339(ts: i64) -> String {
+    OffsetDateTime::from_unix_timestamp(ts)
+        .ok()
+        .and_then(|dt| dt.format(&time::format_description::well_known::Rfc3339).ok())
+        .unwrap_or_else(|| ts.to_string())
+}
+
+/// 解析 PEM 证书链中的首个 X.509 叶子证书，提取类型、有效期、SAN 与 SHA-256 指纹。
+pub fn inspect_tls_cert_pem(cert_pem: &[u8]) -> Result<TlsCertInfo, TlsError> {
+    let mut reader = BufReader::new(cert_pem);
+    let certs: Vec<CertificateDer<'_>> =
+        rustls_pemfile::certs(&mut reader).collect::<Result<_, _>>()?;
+    let cert_der = certs.first().ok_or(TlsError::MissingCertificates)?;
+
+    let (_, cert) = x509_parser::certificate::X509Certificate::from_der(cert_der)
+        .map_err(|e| TlsError::CertificateParse(e.to_string()))?;
+
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let not_before_ts = cert.validity().not_before.timestamp();
+    let not_after_ts = cert.validity().not_after.timestamp();
+    let diff = not_after_ts - now;
+    let days_remaining = if diff <= 0 {
+        -((-diff + SECONDS_PER_DAY - 1) / SECONDS_PER_DAY)
+    } else {
+        (diff + SECONDS_PER_DAY - 1) / SECONDS_PER_DAY
+    };
+
+    let digest = Sha256::digest(cert_der.as_ref());
+    let mut sha256_fingerprint = String::with_capacity(digest.len() * 3);
+    for (idx, byte) in digest.iter().enumerate() {
+        if idx > 0 {
+            sha256_fingerprint.push(':');
+        }
+        use std::fmt::Write as _;
+        let _ = write!(sha256_fingerprint, "{byte:02X}");
+    }
+
+    let mut sans = Vec::new();
+    if let Ok(Some(san_ext)) = cert.subject_alternative_name() {
+        for name in &san_ext.value.general_names {
+            match name {
+                GeneralName::DNSName(dns) => sans.push((*dns).to_owned()),
+                GeneralName::IPAddress(bytes) => {
+                    if bytes.len() == IPV4_BYTES_LEN {
+                        let ip = std::net::Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]);
+                        sans.push(ip.to_string());
+                    } else if bytes.len() == IPV6_BYTES_LEN {
+                        let mut octets = [0u8; IPV6_BYTES_LEN];
+                        octets.copy_from_slice(bytes);
+                        sans.push(std::net::Ipv6Addr::from(octets).to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let subject = cert.subject().to_string();
+    let issuer = cert.issuer().to_string();
+    let self_signed = cert.subject() == cert.issuer();
+
+    Ok(TlsCertInfo {
+        subject,
+        issuer,
+        self_signed,
+        not_before: format_unix_rfc3339(not_before_ts),
+        not_after: format_unix_rfc3339(not_after_ts),
+        days_remaining,
+        sha256_fingerprint,
+        sans,
+    })
 }
 
 /// Validate that the leaf certificate in `cert_pem` is currently within its validity window.
