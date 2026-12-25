@@ -206,7 +206,7 @@ pub(super) fn parse_hour_minute(value: &str) -> Result<(u8, u8), PayloadBuildErr
 
 pub(super) fn proxy_url(proxy: &HttpListenerProxyConfig) -> String {
     let scheme = proxy.proxy_type.as_deref().unwrap_or("http");
-    format!("{scheme}://{}:{}", proxy.host, proxy.port)
+    format!("{scheme}://{}", red_cell_common::net::format_host_port(&proxy.host, proxy.port))
 }
 
 // ---------------------------------------------------------------------------

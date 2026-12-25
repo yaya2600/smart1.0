@@ -271,11 +271,14 @@ fn pack_http_listener(
         })?,
     );
     for host in &config.hosts {
-        let (host_name, host_port) = host
-            .rsplit_once(':')
-            .and_then(|(host_name, port)| port.parse::<u16>().ok().map(|port| (host_name, port)))
-            .unwrap_or((host.as_str(), port));
-        add_wstring(out, host_name)?;
+        // 使用统一的 authority 解析：`[::1]:8443` 不会被 rsplit_once(':')
+        // 切坏，裸 IPv6 也会规范成带方括号的 URL 主机形式。
+        let (host_name, host_port) = match red_cell_common::net::split_authority(host) {
+            Some((name, Some(parsed))) => (name, parsed),
+            Some((name, None)) => (name, port),
+            None => (red_cell_common::net::format_url_host(host), port),
+        };
+        add_wstring(out, &host_name)?;
         add_u32(out, u32::from(host_port));
     }
 

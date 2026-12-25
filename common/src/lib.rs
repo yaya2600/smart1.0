@@ -14,6 +14,7 @@ pub mod domain;
 pub mod error;
 pub mod input;
 pub mod linux_distro;
+pub mod net;
 #[cfg(feature = "operator")]
 pub mod operator;
 #[cfg(feature = "payload-manifest")]

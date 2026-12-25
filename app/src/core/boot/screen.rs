@@ -3,7 +3,7 @@
 //! 屏幕流走独立 UDP socket，与 HTTP listener 分离：大帧不会抢占控制消息的带宽预算。
 //! 这里的解析函数对非法配置只告警并回退默认值，绝不因为一个地址写错就让整机启动失败。
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use smartlink_core::agents::AgentRegistry;
@@ -33,8 +33,8 @@ const SCREEN_UDP_BIND_ENV: &str = "SCREEN_UDP_BIND";
 /// 屏幕流 UDP 对外公告主机的环境变量名；空值等同于未设置。
 const SCREEN_UDP_ADVERTISE_HOST_ENV: &str = "SCREEN_UDP_ADVERTISE_HOST";
 
-/// 屏幕流 UDP 默认绑定 IP（全部网卡）。
-const SCREEN_UDP_DEFAULT_IP: [u8; 4] = [0, 0, 0, 0];
+/// 屏幕流 UDP 默认绑定 IPv6 通配地址 `::`（双栈，同时接受 IPv4 映射连接）。
+const SCREEN_UDP_DEFAULT_IP: Ipv6Addr = Ipv6Addr::UNSPECIFIED;
 
 /// 屏幕流 UDP 绑定地址的解析结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +47,7 @@ pub(super) struct ScreenUdpBindOutcome {
 
 /// 构造默认绑定地址：全部网卡 + 默认端口。
 fn default_screen_udp_bind() -> SocketAddr {
-    SocketAddr::from((SCREEN_UDP_DEFAULT_IP, DEFAULT_SCREEN_UDP_PORT))
+    SocketAddr::new(IpAddr::V6(SCREEN_UDP_DEFAULT_IP), DEFAULT_SCREEN_UDP_PORT)
 }
 
 /// 解析 「IP:PORT」 形式的屏幕流 UDP 绑定地址。
@@ -60,9 +60,24 @@ pub(super) fn parse_screen_udp_bind(raw: Option<&str>) -> ScreenUdpBindOutcome {
         None => ScreenUdpBindOutcome { addr: default_addr, used_fallback: false },
         Some(value) => match value.parse::<SocketAddr>() {
             Ok(addr) => ScreenUdpBindOutcome { addr, used_fallback: false },
-            Err(_) => ScreenUdpBindOutcome { addr: default_addr, used_fallback: true },
+            Err(_) => match parse_bare_ipv6_socket(value) {
+                Some(addr) => ScreenUdpBindOutcome { addr, used_fallback: false },
+                None => ScreenUdpBindOutcome { addr: default_addr, used_fallback: true },
+            },
         },
     }
+}
+
+/// 兼容不带方括号的 IPv6 绑定串（如 `::1:2601` / `:::2601`）。
+///
+/// 标准写法仍是 `[::1]:2601`；这里只在标准 `SocketAddr` 解析失败后兜底，
+/// 把最后一个冒号之后当端口、之前当 IPv6 地址。
+fn parse_bare_ipv6_socket(value: &str) -> Option<SocketAddr> {
+    let (host, port_text) = value.rsplit_once(':')?;
+    let host = host.trim_matches(|c| c == '[' || c == ']');
+    let ip: Ipv6Addr = host.parse().ok()?;
+    let port: u16 = port_text.parse().ok()?;
+    Some(SocketAddr::new(IpAddr::V6(ip), port))
 }
 
 /// 解析最终使用的屏幕流 UDP 绑定地址。

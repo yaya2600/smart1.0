@@ -1,7 +1,7 @@
 //! `listenerFormat.ts` 的 TLS 证书徽标格式化单测。
 import assert from "node:assert/strict";
 import test from "node:test";
-import { tlsCertBadge } from "./listenerFormat.ts";
+import { bindAddress, tlsCertBadge } from "./listenerFormat.ts";
 import type { ApiListenerSummary } from "./listenerTypes.ts";
 
 function makeHttpsListener(daysRemaining: number, source: "self_signed" | "custom"): ApiListenerSummary {
@@ -53,4 +53,17 @@ test("tlsCertBadge：自签有效证书返回 ok，临期(≤30天)返回 warn�
   if (!danger) throw new Error("expected danger badge");
   assert.equal(danger.expiryLabel, "已过期");
   assert.equal(danger.tone, "danger");
+});
+
+
+test("bindAddress：IPv6 host_bind 自动补方括号", () => {
+  const make = (hostBind: string): ApiListenerSummary => ({
+    name: "ipv6",
+    protocol: "http",
+    state: { status: "Running", last_error: null },
+    config: { protocol: "http", config: { host_bind: hostBind, port_bind: 19200 } },
+  });
+  assert.equal(bindAddress(make("::")), "[::]:19200");
+  assert.equal(bindAddress(make("[::1]")), "[::1]:19200");
+  assert.equal(bindAddress(make("0.0.0.0")), "0.0.0.0:19200");
 });

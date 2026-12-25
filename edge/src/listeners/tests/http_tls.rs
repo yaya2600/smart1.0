@@ -1,5 +1,6 @@
 use super::super::{cert_mtime, reload_tls_from_files, spawn_cert_file_watcher};
 use super::*;
+use crate::listeners::http::http_listener_subject_alt_names;
 
 /// Expired certificate PEM material generated with ECDSA P-256.
 /// `not_before` = 2026-03-08, `not_after` = 2026-04-05 (always in the past).
@@ -252,4 +253,49 @@ async fn spawn_cert_file_watcher_reloads_on_mtime_change() {
     // Clean up: abort the watcher task.
     handle.abort();
     let _ = handle.await;
+}
+
+#[test]
+fn subject_alt_names_support_ipv6_bind_hosts_and_hosts_without_brackets() {
+    let config = HttpListenerConfig {
+        name: "ipv6-tls".to_owned(),
+        kill_date: None,
+        working_hours: None,
+        hosts: vec!["[2001:db8::1]:8443".to_owned()],
+        host_bind: "[::]".to_owned(),
+        host_rotation: "round-robin".to_owned(),
+        port_bind: 443,
+        port_conn: Some(443),
+        method: None,
+        behind_redirector: false,
+        trusted_proxy_peers: Vec::new(),
+        user_agent: None,
+        headers: Vec::new(),
+        uris: vec!["/".to_owned()],
+        host_header: None,
+        secure: true,
+        cert: None,
+        response: None,
+        proxy: None,
+        ja3_randomize: None,
+        doh_domain: None,
+        doh_provider: None,
+        suppress_opsec_warnings: true,
+    };
+    let names = http_listener_subject_alt_names(&config);
+    assert!(
+        names.contains(&"2001:db8::1".to_owned()),
+        "hosts IPv6 SAN should strip brackets/port: {names:?}"
+    );
+    assert!(
+        names.contains(&"::".to_owned()),
+        "wildcard IPv6 bind should be a valid IP SAN: {names:?}"
+    );
+    assert!(
+        names.contains(&"::1".to_owned()),
+        "wildcard bind should include IPv6 loopback: {names:?}"
+    );
+    assert!(names.contains(&"127.0.0.1".to_owned()));
+    assert!(names.contains(&"localhost".to_owned()));
+    assert!(names.iter().all(|name| !name.contains('[') && !name.contains(']')));
 }

@@ -535,3 +535,16 @@ fn pack_config_archon_heap_enc_false_written_as_zero_at_archon_only_offset()
     );
     Ok(())
 }
+
+#[test]
+fn proxy_url_brackets_ipv6_proxy_host() {
+    let proxy = DomainHttpListenerProxyConfig {
+        enabled: true,
+        proxy_type: Some("http".to_owned()),
+        host: "2001:db8::10".to_owned(),
+        port: 8080,
+        username: None,
+        password: None,
+    };
+    assert_eq!(proxy_url(&proxy), "http://[2001:db8::10]:8080");
+}

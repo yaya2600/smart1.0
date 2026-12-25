@@ -23,7 +23,7 @@
 //! 所以重试不会把同一帧执行两次。
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -68,7 +68,7 @@ const DEFAULT_HTTPS_PORT: u16 = 443;
 struct CallbackEndpoint {
     /// 是否使用 TLS。
     tls: bool,
-    /// 目标主机名（仅用于 Host 头）。
+    /// 目标主机名（IPv6 字面量保留方括号，供 Host 头与 connect 地址拼接）。
     ///
     /// 建连前会解析成 IP，TLS 用解析结果作 ServerName，因此不发 SNI。
     host: String,
@@ -93,11 +93,10 @@ fn parse_url(url: &str) -> Result<CallbackEndpoint, SpecterError> {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (h, p.parse::<u16>().unwrap_or(default_port)),
-        None => (authority, default_port),
-    };
-    Ok(CallbackEndpoint { tls, host: host.to_string(), port, path: path.to_string() })
+    let (host, parsed_port) = red_cell_common::net::split_authority(authority)
+        .ok_or_else(|| SpecterError::Transport(format!("invalid URL authority: {authority}")))?;
+    let port = parsed_port.unwrap_or(default_port);
+    Ok(CallbackEndpoint { tls, host, port, path: path.to_string() })
 }
 
 /// 一次 POST 的失败类型。
@@ -266,12 +265,37 @@ impl HttpTransport {
     /// 新建一条 TCP（可选 TLS）连接。
     fn connect(&self) -> Result<PersistentConnection, HttpFailure> {
         let addr = format!("{}:{}", self.endpoint.host, self.endpoint.port);
-        let socket_addr = addr.to_socket_addrs_or_err().map_err(HttpFailure::Retryable)?;
-        let tcp =
-            TcpStream::connect_timeout(&socket_addr, Duration::from_secs(TCP_CONNECT_TIMEOUT_SECS))
-                .map_err(|error| {
-                    HttpFailure::Retryable(format!("tcp connect error to {addr}: {error}"))
-                })?;
+        let socket_addrs: Vec<SocketAddr> = addr
+            .to_socket_addrs()
+            .map_err(|error| HttpFailure::Retryable(format!("resolve {addr}: {error}")))?
+            .collect();
+        if socket_addrs.is_empty() {
+            return Err(HttpFailure::Retryable(format!("no addresses for {addr}")));
+        }
+        // 域名可能同时解析出 IPv6/IPv4；逐个尝试，避免首个地址不可达时整条回调失败。
+        let mut connected = None;
+        let mut last_error = None;
+        for socket_addr in &socket_addrs {
+            match TcpStream::connect_timeout(
+                socket_addr,
+                Duration::from_secs(TCP_CONNECT_TIMEOUT_SECS),
+            ) {
+                Ok(stream) => {
+                    connected = Some((stream, *socket_addr));
+                    break;
+                }
+                Err(error) => {
+                    debug!(%socket_addr, %error, "HTTP callback TCP connect attempt failed");
+                    last_error = Some(error);
+                }
+            }
+        }
+        let (tcp, socket_addr) = connected.ok_or_else(|| {
+            HttpFailure::Retryable(format!(
+                "tcp connect error to {addr}: {}",
+                last_error.map(|error| error.to_string()).unwrap_or_else(|| "unknown".to_owned())
+            ))
+        })?;
         tcp.set_read_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)))
             .map_err(|error| HttpFailure::Retryable(format!("set_read_timeout: {error}")))?;
         tcp.set_write_timeout(Some(Duration::from_secs(IO_TIMEOUT_SECS)))
@@ -673,21 +697,6 @@ pub(crate) fn format_reqwest_error(e: &reqwest::Error) -> String {
     msg
 }
 
-/// Helper trait to convert address string to SocketAddr.
-trait ToSocketAddrsExt {
-    fn to_socket_addrs_or_err(&self) -> Result<std::net::SocketAddr, String>;
-}
-
-impl ToSocketAddrsExt for String {
-    fn to_socket_addrs_or_err(&self) -> Result<std::net::SocketAddr, String> {
-        use std::net::ToSocketAddrs;
-        self.to_socket_addrs()
-            .map_err(|error| format!("resolve {self}: {error}"))?
-            .next()
-            .ok_or_else(|| format!("no addresses for {self}"))
-    }
-}
-
 /// Transport that tries HTTP first and falls back to DoH on failure.
 ///
 /// When no `doh_domain` is configured, behaviour matches
@@ -806,6 +815,23 @@ mod tests {
     }
 
     #[test]
+    fn url_parser_supports_ipv6_literals() {
+        let with_port = parse_url("http://[::1]:19100/callback").unwrap();
+        assert_eq!(with_port.host, "[::1]");
+        assert_eq!(with_port.port, 19100);
+        assert_eq!(with_port.path, "/callback");
+
+        let default_port = parse_url("https://[2001:db8::1]/beacon").unwrap();
+        assert_eq!(default_port.host, "[2001:db8::1]");
+        assert_eq!(default_port.port, 443);
+        assert!(default_port.tls);
+
+        let bare = parse_url("http://::1/").unwrap();
+        assert_eq!(bare.host, "[::1]");
+        assert_eq!(bare.port, 80);
+    }
+
+    #[test]
     fn parse_simple_200_response() {
         let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
         let body = parse_http_response(resp).unwrap();
@@ -856,11 +882,21 @@ mod tests {
     /// 启动一个只接受一次连接、并在这条连接上连续回答 `requests` 个请求的
     /// 测试服务器；返回监听端口。
     fn spawn_keepalive_server(accepts: Arc<AtomicUsize>, requests: usize) -> u16 {
+        spawn_keepalive_server_on("127.0.0.1:0", accepts, requests)
+            .expect("bind IPv4 test listener")
+    }
+
+    /// 在指定本地地址上启动同样的单连接多请求测试服务器；绑定失败返回 None。
+    fn spawn_keepalive_server_on(
+        bind_addr: &str,
+        accepts: Arc<AtomicUsize>,
+        requests: usize,
+    ) -> Option<u16> {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::net::TcpListener;
         use std::sync::atomic::Ordering;
 
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+        let listener = TcpListener::bind(bind_addr).ok()?;
         let port = listener.local_addr().expect("test listener addr").port();
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accept test connection");
@@ -891,7 +927,7 @@ mod tests {
             // 不立刻关闭：让客户端有机会完成第二次读取，验证复用而不是重连。
             std::thread::sleep(Duration::from_millis(200));
         });
-        port
+        Some(port)
     }
 
     #[tokio::test]
@@ -912,6 +948,23 @@ mod tests {
             1,
             "两次 POST 应复用同一条 TCP 连接，而不是重新建连"
         );
+    }
+
+    #[tokio::test]
+    async fn http_transport_connects_ipv6_loopback_callback() {
+        use std::sync::atomic::Ordering;
+
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let Some(port) = spawn_keepalive_server_on("[::1]:0", accepts.clone(), 1) else {
+            return;
+        };
+        let config = SpecterConfig {
+            callback_url: format!("http://[::1]:{port}/callback"),
+            ..Default::default()
+        };
+        let transport = HttpTransport::new(&config).expect("transport");
+        assert_eq!(transport.send(b"ipv6").await.expect("ipv6 post"), b"ok");
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
     }
 
     #[test]

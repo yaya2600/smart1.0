@@ -88,7 +88,7 @@ unsafe fn read_c_string(ptr: *const c_char) -> Option<String> {
 pub(crate) unsafe extern "C" fn sl_tcp_listen(bind_ip: *const c_char, port: u16) -> i64 {
     // SAFETY: 空指针有默认值兜底，非空指针按 read_c_string 的契约读取。
     let ip = unsafe { read_c_string(bind_ip) }.unwrap_or_else(|| DEFAULT_LISTEN_IP.to_string());
-    let addr = format!("{ip}:{port}");
+    let addr = red_cell_common::net::format_host_port(&ip, port);
     let listener = match TcpListener::bind(&addr) {
         Ok(listener) => listener,
         Err(e) => {
@@ -183,7 +183,8 @@ pub(crate) unsafe extern "C" fn sl_tcp_open(
     } else {
         Duration::from_millis(u64::from(timeout_ms))
     };
-    let addrs = match (host.as_str(), port).to_socket_addrs() {
+    let address = red_cell_common::net::format_host_port(&host, port);
+    let addrs = match address.to_socket_addrs() {
         Ok(addrs) => addrs,
         Err(e) => {
             warn!(host = %host, port, error = %e, "SlTcpOpen: resolve failed");

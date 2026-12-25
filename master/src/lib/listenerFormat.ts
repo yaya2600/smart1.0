@@ -118,11 +118,18 @@ export function exposureLabel(listener: ApiListenerSummary): string {
   return runtimeConfig(listener).behind_redirector ? "经重定向器" : "直连暴露";
 }
 
-/** 绑定地址：host_bind:port_bind。 */
+/** 把 IPv6 字面量包成方括号，避免 `::1:19100` 这类歧义展示。 */
+function formatHostForDisplay(host: string): string {
+  const trimmed = host.trim();
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) return trimmed;
+  return trimmed.includes(":") ? `[${trimmed}]` : trimmed;
+}
+
+/** 绑定地址：host_bind:port_bind（IPv6 自动补方括号）。 */
 export function bindAddress(listener: ApiListenerSummary): string {
   const config = runtimeConfig(listener);
   if (config.host_bind && typeof config.port_bind === "number") {
-    return `${config.host_bind}:${config.port_bind}`;
+    return `${formatHostForDisplay(config.host_bind)}:${config.port_bind}`;
   }
   return "--";
 }

@@ -27,6 +27,23 @@ fn parse_screen_udp_bind_accepts_valid_address() {
 
 /// 非法地址回退默认值并标记回退。
 #[test]
+fn parse_screen_udp_bind_accepts_ipv6_literal_and_unbracketed_forms() {
+    let bracketed = parse_screen_udp_bind(Some("[::1]:2601"));
+    assert!(!bracketed.used_fallback);
+    assert_eq!(bracketed.addr.to_string(), "[::1]:2601");
+
+    let wildcard = parse_screen_udp_bind(Some("[::]:2601"));
+    assert!(!wildcard.used_fallback);
+    assert!(wildcard.addr.is_ipv6());
+    assert_eq!(wildcard.addr.port(), 2601);
+
+    // 兼容用户写裸 IPv6 + 端口：按最后一个冒号切分后解析为 SocketAddr。
+    let bare = parse_screen_udp_bind(Some("::1:2601"));
+    assert!(!bare.used_fallback);
+    assert_eq!(bare.addr.to_string(), "[::1]:2601");
+}
+
+#[test]
 fn parse_screen_udp_bind_falls_back_on_invalid_address() {
     let outcome = parse_screen_udp_bind(Some("not-an-address"));
     assert_eq!(outcome.addr.port(), DEFAULT_SCREEN_UDP_PORT);

@@ -34,11 +34,19 @@ use crate::config::SpecterConfig;
 /// 一份；两处不一致会被验收脚本的端口断言抓到。
 const SCREEN_UDP_DEFAULT_PORT: u16 = 2601;
 
-/// 发端本机绑定地址：任意网卡、由系统分配临时端口。
+/// 发端本机 IPv4 绑定地址：任意网卡、由系统分配临时端口。
 ///
 /// 发端不需要固定端口——teamserver 用 `recv_from` 记下的源地址回包，
 /// 让操作系统挑一个空闲端口最省事，也避免和本机其他服务抢端口。
-const SCREEN_UDP_BIND_ADDR: &str = "0.0.0.0:0";
+const SCREEN_UDP_BIND_ADDR_V4: &str = "0.0.0.0:0";
+
+/// 发端本机 IPv6 绑定地址：必须与解析出的 peer 地址族一致。
+const SCREEN_UDP_BIND_ADDR_V6: &str = "[::]:0";
+
+/// 按对端地址族选择本机绑定地址。
+fn screen_udp_bind_addr_for_peer(peer: SocketAddr) -> &'static str {
+    if peer.is_ipv6() { SCREEN_UDP_BIND_ADDR_V6 } else { SCREEN_UDP_BIND_ADDR_V4 }
+}
 
 /// 屏幕 UDP 套接字目标内核收发缓冲大小（4 MiB）。
 ///
@@ -162,7 +170,9 @@ impl ScreenUdpTransport {
         };
 
         // 第三步：解析地址。只取第一个结果：屏幕中转端是单点，不需要多路。
-        let peer = match (host.as_str(), port).to_socket_addrs() {
+        // 统一用方括号格式化 IPv6，兼容配置/载荷里写的裸 `::1`。
+        let address = red_cell_common::net::format_host_port(&host, port);
+        let peer = match address.to_socket_addrs() {
             Ok(mut addresses) => match addresses.next() {
                 Some(address) => address,
                 None => {
@@ -176,11 +186,14 @@ impl ScreenUdpTransport {
             }
         };
 
-        // 第四步：建非阻塞套接字。阻塞套接字会让单线程主循环卡死在这里。
-        let socket = match UdpSocket::bind(SCREEN_UDP_BIND_ADDR) {
+        // 第四步：建非阻塞套接字。按 peer 地址族选择 IPv4/IPv6 绑定，
+        // 否则 IPv6 peer 会因地址族不匹配无法 send_to。阻塞套接字会让单线程
+        // 主循环卡死在这里。
+        let bind_addr = screen_udp_bind_addr_for_peer(peer);
+        let socket = match UdpSocket::bind(bind_addr) {
             Ok(socket) => socket,
             Err(error) => {
-                warn!(%error, "屏幕 UDP 套接字创建失败，退回 TCP 回调发送");
+                warn!(%error, %bind_addr, "屏幕 UDP 套接字创建失败，退回 TCP 回调发送");
                 return None;
             }
         };
@@ -680,6 +693,7 @@ fn host_from_url(url: &str) -> Option<String> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     /// 测试用端口，取非零且非缺省值，避免「恰好等于 2601」蒙对。
     const TEST_PORT: u16 = 2607;
@@ -764,5 +778,36 @@ mod tests {
     fn host_from_url_rejects_non_numeric_port() {
         assert_eq!(host_from_url("https://example.com:not-a-port/"), None);
         assert_eq!(host_from_url(""), None);
+    }
+
+    #[test]
+    fn try_open_supports_ipv6_loopback_peer() {
+        let server = match UdpSocket::bind("[::1]:0") {
+            Ok(socket) => socket,
+            Err(_) => return, // 测试机禁用 IPv6 loopback 时跳过
+        };
+        let port = server.local_addr().unwrap().port();
+        server.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let config = SpecterConfig::default();
+        let transport = ScreenUdpTransport::try_open(
+            0x0042_7A11,
+            &[0x5A; 32],
+            &config,
+            (Some("::1".to_owned()), port),
+        )
+        .expect("IPv6 screen UDP transport should open");
+        assert!(transport.peer.is_ipv6());
+        let mut buf = [0u8; 2048];
+        let (len, source) = server.recv_from(&mut buf).expect("receive keepalive");
+        assert!(len > 0);
+        assert!(source.is_ipv6(), "source={source}");
+    }
+
+    #[test]
+    fn bind_addr_follows_peer_address_family() {
+        let v4: SocketAddr = "127.0.0.1:2601".parse().unwrap();
+        let v6: SocketAddr = "[::1]:2601".parse().unwrap();
+        assert_eq!(screen_udp_bind_addr_for_peer(v4), "0.0.0.0:0");
+        assert_eq!(screen_udp_bind_addr_for_peer(v6), "[::]:0");
     }
 }

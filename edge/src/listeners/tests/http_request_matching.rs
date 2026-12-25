@@ -76,6 +76,76 @@ async fn http_listener_returns_fake_404_for_non_matching_requests()
 }
 
 #[tokio::test]
+async fn http_listener_binds_and_serves_ipv6_loopback() -> Result<(), Box<dyn std::error::Error>> {
+    let database = Database::connect_in_memory().await?;
+    let registry = AgentRegistry::new(database.clone());
+    let events = EventBus::default();
+    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
+    let manager = ListenerManager::new(database, registry, events, sockets);
+
+    // 部分环境禁用 IPv6 loopback：绑定失败时跳过，不误报失败。
+    let probe = match std::net::TcpListener::bind("[::1]:0") {
+        Ok(listener) => listener,
+        Err(_) => return Ok(()),
+    };
+    let port = probe.local_addr()?.port();
+    drop(probe);
+
+    let config = ListenerConfig::from(HttpListenerConfig {
+        name: "edge-http-v6".to_owned(),
+        kill_date: None,
+        working_hours: None,
+        hosts: vec!["[::1]".to_owned()],
+        host_bind: "::1".to_owned(), // 裸 IPv6 也应由监听层自动补方括号
+        host_rotation: "round-robin".to_owned(),
+        port_bind: port,
+        port_conn: Some(port),
+        method: Some("POST".to_owned()),
+        behind_redirector: false,
+        trusted_proxy_peers: Vec::new(),
+        user_agent: None,
+        headers: Vec::new(),
+        uris: vec!["/".to_owned()],
+        host_header: None,
+        secure: false,
+        cert: None,
+        response: Some(HttpListenerResponseConfig {
+            headers: vec!["Server: V6Front".to_owned()],
+            body: Some("ipv6-ok".to_owned()),
+        }),
+        proxy: None,
+        ja3_randomize: None,
+        doh_domain: None,
+        doh_provider: None,
+        suppress_opsec_warnings: true,
+    });
+    manager.create(config).await?;
+    manager.start("edge-http-v6").await?;
+
+    let client = Client::new();
+    let url = format!("http://[::1]:{port}/");
+    let mut response = None;
+    for _ in 0..50 {
+        match client.get(&url).send().await {
+            Ok(value) => {
+                response = Some(value);
+                break;
+            }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+        }
+    }
+    let response = response.ok_or("IPv6 listener did not become ready")?;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        response.headers().get("server").and_then(|value| value.to_str().ok()),
+        Some("V6Front")
+    );
+    assert_eq!(response.text().await?, "ipv6-ok");
+    manager.stop("edge-http-v6").await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn https_listener_generates_tls_and_accepts_requests()
 -> Result<(), Box<dyn std::error::Error>> {
     let database = Database::connect_in_memory().await?;

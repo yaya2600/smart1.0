@@ -231,7 +231,7 @@ pub(super) async fn spawn_http_listener_runtime(
         max_pivot_chain_depth,
         listener_keypair,
     )?);
-    let address = format!("{}:{}", config.host_bind, config.port_bind);
+    let address = red_cell_common::net::format_host_port(&config.host_bind, config.port_bind);
     let listener = TcpListener::bind(address.as_str()).await.map_err(|error| {
         ListenerManagerError::StartFailed {
             name: config.name.clone(),
@@ -418,17 +418,28 @@ pub(crate) fn http_listener_subject_alt_names(config: &HttpListenerConfig) -> Ve
         .chain(config.host_header.iter())
     {
         let trimmed = value.trim();
-        if trimmed.is_empty() || names.iter().any(|entry| entry == trimmed) {
+        if trimmed.is_empty() {
+            continue;
+        }
+        // 去掉可能存在的端口，并把 `[::1]` / `::1` 统一成 rcgen 可识别的裸 IP；
+        // 否则带方括号的 IPv6 会被当成非法 DNS 名导致自签证书生成失败。
+        let normalized = red_cell_common::net::split_authority(trimmed)
+            .map(|(host, _)| red_cell_common::net::strip_brackets(&host).to_owned())
+            .unwrap_or_else(|| trimmed.to_owned());
+        if normalized.is_empty() || names.iter().any(|entry| entry == &normalized) {
             continue;
         }
 
-        names.push(trimmed.to_owned());
-        if trimmed.parse::<IpAddr>().is_ok_and(|address| address.is_unspecified()) {
-            if !names.iter().any(|entry| entry == "127.0.0.1") {
-                names.push("127.0.0.1".to_owned());
-            }
-            if !names.iter().any(|entry| entry == "localhost") {
-                names.push("localhost".to_owned());
+        names.push(normalized);
+        if names
+            .last()
+            .and_then(|entry| entry.parse::<IpAddr>().ok())
+            .is_some_and(|address| address.is_unspecified())
+        {
+            for loopback in ["127.0.0.1", "::1", "localhost"] {
+                if !names.iter().any(|entry| entry == loopback) {
+                    names.push(loopback.to_owned());
+                }
             }
         }
     }

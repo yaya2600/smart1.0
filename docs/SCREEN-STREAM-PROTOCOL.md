@@ -630,8 +630,8 @@ fps 0.8、零关键帧、4.6 s 空窗。动态扩片把同一帧切成 141 + 29 
 
 | 配置 | 类型 | 默认值 | 优先级 | 说明 |
 |---|---|---|---|---|
-| `SCREEN_UDP_BIND` | 环境变量 | `0.0.0.0:2601` | CLI `--screen-udp-bind` > 环境变量 > 默认 | UDP 监听地址；非法值记 warn 并回退默认 |
-| `SCREEN_UDP_ADVERTISE_HOST` | 环境变量 | 空串 | CLI `--screen-udp-advertise-host` > 环境变量 > 默认 | 公告给 agent 的主机名；空串表示 master 复用当前 HTTP(S) 连接主机名 |
+| `SCREEN_UDP_BIND` | 环境变量 | `[::]:2601`（双栈；禁用 IPv6 时退回 `0.0.0.0:2601`） | CLI `--screen-udp-bind` > 环境变量 > 默认 | UDP 监听地址，支持 IPv4/IPv6（`[::]:2601`、`[::1]:2601` 或裸 `::1:2601`）；非法值记 warn 并回退默认 |
+| `SCREEN_UDP_ADVERTISE_HOST` | 环境变量 | 空串 | CLI `--screen-udp-advertise-host` > 环境变量 > 默认 | 公告给 agent 的主机名，支持 IPv6 字面量（`::1` 或 `[::1]`）；空串表示 master 复用当前 HTTP(S) 连接主机名 |
 
 补充规则：
 
@@ -640,6 +640,11 @@ fps 0.8、零关键帧、4.6 s 空窗。动态扩片把同一帧切成 141 + 29 
   `set_screen_udp_advertised_port()` 回写真实端口，健康接口返回的是真实端口。
 - 公告主机在 `trim` 后为空即视为空串，不做 DNS 解析。
 - 进程内只跑一条屏幕流 UDP 监听；端点信息是进程级单例。
+- **IPv6**：屏幕 UDP 默认通配 IPv6 绑定显式关闭 `IPV6_V6ONLY`，同一 socket 同时接收
+  IPv4 映射包与 IPv6 包；Specter 发端按解析出的 peer 地址族绑定 `0.0.0.0:0` 或 `[::]:0`。
+  HTTP 监听 `HostBind` 支持 `[::]` / `[::1]`（裸 `::` 会自动补方括号），`Hosts` 与 Rust
+  payload 回调 URL 支持带/不带方括号的 IPv6；自动签发自签证书会把 IPv6 写入 IP SAN。
+  SOCKS5 与反向端口转发仍是 IPv4-only。
 
 ### 12.2 状态接口新增字段
 

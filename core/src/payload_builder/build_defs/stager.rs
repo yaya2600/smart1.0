@@ -4,14 +4,19 @@ use red_cell_common::{HttpListenerConfig, ListenerConfig};
 
 fn extract_http_params(
     listener: &ListenerConfig,
-) -> Result<(&HttpListenerConfig, &str, u16, &str), PayloadBuildError> {
+) -> Result<(&HttpListenerConfig, String, u16, String), PayloadBuildError> {
     // P2 精简后 ListenerConfig 只剩 HTTP 变体，直接解构即可。
     let ListenerConfig::Http(http) = listener;
-    let host = http.hosts.first().ok_or_else(|| PayloadBuildError::InvalidRequest {
+    let raw_host = http.hosts.first().ok_or_else(|| PayloadBuildError::InvalidRequest {
         message: "HTTP listener has no configured hosts".to_owned(),
     })?;
+    // Windows InternetConnectW 的 lpszServerName 只接受裸主机/IP，不带方括号，
+    // 也不带端口；统一剥掉 hosts 条目里误写的端口与 IPv6 方括号。
+    let normalized =
+        red_cell_common::net::normalize_callback_host(raw_host).unwrap_or_else(|| raw_host.clone());
+    let host = red_cell_common::net::strip_brackets(&normalized).to_owned();
     let port = http.port_conn.unwrap_or(http.port_bind);
-    let uri = http.uris.first().map(String::as_str).unwrap_or("/");
+    let uri = http.uris.first().map(String::as_str).unwrap_or("/").to_owned();
     Ok((http, host, port, uri))
 }
 

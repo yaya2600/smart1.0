@@ -16,6 +16,7 @@ use red_cell_common::screen::transport::{
     SCREEN_TRANSPORT_MAX_WAIT_US, SCREEN_UDP_RECV_BUFFER_LEN, ScreenClock, next_wait_us, poll_cycle,
 };
 use red_cell_common::transport::kcp::KcpSession;
+use socket2::{Domain, Protocol, Socket as Socket2, Type};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -118,13 +119,40 @@ pub(super) fn is_recoverable_recv_error(error: &io::Error) -> bool {
     )
 }
 
+/// 创建 UDP 监听 socket；IPv6 通配地址显式关闭 V6ONLY 以同时接收 IPv4 映射包。
+///
+/// Windows 默认 `IPV6_V6ONLY=1`，不关掉时 `[::]:2601` 只接受 IPv6，旧 IPv4
+/// agent 会全部连接不上；Linux 默认值虽为 0，显式设置保证跨平台一致。
+fn bind_udp_socket(addr: SocketAddr) -> io::Result<UdpSocket> {
+    let domain = if addr.is_ipv6() { Domain::IPV6 } else { Domain::IPV4 };
+    let socket = Socket2::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
+    if addr.is_ipv6() {
+        socket.set_only_v6(false)?;
+    }
+    socket.set_nonblocking(true)?;
+    socket.bind(&addr.into())?;
+    let std_socket: std::net::UdpSocket = socket.into();
+    UdpSocket::from_std(std_socket)
+}
+
 impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
     /// 绑定 UDP 地址并构造服务。
     ///
     /// 只做 `bind`，不启动循环；调用方拿到实例后自行 `run().await`，
     /// 需要的话可以在 `bind` 之后读 `local_addr` 处理端口 0 的测试场景。
+    ///
+    /// 默认的双栈通配地址 `[::]:port` 在极少数禁用 IPv6 的系统上会绑定失败，
+    /// 此时自动退回 `0.0.0.0:port`（同一端口），保证屏幕流仍可用。
     pub async fn bind(addr: SocketAddr, keys: S, shutdown: ShutdownController) -> io::Result<Self> {
-        let socket = UdpSocket::bind(addr).await?;
+        let socket = match bind_udp_socket(addr) {
+            Ok(socket) => socket,
+            Err(error) if addr.is_ipv6() && addr.ip().is_unspecified() => {
+                let fallback = SocketAddr::from(([0, 0, 0, 0], addr.port()));
+                warn!(%addr, %fallback, %error, "IPv6 屏幕 UDP 绑定失败，退回 IPv4 双栈兜底");
+                bind_udp_socket(fallback)?
+            }
+            Err(error) => return Err(error),
+        };
         configure_udp_socket_buffers(&socket);
         Ok(Self { socket, keys, shutdown, clock: None, data_plane: None })
     }
@@ -495,3 +523,36 @@ pub(super) fn prune_idle_entries(
 /// `try_recv_from` 最多连收 64 片，避免每片都重跑 `poll_cycle` 与 `tokio::select!` 定时器分配，
 /// 同时把单次批处理控制在几十微秒内不饿死停机与定时任务。
 const SCREEN_UDP_RECV_BATCH_MAX: usize = 64;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::net::UdpSocket as StdUdpSocket;
+
+    /// 默认通配 IPv6 绑定必须同时收到 IPv4 映射包与 IPv6 包。
+    #[tokio::test]
+    async fn dual_stack_bind_receives_ipv4_and_ipv6() {
+        let socket = bind_udp_socket("[::]:0".parse().unwrap()).expect("dual-stack bind");
+        let port = socket.local_addr().unwrap().port();
+
+        let v4 = StdUdpSocket::bind("127.0.0.1:0").expect("bind v4 client");
+        v4.send_to(b"v4", ("127.0.0.1", port)).expect("send v4");
+        let mut buf = [0u8; 8];
+        let (n, _) = tokio::time::timeout(Duration::from_secs(2), socket.recv_from(&mut buf))
+            .await
+            .expect("recv v4 timeout")
+            .expect("recv v4");
+        assert_eq!(&buf[..n], b"v4");
+
+        // 部分 CI/容器可能禁用 IPv6 loopback；可用时才验证。
+        if let Ok(v6) = StdUdpSocket::bind("[::1]:0") {
+            v6.send_to(b"v6", ("::1", port)).expect("send v6");
+            let (n, _) = tokio::time::timeout(Duration::from_secs(2), socket.recv_from(&mut buf))
+                .await
+                .expect("recv v6 timeout")
+                .expect("recv v6");
+            assert_eq!(&buf[..n], b"v6");
+        }
+    }
+}

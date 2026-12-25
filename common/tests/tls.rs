@@ -37,6 +37,26 @@ fn generate_self_signed_tls_identity_supports_ecdsa() {
 }
 
 #[test]
+fn generate_self_signed_tls_identity_supports_ipv6_sans() {
+    let subject_alt_names =
+        vec!["::1".to_owned(), "2001:db8::1".to_owned(), "listener.local".to_owned()];
+    let identity =
+        generate_self_signed_tls_identity(&subject_alt_names, TlsKeyAlgorithm::EcdsaP256)
+            .expect("IPv6 SAN identity generation should succeed");
+    let sans = subject_alt_names_from_identity(&identity);
+    assert!(
+        sans.iter().filter(|name| name.starts_with("IPAddress(")).count() >= 2,
+        "SANs: {sans:?}"
+    );
+    assert!(sans.iter().any(|name| name.starts_with("IPAddress(20:01:0d:b8:")), "SANs: {sans:?}");
+    assert!(sans.iter().any(|name| name == "DNS:listener.local"), "SANs: {sans:?}");
+    let info = red_cell_common::tls::inspect_tls_cert_pem(identity.certificate_pem())
+        .expect("certificate info should parse");
+    assert!(info.sans.iter().any(|name| name == "::1"));
+    assert!(info.sans.iter().any(|name| name == "2001:db8::1"));
+}
+
+#[test]
 fn generate_self_signed_tls_identity_supports_rsa() {
     let subject_alt_names = vec!["127.0.0.1".to_owned()];
     let identity = generate_self_signed_tls_identity(&subject_alt_names, TlsKeyAlgorithm::Rsa2048)
