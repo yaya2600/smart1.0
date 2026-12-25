@@ -3248,9 +3248,8 @@ mod tests {
 
     /// DXGI + 硬件编码器的端到端冒烟测试：抓屏 → GPU NV12 → 硬件 H.264。
     ///
-    /// 默认忽略：需要真实桌面、DXGI 与硬件编码器。AMD 机器默认回退到 NV12
-    /// 回读硬件编码；要验证纹理数组零拷贝直通，先设置
-    /// `SPECTER_SCREEN_AMD_ZERO_COPY=1` 再运行：
+    /// 默认忽略：需要真实桌面、DXGI 与硬件编码器。默认即尝试零拷贝直通
+    /// （可用 `SPECTER_SCREEN_CPU_INPUT=1` 强制回读对照）。
     /// `cargo test -p specter --lib dxgi_hardware_path_smoke -- --ignored --test-threads=1 --nocapture`
     #[test]
     #[ignore = "需要真实桌面、DXGI 与硬件编码器，手动在目标机运行"]
@@ -3276,11 +3275,14 @@ mod tests {
             std::thread::sleep(Duration::from_millis(33));
         }
         eprintln!(
-            "DXGI_SMOKE encoder={encoder_name} started_zero_copy={started_zero_copy} final_zero_copy={} force_cpu_fallback={} size={}x{} submitted={} emitted={} packets={} empty={} garbage={} frames_out={} elapsed={:?}",
+            "DXGI_SMOKE encoder={encoder_name} started_zero_copy={started_zero_copy} final_zero_copy={} force_cpu_fallback={} size={}x{} captured={} no_change={} idle_reused={} submitted={} emitted={} packets={} empty={} garbage={} frames_out={} elapsed={:?}",
             streamer.encoder.is_zero_copy_hardware(),
             streamer.force_cpu_input_hardware,
             streamer.width(),
             streamer.height(),
+            streamer.captured_frames,
+            streamer.no_change_calls,
+            streamer.idle_reused,
             streamer.encoder.frames_submitted(),
             streamer.encoder.packets_emitted(),
             streamer.emitted_packets,

@@ -34,13 +34,6 @@ const HARDWARE_ENCODER_ENV: &str = "SPECTER_SCREEN_HARDWARE";
 /// 取值为 `1` / `true` / `yes` 时跳过 D3D11 显存零拷贝直通，用于排查特定驱动兼容性。
 const CPU_INPUT_ENCODER_ENV: &str = "SPECTER_SCREEN_CPU_INPUT";
 
-/// 强制 AMD/AMF 硬件编码器尝试 D3D11 显存零拷贝直通的诊断环境变量名。
-///
-/// 默认 AMD/AMF 直接跳到 NV12 回读硬件编码（历史驱动直读会吐出全 0xFF 样本）；
-/// 改为 12 层纹理数组 + `SHADER_RESOURCE` 后，设 `1` / `true` / `yes` 可以强制
-/// 走直通做真机 A/B 验证。
-const AMD_ZERO_COPY_ENV: &str = "SPECTER_SCREEN_AMD_ZERO_COPY";
-
 /// 已知会让宿主进程直接崩溃的硬件编码器名称片段。
 ///
 /// 2026-10-23 曾在本机 AMD 驱动上观测到 `AMDh264Encoder` 首次提交 DXGI
@@ -91,8 +84,9 @@ fn is_amf_encoder(name: &str) -> bool {
 
 /// 屏幕编码器：硬件优先，软件兜底。
 pub enum ScreenEncoder {
-    /// 硬件编码器（S6）：非 AMD 显卡优先 D3D11 显存纹理零拷贝直通，AMD/AMF 或
-    /// 零拷贝探测失败时自动使用 NV12 CPU 回读输入进硬件 MFT。
+    /// 硬件编码器（S6）：优先 D3D11 显存纹理零拷贝直通（12 张独立 NV12 纹理池，
+    /// 绑定 `RENDER_TARGET | SHADER_RESOURCE`）；零拷贝初始化失败、设置
+    /// `SPECTER_SCREEN_CPU_INPUT` 或运行期看门狗回退时使用 NV12 CPU 回读输入。
     Hardware(MfH264Encoder),
     /// 软件编码器（S7）：NV12 回读到 CPU 后编码，兼容没有硬件编码的机器。
     Software(MfSoftwareH264Encoder),
@@ -103,8 +97,9 @@ impl ScreenEncoder {
     ///
     /// 选择顺序：
     /// 1. `SPECTER_SCREEN_SOFTWARE` 为真 → 直接软件；
-    /// 2. 未禁用零拷贝且非 AMD/AMF 硬件编码器 → D3D11 显存零拷贝硬件编码；
-    /// 3. AMD/AMF 硬件编码器或零拷贝初始化失败 → NV12 CPU 回读硬件编码；
+    /// 2. 未禁用零拷贝且未设置 `SPECTER_SCREEN_CPU_INPUT` → 所有硬件编码器
+    ///    （含 AMD/AMF）都先尝试 D3D11 显存零拷贝硬件编码；
+    /// 3. 零拷贝初始化失败或显式要求 CPU 输入 → NV12 CPU 回读硬件编码；
     /// 4. 硬件编码器命中崩溃名单或枚举/协商失败 → 软件编码兜底。
     pub fn new(
         device: &ID3D11Device,
@@ -144,28 +139,12 @@ impl ScreenEncoder {
                         drop(encoder);
                         return Self::new_software(device, context, config);
                     }
-                    if is_amf_encoder(name) && !env_flag(AMD_ZERO_COPY_ENV) {
-                        // 本机 AMD/AMF 驱动直读 DXGI 显存纹理会产出全 0xFF 无效样本，
-                        // 直接回落到已验证稳定的 NV12 回读硬件编码路径。
-                        tracing::info!(
-                            encoder = name,
-                            "检测到 AMD/AMF 硬件编码器，自动改用 NV12 回读输入模式"
-                        );
-                        drop(encoder);
-                    } else {
-                        if is_amf_encoder(name) {
-                            tracing::warn!(
-                                encoder = name,
-                                variable = AMD_ZERO_COPY_ENV,
-                                "诊断开关生效：强制 AMD/AMF 编码器使用显存零拷贝直通"
-                            );
-                        }
-                        tracing::info!(
-                            encoder = name,
-                            "已启用 D3D11 显存零拷贝直通硬件 H.264 编码"
-                        );
-                        return Ok(Self::Hardware(encoder));
-                    }
+                    // AMD/AMF 也走零拷贝直通：旧 C++ FFmpeg h264_amf 验证过的
+                    // 12 张独立 2D NV12 纹理池 + SHADER_RESOURCE 已在本机 RX 580
+                    // 通过 MF AMDh264Encoder 实测；若某版驱动仍异常，运行期看门狗
+                    // 会自动降级为 allow_zero_copy=false 的 NV12 回读硬件编码。
+                    tracing::info!(encoder = name, "已启用 D3D11 显存零拷贝直通硬件 H.264 编码");
+                    return Ok(Self::Hardware(encoder));
                 }
                 Err(zero_copy_error) => {
                     tracing::debug!(
