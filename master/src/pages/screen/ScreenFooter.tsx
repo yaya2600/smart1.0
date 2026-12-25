@@ -5,8 +5,12 @@
 //! 合并成单行状态条，不再底部叠两行浪费屏幕空间。
 
 import type { EncodeBackendMode, ScreenStats, ScreenUdpMetrics } from "../../lib/useScreenStream";
-import { formatCodecLabel } from "../../lib/screenDecoder";
 import { formatBytes } from "../../lib/payloadFormat";
+import {
+  formatBitrateCompact,
+  formatEncodeCompact,
+  formatEncodeDetail,
+} from "../../lib/screenFooterFormat";
 
 /** 底栏入参；字段与舞台无耦合，全部来自屏幕流 hook 的返回值。 */
 export interface ScreenFooterProps {
@@ -24,26 +28,7 @@ export interface ScreenFooterProps {
   udpMetrics?: ScreenUdpMetrics | null;
 }
 
-/** 拼接可读编码文案，如 `H.264 硬件 (High@5.0)` 或 `H.264 软件 (Main@4.0)`。 */
-function formatEncodeSummary(codec: string | null, encoderMode?: EncodeBackendMode): string {
-  const codecLabel = formatCodecLabel(codec);
-  const modeTag =
-    encoderMode === "hardware" ? "硬件" : encoderMode === "software" ? "软件" : null;
-  if (codecLabel === "--") {
-    return modeTag ? `H.264 ${modeTag}` : "--";
-  }
-  const spaceIndex = codecLabel.indexOf(" ");
-  if (spaceIndex > 0) {
-    const family = codecLabel.slice(0, spaceIndex);
-    const profileLevel = codecLabel.slice(spaceIndex + 1);
-    return modeTag
-      ? `${family} ${modeTag} (${profileLevel})`
-      : `${family} (${profileLevel})`;
-  }
-  return modeTag ? `${codecLabel} ${modeTag}` : codecLabel;
-}
-
-/** 内联指标片段：直接嵌进工作台单行状态条，与主机状态合并成一行。 */
+/** 内联指标片段：直接嵌进工作台单行状态条，紧凑排布避免默认窗宽下截断丢帧与首帧。 */
 export function ScreenFooterInline({
   codec,
   encoderMode = null,
@@ -52,9 +37,10 @@ export function ScreenFooterInline({
   firstFrameText,
   udpMetrics = null,
 }: ScreenFooterProps) {
-  const encodeSummary = formatEncodeSummary(codec, encoderMode);
+  const encodeDetail = formatEncodeDetail(codec, encoderMode);
+  const encodeCompact = formatEncodeCompact(codec, encoderMode, decodeText);
   const encodeTitle = codec
-    ? `编码格式：${encodeSummary}（WebCodecs 参数 ${codec}）`
+    ? `编码：${encodeDetail} · 解码：${decodeText}（WebCodecs 参数 ${codec}）`
     : "尚未收到关键帧 SPS";
   const resolutionText =
     stats.width && stats.height ? `${stats.width}×${stats.height}` : "--";
@@ -67,40 +53,39 @@ export function ScreenFooterInline({
   const latencyTitle = udpMetrics?.udpActive
     ? `UDP/KCP 实时通道活跃 · RTT ${udpMetrics.rttMs !== null ? `${udpMetrics.rttMs} ms` : "采样中"} · FEC 救回 ${udpMetrics.fecRecoveries} · NACK ${udpMetrics.nacksSent} · UDP 丢帧 ${udpMetrics.framesDropped}`
     : "当前未走 UDP 实时通道或尚未建链";
+  const bitrateText = formatBitrateCompact(stats.bitrateKbps);
+  const trafficTitle = `实时码率 ${stats.bitrateKbps} kbit/s · 累计 ${formatBytes(stats.bytes)} / ${stats.frames} 帧`;
+  const dropTitle = `渲染丢帧 ${stats.droppedFrames} · 冻结 ${stats.frozenEpisodes} 次`;
   return (
     <span className="workbench-status-metrics tabular-nums">
-      <span title={encodeTitle}>
-        编码 <span className="mono">{encodeSummary}</span>
-        <span className="screen-foot-weak"> / 解码 {decodeText}</span>
+      <span className="workbench-metric" title={encodeTitle}>
+        <span className="mono">{encodeCompact}</span>
       </span>
       <span className="status-sep" aria-hidden="true" />
-      <span title="当前实际解码输出分辨率（切分辨率档位或切屏后实时刷新）">
-        分辨率 <span className="mono">{resolutionText}</span>
+      <span className="workbench-metric" title={`解码输出分辨率 ${resolutionText}`}>
+        <span className="mono">{resolutionText}</span>
       </span>
       <span className="status-sep" aria-hidden="true" />
-      <span title={latencyTitle}>
+      <span className="workbench-metric" title={latencyTitle}>
         延迟 <span className="mono">{latencyText}</span>
       </span>
       <span className="status-sep" aria-hidden="true" />
-      <span>
-        帧率 <span className="mono">{stats.fps} fps</span>
+      <span className="workbench-metric" title={`实时解码帧率 ${stats.fps} fps`}>
+        <span className="mono">{stats.fps} fps</span>
       </span>
       <span className="status-sep" aria-hidden="true" />
-      <span>
-        码率 <span className="mono">{stats.bitrateKbps} kbit/s</span>
+      <span className="workbench-metric" title={trafficTitle}>
+        <span className="mono">{bitrateText}</span>
       </span>
       <span className="status-sep" aria-hidden="true" />
-      <span>
-        累计 <span className="mono">{formatBytes(stats.bytes)}</span>
-        <span className="screen-foot-weak"> / {stats.frames} 帧</span>
-      </span>
-      <span className="status-sep" aria-hidden="true" />
-      <span>
+      <span className="workbench-metric" title={dropTitle}>
         丢帧 <span className="mono">{stats.droppedFrames}</span>
-        <span className="screen-foot-weak"> / 冻结 {stats.frozenEpisodes} 次</span>
+        {stats.frozenEpisodes > 0 ? (
+          <span className="screen-foot-weak"> / 冻 {stats.frozenEpisodes}</span>
+        ) : null}
       </span>
       <span className="status-sep" aria-hidden="true" />
-      <span>
+      <span className="workbench-metric" title={`从进入桌面页到首帧上屏耗时 ${firstFrameText}`}>
         首帧 <span className="mono">{firstFrameText}</span>
       </span>
     </span>

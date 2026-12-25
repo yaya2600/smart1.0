@@ -3,7 +3,7 @@
 // 只引类型：本组件不持有 state，setFilter 的写入函数由页面传入。
 // Dispatch<SetStateAction<T>> 与 useState 的 setter 完全同签名，页面可直接透传。
 import type { Dispatch, SetStateAction } from "react";
-import { Plus } from "lucide-react";
+import { ArrowRight, Plus } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import type { FilterState, OverviewTab } from "../../lib/sessionFilter";
@@ -23,6 +23,8 @@ export interface OverviewHeaderProps {
   switchTab: (tab: OverviewTab) => void;
   /** 新建会话：打开协议可选的表单，默认落 SSH */
   onCreateRemote: () => void;
+  /** 工作台被暂隐且仍有已打开会话时传入，提供一键返回工作台入口 */
+  onResumeDock?: () => void;
 }
 
 /** 渲染面板头。 */
@@ -35,6 +37,7 @@ export function OverviewHeader({
   onlineCount,
   switchTab,
   onCreateRemote,
+  onResumeDock,
 }: OverviewHeaderProps) {
   // 根节点是单个 div，避免出现 Fragment 让上层布局伪类失效。
   return (
@@ -101,6 +104,18 @@ export function OverviewHeader({
           />
         </div>
         {/* SSH / RDP / Agent 会话共用列表，新建统一走一个入口，协议在弹窗里选 */}
+        {onResumeDock ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="soft"
+            onClick={onResumeDock}
+            title="回到已打开的会话工作台"
+          >
+            工作台
+            <ArrowRight className="size-3.5" />
+          </Button>
+        ) : null}
         <Button type="button" size="sm" variant="primary" aria-label="新建会话" onClick={onCreateRemote}>
           <Plus className="size-4" />
           会话

@@ -226,18 +226,22 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
   };
 
   const splitClass = dock.splitClass;
+  const canResumeDock = !dock.open && (dock.agentTabs.length > 0 || dock.connectedTargetId !== null);
 
   return (
     <section className="sessions" id="sessionsPanel" aria-label="会话与远程目标">
-      {/* 头部持有五个页签与固定工具区，页签切换不改布局 */}
-      <OverviewHeader
-        filter={filter}
-        setFilter={setFilter}
-        tabs={tabs}
-        onlineCount={onlineCount}
-        switchTab={switchTab}
-        onCreateRemote={() => openCreate("ssh")}
-      />
+      {/* 工作台覆盖态下隐藏列表头（省出 53px 垂直空间），由工作台左上角「列表」按钮随时返回 */}
+      {!dock.open ? (
+        <OverviewHeader
+          filter={filter}
+          setFilter={setFilter}
+          tabs={tabs}
+          onlineCount={onlineCount}
+          switchTab={switchTab}
+          onCreateRemote={() => openCreate("ssh")}
+          onResumeDock={canResumeDock ? dock.showDock : undefined}
+        />
+      ) : null}
 
       <div className={splitClass}>
         <div className="overview-main">
@@ -322,6 +326,7 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
             onCloseAgentTab={dock.closeAgent}
             onAgentSubTabChange={dock.selectAgentSub}
             screenUdpEndpoint={screenUdpEndpoint}
+            onHideDock={dock.hideDock}
             onCloseDock={dock.closeDock}
             reconnectingSessionId={reconnectingSessionId}
             onReconnectSession={handleReconnectSession}

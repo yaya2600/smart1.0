@@ -5,8 +5,10 @@
  * 前端任何组件要读面板状态都走本模块，避免各页面自己拼 key。
  */
 
-/** localStorage 键名；改这里会丢掉用户已保存的面板布局。 */
-export const AI_PANEL_STORAGE_KEY = "ui.aiPanel.v2";
+/** localStorage 键名；v3 起默认收起 AI 面板，主工作区优先。 */
+export const AI_PANEL_STORAGE_KEY = "ui.aiPanel.v3";
+/** 上一版键名：仅用于首次迁移保留用户自定义的宽度和活动条高度。 */
+const AI_PANEL_LEGACY_STORAGE_KEY = "ui.aiPanel.v2";
 
 /** 默认宽度 240 px：用户要求右侧只留窄栏，主工作区优先。 */
 export const AI_PANEL_DEFAULT_WIDTH = 240;
@@ -41,9 +43,9 @@ export interface AiPanelState {
   activityHeight: number;
 }
 
-/** 首次启动的默认状态：展开、非全屏、240 px、活动条收起。 */
+/** 首次启动的默认状态：默认收起（主工作区铺满），点标题栏星标或 Ctrl+J 随时展开。 */
 export const AI_PANEL_DEFAULT_STATE: AiPanelState = {
-  open: true,
+  open: false,
   fullscreen: false,
   width: AI_PANEL_DEFAULT_WIDTH,
   activityHeight: AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED,
@@ -66,10 +68,28 @@ function normalizeActivityHeight(height: number): number {
 export function loadAiPanelState(): AiPanelState {
   try {
     const raw = window.localStorage.getItem(AI_PANEL_STORAGE_KEY);
-    if (!raw) return { ...AI_PANEL_DEFAULT_STATE };
+    if (!raw) {
+      // 从 v2 迁移：保留宽度与活动条高度，但按 v3 默认收起面板把空间让给工作台。
+      const legacyRaw = window.localStorage.getItem(AI_PANEL_LEGACY_STORAGE_KEY);
+      if (legacyRaw) {
+        const legacy = JSON.parse(legacyRaw) as Partial<AiPanelState>;
+        return {
+          ...AI_PANEL_DEFAULT_STATE,
+          width: clampWidth(
+            typeof legacy.width === "number" ? legacy.width : AI_PANEL_DEFAULT_WIDTH,
+          ),
+          activityHeight: normalizeActivityHeight(
+            typeof legacy.activityHeight === "number"
+              ? legacy.activityHeight
+              : AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED,
+          ),
+        };
+      }
+      return { ...AI_PANEL_DEFAULT_STATE };
+    }
     const parsed = JSON.parse(raw) as Partial<AiPanelState>;
     return {
-      open: parsed.open !== false,
+      open: typeof parsed.open === "boolean" ? parsed.open : AI_PANEL_DEFAULT_STATE.open,
       fullscreen: parsed.fullscreen === true,
       width: clampWidth(typeof parsed.width === "number" ? parsed.width : AI_PANEL_DEFAULT_WIDTH),
       activityHeight: normalizeActivityHeight(

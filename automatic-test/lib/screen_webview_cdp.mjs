@@ -164,6 +164,13 @@ const readState = async () => evaluate(`(() => {
     hasCanvas: !!canvas,
     headerHeight: panel ? Math.round((panel.querySelector(".panel-head")?.getBoundingClientRect().height) || 0) : 0,
     actionsHeight: panel ? Math.round((panel.querySelector(".panel-actions")?.getBoundingClientRect().height) || 0) : 0,
+    statusOverflow: status ? status.scrollWidth > status.clientWidth + 1 : true,
+    metricsOverflow: (() => {
+      const m = status?.querySelector(".workbench-status-metrics");
+      return m ? m.scrollWidth > m.clientWidth + 1 : false;
+    })(),
+    hasSeparateSubtabs: !!document.querySelector(".workbench-subtabs"),
+    hasOverviewHeaderInDock: !!document.querySelector("#sessionsPanel > .panel-head"),
     canvas: canvas ? { w: canvas.width, h: canvas.height, clientW: canvas.clientWidth, clientH: canvas.clientHeight } : null,
     statusText: status ? status.innerText.replace(/\\s+/g, " ").trim() : "",
     errorText: err ? err.innerText.replace(/\\s+/g, " ").trim() : "",
@@ -222,8 +229,12 @@ const firstOk =
   final.decoderConfigs.some(c => c.colorSpace && c.colorSpace.primaries === "bt709" && c.colorSpace.matrix === "bt709" && c.colorSpace.fullRange === false) &&
   final.errors.length === 0 &&
   final.headerHeight > 0 &&
-  final.headerHeight <= 64 &&
-  final.actionsHeight <= 40;
+  final.headerHeight <= 52 &&
+  final.actionsHeight <= 40 &&
+  !final.statusOverflow &&
+  !final.metricsOverflow &&
+  !final.hasSeparateSubtabs &&
+  !final.hasOverviewHeaderInDock;
 
 // ---- 关闭标签再重新打开：验证停流保温与二次首帧延迟 ----
 const framesBeforeClose = final.framesSubmitted;
@@ -301,6 +312,10 @@ console.log(JSON.stringify({
     firstFrameMs,
     headerHeight: final.headerHeight,
     actionsHeight: final.actionsHeight,
+    statusOverflow: final.statusOverflow,
+    metricsOverflow: final.metricsOverflow,
+    hasSeparateSubtabs: final.hasSeparateSubtabs,
+    hasOverviewHeaderInDock: final.hasOverviewHeaderInDock,
     statusText: final.statusText,
     errorText: final.errorText,
     hintText: final.hintText,

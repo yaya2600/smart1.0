@@ -1,7 +1,6 @@
-// 统一工作台外壳：一级标签条（36px）+ 二级标签条（按协议，可为空）+ 内容区 + 状态条（24px）。
+// 统一工作台外壳：单行顶栏（36px，合并列表返回 + 一级标签 + 二级视图切换 + 全屏）+ 内容区 + 状态条（26px）。
 // 只负责布局与标签点击，会话数据与选中态全部由 Workbench 传入，壳本身不持有状态。
 import type { ReactNode } from "react";
-import { Button } from "../ui/button";
 import { SessionToolbar, type WorkbenchTab } from "./SessionToolbar";
 import { SessionStatusBar, type WorkbenchStatus } from "./SessionStatusBar";
 import type { SubTabDef, SubTabId } from "../../lib/workbenchTabs";
@@ -13,6 +12,8 @@ interface SessionShellProps {
   selectedKey: string;
   onSelectTab: (key: string) => void;
   onCloseTab: (key: string) => void;
+  /** 返回会话列表（暂隐工作台，保留已打开标签） */
+  onBackToList?: () => void;
   fullscreen: boolean;
   onToggleFullscreen: () => void;
   /** 二级标签；空数组表示该协议没有二级标签（RDP 画面占满） */
@@ -32,6 +33,7 @@ export function SessionShell({
   selectedKey,
   onSelectTab,
   onCloseTab,
+  onBackToList,
   fullscreen,
   onToggleFullscreen,
   subTabs,
@@ -47,32 +49,13 @@ export function SessionShell({
         selectedKey={selectedKey}
         onSelect={onSelectTab}
         onClose={onCloseTab}
+        onBackToList={onBackToList}
+        subTabs={subTabs}
+        subTab={subTab}
+        onSubTabChange={onSubTabChange}
         fullscreen={fullscreen}
         onToggleFullscreen={onToggleFullscreen}
       />
-      {subTabs.length > 0 ? (
-        <div className="workbench-subtabs" role="tablist" aria-label="会话视图">
-          {subTabs.map((tab) => {
-            const disabled = tab.disabledReason !== undefined;
-            return (
-              <Button
-                key={tab.id}
-                type="button"
-                size="sm"
-                variant={tab.id === subTab ? "soft" : "ghost"}
-                className={tab.id === subTab ? "workbench-subtab is-active" : "workbench-subtab"}
-                role="tab"
-                aria-selected={tab.id === subTab}
-                disabled={disabled}
-                title={tab.disabledReason}
-                onClick={() => onSubTabChange(tab.id)}
-              >
-                {tab.label}
-              </Button>
-            );
-          })}
-        </div>
-      ) : null}
       <div className="workbench-body">{children}</div>
       <SessionStatusBar {...status} />
     </div>

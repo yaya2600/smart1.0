@@ -24,9 +24,14 @@ export function SessionStatusBar({ protocol, address, state, hint, screenMetrics
     <div className="workbench-status">
       {protocol !== null ? (
         <>
-          <span className={`workbench-badge is-${protocol}`}>{protocolLabel(protocol)}</span>
-          <span className="workbench-status-address">{address}</span>
-          {state !== null ? (
+          <span className={`workbench-badge is-${protocol}`} title={hint || undefined}>
+            {protocolLabel(protocol)}
+          </span>
+          <span className="workbench-status-address" title={hint || undefined}>
+            {address}
+          </span>
+          {/* 展示桌面实时指标时省略「就绪」与静态提示，把整行宽度留给延迟/帧率/丢帧/首帧 */}
+          {!screenMetrics && state !== null ? (
             <span className={`workbench-status-state is-${state}`}>{SESSION_STATE_TEXT[state]}</span>
           ) : null}
         </>
@@ -36,10 +41,11 @@ export function SessionStatusBar({ protocol, address, state, hint, screenMetrics
           <span className="status-sep" aria-hidden="true" />
           <ScreenFooterInline {...screenMetrics} />
         </>
-      ) : null}
-      <span className="workbench-status-hint" title={hint}>
-        {hint}
-      </span>
+      ) : (
+        <span className="workbench-status-hint" title={hint}>
+          {hint}
+        </span>
+      )}
     </div>
   );
 }

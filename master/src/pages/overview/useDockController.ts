@@ -101,6 +101,17 @@ export function useDockController({ connect }: Options) {
     setOpen(true);
   }, []);
 
+  /** 暂隐会话坞回到会话列表：保留已打开的 Agent / 远程标签与上下文，点「返回工作台」可秒回。 */
+  const hideDock = useCallback(() => {
+    setOpen(false);
+    setFull(false);
+  }, []);
+
+  /** 从列表重新展开已暂隐的会话坞。 */
+  const showDock = useCallback(() => {
+    setOpen(true);
+  }, []);
+
   /** 关整个会话坞：清空选中态、已连接标记与全屏（W16 / W18），下次打开不会落入全屏陷阱或旧状态。 */
   const closeDock = useCallback(() => {
     setOpen(false);
@@ -167,6 +178,8 @@ export function useDockController({ connect }: Options) {
     selectAgentTab,
     selectSessionTab,
     focusRemoteSession,
+    hideDock,
+    showDock,
     closeDock,
   };
 }

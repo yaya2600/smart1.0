@@ -5578,7 +5578,7 @@ svg {
 .overview-split.is-dock .overview-dock {
   display: flex;
 }
-/* ── 统一工作台外壳：一级标签 36px + 二级标签 32px + 内容 + 状态条 24px ── */
+/* ── 统一工作台外壳：单行顶栏 36px（返回 + 一级标签 + 内联二级视图 + 全屏）+ 内容 + 状态条 26px ── */
 .workbench {
   flex: 1 1 auto;
   min-width: 0;
@@ -5590,13 +5590,29 @@ svg {
 .workbench-tabs {
   flex: none;
   display: flex;
-  align-items: stretch;
-  gap: 2px;
+  align-items: center;
+  gap: 6px;
   height: 36px;
   padding: 0 6px;
+  border-bottom: 1px solid var(--line);
+}
+.workbench-back-btn {
+  flex: none;
+  height: 26px;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.workbench-tabs-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
   overflow-x: auto;
   overflow-y: hidden;
-  border-bottom: 1px solid var(--line);
   scrollbar-width: thin;
 }
 .workbench-tab {
@@ -5657,8 +5673,51 @@ svg {
   flex: none;
   display: flex;
   align-items: center;
+  gap: 6px;
   margin-left: auto;
   padding-left: 6px;
+}
+/* 顶栏右侧内联二级视图切换（终端 / 桌面 / 文件 / 进程），省去独立 32px 二级栏 */
+.workbench-subtabs-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--surface-3);
+}
+.workbench-subtab-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
+}
+.workbench-subtab-pill:hover:not(:disabled) {
+  color: var(--text);
+}
+.workbench-subtab-pill.is-active {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: var(--shadow-1);
+}
+.workbench-subtab-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 /* 协议徽章沿用远程页的同一套配色，避免两处看起来像两种产品 */
 .workbench-badge {
@@ -5689,25 +5748,6 @@ svg {
   background: var(--surface-2);
   border-color: var(--line);
 }
-.workbench-subtabs {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  height: 32px;
-  padding: 0 8px;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--line);
-}
-.workbench-subtab {
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 6px;
-  font-size: 12px;
-}
-.workbench-subtab.is-active {
-  font-weight: 600;
-}
 .workbench-body {
   flex: 1 1 0;
   min-height: 0;
@@ -5721,7 +5761,7 @@ svg {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   height: 26px;
   padding: 0 10px;
   border-top: 1px solid var(--line);
@@ -5734,11 +5774,15 @@ svg {
 .workbench-status-metrics {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex: 1 1 auto;
   min-width: 0;
-  flex-shrink: 1;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.workbench-metric {
+  flex: none;
+  white-space: nowrap;
 }
 .workbench-status-metrics .mono {
   color: var(--text);
@@ -6023,6 +6067,7 @@ svg {
 }
 .workbench-body .panel-head {
   flex: none;
+  padding: 6px 12px;
 }
 /* 进程面板：此前全仓没有这组定义，内嵌与弹窗两种外壳共用 */
 .process-panel {

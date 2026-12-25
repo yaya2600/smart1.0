@@ -60,6 +60,8 @@ export interface WorkbenchProps {
   onAgentSubTabChange: (id: SubTabId) => void;
   /** 屏幕流 UDP 端点，透传给 Agent 的桌面视图 */
   screenUdpEndpoint?: ScreenUdpEndpoint;
+  /** 暂隐工作台回到会话列表（不关闭已打开的会话标签） */
+  onHideDock?: () => void;
   /** 所有标签都关掉时收起会话坞 */
   onCloseDock: () => void;
   /** 正在执行一键重连的旧会话 id */
@@ -85,6 +87,7 @@ export function Workbench({
   onCloseAgentTab,
   onAgentSubTabChange,
   screenUdpEndpoint,
+  onHideDock,
   onCloseDock,
   reconnectingSessionId = null,
   onReconnectSession,
@@ -280,6 +283,7 @@ export function Workbench({
       }
       onSelectTab={handleSelect}
       onCloseTab={handleClose}
+      onBackToList={onHideDock}
       fullscreen={fullscreen}
       onToggleFullscreen={onToggleFullscreen}
       subTabs={protocol === null ? [] : subTabsFor(protocol)}
