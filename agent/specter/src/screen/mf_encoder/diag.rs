@@ -37,15 +37,15 @@ mod enabled {
         CODECAPI_AVEncCommonRealTime, CODECAPI_AVEncH264CABACEnable,
         CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
         CODECAPI_AVEncVideoEncodeQP, CODECAPI_AVEncVideoMaxQP, CODECAPI_AVEncVideoMinQP,
-        CODECAPI_AVEncVideoUsage, CODECAPI_AVLowLatencyMode, ICodecAPI,
-        IMFDXGIBuffer, IMFMediaBuffer, IMFSample,
+        CODECAPI_AVEncVideoUsage, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFDXGIBuffer,
+        IMFMediaBuffer, IMFSample,
     };
     use windows::Win32::System::Variant::{VariantToBoolean, VariantToUInt32};
     use windows::core::Interface;
 
-    use super::{DEFAULT_INPUT_BUFFER_POOL, MfDiagOverrides};
     use super::super::configure::read_codec_u32;
     use super::super::{H264_PROFILE_HIGH, H264_PROFILE_MAIN};
+    use super::{DEFAULT_INPUT_BUFFER_POOL, MfDiagOverrides};
 
     const INPUT_BUFFER_POOL_ENV: &str = "SPECTER_INPUT_BUFFER_POOL";
     const MAX_INPUT_BUFFER_POOL: usize = 16;
@@ -346,7 +346,11 @@ mod enabled {
         }
     }
 
-    pub(in super::super) fn log_codec_readback(api: Option<&ICodecAPI>, encoder_name: &str, stage: &str) {
+    pub(in super::super) fn log_codec_readback(
+        api: Option<&ICodecAPI>,
+        encoder_name: &str,
+        stage: &str,
+    ) {
         let Some(api) = api else {
             return;
         };
@@ -376,13 +380,13 @@ mod enabled {
     }
 }
 
+#[cfg(test)]
+pub(super) use enabled::scenario_info_enabled;
 #[cfg(any(test, debug_assertions))]
 pub(super) use enabled::{
     input_buffer_pool_size, load_overrides, log_codec_api_support, log_codec_readback,
     log_garbage_sample, maybe_probe_input_buffer,
 };
-#[cfg(test)]
-pub(super) use enabled::scenario_info_enabled;
 
 #[cfg(not(any(test, debug_assertions)))]
 pub(super) fn load_overrides() -> MfDiagOverrides {

@@ -24,7 +24,6 @@ const START_CODE_LEN_3: usize = 3;
 /// Annex-B 四字节起始码的长度。
 const START_CODE_LEN_4: usize = 4;
 
-
 /// 把编码器输出的 `IMFSample` 转成一段可发送的 Annex-B 码流。
 ///
 /// 硬件与软件编码器共用：两者取样本内容的方式一致，差别只在样本由谁分配。
@@ -173,11 +172,11 @@ pub(crate) fn extract_parameter_sets(data: &[u8]) -> (Option<Vec<u8>>, Option<Ve
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::diag::scenario_info_enabled;
     use super::super::{
         DEFAULT_BITRATE_BPS, MfEncoderConfig, pack_pair, variant_bool, variant_u32,
     };
+    use super::*;
     use windows::Win32::System::Variant::{VT_BOOL, VT_UI4};
 
     #[test]

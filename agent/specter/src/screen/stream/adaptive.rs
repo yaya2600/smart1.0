@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
 use super::super::mf_encoder::DEFAULT_BITRATE_BPS;
-use super::ScreenStreamer;
 use super::ScreenStreamError;
+use super::ScreenStreamer;
 use super::backends::CaptureBackend;
 
 /// 单拍发送失败数据报数达到该值即判定链路背压，单位个。
@@ -27,7 +27,6 @@ pub(super) const SEND_FAILURE_BACKPRESSURE_DATAGRAMS: u64 = 30;
 /// 超过这个时长仍处于背压，说明链路短期不会自愈；补一个 IDR，
 /// 让接收端在链路恢复的第一时间重建参考链，不必等 5 秒周期兜底。
 pub(super) const BACKPRESSURE_MAX_SKIP_US: u64 = 1_000_000;
-
 
 /// 自适应码率下限，单位 bit/s（1.5 Mbps）。
 ///
@@ -259,7 +258,11 @@ pub(super) fn apply_max_height_cap(width: u32, height: u32, max_height: Option<u
 /// `base_width` / `base_height` 必须是旋转后的尺寸：90°/270° 时调用方
 /// 先互换宽高，否则缩放后的画面比例会被拉歪。
 /// 规则：乘档位比例 → 对齐偶数 → 高度不低于可读性下限 → 宽度按比例回算。
-pub(super) fn scale_dimensions(base_width: u32, base_height: u32, tier: ResolutionTier) -> (u32, u32) {
+pub(super) fn scale_dimensions(
+    base_width: u32,
+    base_height: u32,
+    tier: ResolutionTier,
+) -> (u32, u32) {
     let base_width = align_nv12_dimension(base_width);
     let base_height = align_nv12_dimension(base_height);
     let (numerator, denominator) = tier.scale_ratio();
@@ -277,7 +280,6 @@ pub(super) fn scale_dimensions(base_width: u32, base_height: u32, tier: Resoluti
 
     (width.clamp(MIN_NV12_DIMENSION, base_width), height.clamp(MIN_NV12_DIMENSION, base_height))
 }
-
 
 /// 窗口内编码吞吐是否达标。
 ///
@@ -331,7 +333,6 @@ pub(super) fn resolution_raise_allowed(tier: ResolutionTier, cap: Option<Resolut
 pub(super) fn adaptive_raise_ready(last_rebuild_at: Instant, now: Instant) -> bool {
     now.saturating_duration_since(last_rebuild_at) >= ENCODER_REBUILD_MIN_INTERVAL
 }
-
 
 /// 一个码率评估窗口内的压力指标。
 ///
@@ -608,7 +609,6 @@ impl ScreenStreamer {
         None
     }
 
-
     /// 纯函数形式的码率决策：便于脱离 DXGI/MF 做单元测试。
     ///
     /// 有压力时按 `BITRATE_LOWER_FACTOR` 快降；连续
@@ -638,7 +638,6 @@ impl ScreenStreamer {
         let next = raised.clamp(SCREEN_MIN_BITRATE_BPS, SCREEN_MAX_BITRATE_BPS);
         (next > current_bps).then_some(next)
     }
-
 
     /// 接收传输层发送失败累计数，换算成上一拍增量供编码前背压判断。
     ///
@@ -670,7 +669,6 @@ impl ScreenStreamer {
         !keyframe_requested && send_failure_delta >= SEND_FAILURE_BACKPRESSURE_DATAGRAMS
     }
 
-
     /// 返回当前用户配置的最大输出高度（像素）；`None` 表示原生分辨率。
     pub fn max_output_height(&self) -> Option<u32> {
         self.max_output_height
@@ -696,5 +694,4 @@ impl ScreenStreamer {
         }
         result
     }
-
 }

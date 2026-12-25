@@ -28,29 +28,20 @@ fn sample_packet(keyframe: bool) -> EncodedPacket {
 fn backpressure_not_triggered_without_failures() {
     assert!(!ScreenStreamer::should_skip_submit(0, false));
     // 差 1 个未达阈值也不能跳过，避免单包抖动造成不必要丢帧。
-    assert!(!ScreenStreamer::should_skip_submit(
-        SEND_FAILURE_BACKPRESSURE_DATAGRAMS - 1,
-        false
-    ));
+    assert!(!ScreenStreamer::should_skip_submit(SEND_FAILURE_BACKPRESSURE_DATAGRAMS - 1, false));
 }
 
 /// 达到阈值且无关键帧在途：跳过本次提交。
 #[test]
 fn backpressure_skips_submit_at_threshold() {
     assert!(ScreenStreamer::should_skip_submit(SEND_FAILURE_BACKPRESSURE_DATAGRAMS, false));
-    assert!(ScreenStreamer::should_skip_submit(
-        SEND_FAILURE_BACKPRESSURE_DATAGRAMS + 50,
-        false
-    ));
+    assert!(ScreenStreamer::should_skip_submit(SEND_FAILURE_BACKPRESSURE_DATAGRAMS + 50, false));
 }
 
 /// 关键帧在途时即使背压很深也必须提交，否则接收端永远等不到 IDR。
 #[test]
 fn backpressure_never_blocks_pending_keyframe() {
-    assert!(!ScreenStreamer::should_skip_submit(
-        SEND_FAILURE_BACKPRESSURE_DATAGRAMS * 10,
-        true
-    ));
+    assert!(!ScreenStreamer::should_skip_submit(SEND_FAILURE_BACKPRESSURE_DATAGRAMS * 10, true));
 }
 
 /// 吞吐判据：2 秒窗口 30 fps，低于 15 fps 不算健康。
@@ -198,10 +189,7 @@ fn bitrate_never_drops_below_minimum() {
 #[test]
 fn bitrate_raise_requires_two_clean_windows() {
     assert_eq!(ScreenStreamer::plan_bitrate_change(8_000_000, clean_window(), 1), None);
-    assert_eq!(
-        ScreenStreamer::plan_bitrate_change(8_000_000, clean_window(), 2),
-        Some(8_800_000)
-    );
+    assert_eq!(ScreenStreamer::plan_bitrate_change(8_000_000, clean_window(), 2), Some(8_800_000));
 }
 
 /// 中性窗口（有失败但未达阈值）不升不降。
@@ -219,11 +207,7 @@ fn bitrate_holds_on_neutral_window() {
 #[test]
 fn bitrate_never_raises_above_maximum() {
     assert_eq!(
-        ScreenStreamer::plan_bitrate_change(
-            SCREEN_MAX_BITRATE_BPS - 500_000,
-            clean_window(),
-            2
-        ),
+        ScreenStreamer::plan_bitrate_change(SCREEN_MAX_BITRATE_BPS - 500_000, clean_window(), 2),
         Some(SCREEN_MAX_BITRATE_BPS)
     );
     assert_eq!(
@@ -245,21 +229,11 @@ fn pressure_window() -> BitrateWindow {
 #[test]
 fn resolution_lowers_when_pressured_at_min_bitrate() {
     assert_eq!(
-        ScreenStreamer::plan_resolution_change(
-            ResolutionTier::Native,
-            pressure_window(),
-            0,
-            true
-        ),
+        ScreenStreamer::plan_resolution_change(ResolutionTier::Native, pressure_window(), 0, true),
         Some(ResolutionTier::P900)
     );
     assert_eq!(
-        ScreenStreamer::plan_resolution_change(
-            ResolutionTier::P900,
-            pressure_window(),
-            0,
-            true
-        ),
+        ScreenStreamer::plan_resolution_change(ResolutionTier::P900, pressure_window(), 0, true),
         Some(ResolutionTier::P720)
     );
 }
@@ -268,12 +242,7 @@ fn resolution_lowers_when_pressured_at_min_bitrate() {
 #[test]
 fn resolution_never_drops_below_lowest_tier() {
     assert_eq!(
-        ScreenStreamer::plan_resolution_change(
-            ResolutionTier::P720,
-            pressure_window(),
-            0,
-            true
-        ),
+        ScreenStreamer::plan_resolution_change(ResolutionTier::P720, pressure_window(), 0, true),
         None
     );
 }
@@ -334,12 +303,7 @@ fn resolution_holds_on_neutral_window() {
 #[test]
 fn resolution_does_not_drop_when_bitrate_has_headroom() {
     assert_eq!(
-        ScreenStreamer::plan_resolution_change(
-            ResolutionTier::Native,
-            pressure_window(),
-            0,
-            false
-        ),
+        ScreenStreamer::plan_resolution_change(ResolutionTier::Native, pressure_window(), 0, false),
         None
     );
 }

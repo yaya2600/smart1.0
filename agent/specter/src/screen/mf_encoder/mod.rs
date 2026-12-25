@@ -72,13 +72,11 @@ const MAX_FPS: u32 = 240;
 /// 丢帧后由上层调用 `request_keyframe()`，避免固定周期插入大帧浪费带宽。
 pub(crate) const DEFAULT_GOP_SIZE: u32 = 600;
 
-
 /// H.264 High Profile 的 `MF_MT_MPEG2_PROFILE` 取值。
 pub(crate) const H264_PROFILE_HIGH: u32 = 100;
 
 /// H.264 Main Profile 的取值，High 不被支持时回退。
 pub(crate) const H264_PROFILE_MAIN: u32 = 77;
-
 
 /// 枚举可用媒体类型的上限，防止驱动返回异常时死循环。
 pub(crate) const MAX_MEDIA_TYPE_CANDIDATES: u32 = 32;
@@ -88,7 +86,6 @@ pub(crate) const MAX_MEDIA_TYPE_CANDIDATES: u32 = 32;
 /// GetEvent 本身是阻塞调用，必须传 MF_EVENT_FLAG_NO_WAIT 才符合轮询语义；
 /// 1 毫秒轮询在 30 帧场景下开销可以忽略，又能及时响应。
 const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(1);
-
 
 /// 编码器启动参数。
 #[derive(Debug, Clone, Copy)]
@@ -1017,4 +1014,3 @@ impl MfH264Encoder {
         Ok(outcome)
     }
 }
-

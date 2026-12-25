@@ -8,10 +8,9 @@ use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonBufferSize, CODECAPI_AVEncCommonMaxBitRate,
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQualityVsSpeed,
     CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncCommonRealTime,
-    CODECAPI_AVEncH264CABACEnable, CODECAPI_AVEncMPVDefaultBPictureCount,
-    CODECAPI_AVEncMPVGOPSize, CODECAPI_AVLowLatencyMode, CODECAPI_AVScenarioInfo, ICodecAPI,
-    IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaEventGenerator, IMFMediaType,
-    IMFTransform, MF_LOW_LATENCY,
+    CODECAPI_AVEncH264CABACEnable, CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
+    CODECAPI_AVLowLatencyMode, CODECAPI_AVScenarioInfo, ICodecAPI, IMFActivate, IMFAttributes,
+    IMFDXGIDeviceManager, IMFMediaEventGenerator, IMFMediaType, IMFTransform, MF_LOW_LATENCY,
     MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
     MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
     MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
@@ -69,7 +68,6 @@ pub(super) const MILLIS_PER_SECOND: u32 = 1000;
 /// （端到端 30.3 fps），编码器本身足以支撑 30 fps。
 const QUALITY_VS_SPEED_FASTEST: u32 = 0;
 
-
 /// `CODECAPI_AVScenarioInfo` 的「显示远程」场景值，提示驱动走低延迟模式。
 ///
 /// **默认不启用**：本机 RX 580（Polaris VCE，AMDh264Encoder）实测，设置该值后
@@ -80,10 +78,8 @@ const QUALITY_VS_SPEED_FASTEST: u32 = 0;
 /// 需要复测其他驱动时用环境变量 `SPECTER_MF_SCENARIO=1` 重新打开。
 const SCENARIO_DISPLAY_REMOTING: u32 = 1;
 
-
 /// 读取编码器友好名称的缓冲区长度（UTF-16 码元）。
 const ENCODER_NAME_BUFFER_LEN: usize = 256;
-
 
 /// 枚举系统中的硬件 H.264 编码器。
 pub(crate) fn enumerate_encoders(flags: MFT_ENUM_FLAG) -> Result<Vec<IMFActivate>, MfEncoderError> {
@@ -141,7 +137,6 @@ pub(crate) fn activate_name(activate: &IMFActivate) -> String {
 /// 3. ICodecAPI 选项必须在 SetOutputType 之前；
 /// 4. SetOutputType 之后才能注入 D3D 设备管理器；
 /// 5. 最后设输入类型并启动流。
-
 pub(super) fn configure_candidate(
     activate: &IMFActivate,
     device_manager: &IMFDXGIDeviceManager,
@@ -350,7 +345,6 @@ fn select_input_type(
 ///
 /// 调用时机必须在 `SetOutputType` 之前：部分驱动在设置输出类型时
 /// 就固化了码率控制模式，之后再改会返回 `E_NOTIMPL`。
-
 fn apply_codec_options(
     codec_api: Option<&ICodecAPI>,
     config: &MfEncoderConfig,
@@ -471,7 +465,6 @@ pub(super) fn read_codec_u32(
     unsafe { VariantToUInt32(&value) }
 }
 
-
 /// 从输出媒体类型里读取 MPEG 序列头（通常就是 SPS/PPS）。
 pub(crate) fn read_sequence_header(media_type: &IMFMediaType) -> Vec<u8> {
     // SAFETY: 只查询属性长度，不涉及外部内存。
@@ -528,5 +521,3 @@ pub(crate) fn variant_bool(value: bool) -> VARIANT {
         },
     }
 }
-
-

@@ -9,7 +9,9 @@ use super::super::encoder::ScreenEncoder;
 use super::super::mf_encoder::{DEFAULT_BITRATE_BPS, MfEncoderConfig};
 use super::super::nv12_converter::{INITIAL_OUTPUT_SLOT_COUNT, Nv12Converter};
 use super::super::nv12_cpu_converter::{Nv12CpuConverter, nv12_buffer_len};
-use super::adaptive::{ResolutionTier, apply_max_height_cap, recommended_bitrate_bps, scale_dimensions};
+use super::adaptive::{
+    ResolutionTier, apply_max_height_cap, recommended_bitrate_bps, scale_dimensions,
+};
 use super::backends::{
     CaptureBackend, FrameConverter, GdiBackend, WgcBackend, build_components,
     create_capture_backend, create_gdi_backend, create_wgc_backend, rotation_swaps_dimensions,
@@ -77,11 +79,14 @@ const DXGI_FALLBACK_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 /// 创建 D3D11 设备和编码器，把显存与句柄耗光。
 pub(super) const RESUME_REBUILD_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
-
 /// 判断零拷贝槽位等待是否已超过降级阈值。
 ///
 /// 抽成纯函数便于单测覆盖起点为空、刚等待、刚好到期和超时几种情况。
-pub(super) fn slot_wait_timed_out(busy_since: Option<Instant>, now: Instant, timeout: Duration) -> bool {
+pub(super) fn slot_wait_timed_out(
+    busy_since: Option<Instant>,
+    now: Instant,
+    timeout: Duration,
+) -> bool {
     busy_since.is_some_and(|since| now.saturating_duration_since(since) >= timeout)
 }
 
@@ -129,7 +134,6 @@ pub(super) fn nv12_pool_idle_shrink_interval() -> Duration {
 pub(super) fn nv12_pool_shrink_target(current: usize, initial: usize, last_slot: usize) -> usize {
     initial.max(last_slot.saturating_add(1)).min(current)
 }
-
 
 impl ScreenStreamer {
     /// 记录一次零拷贝自动降级，并按指数退避安排下一次恢复尝试。
@@ -480,7 +484,10 @@ impl ScreenStreamer {
     /// 本机 AMDh264Encoder 实测支持在线改写 MeanBitRate/MaxBitRate，热更新
     /// 可避免重建编码器带来的预热、丢帧和参考链重置；只有热更新被驱动拒绝
     /// 或当前为软件编码器时才回退到换新编码器实例。
-    pub(super) fn rebuild_encoder_at_bitrate(&mut self, bitrate_bps: u32) -> Result<(), ScreenStreamError> {
+    pub(super) fn rebuild_encoder_at_bitrate(
+        &mut self,
+        bitrate_bps: u32,
+    ) -> Result<(), ScreenStreamError> {
         if self.encoder.update_bitrate(bitrate_bps) {
             self.current_bitrate_bps = bitrate_bps;
             // 仍然记录最近变更时刻，沿用升档冷却策略避免来回震荡。
@@ -526,7 +533,6 @@ impl ScreenStreamer {
         );
         Ok(())
     }
-
 
     /// 按目标档位重建转换器与编码器（只对 DXGI 生效）。
     ///
@@ -607,7 +613,6 @@ impl ScreenStreamer {
         Ok(())
     }
 
-
     /// 只用当前 D3D11 设备重建转换器与编码器。
     ///
     /// 采集器由调用方保证已经绑定到当前桌面尺寸；本函数不碰
@@ -645,7 +650,10 @@ impl ScreenStreamer {
     /// 分辨率或旋转变化后转换器必须重建，所以这里整条链路一起换。
     /// 正常恢复路径应优先走 [`Self::handle_access_lost`] 的原地重绑，
     /// 本函数只用于硬件看门狗和重绑失败后的兜底。
-    pub(super) fn rebuild_pipeline(&mut self, force_software: bool) -> Result<(), ScreenStreamError> {
+    pub(super) fn rebuild_pipeline(
+        &mut self,
+        force_software: bool,
+    ) -> Result<(), ScreenStreamError> {
         // 先全部建好再替换：中途失败时旧管道仍然完整，不会留下
         // 「采集器新、转换器旧」的半成品状态。重建同样走「DXGI 优先、
         // GDI 兜底」，避免现场偶发的设备创建失败把整条流打死。

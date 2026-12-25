@@ -34,9 +34,7 @@ use super::stream_rebuild::RebuildBackoff;
 use super::stream_session::{SessionTransition, SessionWatch};
 use super::wgc_capture::{WgcCaptureError, WgcOutcome};
 
-use self::adaptive::{
-    BACKPRESSURE_MAX_SKIP_US, ResolutionTier, recommended_bitrate_bps,
-};
+use self::adaptive::{BACKPRESSURE_MAX_SKIP_US, ResolutionTier, recommended_bitrate_bps};
 use self::backends::{
     CaptureBackend, FrameConverter, build_components, create_capture_backend,
     packet_to_screen_frame,
@@ -57,14 +55,12 @@ const STATS_LOG_INTERVAL: Duration = Duration::from_secs(5);
 /// 保证停流、背压与关键帧请求都能及时得到处理；低帧率场景由外层补睡。
 pub const MAX_ACQUIRE_WAIT_MS: u32 = 100;
 
-
 /// 关键帧请求的最长等待时间，单位微秒（2 秒）。
 ///
 /// 编码器可能因为驱动兼容性问题忽略 `request_keyframe`。若不设时限，
 /// `keyframe_requested` 会永久为 true，编码前背压丢帧就永远不生效。
 /// 30 fps 下 2 秒足够覆盖两次 IDR 编码，超过即视为请求失效。
 const KEYFRAME_REQUEST_TIMEOUT_US: u64 = 2_000_000;
-
 
 /// 把累计耗时换算成「每帧平均毫秒数」；计数为 0 时返回 0，避免除零。
 fn average_ms(total: Duration, count: u64) -> f64 {
@@ -73,8 +69,6 @@ fn average_ms(total: Duration, count: u64) -> f64 {
     }
     total.as_secs_f64() * 1000.0 / count as f64
 }
-
-
 
 /// 本拍提交给编码器的帧类型，决定 `poll` 之后如何结算复送节拍。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,7 +293,6 @@ pub struct ScreenStreamer {
     /// 编码吞吐降档后允许自动升回的最高档位；避免在产能上限附近来回震荡。
     throughput_resolution_cap: Option<ResolutionTier>,
 }
-
 
 /// AMF 驱动对重复画面更宽容、内部缓冲更深，沿用 rustdesk `(H264, Amf)`
 /// 平衡档的 170 帧；其余后端沿用 H.264 平衡档的 60 帧。抽成纯函数是为了
@@ -1154,7 +1147,6 @@ impl ScreenStreamer {
         };
     }
 
-
     /// 相对推流起点的微秒数，单位 100 纳秒，供 MF 编码器做时间戳。
     fn elapsed_100ns(&self) -> i64 {
         // 100 纳秒 = 100 毫微秒；用 try_from 防止极端长跑后溢出成负数。
@@ -1296,7 +1288,6 @@ impl ScreenStreamer {
         self.sleep_calls = self.sleep_calls.saturating_add(1);
     }
 
-
     /// 记录一次屏幕帧发送耗时（含 TCP/TLS 写出与等待响应）。
     pub fn record_send_elapsed(&mut self, elapsed: Duration) {
         self.send_elapsed += elapsed;
@@ -1324,7 +1315,6 @@ impl ScreenStreamer {
             false
         }
     }
-
 
     /// 编码器是否已准备好接收下一帧。
     ///
@@ -1511,5 +1501,3 @@ impl ScreenStreamError {
         }
     }
 }
-
-

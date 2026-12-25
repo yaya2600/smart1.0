@@ -35,7 +35,6 @@ pub(super) fn rotation_swaps_dimensions(rotation: DXGI_MODE_ROTATION) -> bool {
     rotation == DXGI_MODE_ROTATION_ROTATE90 || rotation == DXGI_MODE_ROTATION_ROTATE270
 }
 
-
 /// 把一帧已编码码流包装成线上帧。
 ///
 /// 阶段 1a 不拆分片：`fragment_index = 0`、`fragment_total = 1`。
@@ -315,7 +314,10 @@ impl FrameConverter {
         }
     }
     /// 把 DXGI 抓到的 BGRA 纹理转成 NV12；仅 GPU 路径可用。
-    pub(super) fn convert_texture(&mut self, texture: &ID3D11Texture2D) -> Result<usize, ScreenStreamError> {
+    pub(super) fn convert_texture(
+        &mut self,
+        texture: &ID3D11Texture2D,
+    ) -> Result<usize, ScreenStreamError> {
         match self {
             Self::Gpu(converter) => converter.convert(texture).map_err(ScreenStreamError::Convert),
             Self::Cpu(_) => {
@@ -443,7 +445,9 @@ pub(super) fn build_components_at_bitrate(
 /// 的降级顺序。失败原因必须完整记日志：现场就是靠 `0x887A0004` 才定位到
 /// Basic Display Adapter 不支持 Desktop Duplication；WGC 在虚拟机上实测
 /// 单帧回读约 6 ms，比 GDI 的 160 ms 快约 25 倍。
-pub(super) fn create_capture_backend(monitor_index: usize) -> Result<CaptureBackend, ScreenStreamError> {
+pub(super) fn create_capture_backend(
+    monitor_index: usize,
+) -> Result<CaptureBackend, ScreenStreamError> {
     // 排障开关：真机 DXGI 正常时也要能单独验证降级链路，
     // 否则兜底代码只有到虚拟机上才会第一次执行。
     match std::env::var("SPECTER_SCREEN_CAPTURE") {
@@ -561,4 +565,3 @@ fn create_warp_device() -> Result<(ID3D11Device, ID3D11DeviceContext), ScreenStr
     }
     Err(ScreenStreamError::WarpDevice { message: last_message })
 }
-
