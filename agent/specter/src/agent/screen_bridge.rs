@@ -158,6 +158,17 @@ const STREAM_TIMER_PERIOD_MS: u32 = 1;
 #[cfg(windows)]
 const TIMERR_NOERROR: u32 = 0;
 
+/// 停流后保留屏幕管线（DXGI/MF）的热身时长。
+///
+/// 页面关闭后立即可再次打开；保留 30 秒管线可省去约 250 ms 的采集/编码器
+/// 初始化，同时不抓帧、不编码、不发视频包。超时自动释放全部 COM/GPU 资源。
+#[cfg(windows)]
+const SCREEN_WORKER_WARM_HOLD: Duration = Duration::from_secs(30);
+
+/// 保温暂停态的 UDP 轮询间隔：只维持保活/KCP，不触发采集与编码。
+#[cfg(windows)]
+const SCREEN_WORKER_IDLE_POLL: Duration = Duration::from_millis(50);
+
 /// 2590 载荷解析后的动作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScreenAction {
@@ -288,6 +299,10 @@ enum ScreenWorkerCommand {
     SetMonitor(u8),
     /// 主循环刚向共享 KCP 会话写入了回调包，立刻唤醒线程把 UDP 数据报冲刷出去。
     FlushKcp,
+    /// 暂停推流但保留 DXGI/MF 管线，进入最多 30 秒保温态。
+    Suspend,
+    /// 从保温态恢复推流，清空旧参考链并立刻补 IDR。
+    Resume,
     /// 优雅停止推流并释放 DXGI/MF 与 UDP 套接字。
     Stop,
 }
@@ -310,6 +325,8 @@ pub(super) struct ScreenWorkerHandle {
     max_output_height: Option<u32>,
     /// 最近一次下发给线程的显示器下标，用于重复命令去重。
     monitor_index: u8,
+    /// 当前是否处于停流保温态（尚未真正退出线程）。
+    suspended: bool,
     /// 操作系统线程句柄；停流或 `Drop` 时 join 回收，避免 COM 资源悬挂。
     join: Option<std::thread::JoinHandle<()>>,
 }
@@ -323,6 +340,7 @@ impl std::fmt::Debug for ScreenWorkerHandle {
             .field("target_fps", &self.target_fps)
             .field("max_output_height", &self.max_output_height)
             .field("has_kcp", &self.kcp.is_some())
+            .field("suspended", &self.suspended)
             .finish_non_exhaustive()
     }
 }
@@ -365,6 +383,27 @@ impl ScreenWorkerHandle {
             let _ = self.cmd_tx.send(ScreenWorkerCommand::FlushKcp);
         }
         outcome
+    }
+
+    /// 推流线程是否处于保温暂停态。
+    fn is_suspended(&self) -> bool {
+        self.suspended
+    }
+
+    /// 停流但不立即销毁 DXGI/MF 管线（进入 30 秒保温态）。
+    fn suspend(&mut self) {
+        if !self.suspended {
+            let _ = self.cmd_tx.send(ScreenWorkerCommand::Suspend);
+            self.suspended = true;
+        }
+    }
+
+    /// 从保温态恢复推流。
+    fn resume(&mut self) {
+        if self.suspended {
+            let _ = self.cmd_tx.send(ScreenWorkerCommand::Resume);
+            self.suspended = false;
+        }
     }
 
     /// 热切换推流线程的目标帧率。
@@ -510,6 +549,7 @@ fn spawn_screen_worker(
         target_fps: initial_fps,
         max_output_height: initial_max_height,
         monitor_index: initial_monitor_index,
+        suspended: false,
         join: Some(join),
     })
 }
@@ -567,14 +607,107 @@ fn run_screen_worker_thread(
 
     let mut error_streak: u32 = 0;
     let mut next_tick = Instant::now();
+    let mut suspended = false;
 
     'worker: loop {
+        if suspended {
+            let hold_until = Instant::now() + SCREEN_WORKER_WARM_HOLD;
+            info!(
+                request_id,
+                hold_secs = SCREEN_WORKER_WARM_HOLD.as_secs(),
+                "屏幕流进入保温暂停态（不抓帧不编码，保留 DXGI/MF 管线）"
+            );
+            let mut resumed = false;
+            loop {
+                let remaining = hold_until.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                match cmd_rx.recv_timeout(remaining.min(SCREEN_WORKER_IDLE_POLL)) {
+                    Ok(ScreenWorkerCommand::Stop)
+                    | Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+                        break 'worker;
+                    }
+                    Ok(ScreenWorkerCommand::Resume) => {
+                        suspended = false;
+                        resumed = true;
+                        match streamer.reset_after_idle() {
+                            Ok(()) => {
+                                let _ = udp.take_keyframe_request();
+                                next_tick = Instant::now();
+                                info!(request_id, "屏幕流从保温态恢复推流");
+                            }
+                            Err(error) => {
+                                warn!(request_id, %error, "保温恢复重建转换器/编码器失败，继续尝试推流");
+                                let _ = udp.take_keyframe_request();
+                                next_tick = Instant::now();
+                            }
+                        }
+                        break;
+                    }
+                    Ok(ScreenWorkerCommand::FlushKcp) => {
+                        udp.flush_kcp_now();
+                    }
+                    Ok(ScreenWorkerCommand::SetFps(new_fps)) => {
+                        if current_fps != new_fps && streamer.set_target_fps(new_fps).is_ok() {
+                            current_fps = new_fps;
+                            interval = frame_interval(current_fps);
+                            acquire_wait_ms = stream_acquire_wait_ms(interval);
+                            streamer.set_target_interval(interval);
+                            info!(request_id, target_fps = current_fps, "保温态中已热切换目标帧率");
+                        }
+                    }
+                    Ok(ScreenWorkerCommand::SetMaxHeight(new_max_height)) => {
+                        if streamer.max_output_height() != new_max_height
+                            && streamer.set_max_output_height(new_max_height).is_ok()
+                        {
+                            info!(
+                                request_id,
+                                max_output_height = ?new_max_height,
+                                width = streamer.width(),
+                                height = streamer.height(),
+                                "保温态中已热切换分辨率档位"
+                            );
+                        }
+                    }
+                    Ok(ScreenWorkerCommand::SetMonitor(new_monitor)) => {
+                        if streamer.monitor_index() != new_monitor
+                            && streamer.set_monitor_index(new_monitor).is_ok()
+                        {
+                            info!(
+                                request_id,
+                                monitor_index = streamer.monitor_index(),
+                                monitor_count = streamer.monitor_count(),
+                                width = streamer.width(),
+                                height = streamer.height(),
+                                "保温态中已热切换显示器"
+                            );
+                        }
+                    }
+                    Ok(ScreenWorkerCommand::Suspend) => {}
+                    Err(std_mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                udp.pump();
+                let _ = udp.take_keyframe_request();
+            }
+            if resumed {
+                continue 'worker;
+            }
+            info!(request_id, "屏幕流保温超时，释放采集与编码管线");
+            break 'worker;
+        }
+
         // 每拍开始前先非阻塞排空控制指令，保证 Stop / 参数切换即时生效。
         loop {
             match cmd_rx.try_recv() {
                 Ok(ScreenWorkerCommand::Stop) | Err(std_mpsc::TryRecvError::Disconnected) => {
                     break 'worker;
                 }
+                Ok(ScreenWorkerCommand::Suspend) => {
+                    suspended = true;
+                    break;
+                }
+                Ok(ScreenWorkerCommand::Resume) => {}
                 Ok(ScreenWorkerCommand::FlushKcp) => {
                     udp.flush_kcp_now();
                 }
@@ -660,6 +793,10 @@ fn run_screen_worker_thread(
             }
         }
 
+        if suspended {
+            continue 'worker;
+        }
+
         // 无条件推进 UDP 收发（NACK / 保活 / IDR / KCP）。
         udp.pump();
         let keyframe_requested = udp.take_keyframe_request();
@@ -736,6 +873,11 @@ fn run_screen_worker_thread(
                 match cmd_rx.recv_timeout(remaining) {
                     Ok(ScreenWorkerCommand::Stop)
                     | Err(std_mpsc::RecvTimeoutError::Disconnected) => break 'worker,
+                    Ok(ScreenWorkerCommand::Suspend) => {
+                        suspended = true;
+                        break;
+                    }
+                    Ok(ScreenWorkerCommand::Resume) => {}
                     Ok(ScreenWorkerCommand::FlushKcp) => {
                         // 立刻冲刷 KCP 后继续睡满本拍剩余时间，不打乱视频帧节拍。
                         udp.flush_kcp_now();
@@ -899,6 +1041,7 @@ impl SpecterAgent {
         }
 
         if let Some(worker) = self.screen_worker.as_mut() {
+            let was_suspended = worker.is_suspended();
             let mut updated = false;
             if let Some(fps) = requested_fps
                 && worker.target_fps != fps
@@ -918,7 +1061,10 @@ impl SpecterAgent {
                 worker.set_monitor_index(monitor_index);
                 updated = true;
             }
-            if !updated {
+            if was_suspended {
+                worker.resume();
+                info!(request_id, "屏幕流从保温态恢复，复用现有采集/编码管线");
+            } else if !updated {
                 info!(request_id, "屏幕流独立线程已在运行，忽略重复启动");
             }
             return;
@@ -1060,9 +1206,13 @@ impl SpecterAgent {
 
     /// 丢弃推流管道或停止独立推流线程。DXGI/MF 对象随 `drop` 释放，不需要额外清理步骤。
     fn stop_screen_stream(&mut self) {
-        if let Some(worker) = self.screen_worker.take() {
-            worker.stop();
-            info!(request_id = self.screen_request_id, "屏幕流独立线程已停止");
+        if let Some(worker) = self.screen_worker.as_mut() {
+            worker.suspend();
+            info!(
+                request_id = self.screen_request_id,
+                hold_secs = SCREEN_WORKER_WARM_HOLD.as_secs(),
+                "屏幕流已暂停（管线进入保温态）"
+            );
         }
         if self.screen_stream.take().is_some() {
             // 推流结束立刻恢复系统定时器精度，不影响 agent 的其他工作。

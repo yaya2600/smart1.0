@@ -2440,6 +2440,33 @@ impl ScreenStreamer {
         }
     }
 
+    /// 屏幕推流从「管线保温」暂停态恢复：重建转换器/编码器并清掉旧队列与参考链。
+    ///
+    /// 保温期间硬件编码器空闲后首选依赖 ForceKeyFrame 补 IDR 在本机 AMD
+    /// 驱动上偶发延迟近 1 秒（前端会连续冻结请求 IDR）；直接重建转换器与
+    /// 编码器可复用已建好的 DXGI 采集设备，同时保证恢复后第一帧就是 IDR。
+    /// 同时重置自适应评估基准，避免把整段空闲时间算成「画面活跃但零出帧」。
+    pub fn reset_after_idle(&mut self) -> Result<(), ScreenStreamError> {
+        let force_software = !self.encoder.is_hardware();
+        let rebuild_result = self.rebuild_pipeline_components(force_software);
+        if rebuild_result.is_err() {
+            // 重建失败也至少复位本地队列/参考链并请求关键帧，继续尝试出图。
+            self.reset_after_session_resume();
+            self.encoder.request_keyframe();
+        }
+        let now = Instant::now();
+        self.last_bitrate_eval = now;
+        self.last_resolution_eval = now;
+        self.last_bitrate_send_failures = self.transport_send_failures;
+        self.last_bitrate_dropped_frames = 0;
+        self.last_bitrate_skips = self.backpressure_skips;
+        self.last_adaptation_emitted_packets = self.emitted_packets;
+        self.last_adaptation_captured_frames = self.captured_frames;
+        self.last_adaptation_no_change_calls = self.no_change_calls;
+        self.throughput_limited_windows = 0;
+        rebuild_result
+    }
+
     /// 会话恢复后清掉旧参考链的状态；保留帧序号与累计统计。
     fn reset_after_session_resume(&mut self) {
         // 失效前编码好的帧继续补发没有意义，清空后由关键帧重建参考链。
