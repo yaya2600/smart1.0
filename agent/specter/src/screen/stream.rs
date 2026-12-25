@@ -3254,6 +3254,13 @@ mod tests {
     #[test]
     #[ignore = "需要真实桌面、DXGI 与硬件编码器，手动在目标机运行"]
     fn dxgi_hardware_path_smoke() {
+        /// 冒烟测试目标帧率：按生产默认 60fps 档验证零拷贝管道吞吐。
+        const SMOKE_TARGET_FPS: u32 = 60;
+        /// 与生产推流线程一致的高精度定时器周期，单位毫秒。
+        const SMOKE_TIMER_PERIOD_MS: u32 = 1;
+        /// 采集等待上限，单位毫秒；与生产 `STREAM_ACQUIRE_WAIT_MS_MAX` 对齐。
+        const SMOKE_ACQUIRE_WAIT_MAX_MS: u32 = 100;
+
         let _ = tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).try_init();
         // SAFETY: 测试进程单线程运行，清理可能影响默认 DXGI 硬件路径的环境变量。
         unsafe {
@@ -3261,21 +3268,39 @@ mod tests {
             std::env::remove_var("SPECTER_SCREEN_SOFTWARE");
             std::env::remove_var("SPECTER_SCREEN_CPU_INPUT");
         }
+        // 模拟生产推流线程：请求 1 ms 定时器粒度，否则 Windows 默认 15.6 ms
+        // 粒度会把 60fps 的 16.7 ms 节拍拖成 ~17 ms 甚至 31 ms。
+        // SAFETY: timeBeginPeriod 只接收整数周期，不持有指针。
+        let _ = unsafe { windows::Win32::Media::timeBeginPeriod(SMOKE_TIMER_PERIOD_MS) };
 
         // 1080p 档：按高度上限等比缩放，保持偶数对齐。
-        let mut streamer =
-            ScreenStreamer::new_with_options(30, Some(1080)).expect("DXGI 硬件管道应创建成功");
+        let mut streamer = ScreenStreamer::new_with_options(SMOKE_TARGET_FPS, Some(1080))
+            .expect("DXGI 硬件管道应创建成功");
         let started_zero_copy = streamer.encoder.is_zero_copy_hardware();
         let encoder_name = streamer.encoder.encoder_name().to_owned();
+        let interval = Duration::from_micros(1_000_000 / u64::from(SMOKE_TARGET_FPS));
+        let acquire_wait_ms =
+            interval.as_millis().clamp(1, u128::from(SMOKE_ACQUIRE_WAIT_MAX_MS)) as u32;
         let started = Instant::now();
         let deadline = started + Duration::from_secs(12);
+        let mut next_tick = started;
         let mut frames = 0usize;
         while Instant::now() < deadline {
-            frames += streamer.pump(0).expect("pump 不应失败").len();
-            std::thread::sleep(Duration::from_millis(33));
+            frames += streamer.pump(acquire_wait_ms).expect("pump 不应失败").len();
+            next_tick += interval;
+            let now = Instant::now();
+            if next_tick < now {
+                next_tick = now;
+            }
+            let wait = next_tick.saturating_duration_since(now);
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
         }
+        // SAFETY: 与上面的 timeBeginPeriod 成对调用。
+        let _ = unsafe { windows::Win32::Media::timeEndPeriod(SMOKE_TIMER_PERIOD_MS) };
         eprintln!(
-            "DXGI_SMOKE encoder={encoder_name} started_zero_copy={started_zero_copy} final_zero_copy={} force_cpu_fallback={} size={}x{} captured={} no_change={} idle_reused={} submitted={} emitted={} packets={} empty={} garbage={} frames_out={} elapsed={:?}",
+            "DXGI_SMOKE encoder={encoder_name} target_fps={SMOKE_TARGET_FPS} started_zero_copy={started_zero_copy} final_zero_copy={} force_cpu_fallback={} size={}x{} captured={} no_change={} idle_reused={} submitted={} emitted={} packets={} empty={} garbage={} frames_out={} elapsed={:?}",
             streamer.encoder.is_zero_copy_hardware(),
             streamer.force_cpu_input_hardware,
             streamer.width(),
