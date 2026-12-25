@@ -54,11 +54,15 @@ export function ScreenFooterInline({
     ? `UDP/KCP 实时通道活跃 · RTT ${udpMetrics.rttMs !== null ? `${udpMetrics.rttMs} ms` : "采样中"} · FEC 救回 ${udpMetrics.fecRecoveries} · NACK ${udpMetrics.nacksSent} · UDP 丢帧 ${udpMetrics.framesDropped}`
     : "当前未走 UDP 实时通道或尚未建链";
   const bitrateText = formatBitrateCompact(stats.bitrateKbps);
-  const trafficTitle = `实时码率 ${stats.bitrateKbps} kbit/s · 累计 ${formatBytes(stats.bytes)} / ${stats.frames} 帧`;
-  const dropTitle = `渲染丢帧 ${stats.droppedFrames} · 冻结 ${stats.frozenEpisodes} 次`;
+  const trafficTitle = `当前码率 ${bitrateText}（${stats.bitrateKbps} kbit/s）· 已接收 ${formatBytes(stats.bytes)} / ${stats.frames} 帧`;
+  const dropTitle = `渲染丢帧 ${stats.droppedFrames} 帧 · 冻结 ${stats.frozenEpisodes} 次 · 网络层丢帧与 FEC/NACK 见「延迟」明细`;
+  const firstFrameTitle =
+    firstFrameText === "--"
+      ? "尚未收到首帧；首帧上屏后显示从进入桌面页到上屏的耗时"
+      : `从进入桌面页到首帧上屏耗时 ${firstFrameText}${codec ? ` · 解码 ${decodeText}（${codec}）` : ""}`;
   return (
     <span className="workbench-status-metrics tabular-nums">
-      <span className="workbench-metric" title={encodeTitle}>
+      <span className="workbench-metric" title={encodeTitle} aria-label={encodeTitle}>
         <span className="mono">{encodeCompact}</span>
       </span>
       <span className="status-sep" aria-hidden="true" />
@@ -74,18 +78,18 @@ export function ScreenFooterInline({
         <span className="mono">{stats.fps} fps</span>
       </span>
       <span className="status-sep" aria-hidden="true" />
-      <span className="workbench-metric" title={trafficTitle}>
+      <span className="workbench-metric" title={trafficTitle} aria-label={trafficTitle}>
         <span className="mono">{bitrateText}</span>
       </span>
       <span className="status-sep" aria-hidden="true" />
-      <span className="workbench-metric" title={dropTitle}>
+      <span className="workbench-metric" title={dropTitle} aria-label={dropTitle}>
         丢帧 <span className="mono">{stats.droppedFrames}</span>
         {stats.frozenEpisodes > 0 ? (
           <span className="screen-foot-weak"> / 冻 {stats.frozenEpisodes}</span>
         ) : null}
       </span>
       <span className="status-sep" aria-hidden="true" />
-      <span className="workbench-metric" title={`从进入桌面页到首帧上屏耗时 ${firstFrameText}`}>
+      <span className="workbench-metric" title={firstFrameTitle} aria-label={firstFrameTitle}>
         首帧 <span className="mono">{firstFrameText}</span>
       </span>
     </span>

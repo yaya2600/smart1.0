@@ -23,6 +23,7 @@ import {
 import type { RemoteSessionInfo } from "../../lib/remoteApi";
 import type { ScreenUdpEndpoint } from "../../lib/screenStreamCommand";
 import { setWorkbenchFocus } from "../../lib/workbenchFocusStore";
+import { matchWorkbenchShortcut, nextTabKey } from "../../lib/workbenchShortcuts";
 import { AgentPane } from "./AgentPane";
 import { SessionShell } from "./SessionShell";
 import type { WorkbenchTab } from "./SessionToolbar";
@@ -139,6 +140,13 @@ export function Workbench({
         ? clampSubTab("agent", agentSub)
         : clampSubTab(protocol, subChoice);
 
+  const selectedKey =
+    agentTab !== null
+      ? `${AGENT_KEY_PREFIX}${agentTab}`
+      : selected === null
+        ? ""
+        : `${SESSION_KEY_PREFIX}${selected.sessionId}`;
+
   const tabs = useMemo<WorkbenchTab[]>(
     () => [
       ...agentTabs.map((item) => ({
@@ -230,14 +238,14 @@ export function Workbench({
             protocol: "agent",
             address: activeAgent.host,
             state: "ready",
-            hint: "关闭标签只收起视图，不会结束 Agent",
+            hint: "关闭标签只收起视图，不会结束 Agent · Ctrl+Tab 切换 · Ctrl+W 关闭 · Alt+1…9 直达 · Ctrl+Shift+F 全屏",
             screenMetrics: subTab === "screen" ? screenMetrics : null,
           }
         : {
             protocol,
             address: selected === null ? "" : `${selected.host}:${selected.port}`,
             state: selected?.state ?? null,
-            hint: "Ctrl+Shift+F 全屏 · 右键列表可连接 / 编辑 / 删除",
+            hint: "Ctrl+Tab 切换 · Ctrl+W 关闭 · Alt+1…9 直达 · Ctrl+Shift+F 全屏 · 右键列表可连接 / 编辑 / 删除",
             screenMetrics: null,
           },
     [activeAgent, protocol, screenMetrics, selected, subTab],
@@ -271,16 +279,63 @@ export function Workbench({
     });
   };
 
+  // 工作台标签快捷键：Ctrl+Tab / Ctrl+Shift+Tab 循环，Ctrl+W 关闭当前，Alt+1…9 直达。
+  // 只在工作台可见时注册，并放行输入框与终端隐藏输入框；命中时阻断事件穿透到画布。
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const el = event.target as HTMLElement | null;
+      // 弹窗/菜单打开时键盘归它们，不改工作台标签、不把 Ctrl+W 当关闭标签。
+      if (el?.closest('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+      const action = matchWorkbenchShortcut({
+        ctrlKey: event.ctrlKey,
+        shiftKey: event.shiftKey,
+        altKey: event.altKey,
+        metaKey: event.metaKey,
+        key: event.key,
+        dockOpen: active,
+        tabCount: tabs.length,
+        targetTagName: el?.tagName ?? null,
+        targetIsContentEditable: Boolean(el?.isContentEditable),
+        targetIsXtermTextarea: Boolean(el?.classList?.contains("xterm-helper-textarea")),
+      });
+      if (action === null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (action.kind === "cycle") {
+        const nextKey = nextTabKey(
+          tabs.map((tab) => tab.key),
+          selectedKey,
+          action.delta,
+        );
+        if (nextKey !== null) handleSelect(nextKey);
+        return;
+      }
+      if (action.kind === "select-index") {
+        const target = tabs[action.index];
+        if (target && target.key !== selectedKey) handleSelect(target.key);
+        return;
+      }
+      if (selectedKey !== "") handleClose(selectedKey);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [
+    active,
+    tabs,
+    selectedKey,
+    pendingSelectId,
+    onSelectAgentTab,
+    onSelectSessionTab,
+    onCloseAgentTab,
+    close,
+    showToast,
+  ]);
+
   return (
     <SessionShell
       tabs={tabs}
-      selectedKey={
-        agentTab !== null
-          ? `${AGENT_KEY_PREFIX}${agentTab}`
-          : selected === null
-            ? ""
-            : `${SESSION_KEY_PREFIX}${selected.sessionId}`
-      }
+      selectedKey={selectedKey}
       onSelectTab={handleSelect}
       onCloseTab={handleClose}
       onBackToList={onHideDock}

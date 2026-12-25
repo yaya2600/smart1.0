@@ -68,7 +68,12 @@
   gap: 2px;
   overflow-x: auto;
   overflow-y: hidden;
-  scrollbar-width: thin;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+}
+.workbench-tabs-list::-webkit-scrollbar {
+  display: none;
 }
 .workbench-tab {
   position: relative;
@@ -76,6 +81,7 @@
   display: flex;
   align-items: stretch;
   min-width: 0;
+  scroll-snap-align: start;
 }
 /* 标签主体是 Button：覆盖全局按钮的高度 / 圆角 / 居中，改成横向信息条。
    选中下划线用 inset 阴影画在标签内部，不用 border——2px 边框会把文字整体顶高 1px，
@@ -558,4 +564,47 @@
   color: var(--text-3);
   font-size: 12px;
   white-space: nowrap;
+}
+
+/* ── 窄窗口工具栏：优先保住二级视图与全屏按钮，一级标签横向滚动 ──
+   顺序：先收返回文字/标签内边距，再隐藏协议角标；标签条自身可横向滑动，
+   避免把右侧二级视图和全屏挤出行外。 */
+@media (max-width: 820px) {
+  .workbench-tabs {
+    gap: 4px;
+    padding: 0 4px;
+  }
+  .workbench-back-btn {
+    width: 26px;
+    padding: 0;
+    justify-content: center;
+  }
+  .workbench-back-btn .workbench-back-label {
+    display: none;
+  }
+  .workbench-tab .workbench-tab-main {
+    gap: 4px;
+    padding: 0 22px 0 6px;
+  }
+  .workbench-tab-name {
+    max-width: 96px;
+  }
+  .workbench-tabs-tail {
+    gap: 4px;
+    padding-left: 2px;
+  }
+  .workbench-subtab-pill {
+    padding: 0 6px;
+  }
+}
+@media (max-width: 620px) {
+  .workbench-tab .workbench-badge {
+    display: none;
+  }
+  .workbench-tab .workbench-tab-main {
+    padding-left: 8px;
+  }
+  .workbench-tab-name {
+    max-width: 112px;
+  }
 }

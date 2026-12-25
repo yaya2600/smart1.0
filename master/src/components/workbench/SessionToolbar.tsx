@@ -1,5 +1,6 @@
 // 工作台单行顶栏：列表返回 + 一级会话标签 + 右侧内联二级视图切换 + 全屏开关。
 // 纯展示：选中 / 关闭 / 返回 / 切视图 / 全屏全部回调给 Workbench，自身不取数、不轮询。
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ArrowLeft, Maximize2, Minimize2, X } from "lucide-react";
 import { Button } from "../ui/button";
 import type { RemoteSessionState } from "../../lib/remoteApi";
@@ -48,6 +49,42 @@ interface SessionToolbarProps {
   onToggleFullscreen: () => void;
 }
 
+/** 标签条内左右方向键 / Home / End 移动选中项并同步焦点。 */
+function moveTabFocus(
+  event: ReactKeyboardEvent<HTMLButtonElement>,
+  index: number,
+  tabs: WorkbenchTab[],
+  onSelect: (key: string) => void,
+): void {
+  let nextIndex: number;
+  switch (event.key) {
+    case "ArrowRight":
+      nextIndex = (index + 1) % tabs.length;
+      break;
+    case "ArrowLeft":
+      nextIndex = (index - 1 + tabs.length) % tabs.length;
+      break;
+    case "Home":
+      nextIndex = 0;
+      break;
+    case "End":
+      nextIndex = tabs.length - 1;
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  const next = tabs[nextIndex];
+  if (!next) return;
+  onSelect(next.key);
+  const list = event.currentTarget.closest(".workbench-tabs-list");
+  const buttons = list
+    ? Array.from(list.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+    : [];
+  buttons[nextIndex]?.focus();
+}
+
 /** 单行工作台顶栏：左侧返回 + 一级标签，右侧内联二级视图切换 + 全屏开关。 */
 export function SessionToolbar({
   tabs,
@@ -74,11 +111,15 @@ export function SessionToolbar({
           onClick={onBackToList}
         >
           <ArrowLeft className="size-3.5" />
-          列表
+          <span className="workbench-back-label">列表</span>
         </Button>
       ) : null}
-      <div className="workbench-tabs-list" role="tablist" aria-label="工作台标签">
-        {tabs.map((tab) => {
+      <div
+        className="workbench-tabs-list"
+        role="tablist"
+        aria-label="工作台标签（Ctrl+Tab 切换，Alt+1 到 9 直达）"
+      >
+        {tabs.map((tab, index) => {
           const selected = tab.key === selectedKey;
           return (
             <div
@@ -91,9 +132,13 @@ export function SessionToolbar({
                 variant="ghost"
                 role="tab"
                 aria-selected={selected}
+                aria-keyshortcuts={`Alt+${index + 1}`}
+                tabIndex={selected ? 0 : -1}
+                data-workbench-tab={tab.key}
                 className="workbench-tab-main"
-                title={tab.hint}
+                title={`${tab.hint} · Alt+${index + 1} 切换`}
                 onClick={() => onSelect(tab.key)}
+                onKeyDown={(event) => moveTabFocus(event, index, tabs, onSelect)}
               >
                 <span className={`workbench-badge is-${tab.protocol}`}>{protocolLabel(tab.protocol)}</span>
                 <span className="workbench-tab-name">{tab.label}</span>
@@ -105,7 +150,8 @@ export function SessionToolbar({
                   variant="ghost"
                   className="workbench-tab-close"
                   aria-label={`关闭 ${tab.label}`}
-                  title="关闭会话"
+                  aria-keyshortcuts="Ctrl+W"
+                  title="关闭会话（Ctrl+W 关闭当前）"
                   onClick={() => onClose(tab.key)}
                 >
                   <X className="size-3.5" />
