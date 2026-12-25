@@ -184,8 +184,14 @@ class TestCreateRunDir(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         run_dir = create_run_dir(root)
         latest = root / "test-results" / "latest"
-        self.assertTrue(latest.is_symlink())
-        self.assertEqual(latest.resolve(), run_dir.resolve())
+        # 未提权 Windows 无法创建 symlink，会自动退化为目录联接；两者都能
+        # 让运行结果通过 latest/ 路径访问。
+        is_link = latest.is_symlink() or getattr(latest, "is_junction", lambda: False)()
+        self.assertTrue(is_link or latest.is_file())
+        if is_link:
+            self.assertEqual(latest.resolve(), run_dir.resolve())
+        else:
+            self.assertEqual(Path(latest.read_text(encoding="utf-8")).resolve(), run_dir.resolve())
 
     def test_second_run_updates_latest(self) -> None:
         import tempfile
@@ -302,14 +308,14 @@ class TestWriteScenarioDiagBundle(unittest.TestCase):
     def test_agent_state_json_is_valid(self) -> None:
         run_dir = self._make_run_dir()
         diag_dir = write_scenario_diag_bundle(run_dir, "07", _make_ctx())
-        data = json.loads((diag_dir / "agent_state.json").read_text())
+        data = json.loads((diag_dir / "agent_state.json").read_text(encoding="utf-8"))
         self.assertIn("agents", data)
         self.assertEqual(data["agents"], [])
 
     def test_app_state_json_is_valid(self) -> None:
         run_dir = self._make_run_dir()
         diag_dir = write_scenario_diag_bundle(run_dir, "07", _make_ctx())
-        data = json.loads((diag_dir / "app_state.json").read_text())
+        data = json.loads((diag_dir / "app_state.json").read_text(encoding="utf-8"))
         self.assertIn("process", data)
         self.assertIn("log_file", data)
         self.assertIn("server_log_tail", data)
@@ -321,7 +327,7 @@ class TestWriteScenarioDiagBundle(unittest.TestCase):
             harness_stdout="stdout line\n",
             harness_stderr="stderr line\n",
         )
-        timeline = (diag_dir / "timeline.txt").read_text()
+        timeline = (diag_dir / "timeline.txt").read_text(encoding="utf-8")
         self.assertIn("stdout line", timeline)
         self.assertIn("stderr line", timeline)
 
@@ -336,9 +342,9 @@ class TestWriteScenarioDiagBundle(unittest.TestCase):
         run_dir = Path(tempfile.mkdtemp()) / "run"
         run_dir.mkdir(parents=True)
         failure_file = run_dir / "scenario_04_failure.txt"
-        failure_file.write_text("original failure text\n")
+        failure_file.write_text("original failure text\n", encoding="utf-8")
         write_scenario_diag_bundle(run_dir, "04", _make_ctx())
-        self.assertEqual(failure_file.read_text(), "original failure text\n")
+        self.assertEqual(failure_file.read_text(encoding="utf-8"), "original failure text\n")
 
 
 class TestWriteRunSummary(unittest.TestCase):

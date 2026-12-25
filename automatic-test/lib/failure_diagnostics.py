@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
+import sys
 import traceback
 import uuid
 from collections import deque
@@ -338,19 +341,57 @@ def write_scenario_diag_bundle(
     return diag_dir.resolve()
 
 
+def _remove_latest_entry(latest: Path) -> None:
+    """删除旧的 ``latest`` 条目；兼容符号链接、Windows 目录联接与普通文件。"""
+    if not latest.exists() and not latest.is_symlink():
+        return
+    if latest.is_symlink():
+        latest.unlink(missing_ok=True)
+        return
+    if getattr(latest, "is_junction", lambda: False)():
+        # 目录联接不是普通目录，rmdir 只移除联接本身，不删目标目录内容。
+        try:
+            latest.rmdir()
+        except OSError:
+            latest.unlink(missing_ok=True)
+        return
+    if latest.is_dir():
+        shutil.rmtree(latest, ignore_errors=True)
+    else:
+        latest.unlink(missing_ok=True)
+
+
 def _refresh_latest_symlink(latest: Path, run_dir: Path) -> None:
-    """把 ``latest`` 符号链接重新指向 *run_dir*，覆盖上一次运行的指向。
+    """把 ``latest`` 指向 *run_dir*，覆盖上一次运行的指向。
 
     Windows 上 ``os.replace`` 无法覆盖一个已存在的符号链接（会抛
-    ``OSError``），必须先把旧链接删掉。旧实现直接 ``pass`` 吞掉异常，
-    于是 ``latest`` 永远停留在第一次创建的 run 目录上，后续运行的结果
-    全都查不到 —— 这个 bug 在 Linux 上不显现，因为 rename 能覆盖链接。
+    ``OSError``），必须先把旧链接删掉。普通用户默认没有
+    ``SeCreateSymbolicLinkPrivilege``，``os.symlink`` 会报 WinError 1314；
+    此时改用不需要管理员权限的目录联接（``mklink /J``），再不行才退化为
+    记录目标路径的普通文本指针文件，保证未提权环境也能正常跑场景。
     """
     tmp = latest.with_name(latest.name + ".tmp")
     tmp.unlink(missing_ok=True)
-    # 先删旧链接再建新的：直接 replace 在 Windows 上覆盖 symlink 必失败。
-    latest.unlink(missing_ok=True)
-    os.symlink(run_dir.resolve(), latest)
+    _remove_latest_entry(latest)
+    target = run_dir.resolve()
+    try:
+        os.symlink(target, latest)
+        return
+    except OSError:
+        pass
+    if sys.platform == "win32":
+        try:
+            completed = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(latest), str(target)],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+            if completed.returncode == 0 and latest.exists():
+                return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    latest.write_text(str(target), encoding="utf-8")
 
 def create_run_dir(automatic_test_root: Path) -> Path:
     """Create and return a per-run subfolder under ``test-results/<date>/``.

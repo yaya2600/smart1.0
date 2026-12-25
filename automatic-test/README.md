@@ -26,6 +26,8 @@ automatic-test/
   scenarios/
     30_single_exe_boot.py     # 起停 SmartLink.exe：端口、日志、退出码
     31_agent_checkin.py       # 部署 agent → 等待回连 → 清理
+    37_screen_udp_recover.py  # 屏幕 UDP 出帧 + 10s 断链恢复（自带动态桌面窗口）
+    38_screen_webview.py      # 真实 WebView 屏幕页：WebCodecs/WebGL + 保温二次打开
   lib/
     __init__.py
     agent_checkin.py          # 等待 agent 回连
@@ -33,8 +35,10 @@ automatic-test/
     app_resource_monitor.py   # 单 exe CPU / RSS 采样
     config.py                 # env.toml / targets.toml schema 校验
     deploy.py                 # SSH / SCP helpers（Linux + Windows）
-    failure_diagnostics.py    # 失败时收集日志与端口快照
+    failure_diagnostics.py    # 失败时收集日志与端口快照（latest 支持 symlink/junction）
     kerberos_checks.py        # Kerberos 相关断言
+    screen_webview_cdp.mjs    # 场景 38 的 CDP 页面操作与渲染断言
+    dxgi_dynamic_window.ps1   # 场景 37/38 的动态桌面动画窗口夹具
     openssl_probe.py          # openssl 可执行文件探测
     wait.py                   # poll helpers：wait_for_agent / wait_for_output
   tests/                      # harness 自身单元测试
@@ -72,7 +76,7 @@ python test.py --config-dir config-autotest --scenario all
 - `--scenario` 接受两位场景号或 `all`；`--config-dir` 默认 `automatic-test/config/`。
 - 场景开跑前会先执行 `tests/` 单元测试；`--skip-unit` 可跳过。
 - `--unit` 不要求 `env.toml` / `targets.toml` 存在。
-- 当前单元测试基线：**462 passed**（2026-11）。
+- 当前单元测试基线：**506 passed**（2026-12）。
 
 ## 配置与前置
 

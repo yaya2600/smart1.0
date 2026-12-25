@@ -394,6 +394,27 @@ def port_in_use(port: int, host: str = "127.0.0.1") -> bool:
         probe.close()
 
 
+def wake_desktop() -> None:
+    """向当前交互桌面注入一次无副作用的 Shift 按键，唤醒空闲/熄屏的 DWM。
+
+    Windows 在长时间无输入后可能暂停输出 present（Desktop Duplication
+    只返回 WAIT_TIMEOUT，GDI 截图却仍能看到窗口）；测试夹具在启动采集前
+    注入一次按键可稳定避开这个环境假失败。非 Windows 平台为空操作。
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        vk_shift = 0x10
+        keyeventf_keyup = 0x0002
+        user32.keybd_event(vk_shift, 0, 0, 0)
+        user32.keybd_event(vk_shift, 0, keyeventf_keyup, 0)
+    except (AttributeError, OSError):
+        pass
+
+
 def webview_debug_env(port: int = WEBVIEW_DEBUG_PORT) -> dict[str, str]:
     """返回开启 WebView2 调试端口所需的额外环境变量。
 
@@ -805,18 +826,21 @@ def count_established(port: int, *, timeout: float = 10.0) -> int:
         completed = subprocess.run(
             command,
             capture_output=True,
-            text=True,
             timeout=timeout,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ScenarioFailed(f"执行 {' '.join(command)} 失败: {exc}") from exc
+    # 显式按字节读取再解码：Windows 控制台代码页是 GBK 等本地编码，而
+    # PYTHONUTF8=1 会让 text=True 强行按 UTF-8 解码 netstat 输出并崩溃。
+    codec = "mbcs" if sys.platform == "win32" else "utf-8"
+    stdout = completed.stdout.decode(codec, errors="replace")
+    stderr = completed.stderr.decode(codec, errors="replace")
     if completed.returncode != 0:
         raise ScenarioFailed(
-            f"{' '.join(command)} 退出码 {completed.returncode}: "
-            f"{completed.stderr.strip()}"
+            f"{' '.join(command)} 退出码 {completed.returncode}: {stderr.strip()}"
         )
-    return parser(completed.stdout, port)
+    return parser(stdout, port)
 
 
 def stop_process(

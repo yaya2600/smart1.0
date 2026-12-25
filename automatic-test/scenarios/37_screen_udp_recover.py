@@ -31,7 +31,7 @@ from lib.app_boot import (SINGLE_INSTANCE_PORT, count_established,
     database_path_for, find_new_log_files, inject_logging_block,
     parse_profile_listener_port, port_in_use, seed_listener_row, start_app,
     stop_process, wait_for_database, wait_for_log_line, wait_for_port_or_exit,
-    webview_debug_env)
+    wake_desktop, webview_debug_env)
 from lib.kcp_download import (invoke_cdp_helper, new_agent_id_for_host,
     read_agent_ids_for_host, read_public_key_from_db, read_public_key_from_logs,
     resolve_cdp_runner)
@@ -67,6 +67,8 @@ _APP_STDOUT_NAME, _AGENT_STDOUT_NAME = "app-stdout.log", "specter-stdout.log"
 _BOOTSTRAP_STDOUT_NAME, _STUB_REMOTE_NAME = "bootstrap-stdout.log", "screen-only.stub"
 _SPECTER_IMAGE, _KILL_TIMEOUT_SECS = "specter.exe", 15.0
 _CDP_SCRIPT = Path(__file__).resolve().parent.parent / "lib" / "invoke_cdp.mjs"
+_HELPER_SCRIPT = Path(__file__).resolve().parent.parent / "lib" / "dxgi_dynamic_window.ps1"
+_HELPER_WARMUP_SECS = 5.0
 
 
 def _specter_env() -> dict[str, str]:
@@ -151,7 +153,7 @@ def run(ctx) -> None:
     app_stdout, agent_stdout = run_dir / _APP_STDOUT_NAME, run_dir / _AGENT_STDOUT_NAME
     bootstrap_stdout = run_dir / _BOOTSTRAP_STDOUT_NAME
     db_path = database_path_for(run_dir)
-    app_proc = agent_proc = None
+    app_proc = agent_proc = helper_proc = None
     since = time.time()
     try:
         _kill_stale_specter()
@@ -241,6 +243,16 @@ def run(ctx) -> None:
         # （common/src/domain/agents.rs:224）。
         demon_id = f"{agent_id:08X}"
 
+        # 外部动态窗口保证桌面有持续像素变化（同时注入一次输入唤醒空闲 DWM）。
+        powershell = shutil.which("powershell") or shutil.which("powershell.exe") or "powershell.exe"
+        helper_proc = subprocess.Popen(
+            [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(_HELPER_SCRIPT)],
+            cwd=str(run_dir), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        time.sleep(_HELPER_WARMUP_SECS)
+        wake_desktop()
+
         # 下发 2590：屏幕流发到中继 2607，而不是应用 2601。
         start_since = time.time()
         invoke_cdp_helper(
@@ -324,6 +336,12 @@ def run(ctx) -> None:
         ) from exc
     finally:
         relay.close()
+        if helper_proc is not None and helper_proc.poll() is None:
+            helper_proc.terminate()
+            try:
+                helper_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                helper_proc.kill()
         if agent_proc is not None:
             stop_process(agent_proc)
         if app_proc is not None:

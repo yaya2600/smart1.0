@@ -30,6 +30,11 @@ M1 验收目标：在 **200ms RTT + 3% 丢包** 的链路条件下，1080p30 屏
 | 1 | FAIL（指标不达标或出现 PeerDead） |
 | 2 | 环境/参数错误（日志不存在、profile 不存在、参数非法、操作员取消） |
 
+> 自动化回归：`python automatic-test/test.py --scenario 37 --skip-unit --target windows`
+> 会自动拉起动态桌面窗口、SmartLink 与 Specter，验证屏幕出帧与 10 秒断链恢复；
+> `--scenario 38` 通过 WebView2 CDP 打开真实屏幕页，校验 WebCodecs 解码、WebGL 绘制、
+> BT.709 limited 色彩空间、首帧耗时、截图与 30 秒管线保温后的二次打开延迟。
+
 ---
 
 ## 2. 前置条件

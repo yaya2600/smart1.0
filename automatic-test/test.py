@@ -902,6 +902,13 @@ def _acquire_run_lock() -> None:
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 def main():
+    # Windows 控制台默认 GBK 代码页，场景输出含中文/符号时容易 UnicodeEncodeError；
+    # 统一把 harness 的 stdin/stdout/stderr 切到 UTF-8，子进程仍按各自代码页处理。
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     parser = argparse.ArgumentParser(description="SmartLink v2 automated test harness")
     parser.add_argument(
         "--scenario", nargs="+", default=["all"],
