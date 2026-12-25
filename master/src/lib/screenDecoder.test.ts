@@ -228,6 +228,12 @@ test("默认向浏览器请求硬件解码", () => {
   if (fake === null) throw new Error("解码器没有被构造");
   assert.equal(fake.configs[0]?.hardwareAcceleration, "prefer-hardware");
   assert.equal(fake.configs[0]?.codec, "avc1.640028");
+  assert.deepEqual(fake.configs[0]?.colorSpace, {
+    primaries: "bt709",
+    transfer: "bt709",
+    matrix: "bt709",
+    fullRange: false,
+  });
   assert.equal(decoder.decodeAcceleration, "hardware");
   decoder.close();
 });

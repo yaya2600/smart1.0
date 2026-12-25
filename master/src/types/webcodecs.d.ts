@@ -24,12 +24,31 @@ interface VideoDecoderInit {
   error: VideoDecoderErrorCallback;
 }
 
+/** 解码器配置里的色彩空间提示（W3C WebCodecs VideoColorSpaceInit）。 */
+interface VideoColorSpaceInit {
+  /** 色度原色：BT.709 / BT.470BG / SMPTE 170M。 */
+  primaries?: "bt709" | "bt470bg" | "smpte170m";
+  /** 传输函数：BT.709 / SMPTE 170M / sRGB。 */
+  transfer?: "bt709" | "smpte170m" | "iec61966-2-1";
+  /** 矩阵系数：RGB / BT.709 / BT.470BG / SMPTE 170M。 */
+  matrix?: "rgb" | "bt709" | "bt470bg" | "smpte170m";
+  /** 是否全范围；false 表示有限范围（16–235）。 */
+  fullRange?: boolean;
+}
+
 /** 解码器配置。Annex-B 码流的 SPS/PPS 在码流内，因此不给 description。 */
 interface VideoDecoderConfig {
   /** 形如 `avc1.640028`；必须与码流 SPS 的 profile/level 匹配。 */
   codec: string;
   /** 提示底层优先低延迟而非吞吐。 */
   optimizeForLatency?: boolean;
+  /**
+   * 码流色彩空间提示。
+   *
+   * 部分硬件编码器不在 SPS VUI 里写色彩描述，解码器会默认按 BT.601
+   * 解释导致偏色；显式声明与发送端一致的 BT.709 有限范围可避免误判。
+   */
+  colorSpace?: VideoColorSpaceInit;
   /**
    * 硬件加速偏好（W3C WebCodecs）。
    *

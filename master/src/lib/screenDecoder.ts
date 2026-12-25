@@ -162,6 +162,22 @@ const ACCELERATION_PREFER_HARDWARE = "prefer-hardware" as const;
 /** WebCodecs 的硬件加速偏好：不指定，由浏览器自选（有硬解通常仍走硬解）。 */
 const ACCELERATION_NO_PREFERENCE = "no-preference" as const;
 
+/**
+ * 发送端统一使用的色彩空间：BT.709 矩阵/原色/传输函数，有限范围（16–235）。
+ *
+ * 对应 specter 侧 Nv12Converter 的 `DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709`
+ * 与 MF 输入类型的 BT.709/16-235 声明。部分硬件编码器不在 SPS VUI 里写色彩
+ * 信息，WebCodecs 解码器会退回 BT.601 解释，导致饱和度与色相偏差；在 configure
+ * 时显式声明可让 VideoFrame 的 colorSpace 与发送端一致，WebGL/2D 渲染按正确
+ * 矩阵转换。
+ */
+const SCREEN_COLOR_SPACE = {
+  primaries: "bt709",
+  transfer: "bt709",
+  matrix: "bt709",
+  fullRange: false,
+} as const satisfies VideoColorSpaceInit;
+
 /** 默认解码器工厂：Tauri 的 WebView2（Chromium 内核）里就是全局构造函数。 */
 function defaultDecoderFactory(init: VideoDecoderInit): VideoDecoder {
   return new VideoDecoder(init);
@@ -303,6 +319,7 @@ export class ScreenDecoder {
       });
       decoder.configure({
         codec,
+        colorSpace: SCREEN_COLOR_SPACE,
         optimizeForLatency: true,
         hardwareAcceleration: preferHardware ? ACCELERATION_PREFER_HARDWARE : ACCELERATION_NO_PREFERENCE,
       });
