@@ -3,13 +3,12 @@
 //! 只做展示：所有可用性判断（在线、能推流、能注入、正在抓图）都由页面
 //! 算好后以布尔值传入，这里不重复推导，避免两处规则漂移。
 
-import { useEffect, useRef, useState } from "react";
 import {
   Camera,
-  ChevronDown,
   ClipboardCopy,
   ClipboardPaste,
   Download,
+  Ellipsis,
   Keyboard,
   KeyRound,
   Maximize2,
@@ -24,6 +23,7 @@ import {
   type ScreenResolutionHeight,
 } from "../../lib/screenStreamCommand";
 import { Button } from "../../components/ui/button";
+import { ActionMenu, ToolbarSelect } from "../../components/ui/toolbar";
 import { IconMonitor } from "../../components/icons";
 
 /** 快捷组合键预设（编码为 2600 键盘按下/抬起序列）。 */
@@ -148,19 +148,77 @@ export function ScreenHeader({
   onKeyframe,
   onRestart,
 }: ScreenHeaderProps) {
-  const [shortcutOpen, setShortcutOpen] = useState(false);
-  const shortcutMenuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!shortcutOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (shortcutMenuRef.current && !shortcutMenuRef.current.contains(event.target as Node)) {
-        setShortcutOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onPointerDown);
-    return () => window.removeEventListener("mousedown", onPointerDown);
-  }, [shortcutOpen]);
+  const shortcutItems = SCREEN_SHORTCUT_PRESETS.map((preset) => ({
+    id: preset.id,
+    label: preset.label,
+    hint: preset.keysHint,
+    onSelect: () => onSendShortcut(preset),
+  }));
+  const clipboardItems = [
+    {
+      id: "read",
+      label: clipboardBusy ? "读取中…" : "读取剪切板",
+      icon: <ClipboardCopy className="size-3.5" />,
+      disabled: !canClipboard || clipboardBusy,
+      onSelect: onReadClipboard,
+    },
+    {
+      id: "write",
+      label: "写入剪切板",
+      icon: <ClipboardPaste className="size-3.5" />,
+      disabled: !canClipboard || clipboardBusy,
+      onSelect: onOpenClipboard,
+    },
+  ];
+  const moreItems = [
+    {
+      id: "capture",
+      label: capturing ? "抓取中…" : "截图",
+      icon: <Camera className="size-3.5" />,
+      disabled: !agentId || !targetKnown || targetOffline || capturing,
+      onSelect: onCapture,
+    },
+    {
+      id: "save",
+      label: "保存图片",
+      icon: <Download className="size-3.5" />,
+      hidden: !hasSnapshot,
+      onSelect: onSave,
+    },
+    {
+      id: "keyframe",
+      label: "关键帧",
+      icon: <KeyRound className="size-3.5" />,
+      disabled: targetBlocked || status !== "streaming",
+      onSelect: onKeyframe,
+    },
+    {
+      id: "fullscreen",
+      label: fullscreen ? "退出全屏" : "全屏",
+      icon: fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />,
+      disabled: !agentId,
+      onSelect: onToggleFullscreen,
+    },
+    {
+      id: "restart",
+      label: "重连",
+      icon: <RotateCw className="size-3.5" />,
+      disabled: !agentId || targetBlocked,
+      onSelect: onRestart,
+    },
+  ];
+  const fpsOptions = SCREEN_STREAM_FPS_PRESETS.map((fps) => ({
+    value: String(fps),
+    label: `${fps}fps`,
+  }));
+  const resolutionOptions = SCREEN_STREAM_RESOLUTION_PRESETS.map((preset) => ({
+    value: String(preset.height),
+    label: preset.label,
+  }));
+  const monitorOptions = Array.from({ length: monitorCount }, (_, idx) => ({
+    value: String(idx),
+    label: `屏 ${idx + 1}`,
+  }));
 
   return (
     <div className="panel-head">
@@ -198,191 +256,67 @@ export function ScreenHeader({
           <MousePointer2 className="size-3.5" />
           {controlling ? "停止控制" : "开启控制"}
         </Button>
-        <div className="relative" ref={shortcutMenuRef}>
-          <Button
-            size="sm"
-            variant="ghost"
-            type="button"
-            disabled={!targetCanControl}
-            onClick={() => setShortcutOpen((open) => !open)}
-            title={
-              targetCanControl
-                ? "一键发送系统组合键（Win / Alt+Tab / 任务管理器 / Ctrl+Alt+Del）"
-                : "仅 Specter / Phantom 支持键鼠注入，且目标必须在线"
-            }
-          >
-            <Keyboard className="size-3.5" />
-            快捷键
-            <ChevronDown className="size-3" />
-          </Button>
-          {shortcutOpen && targetCanControl ? (
-            <div
-              role="menu"
-              aria-label="快捷组合键菜单"
-              className="absolute left-0 top-full z-50 mt-1 min-w-[196px] rounded-md border border-[var(--border)] bg-[var(--panel)] p-1 shadow-lg"
-            >
-              {SCREEN_SHORTCUT_PRESETS.map((preset) => (
-                <Button
-                  key={preset.id}
-                  type="button"
-                  role="menuitem"
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 w-full justify-between px-2 text-xs"
-                  onClick={() => {
-                    setShortcutOpen(false);
-                    onSendShortcut(preset);
-                  }}
-                >
-                  <span>{preset.label}</span>
-                  <span className="font-mono text-[11px] opacity-65">{preset.keysHint}</span>
-                </Button>
-              ))}
-            </div>
-          ) : null}
-        </div>
-        {monitorCount > 1 ? (
-          <div
-            className="flex items-center gap-0.5 rounded-md border border-[var(--border)] p-0.5"
-            role="group"
-            aria-label="多显示器切换"
-            title="切换目标机采集的显示器（实时热生效并自动映射键鼠坐标）"
-          >
-            {Array.from({ length: monitorCount }, (_, idx) => (
-              <Button
-                key={idx}
-                type="button"
-                size="sm"
-                variant={monitorIndex === idx ? "soft" : "ghost"}
-                className="h-6 px-2 text-[11px]"
-                disabled={!agentId || targetBlocked}
-                onClick={() => onMonitorChange(idx)}
-              >
-                屏 {idx + 1}
-              </Button>
-            ))}
-          </div>
-        ) : null}
-        <Button
-          size="sm"
-          variant="ghost"
-          type="button"
-          disabled={!agentId || !targetKnown || targetOffline || capturing}
-          onClick={onCapture}
-          title="下发 2510 单张截图；需要目标有图形桌面（X11 / Wayland / Xvfb）"
-        >
-          <Camera className="size-3.5" />
-          {capturing ? "抓取中…" : "截图"}
-        </Button>
-        {hasSnapshot ? (
-          <Button size="sm" variant="soft" type="button" onClick={onSave} title="保存原图到系统下载目录">
-            <Download className="size-3.5" />
-            保存图片
-          </Button>
-        ) : null}
-        <Button
-          size="sm"
-          variant="ghost"
-          type="button"
-          disabled={!canClipboard || clipboardBusy}
-          onClick={onReadClipboard}
+        <ActionMenu
+          label="快捷键"
+          icon={<Keyboard className="size-3.5" />}
+          items={shortcutItems}
+          ariaLabel="快捷组合键菜单"
+          title={
+            targetCanControl
+              ? "一键发送系统组合键（Win / Alt+Tab / 任务管理器 / Ctrl+Alt+Del）"
+              : "仅 Specter / Phantom 支持键鼠注入，且目标必须在线"
+          }
+          disabled={!targetCanControl}
+        />
+        <ActionMenu
+          label="剪切板"
+          icon={<ClipboardCopy className="size-3.5" />}
+          items={clipboardItems}
+          ariaLabel="剪切板操作"
           title={
             canClipboard
-              ? "下发 2610 Get，读取目标当前纯文本剪切板"
+              ? "读取 / 写入目标剪切板（2610）"
               : "仅 Specter / Phantom 支持 2610，且目标必须在线"
           }
-        >
-          <ClipboardCopy className="size-3.5" />
-          {clipboardBusy ? "读取中…" : "读剪切板"}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          type="button"
           disabled={!canClipboard || clipboardBusy}
-          onClick={onOpenClipboard}
-          title={
-            canClipboard
-              ? "下发 2610 Set；Linux 仅 X11 会话可写，且只保持 30 秒"
-              : "仅 Specter / Phantom 支持 2610，且目标必须在线"
-          }
-        >
-          <ClipboardPaste className="size-3.5" />
-          写剪切板
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          type="button"
-          disabled={targetBlocked || status !== "streaming"}
-          onClick={onKeyframe}
-          title="请求 agent 立即补一个关键帧（IDR）；命令只登记请求，由屏幕 UDP 循环下一拍发出"
-        >
-          <KeyRound className="size-3.5" />
-          关键帧
-        </Button>
-        <div
-          className="flex items-center gap-0.5 rounded-md border border-[var(--border)] p-0.5"
-          role="group"
-          aria-label="目标帧率档位"
-          title="切换远程桌面目标帧率（需要 Specter 支持，实时热生效）"
-        >
-          {SCREEN_STREAM_FPS_PRESETS.map((fps) => (
-            <Button
-              key={fps}
-              type="button"
-              size="sm"
-              variant={targetFps === fps ? "soft" : "ghost"}
-              className="h-6 px-2 text-[11px] font-mono"
-              disabled={!agentId || targetBlocked}
-              onClick={() => onTargetFpsChange(fps)}
-            >
-              {fps}fps
-            </Button>
-          ))}
-        </div>
-        <div
-          className="flex items-center gap-0.5 rounded-md border border-[var(--border)] p-0.5"
-          role="group"
-          aria-label="输出分辨率档位"
-          title="压低高分辨率桌面输出高度可显著降低 GPU 编码耗时与带宽（GPU 实时缩放，热生效）"
-        >
-          {SCREEN_STREAM_RESOLUTION_PRESETS.map((preset) => (
-            <Button
-              key={preset.height}
-              type="button"
-              size="sm"
-              variant={maxHeight === preset.height ? "soft" : "ghost"}
-              className="h-6 px-2 text-[11px]"
-              disabled={!agentId || targetBlocked}
-              onClick={() => onMaxHeightChange(preset.height)}
-            >
-              {preset.label}
-            </Button>
-          ))}
-        </div>
-        <Button
-          size="sm"
-          variant={fullscreen ? "soft" : "ghost"}
-          type="button"
-          disabled={!agentId}
-          onClick={onToggleFullscreen}
-          title={fullscreen ? "退出全屏模式" : "全屏沉浸控制远程桌面"}
-        >
-          {fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
-          {fullscreen ? "退出全屏" : "全屏"}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          type="button"
+        />
+        <ActionMenu
+          label="更多"
+          icon={<Ellipsis className="size-3.5" />}
+          items={moreItems}
+          ariaLabel="更多屏幕操作"
+          title="截图、保存图片、关键帧、全屏与重连"
+          align="right"
+        />
+        <ToolbarSelect
+          value={String(targetFps)}
+          options={fpsOptions}
+          onChange={(value) => onTargetFpsChange(Number(value))}
+          ariaLabel="目标帧率档位"
+          title="切换远程桌面目标帧率（实时热生效）"
           disabled={!agentId || targetBlocked}
-          onClick={onRestart}
-          title="重新挂接屏幕推送通道"
-        >
-          <RotateCw className="size-3.5" />
-          重连
-        </Button>
+          className="min-w-[72px]"
+        />
+        <ToolbarSelect
+          value={String(maxHeight)}
+          options={resolutionOptions}
+          onChange={(value) => onMaxHeightChange(Number(value) as ScreenResolutionHeight)}
+          ariaLabel="输出分辨率档位"
+          title="压低高分辨率桌面输出高度可显著降低 GPU 编码耗时与带宽（GPU 实时缩放，热生效）"
+          disabled={!agentId || targetBlocked}
+          className="min-w-[72px]"
+        />
+        {monitorCount > 1 ? (
+          <ToolbarSelect
+            value={String(monitorIndex)}
+            options={monitorOptions}
+            onChange={(value) => onMonitorChange(Number(value))}
+            ariaLabel="多显示器切换"
+            title="切换目标机采集的显示器（实时热生效并自动映射键鼠坐标）"
+            disabled={!agentId || targetBlocked}
+            className="min-w-[68px]"
+          />
+        ) : null}
       </div>
     </div>
   );

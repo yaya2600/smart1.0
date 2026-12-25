@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Input } from "../../components/ui/input";
 import { Button } from "../../components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
+import { ToolbarSelect } from "../../components/ui/toolbar";
 import { IconSearch } from "../../components/icons";
 import { useToast } from "../../components/ui/toast";
 import { logsList, logsTail } from "../../lib/commands";
@@ -259,20 +260,16 @@ export function LogPanel() {
       <div className="panel-head">
         <div className="panel-title-group">
           <span className="panel-title">日志文件</span>
-          <div className="segmented" role="tablist" aria-label="按日志级别筛选">
-            {LEVEL_TABS.map((tab) => (
-              <button
-                key={tab.key}
-                className={level === tab.key ? "seg is-active" : "seg"}
-                role="tab"
-                aria-selected={level === tab.key}
-                onClick={() => setLevel(tab.key)}
-              >
-                {tab.label}
-                <span className="seg-count">{levelCounts[tab.key]}</span>
-              </button>
-            ))}
-          </div>
+          <ToolbarSelect
+            value={level}
+            options={LEVEL_TABS.map((tab) => ({
+              value: tab.key,
+              label: `${tab.label} (${levelCounts[tab.key] ?? 0})`,
+            }))}
+            onChange={(value) => setLevel(value as LevelFilter)}
+            ariaLabel="按日志级别筛选"
+            title="按日志级别筛选"
+          />
         </div>
         <div className="panel-actions">
           <Select value={fileName} onValueChange={setFileName}>

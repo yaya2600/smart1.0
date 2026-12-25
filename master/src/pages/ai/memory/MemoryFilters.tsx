@@ -9,6 +9,7 @@ import { Checkbox } from "../../../components/ui/checkbox";
 import { Input } from "../../../components/ui/input";
 import { Textarea } from "../../../components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../components/ui/select";
+import { ToolbarSelect } from "../../../components/ui/toolbar";
 import type { MemoryKind } from "../../../lib/memoryApi";
 import { KIND_LABELS, KIND_OPTIONS, SCOPE_FILTERS, needsScopeKey, type ScopeFilter } from "./memoryData";
 
@@ -86,24 +87,13 @@ export function MemoryFilters(props: MemoryFiltersProps) {
     <>
       <div className="knowledge-toolbar memory-toolbar">
         <div className="memory-toolbar-main">
-          <div className="knowledge-filters" role="group" aria-label="按作用域筛选">
-            {SCOPE_FILTERS.map((filter) => {
-              const active = scope === filter.value;
-              return (
-                <Button
-                  key={filter.value}
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className={active ? "memory-filter is-active" : "memory-filter"}
-                  aria-pressed={active}
-                  onClick={() => onScopeChange(filter.value)}
-                >
-                  {filter.label}
-                </Button>
-              );
-            })}
-          </div>
+          <ToolbarSelect
+            value={scope}
+            options={SCOPE_FILTERS.map((filter) => ({ value: filter.value, label: filter.label }))}
+            onChange={(value) => onScopeChange(value as ScopeFilter)}
+            ariaLabel="按作用域筛选"
+            title="按作用域筛选记忆"
+          />
 
           {needsScopeKey(scope) ? (
             <Input

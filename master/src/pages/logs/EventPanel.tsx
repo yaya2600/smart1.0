@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Input } from "../../components/ui/input";
 import { Button } from "../../components/ui/button";
+import { ToolbarSelect } from "../../components/ui/toolbar";
 import { IconSearch, IconWarning } from "../../components/icons";
 import { useToast } from "../../components/ui/toast";
 import { onAgentEvent, type Unlisten } from "../../lib/events";
@@ -186,20 +187,16 @@ export function EventPanel() {
           <span className="panel-title">
             <IconWarning className="i-16" /> 事件流
           </span>
-          <div className="segmented" role="tablist" aria-label="按事件族筛选">
-            {FAMILY_TABS.map((tab) => (
-              <button
-                key={tab.key}
-                className={family === tab.key ? "seg is-active" : "seg"}
-                role="tab"
-                aria-selected={family === tab.key}
-                onClick={() => setFamily(tab.key)}
-              >
-                {tab.label}
-                <span className="seg-count">{familyCounts[tab.key]}</span>
-              </button>
-            ))}
-          </div>
+          <ToolbarSelect
+            value={family}
+            options={FAMILY_TABS.map((tab) => ({
+              value: tab.key,
+              label: `${tab.label} (${familyCounts[tab.key] ?? 0})`,
+            }))}
+            onChange={(value) => setFamily(value as FamilyFilter)}
+            ariaLabel="按事件族筛选"
+            title="按事件族筛选"
+          />
         </div>
         <div className="panel-actions">
           <div className="search-box is-compact">

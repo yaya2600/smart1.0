@@ -11,6 +11,7 @@ import { useState } from "react";
 import { Input } from "../components/ui/input";
 import { Button } from "../components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
+import { ToolbarSelect } from "../components/ui/toolbar";
 import { IconKey, IconSearch } from "../components/icons";
 import { Pager } from "../components/Pager";
 import { useToast } from "../components/ui/toast";
@@ -171,19 +172,13 @@ export function Loot() {
           <span className="panel-title">
             <IconKey className="i-16" /> 抓取结果
           </span>
-          <div className="segmented" role="tablist" aria-label="按抓取类型筛选">
-            {LOOT_TABS.map((tab) => (
-              <button
-                key={tab.key}
-                className={list.kind === tab.key ? "seg is-active" : "seg"}
-                role="tab"
-                aria-selected={list.kind === tab.key}
-                onClick={() => handleKindChange(tab.key)}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+          <ToolbarSelect
+            value={list.kind}
+            options={LOOT_TABS.map((tab) => ({ value: tab.key, label: tab.label }))}
+            onChange={(value) => handleKindChange(value as LootTabKey)}
+            ariaLabel="按抓取类型筛选"
+            title="按抓取类型筛选"
+          />
         </div>
         <div className="panel-actions">
           <Select value={list.order} onValueChange={(value) => handleOrderChange(value as LootOrderKey)}>

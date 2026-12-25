@@ -6071,3 +6071,41 @@ svg {
   }
 }
 
+
+/* ==== 页面工具栏统一：下拉框 + 单行紧凑布局 ====
+   各页面头部改用一个或两个下拉框收纳多选项，动作多的收进「更多」菜单；
+   桌面宽度下面板头不再折行，标题定宽、工具区贴右。窄屏再允许换行。 */
+.panel-head {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+.panel-title-group {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.panel-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.panel-actions [data-slot="select-trigger"] {
+  flex: 0 0 auto;
+}
+@media (max-width: 760px) {
+  .panel-head {
+    flex-wrap: wrap;
+  }
+  .panel-title-group {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .panel-actions {
+    flex-wrap: wrap;
+    width: 100%;
+    justify-content: flex-start;
+  }
+}

@@ -10,6 +10,7 @@
 // 五个写命令与一个读命令全部接线；表格与空态拆到 ListenerTable.tsx，本文件只保留页面编排。
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "../../components/ui/button";
+import { ToolbarSelect } from "../../components/ui/toolbar";
 import { DeleteListenerDialog } from "../../components/DeleteListenerDialog";
 import { IconRadar } from "../../components/icons";
 import { ListenerDialog } from "../../components/ListenerDialog";
@@ -253,20 +254,16 @@ export function Listeners() {
           <span className="panel-title">
             <IconRadar className="i-14" /> 监听管理
           </span>
-          <div className="segmented" role="tablist" aria-label="按运行状态筛选">
-            {STATUS_TABS.map((tab) => (
-              <button
-                key={tab.key}
-                className={filter === tab.key ? "seg is-active" : "seg"}
-                role="tab"
-                aria-selected={filter === tab.key}
-                onClick={() => setFilter(tab.key)}
-              >
-                {tab.label}
-                <span className="seg-count">{counts[tab.key]}</span>
-              </button>
-            ))}
-          </div>
+          <ToolbarSelect
+            value={filter}
+            options={STATUS_TABS.map((tab) => ({
+              value: tab.key,
+              label: `${tab.label} (${counts[tab.key] ?? 0})`,
+            }))}
+            onChange={(value) => setFilter(value as StatusFilter)}
+            ariaLabel="按运行状态筛选"
+            title="按运行状态筛选监听器"
+          />
         </div>
         <div className="panel-actions">
           <Button variant="primary" type="button" onClick={() => setCreateOpen(true)}>

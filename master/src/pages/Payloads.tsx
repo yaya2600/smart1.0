@@ -4,6 +4,7 @@
 // 视觉沿用首页会话面板：同一张白色卡片、44px 表头/行高、同一套筛选与空态样式。
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "../components/ui/button";
+import { ToolbarSelect } from "../components/ui/toolbar";
 import { IconDownload, IconInbox, IconRadar, IconWarning } from "../components/icons";
 import { DeletePayloadDialog } from "../components/DeletePayloadDialog";
 import { PayloadBuildDialog } from "../components/PayloadBuildDialog";
@@ -314,20 +315,16 @@ export function Payloads() {
           <span className="panel-title">
             <IconDownload className="i-14" /> 载荷生成
           </span>
-          <div className="segmented" role="tablist" aria-label="按输出格式筛选">
-            {FORMAT_TABS.map((tab) => (
-              <button
-                key={tab.key}
-                className={filter === tab.key ? "seg is-active" : "seg"}
-                role="tab"
-                aria-selected={filter === tab.key}
-                onClick={() => setFilter(tab.key)}
-              >
-                {tab.label}
-                <span className="seg-count">{counts[tab.key]}</span>
-              </button>
-            ))}
-          </div>
+          <ToolbarSelect
+            value={filter}
+            options={FORMAT_TABS.map((tab) => ({
+              value: tab.key,
+              label: `${tab.label} (${counts[tab.key] ?? 0})`,
+            }))}
+            onChange={(value) => setFilter(value as FormatFilter)}
+            ariaLabel="按输出格式筛选"
+            title="按输出格式筛选载荷"
+          />
         </div>
         <div className="panel-actions">
           <Button

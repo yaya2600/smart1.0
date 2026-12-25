@@ -1,6 +1,7 @@
 // 终端头部：标题 + 快捷命令 + 复制 / 清屏。
 // 仅内嵌在工作台 Agent 二级标签中，目标由一级标签固定。
 import { Button } from "../../components/ui/button";
+import { ActionMenu, ToolbarSelect } from "../../components/ui/toolbar";
 import { IconTerminal } from "../../components/icons";
 
 /** 可选原生 Shell 项。 */
@@ -54,22 +55,15 @@ export function TerminalHeader({
         <span className="panel-title">
           <IconTerminal className="i-14" /> 交互终端
         </span>
-        <div className="flex items-center gap-0.5 rounded-md border border-[var(--border)] p-0.5" role="group" aria-label="原生 Shell 选择">
-          {shellOptions.map((option) => (
-            <Button
-              key={option.program}
-              type="button"
-              size="sm"
-              variant={selectedShell === option.program ? "soft" : "ghost"}
-              className="h-5 px-2 text-[11px]"
-              disabled={!canTask}
-              onClick={() => onSelectShell(option.program)}
-              title={`切换原生 Shell 为 ${option.program}`}
-            >
-              {option.label}
-            </Button>
-          ))}
-        </div>
+        <ToolbarSelect
+          value={selectedShell}
+          options={shellOptions.map((option) => ({ value: option.program, label: option.label }))}
+          onChange={onSelectShell}
+          ariaLabel="原生 Shell 选择"
+          title="切换原生 Shell"
+          disabled={!canTask}
+          className="min-w-[84px]"
+        />
         {sessionsError ? (
           <span className="term-badge is-warn" title={sessionsError}>
             会话同步失败
@@ -77,21 +71,22 @@ export function TerminalHeader({
         ) : null}
       </div>
       <div className="panel-actions">
-        {quickCommands.map((item) => (
-          <Button
-            variant="ghost"
-            key={item.label}
-            type="button"
-            disabled={!canTask || pending}
-            onClick={() => onQuickCommand(item.command)}
-          >
-            {item.label}
-          </Button>
-        ))}
-        <Button variant="ghost" type="button" onClick={onCopy}>
+        <ActionMenu
+          label="快捷命令"
+          items={quickCommands.map((item) => ({
+            id: item.label,
+            label: item.label,
+            onSelect: () => onQuickCommand(item.command),
+          }))}
+          ariaLabel="快捷命令菜单"
+          title="发送目标平台常用命令"
+          align="right"
+          disabled={!canTask || pending}
+        />
+        <Button variant="ghost" size="sm" type="button" onClick={onCopy}>
           复制
         </Button>
-        <Button variant="ghost" type="button" onClick={onClear}>
+        <Button variant="ghost" size="sm" type="button" onClick={onClear}>
           清屏
         </Button>
       </div>

@@ -162,6 +162,8 @@ const readState = async () => evaluate(`(() => {
   return {
     hasPanel: !!panel,
     hasCanvas: !!canvas,
+    headerHeight: panel ? Math.round((panel.querySelector(".panel-head")?.getBoundingClientRect().height) || 0) : 0,
+    actionsHeight: panel ? Math.round((panel.querySelector(".panel-actions")?.getBoundingClientRect().height) || 0) : 0,
     canvas: canvas ? { w: canvas.width, h: canvas.height, clientW: canvas.clientWidth, clientH: canvas.clientHeight } : null,
     statusText: status ? status.innerText.replace(/\\s+/g, " ").trim() : "",
     errorText: err ? err.innerText.replace(/\\s+/g, " ").trim() : "",
@@ -218,7 +220,10 @@ const firstOk =
   final.statusText.includes("H.264") &&
   firstFrameMs !== null &&
   final.decoderConfigs.some(c => c.colorSpace && c.colorSpace.primaries === "bt709" && c.colorSpace.matrix === "bt709" && c.colorSpace.fullRange === false) &&
-  final.errors.length === 0;
+  final.errors.length === 0 &&
+  final.headerHeight > 0 &&
+  final.headerHeight <= 64 &&
+  final.actionsHeight <= 40;
 
 // ---- 关闭标签再重新打开：验证停流保温与二次首帧延迟 ----
 const framesBeforeClose = final.framesSubmitted;
@@ -294,6 +299,8 @@ console.log(JSON.stringify({
   firstSeen: first ? { statusText: first.statusText, hints: first.hintText } : null,
   final: {
     firstFrameMs,
+    headerHeight: final.headerHeight,
+    actionsHeight: final.actionsHeight,
     statusText: final.statusText,
     errorText: final.errorText,
     hintText: final.hintText,
