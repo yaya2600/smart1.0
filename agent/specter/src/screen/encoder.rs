@@ -301,6 +301,14 @@ impl ScreenEncoder {
         }
     }
 
+    /// 连续垃圾输出次数；有效码流或空输出会清零，用于运行中途脏包检测。
+    pub fn consecutive_garbage_outputs(&self) -> u64 {
+        match self {
+            Self::Hardware(encoder) => encoder.consecutive_garbage_outputs(),
+            Self::Software(_) => 0,
+        }
+    }
+
     /// 累计 GPU→CPU 回读耗时（硬件与软件路径都会回读）。
     pub fn copy_back_elapsed(&self) -> Duration {
         match self {

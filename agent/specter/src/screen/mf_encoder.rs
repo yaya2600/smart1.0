@@ -585,6 +585,10 @@ pub struct MfH264Encoder {
     /// 这类输出不是「编码器主动跳过」，必须单独计数，否则会被误算成
     /// 正常跳帧，掩盖编码器没热起来的事实。
     garbage_outputs: u64,
+    /// 连续垃圾输出次数；任何有效码流或空输出都会清零。
+    ///
+    /// 用于识别运行中途驱动开始持续吐脏样本，不能只看首帧阶段的累计值。
+    consecutive_garbage_outputs: u64,
     /// 驱动友好名称。
     encoder_name: String,
     /// 实际 Profile。
@@ -713,6 +717,7 @@ impl MfH264Encoder {
                         packets_emitted: 0,
                         empty_outputs: 0,
                         garbage_outputs: 0,
+                        consecutive_garbage_outputs: 0,
                         encoder_name: configured.encoder_name,
                         profile: configured.profile,
                         readback,
@@ -794,6 +799,11 @@ impl MfH264Encoder {
     /// 驱动垃圾输出的次数（有字节但缺少 Annex-B 起始码）。
     pub fn garbage_outputs(&self) -> u64 {
         self.garbage_outputs
+    }
+
+    /// 连续垃圾输出次数；有效码流或空输出会清零。
+    pub fn consecutive_garbage_outputs(&self) -> u64 {
+        self.consecutive_garbage_outputs
     }
 
     /// 输出类型携带的 SPS/PPS 字节数；为 0 表示驱动没有给出。
@@ -1140,13 +1150,44 @@ impl MfH264Encoder {
     }
 
     fn packet_from_sample(&mut self, sample: &IMFSample) -> Result<PacketOutcome, MfEncoderError> {
+        // 仅测试构建使用的故障注入：零拷贝运行到中段后模拟驱动连续吐 5 帧垃圾样本，
+        // 验证中途脏包降级与随后自动重试恢复零拷贝的完整状态机。
+        #[cfg(test)]
+        if self.readback.is_none()
+            && std::env::var_os("SPECTER_TEST_INJECT_MIDSTREAM_GARBAGE").is_some()
+        {
+            /// 注入前至少先产出一些有效帧，确保走的是“运行中途”而不是首帧阶段。
+            const INJECT_AFTER_FRAMES: u64 = 30;
+            /// 连续垃圾帧数需达到降级阈值 5。
+            const INJECT_GARBAGE_FRAMES: u64 = 5;
+            static REMAINING: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(INJECT_GARBAGE_FRAMES);
+            let remaining = REMAINING.load(std::sync::atomic::Ordering::Relaxed);
+            if self.frames_submitted >= INJECT_AFTER_FRAMES && remaining > 0 {
+                REMAINING.store(remaining - 1, std::sync::atomic::Ordering::Relaxed);
+                self.garbage_outputs = self.garbage_outputs.saturating_add(1);
+                self.consecutive_garbage_outputs =
+                    self.consecutive_garbage_outputs.saturating_add(1);
+                return Ok(PacketOutcome::Garbage);
+            }
+        }
         let outcome = packet_from_sample(sample, &self.sequence_header, self.frame_duration_100ns)?;
         match &outcome {
-            PacketOutcome::Packet(_) => self.packets_emitted += 1,
+            PacketOutcome::Packet(_) => {
+                self.packets_emitted += 1;
+                self.consecutive_garbage_outputs = 0;
+            }
             // 重复画面被驱动跳过：不是错误，也不产生码流。
-            PacketOutcome::Empty => self.empty_outputs += 1,
-            // 驱动预热期的未初始化样本：上层必须丢弃，不能污染参考帧链。
-            PacketOutcome::Garbage => self.garbage_outputs += 1,
+            PacketOutcome::Empty => {
+                self.empty_outputs += 1;
+                self.consecutive_garbage_outputs = 0;
+            }
+            // 驱动预热期或异常时的未初始化样本：上层必须丢弃，不能污染参考帧链。
+            PacketOutcome::Garbage => {
+                self.garbage_outputs += 1;
+                self.consecutive_garbage_outputs =
+                    self.consecutive_garbage_outputs.saturating_add(1);
+            }
         }
         Ok(outcome)
     }

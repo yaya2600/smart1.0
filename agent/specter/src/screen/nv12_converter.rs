@@ -648,6 +648,40 @@ impl Nv12Converter {
         Ok(Some(slot_index))
     }
 
+    /// 空闲时回收尾部多余槽位，至少保留 `target` 张纹理。
+    ///
+    /// 调用方必须保证被回收槽位已不再被编码器引用，且 `last_slot` 不在回收
+    /// 范围内（否则静帧复送会失去当前画面）。返回实际回收的张数。
+    pub fn shrink_to(&mut self, target: usize) -> Result<usize, Nv12ConverterError> {
+        let target = target.max(1).min(self.slots.len());
+        let mut removed = 0usize;
+        while self.slots.len() > target {
+            let slot_index = self.slots.len() - 1;
+            if self.last_slot == Some(slot_index) {
+                break;
+            }
+            self.wait_slot_idle(slot_index)?;
+            self.slots.pop();
+            removed += 1;
+        }
+        if self.next_slot >= self.slots.len() {
+            self.next_slot = 0;
+        }
+        if self.last_slot.is_some_and(|slot| slot >= self.slots.len()) {
+            // 防御性兜底：正常调用方不会回收 last_slot，真遇到时清掉避免越界。
+            self.last_slot = None;
+        }
+        if removed > 0 {
+            tracing::info!(
+                removed,
+                slots = self.slots.len(),
+                max_slots = MAX_OUTPUT_SLOT_COUNT,
+                "NV12 输出纹理池空闲缩容"
+            );
+        }
+        Ok(removed)
+    }
+
     /// 复用槽位前等待它上一次的 GPU 写入完成。
     fn wait_slot_idle(&mut self, slot_index: usize) -> Result<(), Nv12ConverterError> {
         if !self.slots[slot_index].fence_pending {

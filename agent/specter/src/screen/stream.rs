@@ -40,7 +40,7 @@ use super::gdi_capture::{GdiCapture, GdiCaptureError};
 use super::mf_encoder::{
     DEFAULT_BITRATE_BPS, DEFAULT_FPS, EncodedPacket, MfEncoderConfig, MfEncoderError,
 };
-use super::nv12_converter::{Nv12Converter, Nv12ConverterError};
+use super::nv12_converter::{INITIAL_OUTPUT_SLOT_COUNT, Nv12Converter, Nv12ConverterError};
 use super::nv12_cpu_converter::{Nv12CpuConverter, Nv12CpuError, nv12_buffer_len};
 use super::stream_idle::{AMF_REPEAT_LIMIT, H264_REPEAT_LIMIT, StaticRefreshPacer};
 use super::stream_rebuild::RebuildBackoff;
@@ -65,10 +65,10 @@ pub const MAX_ACQUIRE_WAIT_MS: u32 = 100;
 /// 说明当前驱动与这套调用方式不兼容，必须整条管道重建并降级。
 const HARDWARE_STALL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// 零拷贝硬件直通连续吐出脏包（无 Annex-B 起始码）且零有效出帧时的快速降级阈值。
+/// 零拷贝硬件直通脏包降级阈值。
 ///
-/// 部分驱动直读 D3D11 纹理会持续输出全 0xFF 样本；累计 5 帧即可判定零拷贝不兼容，
-/// 无需傻等 5 秒超时，立即退回 NV12 回读硬件编码。
+/// 首帧阶段（尚无有效码流）累计 5 个垃圾输出，或运行中途连续 5 个垃圾输出
+/// 即可判定零拷贝不兼容，无需傻等 5 秒超时，立即退回 NV12 回读硬件编码。
 const ZERO_COPY_GARBAGE_FALLBACK_THRESHOLD: u64 = 5;
 
 /// 零拷贝槽位被判定为「编码器仍持有」的最长等待时间。
@@ -78,6 +78,21 @@ const ZERO_COPY_GARBAGE_FALLBACK_THRESHOLD: u64 = 5;
 /// 输出事件。继续等待会在槽位耗尽后永久丢帧，因此超时后直接降级到 NV12 回读
 /// 硬件编码，避免已出过帧后看门狗不再触发的静默卡死。
 const ZERO_COPY_SLOT_STALL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 零拷贝自动降级后首次重试恢复的间隔。
+const ZERO_COPY_RETRY_BASE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// 零拷贝连续重试失败时退避时长的上限。
+const ZERO_COPY_RETRY_MAX_INTERVAL: Duration = Duration::from_secs(600);
+
+/// 重试退避最多翻倍的次数（60s × 2^4 = 960s，再被上限钳到 600s）。
+const ZERO_COPY_RETRY_BACKOFF_SHIFT_MAX: u32 = 4;
+
+/// 零拷贝重试成功后保持健康多久才清零退避计数。
+const ZERO_COPY_STABLE_RESET_INTERVAL: Duration = Duration::from_secs(300);
+
+/// NV12 输出池扩容后保持空闲多久才尝试回收多余纹理。
+const NV12_POOL_IDLE_SHRINK_INTERVAL: Duration = Duration::from_secs(30);
 
 /// DXGI 重绑连续失败多少次后，尝试切换到 WGC 采集后端。
 ///
@@ -360,6 +375,51 @@ fn rotation_swaps_dimensions(rotation: DXGI_MODE_ROTATION) -> bool {
 /// 抽成纯函数便于单测覆盖起点为空、刚等待、刚好到期和超时几种情况。
 fn slot_wait_timed_out(busy_since: Option<Instant>, now: Instant, timeout: Duration) -> bool {
     busy_since.is_some_and(|since| now.saturating_duration_since(since) >= timeout)
+}
+
+/// 判断零拷贝硬件输出是否已进入需要降级的脏包状态。
+///
+/// 首帧阶段看累计垃圾数；运行中途只看连续垃圾数，避免偶发单个坏样本误触发。
+fn zero_copy_garbage_should_fallback(
+    emitted_packets: u64,
+    garbage_outputs: u64,
+    consecutive_garbage_outputs: u64,
+) -> bool {
+    (emitted_packets == 0 && garbage_outputs >= ZERO_COPY_GARBAGE_FALLBACK_THRESHOLD)
+        || consecutive_garbage_outputs >= ZERO_COPY_GARBAGE_FALLBACK_THRESHOLD
+}
+
+/// 按连续失败次数计算零拷贝重试退避：60s、120s、240s...，封顶 600s。
+fn zero_copy_retry_delay(attempts: u32) -> Duration {
+    // 测试构建可用环境变量缩短重试间隔，便于故障注入验证完整状态机。
+    #[cfg(test)]
+    if let Some(ms) = std::env::var("SPECTER_TEST_ZERO_COPY_RETRY_MS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+    {
+        return Duration::from_millis(ms);
+    }
+    let shift = attempts.saturating_sub(1).min(ZERO_COPY_RETRY_BACKOFF_SHIFT_MAX);
+    ZERO_COPY_RETRY_BASE_INTERVAL.saturating_mul(1u32 << shift).min(ZERO_COPY_RETRY_MAX_INTERVAL)
+}
+
+/// NV12 输出池空闲缩容的等待时长；测试构建支持用环境变量缩短。
+fn nv12_pool_idle_shrink_interval() -> Duration {
+    #[cfg(test)]
+    if let Some(ms) = std::env::var("SPECTER_TEST_NV12_SHRINK_MS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+    {
+        return Duration::from_millis(ms);
+    }
+    NV12_POOL_IDLE_SHRINK_INTERVAL
+}
+
+/// 计算空闲缩池后至少保留的槽位数：不低于初始值，也不能回收当前静帧槽位。
+fn nv12_pool_shrink_target(current: usize, initial: usize, last_slot: usize) -> usize {
+    initial.max(last_slot.saturating_add(1)).min(current)
 }
 
 /// 窗口内编码吞吐是否达标。
@@ -660,6 +720,14 @@ impl FrameConverter {
         match self {
             Self::Gpu(converter) => converter.grow_slot(),
             Self::Cpu(_) => Ok(None),
+        }
+    }
+
+    /// 空闲回收尾部多余 GPU 输出纹理；CPU 路径没有纹理池。
+    fn shrink_slots(&mut self, target: usize) -> Result<usize, Nv12ConverterError> {
+        match self {
+            Self::Gpu(converter) => converter.shrink_to(target),
+            Self::Cpu(_) => Ok(0),
         }
     }
     /// 把 DXGI 抓到的 BGRA 纹理转成 NV12；仅 GPU 路径可用。
@@ -981,6 +1049,14 @@ pub struct ScreenStreamer {
     ///
     /// 用于识别驱动丢失输出事件导致的槽位永久占用，超时后降级到 CPU 回读。
     zero_copy_slot_busy_since: Option<Instant>,
+    /// 零拷贝自动降级后，下一次尝试恢复显存直通的时刻；`Some` 表示自动回退等待中。
+    zero_copy_retry_at: Option<Instant>,
+    /// 零拷贝自动降级/重试失败的连续次数，用于指数退避。
+    zero_copy_retry_attempts: u32,
+    /// 零拷贝重试成功后开始保持健康的时刻；稳定足够久后清零退避计数。
+    zero_copy_recovered_at: Option<Instant>,
+    /// NV12 输出池最近一次扩容或进入缩容观察的时刻；用于空闲回收。
+    last_pool_growth_at: Option<Instant>,
     /// 静帧复送节拍器；模型对齐 rustdesk `static_refresh`。
     static_refresh: StaticRefreshPacer,
     /// 当前管道的目标帧率，单位 fps；用于编码器配置与吞吐健康线。
@@ -1224,6 +1300,8 @@ impl ScreenStreamer {
             recommended_bitrate_bps(converter.width(), converter.height(), target_fps);
 
         let now = Instant::now();
+        let initial_pool_growth_at =
+            (converter.slot_count() > INITIAL_OUTPUT_SLOT_COUNT).then_some(now);
         Ok(Self {
             capture,
             converter,
@@ -1245,6 +1323,10 @@ impl ScreenStreamer {
             last_slot: None,
             slot_last_submit_serial: Vec::new(),
             zero_copy_slot_busy_since: None,
+            zero_copy_retry_at: None,
+            zero_copy_retry_attempts: 0,
+            zero_copy_recovered_at: None,
+            last_pool_growth_at: initial_pool_growth_at,
             static_refresh,
             target_fps,
             // 目标帧间隔按初始化帧率给值，主循环每轮也会通过 `set_target_interval` 同步。
@@ -1413,6 +1495,12 @@ impl ScreenStreamer {
             return Ok(Vec::new());
         }
 
+        // 零拷贝自动降级到点后尝试恢复直通；恢复后的稳定窗口清零退避；
+        // 输出纹理池按需扩容后若长期空闲，回收尾部多余纹理。
+        self.maybe_retry_zero_copy()?;
+        self.reset_zero_copy_retry_backoff_if_stable();
+        self.maybe_shrink_nv12_pool();
+
         // 自适应码率与分辨率：根据上一个窗口的发送失败/丢帧/背压情况
         // 先决定是否降分辨率，再决定是否升降码率。码率与分辨率都只能在
         // 编码器/转换器创建时写入，所以真正变更时走「重建对应组件」，
@@ -1435,8 +1523,11 @@ impl ScreenStreamer {
         // - 若当前是 D3D11 显存零拷贝直通，先降级到 NV12 CPU 回读硬件编码（仍保 GPU 加速）；
         // - 若已经是回读硬件编码仍无输出，再退回纯软件编码兜底。
         let zero_copy_garbage = self.encoder.is_zero_copy_hardware()
-            && self.emitted_packets == 0
-            && self.encoder.garbage_outputs() >= ZERO_COPY_GARBAGE_FALLBACK_THRESHOLD;
+            && zero_copy_garbage_should_fallback(
+                self.emitted_packets,
+                self.encoder.garbage_outputs(),
+                self.encoder.consecutive_garbage_outputs(),
+            );
         let zero_copy_slot_stalled = self.encoder.is_zero_copy_hardware()
             && slot_wait_timed_out(
                 self.zero_copy_slot_busy_since,
@@ -1453,11 +1544,12 @@ impl ScreenStreamer {
                     encoder = self.encoder.encoder_name(),
                     submitted = self.submitted_frames,
                     garbage = self.encoder.garbage_outputs(),
+                    consecutive_garbage = self.encoder.consecutive_garbage_outputs(),
                     slot_stalled = zero_copy_slot_stalled,
-                    "硬件零拷贝直通无有效输出或槽位超时，自动回退到 NV12 回读硬件编码"
+                    "硬件零拷贝直通脏包或槽位超时，自动回退到 NV12 回读硬件编码"
                 );
-                self.force_cpu_input_hardware = true;
                 self.submitted_frames = 0;
+                self.schedule_zero_copy_retry();
                 self.rebuild_pipeline_components(false)?;
             } else {
                 warn!(
@@ -1467,6 +1559,7 @@ impl ScreenStreamer {
                     "硬件编码器长时间无输出，切换到软件编码"
                 );
                 self.rebuild_pipeline(true)?;
+                self.clear_zero_copy_retry();
             }
         }
 
@@ -1638,6 +1731,7 @@ impl ScreenStreamer {
                 self.converter.grow_slot().map_err(ScreenStreamError::Convert)?
         {
             debug!(new_slot, slots = self.converter.slot_count(), "零拷贝输出纹理池按需扩容");
+            self.last_pool_growth_at = Some(Instant::now());
             zero_copy_slot_busy = false;
         }
         if zero_copy_slot_busy {
@@ -1936,6 +2030,135 @@ impl ScreenStreamer {
     fn clear_slot_submission_tracking(&mut self) {
         self.slot_last_submit_serial.clear();
         self.zero_copy_slot_busy_since = None;
+        self.last_pool_growth_at = if self.converter.slot_count() > INITIAL_OUTPUT_SLOT_COUNT {
+            Some(Instant::now())
+        } else {
+            None
+        };
+    }
+
+    /// 记录一次零拷贝自动降级，并按指数退避安排下一次恢复尝试。
+    fn schedule_zero_copy_retry(&mut self) {
+        self.force_cpu_input_hardware = true;
+        self.zero_copy_retry_attempts = self.zero_copy_retry_attempts.saturating_add(1);
+        let delay = zero_copy_retry_delay(self.zero_copy_retry_attempts);
+        self.zero_copy_retry_at = Some(Instant::now() + delay);
+        self.zero_copy_recovered_at = None;
+        info!(
+            attempts = self.zero_copy_retry_attempts,
+            retry_in_secs = delay.as_secs(),
+            "已安排零拷贝自动重试"
+        );
+    }
+
+    /// 清零零拷贝自动重试状态（切到软件/非 DXGI 兜底，或确认无法恢复时）。
+    fn clear_zero_copy_retry(&mut self) {
+        self.zero_copy_retry_at = None;
+        self.zero_copy_retry_attempts = 0;
+        self.zero_copy_recovered_at = None;
+    }
+
+    /// 到点后自动尝试从 CPU 回读恢复为零拷贝硬件直通。
+    fn maybe_retry_zero_copy(&mut self) -> Result<(), ScreenStreamError> {
+        let Some(retry_at) = self.zero_copy_retry_at else {
+            return Ok(());
+        };
+        if Instant::now() < retry_at {
+            return Ok(());
+        }
+        if !self.force_cpu_input_hardware
+            || !self.encoder.is_hardware()
+            || !matches!(self.capture, CaptureBackend::Dxgi(_))
+        {
+            self.clear_zero_copy_retry();
+            return Ok(());
+        }
+        info!(attempts = self.zero_copy_retry_attempts, "零拷贝自动重试：尝试恢复显存直通硬件编码");
+        self.force_cpu_input_hardware = false;
+        self.submitted_frames = 0;
+        self.zero_copy_retry_at = None;
+        match self.rebuild_pipeline_components(false) {
+            Ok(()) => {
+                if self.encoder.is_zero_copy_hardware() {
+                    info!("零拷贝自动重试成功，已恢复显存直通");
+                    self.zero_copy_recovered_at = Some(Instant::now());
+                } else {
+                    info!("零拷贝自动重试后仍为回读模式（可能被强制开关固定），停止自动重试");
+                    self.clear_zero_copy_retry();
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.force_cpu_input_hardware = true;
+                self.schedule_zero_copy_retry();
+                warn!(%error, "零拷贝自动重试重建失败，稍后重试");
+                Ok(())
+            }
+        }
+    }
+
+    /// 零拷贝重试成功后连续稳定一段时间，清零重试退避计数。
+    fn reset_zero_copy_retry_backoff_if_stable(&mut self) {
+        let Some(recovered_at) = self.zero_copy_recovered_at else {
+            return;
+        };
+        if !self.encoder.is_zero_copy_hardware() {
+            self.zero_copy_recovered_at = None;
+        } else if recovered_at.elapsed() >= ZERO_COPY_STABLE_RESET_INTERVAL {
+            self.zero_copy_recovered_at = None;
+            self.zero_copy_retry_attempts = 0;
+        }
+    }
+
+    /// 零拷贝输出池扩容后若长期空闲，回收尾部不再被编码器引用的多余纹理。
+    fn maybe_shrink_nv12_pool(&mut self) {
+        let current = self.converter.slot_count();
+        if current <= INITIAL_OUTPUT_SLOT_COUNT {
+            self.last_pool_growth_at = None;
+            return;
+        }
+        let Some(grown_at) = self.last_pool_growth_at else {
+            return;
+        };
+        if grown_at.elapsed() < nv12_pool_idle_shrink_interval() {
+            return;
+        }
+        let last_slot = self.last_slot.unwrap_or(0);
+        let target = nv12_pool_shrink_target(current, INITIAL_OUTPUT_SLOT_COUNT, last_slot);
+        if target >= current {
+            self.last_pool_growth_at = Some(Instant::now());
+            return;
+        }
+        let completed = self.encoder.completed_frames();
+        let any_in_flight = (target..current).any(|slot| {
+            self.slot_last_submit_serial
+                .get(slot)
+                .copied()
+                .is_some_and(|serial| serial != 0 && serial > completed)
+        });
+        if any_in_flight {
+            self.last_pool_growth_at = Some(Instant::now());
+            return;
+        }
+        match self.converter.shrink_slots(target) {
+            Ok(removed) if removed > 0 => {
+                info!(
+                    before = current,
+                    after = self.converter.slot_count(),
+                    removed,
+                    "NV12 输出纹理池空闲回收"
+                );
+                self.last_pool_growth_at =
+                    (self.converter.slot_count() > INITIAL_OUTPUT_SLOT_COUNT).then(Instant::now);
+            }
+            Ok(_) => {
+                self.last_pool_growth_at = Some(Instant::now());
+            }
+            Err(error) => {
+                debug!(%error, "NV12 输出纹理池空闲回收失败，稍后重试");
+                self.last_pool_growth_at = Some(Instant::now());
+            }
+        }
     }
     /// 桌面复制会话失效后的恢复流程。
     ///
@@ -2490,6 +2713,7 @@ impl ScreenStreamer {
         self.clear_slot_submission_tracking();
         // 旧队列属于旧尺寸/旧参考链，继续发会让接收端花屏。
         self.reset_after_session_resume();
+        self.clear_zero_copy_retry();
 
         info!(
             width = self.converter.width(),
@@ -3349,6 +3573,19 @@ mod tests {
             interval.as_millis().clamp(1, u128::from(SMOKE_ACQUIRE_WAIT_MAX_MS)) as u32;
         let started = Instant::now();
         let deadline = started + Duration::from_secs(smoke_secs);
+        // 测试构建：可选在开流前预扩容若干槽位，配合缩短的缩容间隔验证空闲回收。
+        if let Some(extra_slots) = std::env::var("SPECTER_TEST_PREGROW_SLOTS")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<usize>().ok())
+            .filter(|count| (1..=10).contains(count))
+        {
+            for _ in 0..extra_slots {
+                if streamer.converter.grow_slot().expect("预扩容不应失败").is_none() {
+                    break;
+                }
+            }
+            streamer.last_pool_growth_at = Some(Instant::now());
+        }
         let mut next_tick = started;
         let mut frames = 0usize;
         let mut bytes_out = 0u64;
@@ -3537,5 +3774,30 @@ mod tests {
             now + ZERO_COPY_SLOT_STALL_TIMEOUT,
             ZERO_COPY_SLOT_STALL_TIMEOUT
         ));
+    }
+
+    /// 脏包降级：首帧看累计，运行中途看连续垃圾数，单个坏样本不误判。
+    #[test]
+    fn zero_copy_garbage_fallback_covers_initial_and_midstream() {
+        assert!(!zero_copy_garbage_should_fallback(0, 4, 4));
+        assert!(zero_copy_garbage_should_fallback(0, 5, 5));
+        assert!(!zero_copy_garbage_should_fallback(10, 100, 4));
+        assert!(zero_copy_garbage_should_fallback(10, 100, 5));
+    }
+
+    /// 零拷贝重试退避按次数翻倍并在上限封顶。
+    #[test]
+    fn zero_copy_retry_delay_backs_off_and_caps() {
+        assert_eq!(zero_copy_retry_delay(1), ZERO_COPY_RETRY_BASE_INTERVAL);
+        assert_eq!(zero_copy_retry_delay(2), ZERO_COPY_RETRY_BASE_INTERVAL * 2);
+        assert_eq!(zero_copy_retry_delay(100), ZERO_COPY_RETRY_MAX_INTERVAL);
+    }
+
+    /// 空闲缩池目标不能低于初始值，也不能回收当前静帧槽位。
+    #[test]
+    fn nv12_shrink_target_keeps_initial_and_last_slot() {
+        assert_eq!(nv12_pool_shrink_target(4, 1, 0), 1);
+        assert_eq!(nv12_pool_shrink_target(4, 1, 2), 3);
+        assert_eq!(nv12_pool_shrink_target(2, 1, 5), 2);
     }
 }
