@@ -230,6 +230,10 @@ python automatic-test/screen_udp_acceptance.py parse `
   1. JSON tracing（字段在 `fields` 下或顶层）；
   2. pretty 文本（`时间 级别 target: 消息 key=value ...`）；
   3. Rust Debug 形式 `ChannelStats { ... }`。
+
+  统计来源除完整 `ChannelStats` 与旧 hub `screen stream stats` 外，也识别当前 core 的
+  `screen frame sink stats`（`received` / `stored` / `malformed` / `fps`），用其 `fps`
+  作为帧率兜底；该行不含通道层丢帧字段，丢帧率会标记为不可用。
 - 若出现 hub 级 `screen stream stats`（实现位于 `core/src/screen_udp.rs`）；
   完整 `ChannelStats` 逐字段日志落地后，
   脚本无需修改即可自动使用通道层指标。

@@ -352,6 +352,10 @@ def parse_log_text(text: str, agent_id: str | None) -> tuple[list[Snapshot], lis
         kind: str | None = None
         if any(name in numeric_fields for name in CHANNEL_CORE_FIELDS):
             kind = "channel"
+        elif "screen frame sink stats" in lower:
+            # core/src/frame_sink.rs 每 5 秒打印的帧汇统计：带 fps，但只有
+            # received/stored/malformed，没有通道层丢帧字段；按 hub 口径取 fps。
+            kind = "hub"
         elif "screen stream stats" in lower or (
             "fps" in numeric_fields
             and (
@@ -689,7 +693,7 @@ def source_label(source: object) -> str:
     mapping = {
         "channel_delta": "ChannelStats 累计量差分",
         "channel": "ChannelStats 累计值",
-        "hub": "hub 级 fps 均值",
+        "hub": "帧汇/hub 级 fps 均值",
         "hub_proxy": "hub 代理近似值",
         "unavailable": "不可用",
     }
@@ -761,7 +765,9 @@ def render_markdown(result: dict[str, object]) -> str:
     lines += ["## 统计摘要", "", "| 指标 | 值 |", "| --- | --- |"]
     lines.append(f"| 快照总数 | {summary['snapshot_count']} |")
     lines.append(f"| 通道快照（ChannelStats） | {summary['channel_snapshot_count']} |")
-    lines.append(f"| hub 快照（screen stream stats） | {summary['hub_snapshot_count']} |")
+    lines.append(
+        f"| hub 快照（screen stream stats / frame sink stats） | {summary['hub_snapshot_count']} |"
+    )
     lines.append(f"| 观测时长 | {format_number(summary['observed_span_seconds'])} 秒 |")
     lines.append(
         f"| 平均帧率 | {format_number(summary['avg_fps'])} fps"
@@ -865,6 +871,9 @@ def render_markdown(result: dict[str, object]) -> str:
         "- `ChannelStats` 全部为会话内累计值，`frames_delivered` 含 FEC 救回的帧。",
         "- 若日志包含 hub 级 `screen stream stats`，字段为 "
         "`sent` / `dropped_no_subscriber` / `dropped_lagged` / `malformed` / `fps`。",
+        "- 若日志包含 `screen frame sink stats`（core 帧汇统计），字段为 "
+        "`received` / `stored` / `malformed` / `fps`；只用于帧率兜底，"
+        "不含通道层丢帧率。",
         "- 若日志未包含完整 `ChannelStats`，FEC/NACK/重传/IDR 指标会显示为不可用；"
         "此时帧率/丢帧率来自 hub 统计，报告中已标注来源。",
         "- 桌面静止时编码器会主动降帧（见 `docs/test-plan.md` 10.5），"
