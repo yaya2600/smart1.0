@@ -71,6 +71,13 @@ pub const SCREEN_NACK_LARGE_FRAME_MAX_ROUNDS: u8 = 2;
 /// 单块帧的分片上限；超过它按多 FEC 块大帧处理。
 pub const SCREEN_REASSEMBLY_SINGLE_BLOCK_SHARDS: u16 = 255;
 
+/// 允许帧序号乱序到达的最大帧数差。
+///
+/// 链路抖动会让相邻帧首片互换先后；若见到 k 帧就把 k-1 帧一律判陈旧，
+/// 3% 丢包 + 200ms RTT 抖动下会整帧丢弃。4 帧（60fps 约 67ms、30fps
+/// 约 133ms）覆盖相邻帧乱序，同时仍挡住真正迟到的旧帧与 NACK 回包。
+pub const SCREEN_REASSEMBLY_REORDER_TOLERANCE_FRAMES: u32 = 4;
+
 /// 大帧解码时限按分片数追加的预算，单位微秒/片。
 ///
 /// 1020 片追加约 612 ms（总时限约 642 ms），避免大关键帧还在陆续到达时
@@ -222,6 +229,12 @@ pub enum IngestOutcome {
     Accepted,
     /// 这一片正好补齐整帧，`FrameShards` 就是完整帧。
     Complete(FrameShards),
+    /// 已过 30 ms 解码时限后又补到新分片，缺口缩小，可再试一次 FEC。
+    ///
+    /// 抖动链路上首轮 FEC 可能因个别分片晚到而失败；后续分片在
+    /// 200 ms 丢弃窗口内陆续到达时，每缩小一次缺口就重试解码，
+    /// 不必等到整帧收齐或 NACK 回包。
+    RetryDeadline(FrameShards),
     /// 这一片之前已经收到过，直接忽略。
     Duplicate,
     /// 本片被拒绝，`FrameShards` 未受影响。
@@ -270,6 +283,11 @@ struct PendingFrame {
     received: usize,
     /// 是否已经上报过 30 ms 解码时限事件。
     deadline_reported: bool,
+    /// 过时限后最近一次交给 FEC 解码时的缺失片数。
+    ///
+    /// 只有缺口比它更小才再次发出 [`IngestOutcome::RetryDeadline`]，
+    /// 避免每个迟到分片都重复克隆整帧快照。
+    last_retry_missing: usize,
     /// 已发出的 NACK 轮数。
     nack_rounds: u8,
     /// 已收集分片的载荷字节数，用于单 agent 字节预算核算。
@@ -335,9 +353,10 @@ impl FrameReassembler {
 
         if let Some(newest) = self.newest_seq
             && frame_seq < newest
+            && newest.saturating_sub(frame_seq) > SCREEN_REASSEMBLY_REORDER_TOLERANCE_FRAMES
             && !self.pending.contains_key(&frame_seq)
         {
-            // 迟到的旧帧：对应的显示时机已经过去，收它没有意义。
+            // 落后超过乱序容忍窗口的旧帧：显示时机已经过去，收它没有意义。
             return IngestOutcome::Rejected(ReassemblyError::StaleFrame { frame_seq, newest });
         }
 
@@ -372,6 +391,7 @@ impl FrameReassembler {
                     shards: vec![None; usize::from(frag_cnt)],
                     received: 0,
                     deadline_reported: false,
+                    last_retry_missing: 0,
                     nack_rounds: 0,
                     bytes: 0,
                 },
@@ -414,6 +434,14 @@ impl FrameReassembler {
             return IngestOutcome::Complete(done.snapshot(frame_seq));
         }
 
+        if pending.deadline_reported {
+            let missing = pending.shards.len().saturating_sub(pending.received);
+            if missing < pending.last_retry_missing {
+                pending.last_retry_missing = missing;
+                return IngestOutcome::RetryDeadline(pending.snapshot(frame_seq));
+            }
+        }
+
         IngestOutcome::Accepted
     }
 
@@ -437,6 +465,7 @@ impl FrameReassembler {
             }
             if age_us >= frame_decode_deadline_us(pending.frag_cnt) && !pending.deadline_reported {
                 pending.deadline_reported = true;
+                pending.last_retry_missing = pending.shards.len().saturating_sub(pending.received);
                 events.push(AssemblyEvent::Deadline(pending.snapshot(frame_seq)));
             }
         }
@@ -640,6 +669,22 @@ mod tests {
     }
 
     #[test]
+    fn late_fragment_after_deadline_requests_fec_retry() {
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(5, 0, 3, false, &payload_for(0), 0);
+        let deadline = reasm.poll(SCREEN_FRAME_DECODE_DEADLINE_US);
+        assert!(matches!(deadline.as_slice(), [AssemblyEvent::Deadline(_)]));
+
+        // 过时限后补到新片：缺口从 2 缩到 1，应再给 FEC 一次机会。
+        let outcome = reasm.ingest(5, 1, 3, false, &payload_for(1), 40_000);
+        let IngestOutcome::RetryDeadline(shards) = outcome else {
+            panic!("expected RetryDeadline, got {outcome:?}");
+        };
+        assert_eq!(shards.missing_count(), 1);
+        assert_eq!(reasm.pending_frames(), 1);
+    }
+
+    #[test]
     fn late_fragment_after_deadline_still_completes() {
         let mut reasm = FrameReassembler::new();
         reasm.ingest(1, 0, 2, false, &payload_for(0), 0);
@@ -650,14 +695,29 @@ mod tests {
     }
 
     #[test]
-    fn rejects_stale_frame_sequence() {
+    fn accepts_adjacent_frame_reordering_within_tolerance() {
         let mut reasm = FrameReassembler::new();
         reasm.ingest(10, 0, 2, false, &payload_for(0), 0);
 
+        // 抖动链路上相邻帧首片互换先后很常见，不能整帧判陈旧。
         let outcome = reasm.ingest(9, 1, 2, false, &payload_for(1), 0);
+        assert!(matches!(outcome, IngestOutcome::Accepted));
+        assert_eq!(reasm.pending_frames(), 2);
+    }
+
+    #[test]
+    fn rejects_stale_frame_sequence_beyond_tolerance() {
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(10, 0, 2, false, &payload_for(0), 0);
+
+        let stale_seq = 10 - SCREEN_REASSEMBLY_REORDER_TOLERANCE_FRAMES - 1;
+        let outcome = reasm.ingest(stale_seq, 1, 2, false, &payload_for(1), 0);
         assert_eq!(
             outcome,
-            IngestOutcome::Rejected(ReassemblyError::StaleFrame { frame_seq: 9, newest: 10 })
+            IngestOutcome::Rejected(ReassemblyError::StaleFrame {
+                frame_seq: stale_seq,
+                newest: 10
+            })
         );
     }
 
@@ -863,7 +923,7 @@ mod tests {
         let events = reasm.poll(SCREEN_FRAME_DROP_TIMEOUT_US);
         assert_eq!(events, vec![AssemblyEvent::Dropped { frame_seq: 9, missing: 3 }]);
         assert_eq!(reasm.pending_frames(), 0);
-        // 丢弃后 newest_seq 仍保留：迟到旧帧仍会被判 StaleFrame。
+        // 丢弃后 newest_seq 仍保留，供乱序窗口判断是否还有更旧帧可收。
         assert_eq!(reasm.newest_seq(), Some(9));
     }
 }

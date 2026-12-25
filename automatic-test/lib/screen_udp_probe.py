@@ -10,7 +10,10 @@ SmartLink 的 2601 之间插一个本机 UDP 中继，暂停时双向丢包但�
 from __future__ import annotations
 
 import base64
+import heapq
 import json
+import random
+import select
 import socket
 import threading
 import time
@@ -24,8 +27,8 @@ SCREEN_UDP_PORT = 2601
 #: core/src/frame_sink.rs:88 的统计日志消息，5 秒一条。
 STATS_MESSAGE = "screen frame sink stats"
 
-#: 中继线程的收包轮询粒度，单位秒；决定 close() 的响应速度。
-_RELAY_POLL_SECS = 0.2
+#: 中继线程的 select 轮询上限，单位秒；决定延迟包出队与 close() 的响应速度。
+_RELAY_POLL_SECS = 0.02
 #: 统计采样的轮询间隔，单位秒；日志每 5 秒一条，0.5 秒足够及时。
 _STATS_POLL_SECS = 0.5
 #: 日志文件 mtime 容差，单位秒；抵消文件系统时间戳精度。
@@ -41,33 +44,92 @@ def screen_payload(host: str, port: int = RELAY_PORT) -> str:
     return base64.b64encode(body + raw).decode("ascii")
 
 
+def _validate_impairment(delay_ms: float, jitter_ms: float, loss_rate: float) -> None:
+    """校验链路损伤参数；构造与动态更新共用同一套边界。"""
+    if delay_ms < 0 or jitter_ms < 0:
+        raise ValueError("延迟与抖动不能为负")
+    if not 0.0 <= loss_rate <= 1.0:
+        raise ValueError(f"丢包率必须在 [0, 1] 内: {loss_rate}")
+
+
 class UdpRelay:
-    """单个 UDP socket 的双向中继，可暂停。
+    """单个 UDP socket 的双向中继，可暂停，可注入延迟/抖动/丢包。
 
     拓扑：agent -> 127.0.0.1:2607（本中继）-> 127.0.0.1:2601（应用）；
     应用回包从 2601 发到中继的 2607，再转回最近一次发来数据的 agent 地址。
-    暂停时仍然 recvfrom，只是不 sendto，防止内核接收缓冲堆满后恢复瞬移。
+    暂停时仍然收包，只是不转发，防止内核接收缓冲堆满后恢复瞬移。
+
+    损伤参数在构造时或 ``set_impairment`` 中设置：``delay_ms`` 是单方向
+    基础延迟，``jitter_ms`` 在 ``±jitter_ms`` 内均匀抖动，``loss_rate`` 是
+    单方向随机丢包比例，``seed`` 固定随机序列便于复现。双向各 100ms 延迟
+    叠加约 200ms RTT；延迟包用最小堆按到期时间出队，不阻塞收包线程。
     """
 
-    def __init__(self, listen_port: int = RELAY_PORT, target_port: int = SCREEN_UDP_PORT):
+    def __init__(
+        self,
+        listen_port: int = RELAY_PORT,
+        target_port: int = SCREEN_UDP_PORT,
+        *,
+        delay_ms: float = 0.0,
+        jitter_ms: float = 0.0,
+        loss_rate: float = 0.0,
+        seed: int | None = None,
+    ):
+        # 先校验参数再建 socket，非法构造不能泄漏已绑定的端口。
+        _validate_impairment(delay_ms, jitter_ms, loss_rate)
         self._target = ("127.0.0.1", target_port)
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.bind(("127.0.0.1", listen_port))
-        self._sock.settimeout(_RELAY_POLL_SECS)
+        self._sock.setblocking(False)
         self._paused = threading.Event()
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._agent_addr: tuple[str, int] | None = None
         self._thread: threading.Thread | None = None
-        #: 累计转发计数，供断言证明暂停期间确实没有转发。
+        # 延迟出队队列：(到期 monotonic 秒, 递增序号, 数据, 目标地址, 是否 agent 发来)。
+        self._pending: list[tuple[float, int, bytes, tuple[str, int], bool]] = []
+        self._pending_seq = 0
+        self._rng = random.Random()
+        self._delay_s = 0.0
+        self._jitter_s = 0.0
+        self._loss_rate = 0.0
+        self.set_impairment(
+            delay_ms=delay_ms, jitter_ms=jitter_ms, loss_rate=loss_rate, seed=seed
+        )
+        #: 累计转发计数，供断言证明暂停期间确实没有转发，或损伤阶段确有流量。
         self.forwarded_from_agent = 0
         self.forwarded_to_agent = 0
+        #: 因注入丢包而丢弃的计数；暂停造成的丢弃不计入这里。
+        self.dropped_from_agent = 0
+        self.dropped_to_agent = 0
 
     @property
     def agent_addr(self) -> tuple[str, int] | None:
         """最近一次发来数据的 agent 地址；暂停时保留，恢复后继续用。"""
         with self._lock:
             return self._agent_addr
+
+    @property
+    def local_port(self) -> int:
+        """实际绑定的监听端口；传 0 时由系统分配，供单测取回。"""
+        return int(self._sock.getsockname()[1])
+
+    def set_impairment(
+        self,
+        *,
+        delay_ms: float = 0.0,
+        jitter_ms: float = 0.0,
+        loss_rate: float = 0.0,
+        seed: int | None = None,
+    ) -> None:
+        """更新链路损伤参数；传默认值即恢复为无损伤直通。"""
+        _validate_impairment(delay_ms, jitter_ms, loss_rate)
+        with self._lock:
+            self._delay_s = delay_ms / 1000.0
+            self._jitter_s = jitter_ms / 1000.0
+            self._loss_rate = loss_rate
+            if seed is not None:
+                self._rng = random.Random(seed)
 
     def start(self) -> None:
         """起后台转发线程；重复调用无副作用。"""
@@ -98,34 +160,88 @@ class UdpRelay:
 
     def _run(self) -> None:
         while not self._stop.is_set():
+            self._flush_due()
+            timeout = self._next_wait()
+            try:
+                readable, _, _ = select.select([self._sock], [], [], timeout)
+            except (OSError, ValueError):
+                # close() 关掉 socket 后 select 会抛错，正常退出。
+                return
+            if not readable:
+                continue
             try:
                 data, addr = self._sock.recvfrom(65535)
-            except socket.timeout:
+            except BlockingIOError:
                 continue
             except OSError:
-                # close() 关掉 socket 后 recvfrom 会抛错，正常退出。
-                return
-            paused = self._paused.is_set()
+                if self._stop.is_set():
+                    return
+                # Windows 上对端端口关闭时 recvfrom 可能返回 WSAECONNRESET；
+                # 与普通丢包一样忽略，继续下一轮。
+                continue
+            self._handle_datagram(data, addr)
+
+    def _next_wait(self) -> float:
+        """下一次 select 的超时：不超过轮询上限，并赶在最早延迟包到期前醒来。"""
+        with self._lock:
+            wait = _RELAY_POLL_SECS
+            if self._pending:
+                due = self._pending[0][0] - time.monotonic()
+                wait = min(wait, max(0.0, due))
+            return wait
+
+    def _handle_datagram(self, data: bytes, addr: tuple[str, int]) -> None:
+        with self._lock:
             if addr == self._target:
-                with self._lock:
-                    agent = self._agent_addr
-                if paused or agent is None:
-                    continue
-                try:
-                    self._sock.sendto(data, agent)
-                    self.forwarded_to_agent += 1
-                except OSError:
-                    continue
+                dest = self._agent_addr
+                if dest is None:
+                    return
+                from_agent = False
             else:
-                with self._lock:
-                    self._agent_addr = addr
-                if paused:
+                self._agent_addr = addr
+                dest = self._target
+                from_agent = True
+
+            if self._paused.is_set():
+                return
+            if self._loss_rate > 0.0 and self._rng.random() < self._loss_rate:
+                if from_agent:
+                    self.dropped_from_agent += 1
+                else:
+                    self.dropped_to_agent += 1
+                return
+
+            delay = self._delay_s
+            if self._jitter_s > 0.0:
+                delay += self._rng.uniform(-self._jitter_s, self._jitter_s)
+            if delay > 0.0:
+                self._pending_seq += 1
+                due = time.monotonic() + delay
+                heapq.heappush(self._pending, (due, self._pending_seq, data, dest, from_agent))
+                return
+            self._send(data, dest, from_agent)
+
+    def _flush_due(self) -> None:
+        """把已到期的延迟包按入队顺序发出去；暂停期间到期的包直接丢弃。"""
+        now = time.monotonic()
+        with self._lock:
+            while self._pending and self._pending[0][0] <= now:
+                _, _, data, dest, from_agent = heapq.heappop(self._pending)
+                if self._paused.is_set():
                     continue
-                try:
-                    self._sock.sendto(data, self._target)
-                    self.forwarded_from_agent += 1
-                except OSError:
-                    continue
+                self._send(data, dest, from_agent)
+
+    def _send(self, data: bytes, dest: tuple[str, int], from_agent: bool) -> None:
+        """发送一个包并累加对应方向的转发计数；调用方需持有 ``_lock``。"""
+        try:
+            self._sock.sendto(data, dest)
+        except OSError:
+            return
+        if from_agent:
+            self.forwarded_from_agent += 1
+        else:
+            self.forwarded_to_agent += 1
+
 
 
 class StatsProbe:

@@ -408,6 +408,17 @@ impl ScreenChannel {
         self.notes.clear();
         self.completed.clear();
         self.peer_dead_reported = false;
+        self.reset_idr_request_state();
+    }
+
+    /// 清除 IDR 请求的去重、次数与退避门控，不动重组表与重传缓冲。
+    ///
+    /// 只收帧、不发送视频帧的对端（teamserver）`next_send_seq` 恒为 0，
+    /// 同帧去重会让第二次丢帧永远发不出关键帧请求。此前调用方用完整
+    /// `reset` 绕过去重，却把在途重组帧与重传缓冲一起清空；在 200ms RTT
+    /// 链路上一次丢帧会连带扫掉十余帧在途分片，触发丢帧级联。丢帧恢复
+    /// 只应重置请求门控，不应重置整条通道。
+    pub fn reset_idr_request_state(&mut self) {
         self.last_idr_seq = None;
         self.idr_request_count = 0;
         self.next_idr_allowed_us = 0;
@@ -630,11 +641,21 @@ impl ScreenChannel {
                     IngestOutcome::Complete(shards) => {
                         self.handle_complete(shards, &mut actions);
                     }
+                    IngestOutcome::RetryDeadline(shards) => {
+                        // 首轮 FEC 失败后又在窗口内补到新片，缺口缩小就
+                        // 立刻重试解码；成功则按已交付帧标记，200 ms 后
+                        // 不再误报丢帧。
+                        self.handle_deadline(shards, &mut actions);
+                    }
                     IngestOutcome::Rejected(error) => {
                         self.stats.datagrams_rejected += 1;
-                        actions.push(ChannelAction::ProtocolError {
-                            error: ChannelError::Reassembly(error),
-                        });
+                        // 迟到旧片在 200ms RTT / 抖动链路上很常见，属于
+                        // 可预期的丢包尾音；静默计数，避免逐片 WARN 刷屏。
+                        if !matches!(error, ReassemblyError::StaleFrame { .. }) {
+                            actions.push(ChannelAction::ProtocolError {
+                                error: ChannelError::Reassembly(error),
+                            });
+                        }
                     }
                 }
             }
@@ -1173,7 +1194,9 @@ fn parse_nack(payload: &[u8]) -> Option<(u8, Vec<u16>)> {
 mod tests {
     use super::*;
     use crate::screen::keepalive::{SCREEN_KEEPALIVE_INTERVAL_US, SCREEN_KEEPALIVE_TIMEOUT_US};
-    use crate::screen::reassembly::SCREEN_FRAME_DECODE_DEADLINE_US;
+    use crate::screen::reassembly::{
+        SCREEN_FRAME_DECODE_DEADLINE_US, SCREEN_FRAME_DROP_TIMEOUT_US,
+    };
     use crate::screen::udp_header::SCREEN_UDP_HEADER_LEN;
 
     /// 收发两侧共用：同一个 agent_id + 同一把 32 字节会话密钥。
@@ -1599,6 +1622,60 @@ mod tests {
         assert_eq!(u32::from_be_bytes(raw), 0);
         // 包头 frame_seq 是当前下一帧序号（已发过 1 帧，所以是 1）。
         assert_eq!(header.frame_seq, 1);
+    }
+
+    #[test]
+    fn late_parity_shard_after_deadline_recovers_frame_via_fec_retry() {
+        let mut sender = ScreenChannel::new(AGENT_ID, &session_key(), T0).unwrap();
+        sender.send_frame(&frame_of(2048, 0x33), false, T0).unwrap();
+        let datagrams = sender.poll_outgoing();
+        assert_eq!(datagrams.len(), 4, "2048 B P 帧应为 2 数据片 + 2 校验片");
+
+        let mut receiver = make_channel();
+        // 只到第 0 片：数据片 1 与两片校验片都缺，30 ms 首轮 FEC 必然失败。
+        receiver.on_datagram(&datagrams[0], T0);
+        let deadline_actions = receiver.poll(T0 + SCREEN_FRAME_DECODE_DEADLINE_US);
+        assert!(first_frame(&deadline_actions).is_none());
+
+        // 40 ms 迟到的第 0 片校验片到达：缺 1 个数据片、正好有 1 片校验，
+        // 应在补齐这一步就重试 FEC 成功，而不是等到 200 ms 报丢帧。
+        let late = receiver.on_datagram(&datagrams[2], T0 + 40_000);
+        let Some((frame_seq, is_idr, bytes)) = first_frame(&late) else {
+            panic!("补到足够校验片后应通过 FEC 重试恢复整帧");
+        };
+        assert_eq!(frame_seq, 0);
+        assert!(!is_idr);
+        assert_eq!(bytes, frame_of(2048, 0x33));
+
+        // 重组表里的占位仍会到 200 ms 到期，但已交付帧不得再报 FrameDropped。
+        let tail_actions = receiver.poll(T0 + SCREEN_FRAME_DROP_TIMEOUT_US);
+        assert!(
+            !tail_actions.iter().any(|action| matches!(action, ChannelAction::FrameDropped { .. })),
+            "已靠 FEC 重试交付的帧不能再计丢帧"
+        );
+    }
+
+    #[test]
+    fn reset_idr_request_state_keeps_reassembly_and_allows_repeat() {
+        let mut sender = ScreenChannel::new(AGENT_ID, &session_key(), T0).unwrap();
+        sender.send_frame(&frame_of(2048, 0x21), false, T0).unwrap();
+        let datagrams = sender.poll_outgoing();
+        let mut receiver = make_channel();
+        receiver.on_datagram(&datagrams[0], T0);
+        assert_eq!(receiver.pending_frames(), 1, "只喂首片应留下在途帧");
+
+        assert!(receiver.send_idr_request(T0).unwrap());
+        let first = receiver.poll_outgoing();
+        assert_eq!(first.len(), 1);
+        assert_eq!(peek_header(&first[0]).datagram_type, ScreenUdpDatagramType::IdrRequest);
+
+        // 只清 IDR 门控后，同一目标序号应能再次请求，且在途重组帧仍在。
+        receiver.reset_idr_request_state();
+        assert_eq!(receiver.pending_frames(), 1, "清 IDR 门控不得丢在途帧");
+        assert!(receiver.send_idr_request(T0).unwrap());
+        let second = receiver.poll_outgoing();
+        assert_eq!(second.len(), 1);
+        assert_eq!(peek_header(&second[0]).datagram_type, ScreenUdpDatagramType::IdrRequest);
     }
 
     #[test]

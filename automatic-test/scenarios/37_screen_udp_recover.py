@@ -1,13 +1,16 @@
-"""场景 37：屏幕流 2601 出帧 + 10 秒断链恢复。
+"""场景 37：屏幕流 2601 出帧 + 损伤链路 + 10 秒断链恢复。
 
 本机起 SmartLink（非 legacy listener，ECDH）与 Specter。Specter 按 2590
 载荷把屏幕 UDP 发到本机中继 127.0.0.1:2607，中继再转给应用 2601，于是
-可以在不改内核参数的前提下暂停 10 秒模拟断链。
+可以在不改内核参数的前提下对双向流量注入延迟/抖动/丢包，或暂停 10 秒
+模拟断链。
 
 判定：
 1. 下发屏幕流后 12 秒内出现第一条帧汇统计（5 秒一条）；
 2. 基线 11 秒内 stored 严格递增，fps ≥ 5；
-3. 暂停 10 秒期间中继零转发，恢复后 stored 继续增长，
+3. 损伤阶段 20 秒（单方向 100ms ± 20ms、3% 丢包，约 200ms RTT）中
+   确实发生了注入丢包，stored 持续增长，平均 fps ≥ 20，malformed 增量 ≤ 5；
+4. 暂停 10 秒期间中继零转发，恢复后 stored 继续增长，
    恢复窗口内 fps ≥ 基线 80%，malformed 增量 ≤ 5，两侧进程存活。
 
 断链时长选 10 秒：小于 keepalive 判死阈值 30 秒
@@ -39,7 +42,7 @@ from lib.screen_udp_probe import (RELAY_PORT, StatsProbe, UdpRelay,
     screen_payload)
 from lib.wait import ScenarioFailed
 
-DESCRIPTION = "屏幕流 2601 出帧 + 10 秒断链恢复"
+DESCRIPTION = "屏幕流 2601 出帧 + 损伤链路 + 10 秒断链恢复"
 WINDOWS_REQUIRED = True
 
 #: 启动等待下限 / 日志宽限 / 落库下限（秒），以及 CDP 下发与端口就绪预算（秒）。
@@ -52,6 +55,13 @@ _BASELINE_SECS, _PAUSE_SECS, _RECOVER_SECS = 11.0, 10.0, 11.0
 _RECOVER_STATS_TIMEOUT_SECS = 20.0
 #: 基线 fps 下限、恢复比例、malformed 允许增量。
 _MIN_BASELINE_FPS, _RECOVERY_RATIO, _MAX_MALFORMED_DELTA = 5.0, 0.8, 5
+#: 损伤链路阶段：单方向 100ms ± 20ms、3% 丢包，往返约 200ms RTT；
+#: 采样 20 秒，要求平均 fps ≥ 20 且 malformed 不持续增长。
+_IMPAIR_DELAY_MS, _IMPAIR_JITTER_MS, _IMPAIR_LOSS = 100.0, 20.0, 0.03
+_IMPAIR_SEED, _IMPAIR_SECS = 37, 20.0
+_IMPAIR_MIN_FPS, _IMPAIR_MAX_MALFORMED_DELTA = 20.0, 5
+#: 关闭损伤后等在途延迟包排空的时长，单位秒，避免污染暂停阶段判定。
+_IMPAIR_SETTLE_SECS = 0.5
 #: 让暂停前在途包落地的等待，单位秒。
 _PAUSE_SETTLE_SECS = 0.3
 #: 本机 Specter 的回连源地址（外部地址列落 127.0.0.1）。
@@ -100,7 +110,8 @@ def _describe_failure(exc, *, log_dir, since, app_proc, agent_proc, relay) -> st
         f"应用退出码: {app_proc.poll() if app_proc is not None else '未启动'}",
         f"Specter 退出码: {agent_proc.poll() if agent_proc is not None else '未启动'}",
         f"中继转发计数: agent->app={relay.forwarded_from_agent} "
-        f"app->agent={relay.forwarded_to_agent}",
+        f"app->agent={relay.forwarded_to_agent}，注入丢包: "
+        f"agent->app={relay.dropped_from_agent} app->agent={relay.dropped_to_agent}",
     ]
     if (agent_tail := tail_text(log_dir.parent / _AGENT_STDOUT_NAME)):
         lines.extend(["--- Specter stdout 尾部 ---", agent_tail])
@@ -283,7 +294,43 @@ def run(ctx) -> None:
         baseline_fps = baseline[-1]["fps"]
         if baseline_fps < _MIN_BASELINE_FPS:
             raise ScenarioFailed(f"基线 fps={baseline_fps:.2f} < {_MIN_BASELINE_FPS}")
-        pre_stored, pre_malformed = baseline[-1]["stored"], baseline[-1]["malformed"]
+        # 损伤阶段：开双向 200ms RTT + 3% 丢包，验证 FEC/NACK/节流重传仍能保帧。
+        relay.set_impairment(
+            delay_ms=_IMPAIR_DELAY_MS,
+            jitter_ms=_IMPAIR_JITTER_MS,
+            loss_rate=_IMPAIR_LOSS,
+            seed=_IMPAIR_SEED,
+        )
+        impaired = probe.sample(_IMPAIR_SECS)
+        relay.set_impairment()
+        time.sleep(_IMPAIR_SETTLE_SECS)
+        if len(impaired) < 2:
+            raise ScenarioFailed(
+                f"损伤窗口只采到 {len(impaired)} 条统计，至少需要 2 条"
+            )
+        if relay.dropped_from_agent + relay.dropped_to_agent <= 0:
+            raise ScenarioFailed("损伤阶段中继没有触发注入丢包，链路注入无效")
+        for prev, cur in zip(impaired, impaired[1:]):
+            if cur["stored"] <= prev["stored"]:
+                raise ScenarioFailed(
+                    f"损伤期 stored 未递增: {prev['stored']} -> {cur['stored']}"
+                )
+        # 第一条统计可能仍覆盖损伤切换前的窗口，稳态 fps 从后续行取平均。
+        steady = impaired[1:]
+        impaired_fps = sum(row["fps"] for row in steady) / len(steady)
+        if impaired_fps < _IMPAIR_MIN_FPS:
+            raise ScenarioFailed(
+                f"损伤期平均 fps={impaired_fps:.2f} < {_IMPAIR_MIN_FPS}"
+            )
+        impaired_malformed_delta = (
+            impaired[-1]["malformed"] - baseline[-1]["malformed"]
+        )
+        if impaired_malformed_delta > _IMPAIR_MAX_MALFORMED_DELTA:
+            raise ScenarioFailed(
+                f"损伤期 malformed 增加 {impaired_malformed_delta} > "
+                f"{_IMPAIR_MAX_MALFORMED_DELTA}"
+            )
+        pre_stored, pre_malformed = impaired[-1]["stored"], impaired[-1]["malformed"]
 
         # 暂停：先让在途包落地，再确认整段窗口内零转发。
         relay.pause()
@@ -323,7 +370,9 @@ def run(ctx) -> None:
         print(
             f"  listener {listener_port} ESTABLISHED={established}，ts_agents={agent_rows}，"
             f"agent_id={demon_id}，首条 stored={first['stored']}，"
-            f"基线 fps={baseline_fps:.2f} stored={pre_stored}，"
+            f"基线 fps={baseline_fps:.2f}，损伤期 fps={impaired_fps:.2f} "
+            f"丢包注入={relay.dropped_from_agent + relay.dropped_to_agent} "
+            f"malformed_delta={impaired_malformed_delta} stored={pre_stored}，"
             f"暂停 {_PAUSE_SECS:.0f}s 零转发，恢复 fps={recovered_fps:.2f} "
             f"stored={post_last['stored']} malformed_delta={malformed_delta}"
         )

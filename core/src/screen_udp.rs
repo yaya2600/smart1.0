@@ -322,8 +322,10 @@ fn handle_action(entry: &mut AgentUdpEntry, action: ChannelAction, hub: &FrameSi
 
             // 关键一步：`send_idr_request` 以「下一帧序号」为目标并做同帧去重，
             // 而 teamserver 从不 `send_frame`，`next_send_seq` 恒为 0。
-            // 不先 reset，第二次以后永远返回 false，画面就再也恢复不了。
-            entry.channel.reset(now_us);
+            // 不先清门控，第二次以后永远返回 false；但这里只能清 IDR 请求
+            // 状态，绝不能 reset 整条通道，否则在 200ms RTT 链路上会把
+            // 在途重组帧全部扫掉，一次丢帧演变成持续丢帧。
+            entry.channel.reset_idr_request_state();
             match entry.channel.send_idr_request(now_us) {
                 Ok(true) => {
                     entry.idr_attempts = entry.idr_attempts.saturating_add(1);
@@ -382,10 +384,9 @@ fn consume_operator_idr_request(entry: &mut AgentUdpEntry, hub: &FrameSink, now_
 
     // 与丢帧恢复路径同样的坑：`send_idr_request` 以「下一帧序号」为目标
     // 并做同帧去重，而 teamserver 从不 `send_frame`，`next_send_seq` 恒
-    // 为 0。不先 reset，第二次操作员请求起就永远返回 false。
-    // 重置会清空在途分片与发件箱：操作员主动要新关键帧，旧内容被 IDR
-    // 取代是预期行为，且此刻本拍的自动 outgoing 已经发完。
-    entry.channel.reset(now_us);
+    // 为 0。只清 IDR 请求门控即可，不牵连在途重组与重传缓冲；旧内容
+    // 被新 IDR 取代由解码端自然处理。
+    entry.channel.reset_idr_request_state();
     match entry.channel.send_idr_request(now_us) {
         Ok(true) => {
             // 操作员显式请求代表人工意图，重置自动恢复的追问计数，
@@ -747,6 +748,31 @@ mod tests {
             "丢帧后必须向对端请求关键帧"
         );
         assert_eq!(entry.idr_attempts, 1);
+    }
+
+    #[test]
+    fn frame_drop_keeps_reassembly_state() {
+        let hub = FrameSink::new();
+        let mut entry = new_entry(AGENT_ID, T0_US);
+        // 只喂第 0 片，让通道里留下一个在途重组帧。
+        let mut sender = ScreenChannel::new(AGENT_ID, &TEST_KEY, T0_US).unwrap();
+        sender.send_frame(&test_payload(P_FRAME_LEN), false, T0_US).unwrap();
+        let datagrams = sender.poll_outgoing();
+        entry.channel.on_datagram(&datagrams[0], T0_US);
+        assert_eq!(entry.channel.pending_frames(), 1, "第 0 片应建立重组表项");
+
+        handle_action(
+            &mut entry,
+            ChannelAction::FrameDropped { frame_seq: 99, missing: 1 },
+            &hub,
+            T0_US + 200_000,
+        );
+
+        assert_eq!(
+            entry.channel.pending_frames(),
+            1,
+            "丢一帧只应清 IDR 请求门控，不得清空其它在途重组帧"
+        );
     }
 
     #[test]

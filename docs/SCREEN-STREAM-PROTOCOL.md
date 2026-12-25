@@ -581,6 +581,11 @@ fps 0.8、零关键帧、4.6 s 空窗。动态扩片把同一帧切成 141 + 29 
 | 退避 | 200 ms（1 RTT，`SCREEN_IDR_REQUEST_BACKOFF_US`） |
 | 上限 | 3 次（`SCREEN_IDR_REQUEST_MAX_ATTEMPTS`） |
 
+> 接收端丢帧后若目标帧序号长期不变（teamserver 从不发送视频帧，`next_send_seq`
+> 恒为 0），只应调用 `ScreenChannel::reset_idr_request_state()` 清除同帧去重与
+> 退避门控，**不得** `reset` 整条通道：后者会清空在途重组帧与重传缓冲，在
+> 200ms RTT 链路上把一次丢帧放大成持续丢帧。
+
 ### 11.7 保活与判死
 
 | 项 | 值 |
@@ -595,8 +600,9 @@ fps 0.8、零关键帧、4.6 s 空窗。动态扩片把同一帧切成 141 + 29 
 
 | 常量 | 值 | 含义 |
 |---|---|---|
-| `SCREEN_FRAME_DECODE_DEADLINE_US` | 30 ms | 收齐或超时后尝试 FEC 解码；大帧按 `(frag_cnt-255)×600µs` 追加（1020 片约 642 ms） |
+| `SCREEN_FRAME_DECODE_DEADLINE_US` | 30 ms | 收齐或超时后尝试 FEC 解码；大帧按 `(frag_cnt-255)×600µs` 追加（1020 片约 642 ms）；过时限后补到新片且缺口缩小会再次触发 FEC 重试 |
 | `SCREEN_FRAME_DROP_TIMEOUT_US` | 200 ms | 帧重组超时后丢弃；大帧按 `(frag_cnt-255)×1500µs` 追加（1020 片约 1.73 s） |
+| `SCREEN_REASSEMBLY_REORDER_TOLERANCE_FRAMES` | 4 | 允许相邻帧乱序到达的最大帧序号差；落后超过 4 帧才判 `StaleFrame`，且静默计数不逐片记 WARN |
 | `SCREEN_REASSEMBLY_MAX_PENDING_FRAMES` | 8 | 同时挂起的帧上限 |
 | `SCREEN_REASSEMBLY_MAX_SHARDS` | 4080 | 单帧分片上限（16 块 × 255 片） |
 | `SCREEN_REASSEMBLY_MAX_PENDING_BYTES` | 8 MiB | 单 agent 未完成分片总字节上限，超限淘汰最旧帧 |

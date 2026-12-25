@@ -26,7 +26,7 @@ automatic-test/
   scenarios/
     30_single_exe_boot.py     # 起停 SmartLink.exe：端口、日志、退出码
     31_agent_checkin.py       # 部署 agent → 等待回连 → 清理
-    37_screen_udp_recover.py  # 屏幕 UDP 出帧 + 10s 断链恢复（自带动态桌面窗口）
+    37_screen_udp_recover.py  # 屏幕 UDP 出帧 + 200ms RTT/3% 丢包损伤 + 10s 断链恢复（自带动态桌面窗口）
     38_screen_webview.py      # 真实 WebView 屏幕页：WebCodecs/WebGL + 保温二次打开
   lib/
     __init__.py
@@ -76,7 +76,7 @@ python test.py --config-dir config-autotest --scenario all
 - `--scenario` 接受两位场景号或 `all`；`--config-dir` 默认 `automatic-test/config/`。
 - 场景开跑前会先执行 `tests/` 单元测试；`--skip-unit` 可跳过。
 - `--unit` 不要求 `env.toml` / `targets.toml` 存在。
-- 当前单元测试基线：**506 passed**（2026-12）。
+- 当前单元测试基线：**509 passed**（2026-12）。
 
 ## 配置与前置
 
