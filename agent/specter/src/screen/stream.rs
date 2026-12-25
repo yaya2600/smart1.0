@@ -259,6 +259,24 @@ const ENCODER_REBUILD_MIN_INTERVAL: Duration = Duration::from_secs(30);
 /// 编码器产能不足，而不是画面没变化。
 const THROUGHPUT_HEALTHY_FRACTION: f64 = 0.5;
 
+/// 编码吞吐降档触发线：窗口出帧量低于目标帧率该比例视为编码产能不足。
+///
+/// 0.5 只是「编码器是否还活着」的健康线；降档线取 0.9：
+/// 3440×1440@60 实测约 43 fps（72%）→ 900p，900p 约 50 fps（84%）
+/// 仍低于 90% 目标，会继续降到 720p 档直到稳定接近 60 fps。
+const THROUGHPUT_DOWNGRADE_FRACTION: f64 = 0.9;
+
+/// 判断画面是否真的有新帧：抓帧成功数占「成功+无变化」比例达到该值。
+///
+/// 桌面静止或源帧率本身低于目标时，无变化返回会占多数；此时出帧少不是
+/// 编码器产能问题，不能据此降分辨率。
+const SOURCE_BUSY_FRACTION: f64 = 0.75;
+
+/// 连续多少个 2 秒窗口吞吐不足才触发布局降档。
+///
+/// 3 个窗口约 6 秒，覆盖编码器启动/重建预热，避免偶发抖动误降档。
+const RESOLUTION_THROUGHPUT_DOWNGRADE_WINDOWS: u8 = 3;
+
 /// 自适应分辨率档位。
 ///
 /// 只降「输出尺寸」，采集仍是原生桌面纹理：DXGI 复制不能改分辨率，
@@ -440,6 +458,37 @@ fn throughput_is_healthy(encoded_delta: u64, window: Duration, target_fps: u32) 
     }
     let required = f64::from(target_fps) * THROUGHPUT_HEALTHY_FRACTION * window.as_secs_f64();
     encoded_delta as f64 >= required
+}
+
+/// 窗口内是否属于「画面有持续更新，但编码输出明显低于目标帧率」。
+fn throughput_is_limited(
+    emitted_delta: u64,
+    captured_delta: u64,
+    no_change_delta: u64,
+    window: Duration,
+    target_fps: u32,
+) -> bool {
+    if window.is_zero() || target_fps == 0 {
+        return false;
+    }
+    let capture_attempts = captured_delta.saturating_add(no_change_delta);
+    if capture_attempts == 0 {
+        return false;
+    }
+    let source_busy_ratio = captured_delta as f64 / capture_attempts as f64;
+    if source_busy_ratio < SOURCE_BUSY_FRACTION {
+        return false;
+    }
+    let required = f64::from(target_fps) * THROUGHPUT_DOWNGRADE_FRACTION * window.as_secs_f64();
+    (emitted_delta as f64) < required
+}
+
+/// 编码吞吐降档后，是否允许自动升回某个档位。
+///
+/// 降档时会把「该档位就是当前吞吐上限」记成 cap；只有不高于 cap 的档位
+/// 才能自动升回去，否则会在低帧率档位稳定后反复升回原生档再降回来。
+fn resolution_raise_allowed(tier: ResolutionTier, cap: Option<ResolutionTier>) -> bool {
+    cap.is_none_or(|cap| tier.quality_rank() <= cap.quality_rank())
 }
 
 /// 自适应升档（升码率 / 升分辨率）是否已过重建冷却。
@@ -1198,6 +1247,14 @@ pub struct ScreenStreamer {
     /// 不复用 `last_emitted_packets`：那是 5 秒统计日志的基准，两者节拍
     /// 不同，混用会让吞吐判据读到跨窗口的差值。
     last_adaptation_emitted_packets: u64,
+    /// 上一次自适应评估时的抓帧成功累计数，用来判断画面是否有持续更新。
+    last_adaptation_captured_frames: u64,
+    /// 上一次自适应评估时的无变化返回累计数。
+    last_adaptation_no_change_calls: u64,
+    /// 连续「画面活跃但编码吞吐低于目标 80%」的窗口数。
+    throughput_limited_windows: u8,
+    /// 编码吞吐降档后允许自动升回的最高档位；避免在产能上限附近来回震荡。
+    throughput_resolution_cap: Option<ResolutionTier>,
 }
 
 /// 一个码率评估窗口内的压力指标。
@@ -1401,6 +1458,10 @@ impl ScreenStreamer {
             // 启动时编码器刚建好，按「刚重建过」处理，先给足预热时间。
             last_adaptive_rebuild_at: now,
             last_adaptation_emitted_packets: 0,
+            last_adaptation_captured_frames: 0,
+            last_adaptation_no_change_calls: 0,
+            throughput_limited_windows: 0,
+            throughput_resolution_cap: None,
         })
     }
 
@@ -1432,6 +1493,8 @@ impl ScreenStreamer {
             self.target_interval = Duration::from_micros(1_000_000 / u64::from(previous_fps));
             return Err(error);
         }
+        self.throughput_resolution_cap = None;
+        self.throughput_limited_windows = 0;
         info!(
             previous_fps,
             target_fps = fps,
@@ -2386,6 +2449,7 @@ impl ScreenStreamer {
         self.encoder.clear_pending_readback();
         reset_static_refresh_for_encoder(&mut self.static_refresh, self.encoder.is_amf());
         self.pending_submit = None;
+        self.throughput_limited_windows = 0;
         self.last_output_at = Instant::now();
         // 重建后编码器会重新请求 IDR，背压状态一并复位；否则旧起点会让
         // 恢复后的第一拍立刻触发「持续背压」补帧逻辑。
@@ -2476,7 +2540,13 @@ impl ScreenStreamer {
         // 吞吐判据要用窗口内的真实出帧量，必须在基准前移之前算。
         let emitted_delta =
             self.emitted_packets.saturating_sub(self.last_adaptation_emitted_packets);
+        let captured_delta =
+            self.captured_frames.saturating_sub(self.last_adaptation_captured_frames);
+        let no_change_delta =
+            self.no_change_calls.saturating_sub(self.last_adaptation_no_change_calls);
         self.last_adaptation_emitted_packets = self.emitted_packets;
+        self.last_adaptation_captured_frames = self.captured_frames;
+        self.last_adaptation_no_change_calls = self.no_change_calls;
         // 窗口的真实长度：重建失败冷却会把上一次评估时刻推到未来，
         // 此时 `elapsed()` 饱和为 0，用评估周期兜底避免零长度窗口。
         let window_elapsed = self.last_bitrate_eval.elapsed().max(BITRATE_EVAL_INTERVAL);
@@ -2493,6 +2563,27 @@ impl ScreenStreamer {
         // 帧率低的时候链路当然不会报错，只看传输信号会把「编码器跑不动」
         // 误判成「带宽有余量」，进而升档 → 重建 → 帧率更低（自激环）。
         let throughput_ok = throughput_is_healthy(emitted_delta, window_elapsed, self.target_fps);
+        let throughput_limited = throughput_is_limited(
+            emitted_delta,
+            captured_delta,
+            no_change_delta,
+            window_elapsed,
+            self.target_fps,
+        );
+        if throughput_limited {
+            self.throughput_limited_windows = self.throughput_limited_windows.saturating_add(1);
+            debug!(
+                emitted = emitted_delta,
+                captured = captured_delta,
+                no_change = no_change_delta,
+                window_secs = window_elapsed.as_secs_f64(),
+                target_fps = self.target_fps,
+                windows = self.throughput_limited_windows,
+                "画面活跃但编码吞吐低于目标，累计降档窗口"
+            );
+        } else {
+            self.throughput_limited_windows = 0;
+        }
         if !throughput_ok {
             debug!(
                 emitted = emitted_delta,
@@ -2506,7 +2597,12 @@ impl ScreenStreamer {
             self.resolution_clean_windows = 0;
         } else {
             self.bitrate_clean_windows = self.bitrate_clean_windows.saturating_add(1);
-            self.resolution_clean_windows = self.resolution_clean_windows.saturating_add(1);
+            // 吞吐不足时不让分辨率「干净窗口」累积，避免刚降档又按干净窗口升回去。
+            if throughput_limited {
+                self.resolution_clean_windows = 0;
+            } else {
+                self.resolution_clean_windows = self.resolution_clean_windows.saturating_add(1);
+            }
         }
 
         // 分辨率优先：只有码率已经压到下限仍压不住，才值得牺牲清晰度。
@@ -2518,20 +2614,36 @@ impl ScreenStreamer {
         let raise_ready = adaptive_raise_ready(self.last_adaptive_rebuild_at, now);
         let planned_rank = self.current_resolution_tier.quality_rank();
         let planned_tier = if can_scale {
-            Self::plan_resolution_change(
+            Self::plan_resolution_change_with_throughput(
                 self.current_resolution_tier,
                 window,
                 self.resolution_clean_windows,
                 at_min_bitrate,
+                self.throughput_limited_windows,
             )
             // 升分辨率会把像素量一次抬 20%~44%，必须等编码器预热结束。
             .filter(|tier| tier.quality_rank() <= planned_rank || raise_ready)
+            .filter(|tier| {
+                tier.quality_rank() <= planned_rank
+                    || resolution_raise_allowed(*tier, self.throughput_resolution_cap)
+            })
         } else {
             None
         };
         if let Some(tier) = planned_tier {
+            let throughput_downgrade = tier.quality_rank() < planned_rank
+                && self.throughput_limited_windows >= RESOLUTION_THROUGHPUT_DOWNGRADE_WINDOWS;
             match self.rebuild_converter_at_resolution(tier) {
                 Ok(()) => {
+                    if throughput_downgrade {
+                        // 记下产能上限：后续可以升回不高于该档位，但不反复升回
+                        // 已经证明跑不满目标帧率的更高档位。
+                        self.throughput_resolution_cap =
+                            Some(match self.throughput_resolution_cap {
+                                Some(cap) if cap.quality_rank() < tier.quality_rank() => cap,
+                                _ => tier,
+                            });
+                    }
                     // 新分辨率下链路稳不稳要重新观察：降档后立刻反弹、
                     // 升档后才发现撑不住，都靠这两个计数重新累积。
                     self.bitrate_clean_windows = 0;
@@ -2600,13 +2712,37 @@ impl ScreenStreamer {
     /// 码率救不回来才牺牲清晰度。升档条件：连续
     /// `RESOLUTION_CLEAN_WINDOWS_BEFORE_RAISE` 个干净窗口，且码率还有
     /// 余量（不在下限），否则升回来会立刻因为带宽不足再降下去。
+    #[cfg(test)]
     fn plan_resolution_change(
         current: ResolutionTier,
         window: BitrateWindow,
         clean_windows: u8,
         at_min_bitrate: bool,
     ) -> Option<ResolutionTier> {
+        Self::plan_resolution_change_with_throughput(
+            current,
+            window,
+            clean_windows,
+            at_min_bitrate,
+            0,
+        )
+    }
+
+    /// 带吞吐降档窗口数的分辨率决策。
+    ///
+    /// 优先级：链路压力且码率已到下限 → 画面活跃但连续多个窗口编码吞吐
+    /// 低于目标 90% → 连续干净窗口且码率有余量时升档。
+    fn plan_resolution_change_with_throughput(
+        current: ResolutionTier,
+        window: BitrateWindow,
+        clean_windows: u8,
+        at_min_bitrate: bool,
+        throughput_limited_windows: u8,
+    ) -> Option<ResolutionTier> {
         if window.is_pressured() && at_min_bitrate {
+            return current.next_lower();
+        }
+        if throughput_limited_windows >= RESOLUTION_THROUGHPUT_DOWNGRADE_WINDOWS {
             return current.next_lower();
         }
         if window.is_clean()
@@ -2677,6 +2813,10 @@ impl ScreenStreamer {
         self.clear_slot_submission_tracking();
         self.current_bitrate_bps = next_bitrate;
         self.current_resolution_tier = tier;
+        self.throughput_limited_windows = 0;
+        self.last_adaptation_emitted_packets = self.emitted_packets;
+        self.last_adaptation_captured_frames = self.captured_frames;
+        self.last_adaptation_no_change_calls = self.no_change_calls;
         // 记录升档重建时刻，冷却期内不再触发下一次自适应重建。
         self.last_adaptive_rebuild_at = Instant::now();
         // 尺寸变了，旧参考链与待发队列全部作废，由 IDR 重建。
@@ -3089,7 +3229,12 @@ impl ScreenStreamer {
         }
         self.max_output_height = max_height;
         self.current_resolution_tier = ResolutionTier::Native;
-        self.rebuild_converter_at_resolution(ResolutionTier::Native)
+        let result = self.rebuild_converter_at_resolution(ResolutionTier::Native);
+        if result.is_ok() {
+            self.throughput_resolution_cap = None;
+            self.throughput_limited_windows = 0;
+        }
+        result
     }
 
     /// 编码器是否已准备好接收下一帧。
@@ -3152,6 +3297,8 @@ impl ScreenStreamer {
             self.converter.height(),
             self.target_fps,
         );
+        self.throughput_resolution_cap = None;
+        self.throughput_limited_windows = 0;
         info!(
             previous_monitor = previous,
             monitor_index = self.monitor_index,
@@ -3345,6 +3492,73 @@ mod tests {
         assert!(!adaptive_raise_ready(rebuilt_at, rebuilt_at));
         assert!(!adaptive_raise_ready(rebuilt_at, rebuilt_at + ENCODER_REBUILD_MIN_INTERVAL / 2));
         assert!(adaptive_raise_ready(rebuilt_at, rebuilt_at + ENCODER_REBUILD_MIN_INTERVAL));
+    }
+
+    /// 只有「画面持续更新且出帧低于目标 90%」才算吞吐受限。
+    #[test]
+    fn throughput_limited_requires_busy_source_and_low_output() {
+        let two_secs = BITRATE_EVAL_INTERVAL;
+        // 60fps 目标 2 秒要求 120 帧，90% 线是 108 帧；43fps（86 帧）必须触发。
+        assert!(throughput_is_limited(86, 86, 0, two_secs, 60));
+        assert!(throughput_is_limited(107, 86, 0, two_secs, 60));
+        assert!(!throughput_is_limited(108, 86, 0, two_secs, 60));
+
+        // 源画面只更新 30fps（成功/无变化各半）不是编码器产能问题。
+        assert!(!throughput_is_limited(30, 30, 30, two_secs, 60));
+        // 桌面静止或没有抓帧样本时不能误判。
+        assert!(!throughput_is_limited(10, 0, 100, two_secs, 60));
+        assert!(!throughput_is_limited(0, 0, 0, two_secs, 60));
+        assert!(!throughput_is_limited(0, 100, 0, Duration::ZERO, 60));
+    }
+
+    /// 吞吐受限连续满窗口数才降档，且降档后 cap 阻止自动升回失败档位。
+    #[test]
+    fn throughput_downgrade_requires_consecutive_windows_and_honors_cap() {
+        let clean = clean_window();
+        assert_eq!(
+            ScreenStreamer::plan_resolution_change_with_throughput(
+                ResolutionTier::Native,
+                clean,
+                0,
+                false,
+                RESOLUTION_THROUGHPUT_DOWNGRADE_WINDOWS - 1,
+            ),
+            None
+        );
+        assert_eq!(
+            ScreenStreamer::plan_resolution_change_with_throughput(
+                ResolutionTier::Native,
+                clean,
+                0,
+                false,
+                RESOLUTION_THROUGHPUT_DOWNGRADE_WINDOWS,
+            ),
+            Some(ResolutionTier::P900)
+        );
+        assert_eq!(
+            ScreenStreamer::plan_resolution_change_with_throughput(
+                ResolutionTier::P900,
+                clean,
+                0,
+                false,
+                RESOLUTION_THROUGHPUT_DOWNGRADE_WINDOWS,
+            ),
+            Some(ResolutionTier::P720)
+        );
+        assert_eq!(
+            ScreenStreamer::plan_resolution_change_with_throughput(
+                ResolutionTier::P720,
+                clean,
+                0,
+                false,
+                RESOLUTION_THROUGHPUT_DOWNGRADE_WINDOWS,
+            ),
+            None
+        );
+
+        assert!(resolution_raise_allowed(ResolutionTier::P900, Some(ResolutionTier::P900)));
+        assert!(!resolution_raise_allowed(ResolutionTier::Native, Some(ResolutionTier::P900)));
+        assert!(resolution_raise_allowed(ResolutionTier::Native, None));
     }
 
     /// 档位高低序：Native > 900p > 720p，用于区分升档与降档。
