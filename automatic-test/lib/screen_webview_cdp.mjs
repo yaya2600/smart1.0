@@ -171,6 +171,12 @@ const readState = async () => evaluate(`(() => {
     })(),
     hasSeparateSubtabs: !!document.querySelector(".workbench-subtabs"),
     hasOverviewHeaderInDock: !!document.querySelector("#sessionsPanel > .panel-head"),
+    tabShortcut: document.querySelector(".workbench-tab-main")?.getAttribute("aria-keyshortcuts") || "",
+    tabTitle: document.querySelector(".workbench-tab-main")?.getAttribute("title") || "",
+    badgeTitle: document.querySelector(".workbench-status .workbench-badge")?.getAttribute("title") || "",
+    metricTitles: [...document.querySelectorAll(".workbench-status-metrics .workbench-metric")].map(
+      el => el.getAttribute("title") || ""
+    ),
     canvas: canvas ? { w: canvas.width, h: canvas.height, clientW: canvas.clientWidth, clientH: canvas.clientHeight } : null,
     statusText: status ? status.innerText.replace(/\\s+/g, " ").trim() : "",
     errorText: err ? err.innerText.replace(/\\s+/g, " ").trim() : "",
@@ -234,7 +240,44 @@ const firstOk =
   !final.statusOverflow &&
   !final.metricsOverflow &&
   !final.hasSeparateSubtabs &&
-  !final.hasOverviewHeaderInDock;
+  !final.hasOverviewHeaderInDock &&
+  final.tabShortcut === "Alt+1" &&
+  final.tabTitle.includes("Alt+1") &&
+  final.badgeTitle.includes("Ctrl+Tab") &&
+  final.metricTitles.some(t => t.includes("首帧")) &&
+  final.metricTitles.some(t => t.includes("FEC/NACK"));
+
+// ---- 窄窗口工具栏：隐藏返回文字与协议角标，右侧二级视图与全屏仍在视口内 ----
+let narrowInfo = { skipped: true };
+let narrowOk = true;
+try {
+  await send("Emulation.setDeviceMetricsOverride", {
+    width: 600, height: 800, deviceScaleFactor: 1, mobile: false,
+  });
+  await sleep(250);
+  narrowInfo = await evaluate(`(() => {
+    const tabs = document.querySelector(".workbench-tabs");
+    const back = document.querySelector(".workbench-back-label");
+    const badge = document.querySelector(".workbench-tab .workbench-badge");
+    const list = document.querySelector(".workbench-tabs-list");
+    const tail = document.querySelector(".workbench-tabs-tail");
+    const tailRect = tail ? tail.getBoundingClientRect() : null;
+    return {
+      viewport: window.innerWidth,
+      backHidden: back ? getComputedStyle(back).display === "none" : false,
+      badgeHidden: badge ? getComputedStyle(badge).display === "none" : false,
+      listScrollable: list ? list.scrollWidth >= list.clientWidth : false,
+      tailInViewport: tailRect ? tailRect.right <= window.innerWidth + 1 && tailRect.left >= 0 : false,
+      toolbarOverflow: tabs ? tabs.scrollWidth > tabs.clientWidth + 1 : true,
+    };
+  })()`);
+  await send("Emulation.clearDeviceMetricsOverride");
+  await sleep(150);
+  narrowOk = narrowInfo.backHidden && narrowInfo.badgeHidden && narrowInfo.tailInViewport && !narrowInfo.toolbarOverflow;
+} catch (e) {
+  narrowInfo = { skipped: false, error: String(e) };
+  narrowOk = false;
+}
 
 // ---- 关闭标签再重新打开：验证停流保温与二次首帧延迟 ----
 const framesBeforeClose = final.framesSubmitted;
@@ -300,7 +343,7 @@ const reopenOk =
   reopenInfo.firstFrameMs !== null &&
   (reopenInfo.errors || []).length === 0;
 
-const ok = firstOk && reopenOk && reopenInfo.firstFrameMs <= 700;
+const ok = firstOk && reopenOk && reopenInfo.firstFrameMs <= 700 && narrowOk;
 
 console.log(JSON.stringify({
   ok,
@@ -316,6 +359,11 @@ console.log(JSON.stringify({
     metricsOverflow: final.metricsOverflow,
     hasSeparateSubtabs: final.hasSeparateSubtabs,
     hasOverviewHeaderInDock: final.hasOverviewHeaderInDock,
+    tabShortcut: final.tabShortcut,
+    tabTitle: final.tabTitle,
+    badgeTitle: final.badgeTitle,
+    metricTitles: final.metricTitles,
+    narrow: narrowInfo,
     statusText: final.statusText,
     errorText: final.errorText,
     hintText: final.hintText,
