@@ -8,7 +8,8 @@
 //! # 发送流水线
 //!
 //! ```text
-//! 帧字节 → FEC 编码（k 片数据 + m 片校验）→ 逐片 AES-256-CTR 封装
+//! 帧字节 → FEC 编码（单块动态扩片；超大帧切成多个 224+31 片的 FEC 块）
+//!        → 逐片 AES-256-CTR 封装（全局 frag_idx 保证 nonce 唯一）
 //!        → 重传环形缓冲（存已封好的完整数据报）→ 发件箱
 //! ```
 //!
@@ -63,7 +64,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use thiserror::Error;
 
 use super::crypto::{ScreenCryptoError, ScreenKey};
-use super::fec::{FecError, FecFrameSet, FecProfile, encode};
+use super::fec::{
+    FEC_MAX_TOTAL_SHARDS, FEC_MULTI_BLOCK_DATA_SHARDS, FEC_MULTI_BLOCK_MAX_BLOCKS,
+    FEC_MULTI_BLOCK_MAX_RAW_BYTES, FEC_MULTI_BLOCK_TOTAL_SHARDS, FecEncoded, FecError, FecFrameSet,
+    FecProfile, encode, multi_block_profile,
+};
 use super::keepalive::KeepAliveTimer;
 use super::reassembly::{
     AssemblyEvent, FrameReassembler, FrameShards, IngestOutcome, NackRequest, ReassemblyError,
@@ -82,11 +87,11 @@ use super::udp_header::{
 /// 时限可以忽略，又不会让事件循环空转得太频繁。
 pub const SCREEN_CHANNEL_POLL_TICK_US: u64 = 5_000;
 
-/// 发件箱最多积压的数据报数量（512 个 ≈ 4 个满尺寸 IDR 帧）。
+/// 发件箱最多积压的数据报数量。
 ///
-/// 取这个值是为了在 200 ms RTT 的链路上容忍一次突发重传，同时避免内存
-/// 无限增长。超过上限说明链路已经跟不上采集速度，必须由上层降码率。
-pub const SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS: usize = 512;
+/// 多 FEC 块大帧最多 8 块 × 255 片 = 2040 个数据报，这里留出约 264 个
+/// 控制包/小帧余量，取 2304；覆盖一次最大约 2.15 MiB 的 IDR 突发。
+pub const SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS: usize = 2304;
 
 /// NACK 载荷固定头长度：`round` + `count` 各 1 字节。
 pub const SCREEN_NACK_PAYLOAD_HEADER_LEN: usize = 2;
@@ -401,8 +406,10 @@ impl ScreenChannel {
 
     /// 编码并入队一帧，返回该帧使用的序号。
     ///
-    /// 关键帧的每一片都会带 IDR 标志；末片带 LAST_FRAG 标志；首发不带宽
-    /// 重传标志。成功的帧会同时写入重传环形缓冲，供对端 NACK 时重发。
+    /// 关键帧的每一片都会带 IDR 标志；整帧总末片带 LAST_FRAG 标志；首发不带宽
+    /// 重传标志。超过单 FEC 块上限的大帧会按固定 255 片/块拆分，但 UDP 头的
+    /// frame_seq 与全局 frag_idx 仍保持单帧语义。成功的帧会同时写入重传环形
+    /// 缓冲，供对端 NACK 时重发。
     pub fn send_frame(
         &mut self,
         frame: &[u8],
@@ -410,6 +417,40 @@ impl ScreenChannel {
         now_us: u64,
     ) -> Result<u32, ChannelError> {
         self.send_frame_with_encoder(frame, is_idr, None, now_us)
+    }
+
+    /// 把一帧编码成一个或多个 FEC 块。
+    ///
+    /// - 原始帧不超过 [`FEC_MULTI_BLOCK_MAX_RAW_BYTES`]：沿用动态扩片单块，
+    ///   与旧协议完全一致；
+    /// - 更大的帧：按固定档位 224+31=255 片/块切分，每块独立带帧长前缀，
+    ///   接收端按 `frag_idx / 255` 分块解码后顺序拼接。
+    fn encode_frame_blocks(
+        &self,
+        is_idr: bool,
+        frame: &[u8],
+    ) -> Result<Vec<FecEncoded>, ChannelError> {
+        if frame.len() <= FEC_MULTI_BLOCK_MAX_RAW_BYTES {
+            let profile = self.adaptor.profile_for_frame(is_idr, frame.len());
+            return Ok(vec![encode(profile, frame).map_err(ChannelError::Fec)?]);
+        }
+        let blocks = frame.len().div_ceil(FEC_MULTI_BLOCK_MAX_RAW_BYTES);
+        if blocks > FEC_MULTI_BLOCK_MAX_BLOCKS
+            || blocks.saturating_mul(FEC_MULTI_BLOCK_TOTAL_SHARDS)
+                > crate::screen::reassembly::SCREEN_REASSEMBLY_MAX_SHARDS
+        {
+            return Err(ChannelError::Fec(FecError::FrameTooManyBlocks {
+                frame_len: frame.len(),
+                blocks,
+                max_blocks: FEC_MULTI_BLOCK_MAX_BLOCKS,
+            }));
+        }
+        let profile = multi_block_profile();
+        let mut encoded = Vec::with_capacity(blocks);
+        for chunk in frame.chunks(FEC_MULTI_BLOCK_MAX_RAW_BYTES) {
+            encoded.push(encode(profile, chunk).map_err(ChannelError::Fec)?);
+        }
+        Ok(encoded)
     }
 
     /// 编码并入队一帧，同时在 UDP 头扩展位里附带编码器硬/软编标记。
@@ -430,49 +471,55 @@ impl ScreenChannel {
             return Err(ChannelError::OutboxFull { queued: self.outbox.len(), incoming: 1 });
         }
 
-        // 小帧走原档位，大帧按 1200 B/片动态扩片；parity 随每个数据报一起
-        // 上线，接收端据此还原 `k = frag_cnt - m`。
-        let profile = self.adaptor.profile_for_frame(is_idr, frame.len());
-        let encoded = encode(profile, frame).map_err(ChannelError::Fec)?;
-        // `FecProfile` 的 m 最大 31，一定放得进 u8；转换失败只可能是
-        // 未来有人放宽了档位而上限常量没跟上，此时写 0 让对端走旧档位
-        // 反查，属于可观测的降级而不是发错参数。
-        let parity = u8::try_from(profile.parity_shards).unwrap_or(0);
-        let frag_cnt = u16::try_from(encoded.shards.len())
-            .map_err(|_| ChannelError::ShardCountOverflow { count: encoded.shards.len() })?;
+        // 小帧走单块动态扩片；超过单块上限的大帧拆成固定 255 片/块的多个
+        // FEC 块，块内独立编解码，UDP 头里用全局 frag_idx/frag_cnt 保持
+        // CTR nonce 唯一且复用同一套重组 / NACK 流程。
+        let encoded_blocks = self.encode_frame_blocks(is_idr, frame)?;
+        let total_shards: usize = encoded_blocks.iter().map(|block| block.shards.len()).sum();
+        let frag_cnt = u16::try_from(total_shards)
+            .map_err(|_| ChannelError::ShardCountOverflow { count: total_shards })?;
 
-        if self.outbox.len() + encoded.shards.len() > SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS {
+        if self.outbox.len() + total_shards > SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS {
             return Err(ChannelError::OutboxFull {
                 queued: self.outbox.len(),
-                incoming: encoded.shards.len(),
+                incoming: total_shards,
             });
         }
 
         let frame_seq = self.next_send_seq;
-        let mut datagrams = Vec::with_capacity(encoded.shards.len());
-        for (index, shard) in encoded.shards.iter().enumerate() {
-            let frag_idx = u16::try_from(index)
-                .map_err(|_| ChannelError::ShardCountOverflow { count: index })?;
-            let mut flags = 0u8;
-            if is_idr {
-                flags |= SCREEN_UDP_FLAG_IDR;
+        let mut datagrams = Vec::with_capacity(total_shards);
+        let mut global_index = 0usize;
+        for block in &encoded_blocks {
+            // `FecProfile` 的 m 最大 31，一定放得进 u8；转换失败只可能是
+            // 未来有人放宽了档位而上限常量没跟上，此时写 0 让对端走旧档位
+            // 反查，属于可观测的降级而不是发错参数。
+            let parity = u8::try_from(block.profile.parity_shards).unwrap_or(0);
+            for shard in &block.shards {
+                let frag_idx = u16::try_from(global_index)
+                    .map_err(|_| ChannelError::ShardCountOverflow { count: global_index })?;
+                let mut flags = 0u8;
+                if is_idr {
+                    flags |= SCREEN_UDP_FLAG_IDR;
+                }
+                if global_index + 1 == total_shards {
+                    flags |= SCREEN_UDP_FLAG_LAST_FRAG;
+                }
+                let header = ScreenUdpHeader::new(
+                    ScreenUdpDatagramType::Data,
+                    flags,
+                    self.agent_id,
+                    frame_seq,
+                    frag_idx,
+                    frag_cnt,
+                )
+                .with_parity(parity)
+                .with_encoder_hardware(encoder_hardware);
+                let datagram = self.key.seal(&header, shard).map_err(ChannelError::Crypto)?;
+                datagrams.push(datagram);
+                global_index += 1;
             }
-            if frag_idx + 1 == frag_cnt {
-                flags |= SCREEN_UDP_FLAG_LAST_FRAG;
-            }
-            let header = ScreenUdpHeader::new(
-                ScreenUdpDatagramType::Data,
-                flags,
-                self.agent_id,
-                frame_seq,
-                frag_idx,
-                frag_cnt,
-            )
-            .with_parity(parity)
-            .with_encoder_hardware(encoder_hardware);
-            let datagram = self.key.seal(&header, shard).map_err(ChannelError::Crypto)?;
-            datagrams.push(datagram);
         }
+        debug_assert_eq!(global_index, total_shards);
 
         // 环形缓冲要求帧序号严格连续；record 成功后才推进序号，编码失败时
         // 序号保持不变，重试不会在缓冲里留下空洞。
@@ -782,8 +829,25 @@ impl ScreenChannel {
     /// 统计缺失的**数据片**数量。
     ///
     /// 校验片缺失不影响解码，不能算作 FEC 救回；只有数据片缺失后靠
-    /// 校验片补出来，才是真正意义上的「救回一帧」。
+    /// 校验片补出来，才是真正意义上的「救回一帧」。多块大帧逐块累加。
     fn missing_data_shards(&self, shards: &FrameShards) -> usize {
+        let total = shards.shards.len();
+        if total > FEC_MAX_TOTAL_SHARDS {
+            if !total.is_multiple_of(FEC_MULTI_BLOCK_TOTAL_SHARDS) {
+                return 0;
+            }
+            return shards
+                .shards
+                .chunks(FEC_MULTI_BLOCK_TOTAL_SHARDS)
+                .map(|block| {
+                    block
+                        .iter()
+                        .take(FEC_MULTI_BLOCK_DATA_SHARDS)
+                        .filter(|slot| slot.is_none())
+                        .count()
+                })
+                .sum();
+        }
         let Some(profile) = self.profile_of_frame(shards) else {
             return 0;
         };
@@ -791,12 +855,30 @@ impl ScreenChannel {
     }
 
     /// 把重组出的分片集合交给 FEC 解码。
+    ///
+    /// 多块大帧的全局分片号按块连续排列：`block = frag_idx / 255`、
+    /// `local = frag_idx % 255`；逐块用固定 224+31 档位解码后拼接。
     fn decode_shards(&self, shards: &FrameShards) -> Result<Vec<u8>, ChannelError> {
+        let total = shards.shards.len();
+        if total > FEC_MAX_TOTAL_SHARDS {
+            if !total.is_multiple_of(FEC_MULTI_BLOCK_TOTAL_SHARDS)
+                || total / FEC_MULTI_BLOCK_TOTAL_SHARDS > FEC_MULTI_BLOCK_MAX_BLOCKS
+            {
+                return Err(ChannelError::Fec(FecError::InvalidMultiBlockShardCount {
+                    shard_cnt: total,
+                }));
+            }
+            let profile = multi_block_profile();
+            let mut bytes = Vec::new();
+            for block in shards.shards.chunks(FEC_MULTI_BLOCK_TOTAL_SHARDS) {
+                let set =
+                    FecFrameSet::from_shards(profile, block.to_vec()).map_err(ChannelError::Fec)?;
+                bytes.extend_from_slice(&set.decode().map_err(ChannelError::Fec)?);
+            }
+            return Ok(bytes);
+        }
         let profile = self.profile_of_frame(shards).ok_or(ChannelError::Fec(
-            FecError::ShardCountMismatch {
-                expected: usize::from(shards.shard_cnt),
-                got: shards.shards.len(),
-            },
+            FecError::ShardCountMismatch { expected: usize::from(shards.shard_cnt), got: total },
         ))?;
         let set =
             FecFrameSet::from_shards(profile, shards.shards.clone()).map_err(ChannelError::Fec)?;
@@ -1619,5 +1701,103 @@ mod tests {
         assert_eq!(frame_seq, seq);
         assert_eq!(bytes, frame);
         assert_eq!(receiver.stats().frames_delivered, 1);
+    }
+
+    #[test]
+    fn multi_block_large_idr_delivers_original_frame() {
+        // 超过单块最大 268,796 B 的帧拆成 3 个固定 255 片 FEC 块。
+        let frame = frame_of(FEC_MULTI_BLOCK_MAX_RAW_BYTES * 2 + 12_345, 0x7A);
+        let mut sender = make_channel();
+        let mut receiver = make_channel();
+
+        let seq = sender.send_frame(&frame, true, T0).expect("大 IDR 应能按多块编码");
+        let datagrams = sender.poll_outgoing();
+        assert_eq!(datagrams.len(), 3 * FEC_MULTI_BLOCK_TOTAL_SHARDS);
+        for (index, datagram) in datagrams.iter().enumerate() {
+            let header = peek_header(datagram);
+            assert_eq!(header.frame_seq, seq);
+            assert_eq!(header.frag_idx as usize, index);
+            assert_eq!(header.frag_cnt as usize, datagrams.len());
+            assert!(header.is_idr());
+            assert_eq!(header.parity() as usize, crate::screen::fec::FEC_MULTI_BLOCK_PARITY_SHARDS);
+            assert_eq!(header.is_last_fragment(), index + 1 == datagrams.len());
+        }
+
+        let mut actions = Vec::new();
+        for datagram in &datagrams {
+            actions.extend(receiver.on_datagram(datagram, T0));
+        }
+        let (frame_seq, is_idr, bytes) = first_frame(&actions).expect("多块大帧应完整交付");
+        assert_eq!(frame_seq, seq);
+        assert!(is_idr);
+        assert_eq!(bytes, frame);
+        assert_eq!(sender.next_send_seq(), 1);
+        assert_eq!(receiver.stats().frames_delivered, 1);
+        assert_eq!(receiver.stats().datagrams_received, datagrams.len() as u64);
+        assert_eq!(receiver.stats().datagrams_rejected, 0);
+    }
+
+    #[test]
+    fn multi_block_fec_recovers_missing_data_shards_per_block() {
+        let frame = frame_of(FEC_MULTI_BLOCK_MAX_RAW_BYTES * 2 + 5_000, 0x5B);
+        let mut sender = make_channel();
+        let mut receiver = make_channel();
+        sender.send_frame(&frame, true, T0).expect("多块 IDR 应能编码");
+        let datagrams = sender.poll_outgoing();
+        assert_eq!(datagrams.len(), 3 * FEC_MULTI_BLOCK_TOTAL_SHARDS);
+
+        // 每个块各丢一个数据片，块内 FEC 必须各自补齐后再拼接。
+        let dropped =
+            [0usize, FEC_MULTI_BLOCK_TOTAL_SHARDS + 7, 2 * FEC_MULTI_BLOCK_TOTAL_SHARDS + 123];
+        for (index, datagram) in datagrams.iter().enumerate() {
+            if dropped.contains(&index) {
+                continue;
+            }
+            receiver.on_datagram(datagram, T0);
+        }
+        let actions = receiver.poll(T0 + SCREEN_FRAME_DECODE_DEADLINE_US);
+        let (_, _, bytes) = first_frame(&actions).expect("多块 FEC 应联手救回整帧");
+        assert_eq!(bytes, frame);
+        assert_eq!(receiver.stats().fec_recoveries, 1);
+    }
+
+    #[test]
+    fn native_3440x1440_sized_idr_fits_multi_block_limits() {
+        // 本机 3440×1440 硬件 IDR 实测约 1.04 MB：4 块 × 255 = 1020 片。
+        let frame = frame_of(1_038_834, 0x33);
+        let mut sender = make_channel();
+        let mut receiver = make_channel();
+
+        sender.send_frame(&frame, true, T0).expect("1MB 级硬件 IDR 必须能编码");
+        let datagrams = sender.poll_outgoing();
+        assert_eq!(datagrams.len(), 4 * FEC_MULTI_BLOCK_TOTAL_SHARDS);
+        assert!(datagrams.len() <= SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS);
+        assert!(datagrams.len() <= crate::screen::reassembly::SCREEN_REASSEMBLY_MAX_SHARDS);
+
+        let mut actions = Vec::new();
+        for datagram in &datagrams {
+            actions.extend(receiver.on_datagram(datagram, T0));
+        }
+        let (_, is_idr, bytes) = first_frame(&actions).expect("1MB 级 IDR 应完整交付");
+        assert!(is_idr);
+        assert_eq!(bytes, frame);
+    }
+
+    #[test]
+    fn frame_exceeding_multi_block_limit_is_rejected_cleanly() {
+        let len = FEC_MULTI_BLOCK_MAX_RAW_BYTES * FEC_MULTI_BLOCK_MAX_BLOCKS + 1;
+        let frame = vec![0u8; len];
+        let mut sender = make_channel();
+        let err = sender.send_frame(&frame, true, T0).unwrap_err();
+        assert!(matches!(
+            err,
+            ChannelError::Fec(FecError::FrameTooManyBlocks {
+                blocks,
+                max_blocks,
+                ..
+            }) if blocks == FEC_MULTI_BLOCK_MAX_BLOCKS + 1 && max_blocks == FEC_MULTI_BLOCK_MAX_BLOCKS
+        ));
+        assert_eq!(sender.next_send_seq(), 0);
+        assert!(sender.poll_outgoing().is_empty());
     }
 }

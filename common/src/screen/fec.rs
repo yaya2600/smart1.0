@@ -60,9 +60,47 @@ const FEC_DYNAMIC_MAX_PARITY: usize = 31;
 
 /// GF(256) 允许的总片数硬上限（`k + m <= 255`）。
 ///
-/// 与 [`super::udp_header::SCREEN_UDP_MAX_FRAGMENTS`]（256）不是同一个约束：
-/// 256 是接收端重组器的防内存放大上限，255 是 Reed-Solomon 数学上限。
-const FEC_MAX_TOTAL_SHARDS: usize = 255;
+/// 与接收端重组器的防内存放大上限不是同一个约束：单块最多 255 片，
+/// 超过这个大小的大帧按 [`FEC_MULTI_BLOCK_TOTAL_SHARDS`] 切成多个 FEC 块。
+pub(crate) const FEC_MAX_TOTAL_SHARDS: usize = 255;
+
+/// 多 FEC 块大帧：每块的数据片数。
+///
+/// 取 224 后固定校验片 31（`k + m = 255`），任意帧类型/冗余档位下都
+/// 不会触发 `FecProfile::fit` 的缩片逻辑；224 × 1200 B 扣除 4 字节帧长前缀
+/// 就是单块最大原始帧字节数。
+pub const FEC_MULTI_BLOCK_DATA_SHARDS: usize = 224;
+
+/// 多 FEC 块大帧：每块的校验片数（与 flags bit3..7 上限一致）。
+pub const FEC_MULTI_BLOCK_PARITY_SHARDS: usize = 31;
+
+/// 多 FEC 块大帧：每块的总片数（数据片 + 校验片）。
+///
+/// 发送端除最后一块外都按完整块切分，最后一块也用同一固定档位补齐，
+/// 接收端据此直接用 `frag_idx / 255` 得到块号、`frag_idx % 255` 得到块内序号。
+pub const FEC_MULTI_BLOCK_TOTAL_SHARDS: usize =
+    FEC_MULTI_BLOCK_DATA_SHARDS + FEC_MULTI_BLOCK_PARITY_SHARDS;
+
+/// 多 FEC 块大帧：最多允许的块数。
+///
+/// 8 块 × 255 片 = 2040 个数据报，对应约 2.15 MiB 原始帧，足以覆盖
+/// 本机 3440×1440 约 1 MiB 的硬件 IDR 关键帧，同时与重组上限保持一致。
+pub const FEC_MULTI_BLOCK_MAX_BLOCKS: usize = 8;
+
+/// 多 FEC 块大帧：单块最大原始帧字节数。
+///
+/// `encode` 会在明文前加 4 字节帧长前缀；按 224 片 × 1200 字节反推
+/// 原始负载上限，保证最后一片也不会超过 [`SCREEN_UDP_MAX_PAYLOAD`]。
+pub const FEC_MULTI_BLOCK_MAX_RAW_BYTES: usize =
+    FEC_MULTI_BLOCK_DATA_SHARDS * SCREEN_UDP_MAX_PAYLOAD - FRAME_LENGTH_PREFIX_LEN;
+
+/// 多 FEC 块大帧每块固定使用的 FEC 参数。
+pub const fn multi_block_profile() -> FecProfile {
+    FecProfile {
+        data_shards: FEC_MULTI_BLOCK_DATA_SHARDS,
+        parity_shards: FEC_MULTI_BLOCK_PARITY_SHARDS,
+    }
+}
 
 /// 一份 FEC 参数：`k` 个数据片 + `m` 个校验片。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +235,20 @@ pub enum FecError {
         /// 算出来的单片长度。
         shard_size: usize,
     },
+    /// 大帧切分成多块后块数超过上限（约 2.15 MiB）。
+    FrameTooManyBlocks {
+        /// 原始帧长度。
+        frame_len: usize,
+        /// 需要的 FEC 块数。
+        blocks: usize,
+        /// 允许的最大块数。
+        max_blocks: usize,
+    },
+    /// 接收端收到的多块帧总分片数不是 255 的整数倍，或块数超限。
+    InvalidMultiBlockShardCount {
+        /// 声明的总分片数。
+        shard_cnt: usize,
+    },
     /// 传入的分片数量与参数不符。
     ShardCountMismatch {
         /// 参数要求的分片数。
@@ -245,6 +297,13 @@ impl std::fmt::Display for FecError {
                 f,
                 "frame {frame_len} bytes splits into {shard_size}-byte shards, over {SCREEN_UDP_MAX_PAYLOAD}"
             ),
+            Self::FrameTooManyBlocks { frame_len, blocks, max_blocks } => write!(
+                f,
+                "frame {frame_len} bytes needs {blocks} fec blocks, over max {max_blocks}"
+            ),
+            Self::InvalidMultiBlockShardCount { shard_cnt } => {
+                write!(f, "multi-block frame shard count {shard_cnt} is not a valid block multiple")
+            }
             Self::ShardCountMismatch { expected, got } => {
                 write!(f, "shard count mismatch: expected {expected}, got {got}")
             }

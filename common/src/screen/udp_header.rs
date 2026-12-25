@@ -51,14 +51,15 @@ pub const SCREEN_UDP_MAX_DATAGRAM_LEN: usize = SCREEN_UDP_HEADER_LEN + SCREEN_UD
 
 /// 一帧最多能切成的分片数。
 ///
-/// 直接取 [`SCREEN_REASSEMBLY_MAX_SHARDS`]（256 片）：接收端重组器遇到
-/// `frag_cnt > 256` 会按 [`super::reassembly::ReassemblyError::TooManyShards`]
-/// 整帧拒收，所以发送端与协议文档都只能承诺到这个上限。
+/// 直接取 [`SCREEN_REASSEMBLY_MAX_SHARDS`]（2040 片，即 8 个 255 片
+/// FEC 块）：接收端重组器遇到 `frag_cnt > 2040` 会按
+/// [`super::reassembly::ReassemblyError::TooManyShards`] 整帧拒收，所以
+/// 发送端与协议文档都只能承诺到这个上限。
 ///
-/// 这不是当前流量的瓶颈：FEC 参数把一帧切成固定片数，I 帧 RS(104,21) = 125 片、
-/// P 帧 RS(11,2) = 13 片，都远低于 256。这条上限的真正作用是挡住伪造的大
-/// `frag_cnt`——不设限的话一个空包就能让对端预分配 65536 个槽位，构成内存放大。
-/// 底层 `frag_cnt` 字段是 u16（0..=65535），协议格式能表达更大的值，但对端不收。
+/// 单块小帧仍受 FEC 的 `k + m ≤ 255` 限制；超过单块上限的大帧由发送端按
+/// 固定 224+31 片/块切分，接收端按 `frag_idx / 255` 分块 FEC 解码后拼接。
+/// 这条上限同时挡住伪造的大 `frag_cnt`——不设限的话一个空包就能让对端
+/// 预分配 65536 个槽位，构成内存放大。
 pub const SCREEN_UDP_MAX_FRAGMENTS: usize = SCREEN_REASSEMBLY_MAX_SHARDS;
 
 /// 标志位：本片属于一个 IDR（关键帧）。

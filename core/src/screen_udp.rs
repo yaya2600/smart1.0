@@ -538,6 +538,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn large_multi_block_idr_lands_in_sink() {
+        // 600 KB 级 IDR 超过单 FEC 块上限，必须拆成多个 FEC 块并由 core
+        // 还原后写入快照槽，验证跨模块协议与重组上限一致。
+        let payload = test_payload(600_000);
+        let mut sender = ScreenChannel::new(AGENT_ID, &TEST_KEY, T0_US).unwrap();
+        sender.send_frame(&payload, true, T0_US).unwrap();
+        let datagrams = sender.poll_outgoing();
+        assert_eq!(datagrams.len(), 3 * 255, "600 KB IDR 应拆成 3 个固定 255 片块");
+
+        let hub = FrameSink::new();
+        let keys = keys_for(AGENT_ID, &TEST_KEY);
+        let mut entries = HashMap::new();
+        for datagram in &datagrams {
+            handle_datagram(&mut entries, &keys, &hub, None, datagram, peer(), T0_US).await;
+        }
+
+        let received = hub.latest(AGENT_ID).expect("多块大 IDR 应写入快照槽");
+        assert_eq!(received.frame_seq, 0);
+        assert!(received.flags.is_keyframe());
+        assert_eq!(received.payload, payload);
+        assert_eq!(hub.stats(AGENT_ID).stored_frames, 1);
+        assert_eq!(hub.stats(AGENT_ID).malformed_frames, 0);
+    }
+
+    #[tokio::test]
     async fn idr_frame_sets_keyframe_flag_in_sink() {
         let payload = test_payload(104);
         let mut sender = ScreenChannel::new(AGENT_ID, &TEST_KEY, T0_US).unwrap();

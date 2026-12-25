@@ -31,10 +31,12 @@ pub const SCREEN_REASSEMBLY_MAX_PENDING_FRAMES: usize = 8;
 
 /// 单帧允许的最大分片数。
 ///
-/// 按 1200 字节一片算，256 片 = 300 KiB，已经超过 1080p30 单个 IDR 的两倍。
-/// 加这个上限是为了挡住伪造 `frag_cnt=65535` 造成的内存放大：不设限的话
-/// 一个空包就能让对端预分配 65536 个槽位。
-pub const SCREEN_REASSEMBLY_MAX_SHARDS: usize = 256;
+/// 多 FEC 块大帧每块固定 255 片、最多 8 块（合计 2040 片，约 2.15 MiB
+/// 原始帧），覆盖 3440×1440 约 1 MiB 的硬件 IDR。这个上限仍然挡住伪造
+/// `frag_cnt=65535` 造成的内存放大：不设限的话一个空包就能让对端预分配
+/// 65536 个槽位。数值必须与 `fec::FEC_MULTI_BLOCK_TOTAL_SHARDS *
+/// fec::FEC_MULTI_BLOCK_MAX_BLOCKS` 保持一致。
+pub const SCREEN_REASSEMBLY_MAX_SHARDS: usize = 255 * 8;
 
 /// 单次 NACK 最多点名多少个缺失分片。
 ///
