@@ -716,7 +716,8 @@ fn run_screen_worker_thread(
         let after_pump = Instant::now();
         let encoder_busy = !streamer.needs_input();
         let sleep_for = if !emitted_any && encoder_busy {
-            next_tick = after_pump;
+            // 短轮询等待 NeedInput，但保留 next_tick 相位：若每次忙等都把
+            // next_tick 重置到当前时刻，CPU 回读兜底会积累 ~0.4 ms/帧的相位漂移。
             ENCODER_BUSY_POLL_INTERVAL
         } else {
             next_tick += interval;

@@ -189,45 +189,33 @@ impl Nv12Readback {
         Ok(buffer)
     }
 
-    /// 把 NV12 纹理数组的指定层回读到调用方提供的缓冲区。
+    /// 把 NV12 纹理的指定子资源回读到调用方提供的缓冲区。
     ///
-    /// `subresource_index` 是纹理数组的层下标（纹理 MipLevels=1，所以层下标就是
-    /// D3D11 子资源下标）。用 `CopySubresourceRegion` 只取这一层，避免把整张
-    /// 纹理数组当成 2D 纹理去 `CopyResource` 导致类型不匹配。
+    /// 当前槽位都是独立 2D 纹理（ArraySize=1，子资源下标恒为 0），走
+    /// `CopyResource` 整张拷贝，API 开销比 `CopySubresourceRegion` 更小；
+    /// 只有未来传入非 0 子资源时才走区域拷贝分支。
     pub(crate) fn copy_into(
         &self,
         texture: &ID3D11Texture2D,
         subresource_index: u32,
         buffer: &IMFMediaBuffer,
     ) -> Result<(), MfEncoderError> {
-        let mut destination: *mut u8 = std::ptr::null_mut();
-        let mut max_len = 0u32;
-        // SAFETY: destination/max_len 是本栈变量，buffer 在 Unlock 前保持有效。
-        if let Err(error) = unsafe { buffer.Lock(&mut destination, Some(&mut max_len), None) } {
-            return Err(MfEncoderError::SubmitInput(error));
-        }
-        if destination.is_null() || max_len < self.buffer_size {
-            // SAFETY: buffer 已成功 Lock，必须配对 Unlock。
-            unsafe { buffer.Unlock()? };
-            return Err(MfEncoderError::InputBufferTooSmall {
-                needed: self.buffer_size,
-                actual: max_len,
-            });
-        }
-
-        // SAFETY: staging 是单层 2D NV12 纹理（子资源 0），texture 是纹理数组；
-        // 只从指定的数组层整幅拷贝到 staging，尺寸在构造时已绑定。
+        // SAFETY: staging 是单层 2D NV12 纹理（子资源 0），与 texture 尺寸/格式一致。
         unsafe {
-            self.context.CopySubresourceRegion(
-                &self.staging,
-                0,
-                0,
-                0,
-                0,
-                texture,
-                subresource_index,
-                None,
-            );
+            if subresource_index == 0 {
+                self.context.CopyResource(&self.staging, texture);
+            } else {
+                self.context.CopySubresourceRegion(
+                    &self.staging,
+                    0,
+                    0,
+                    0,
+                    0,
+                    texture,
+                    subresource_index,
+                    None,
+                );
+            }
         }
 
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -235,17 +223,33 @@ impl Nv12Readback {
         if let Err(error) =
             unsafe { self.context.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }
         {
-            // SAFETY: 与上面的 Lock 配对。
-            unsafe { buffer.Unlock()? };
             return Err(MfEncoderError::SubmitInput(error));
         }
         if mapped.pData.is_null() {
-            // SAFETY: Map 成功就必须 Unmap；Lock 成功就必须 Unlock。
+            // SAFETY: Map 成功就必须 Unmap。
+            unsafe { self.context.Unmap(&self.staging, 0) };
+            return Err(MfEncoderError::ReadbackNull { stage: "Map" });
+        }
+
+        let mut destination: *mut u8 = std::ptr::null_mut();
+        let mut max_len = 0u32;
+        // 先完成 GPU 同步并拿到映射指针，再锁目标内存缓冲，缩短持锁时间。
+        // SAFETY: destination/max_len 是本栈变量，buffer 在 Unlock 前保持有效。
+        if let Err(error) = unsafe { buffer.Lock(&mut destination, Some(&mut max_len), None) } {
+            // SAFETY: 与上面的 Map 配对。
+            unsafe { self.context.Unmap(&self.staging, 0) };
+            return Err(MfEncoderError::SubmitInput(error));
+        }
+        if destination.is_null() || max_len < self.buffer_size {
+            // SAFETY: Map 与 Lock 都已成功，必须配对释放。
             unsafe {
                 self.context.Unmap(&self.staging, 0);
-                buffer.Unlock()?;
+                let _ = buffer.Unlock();
             }
-            return Err(MfEncoderError::ReadbackNull { stage: "Map" });
+            return Err(MfEncoderError::InputBufferTooSmall {
+                needed: self.buffer_size,
+                actual: max_len,
+            });
         }
 
         let width = self.width as usize;
@@ -256,33 +260,38 @@ impl Nv12Readback {
         // SAFETY: 拷贝范围由纹理尺寸与 RowPitch 决定，均来自驱动返回的真实布局；
         // 目标缓冲区已确认至少 buffer_size 字节。
         unsafe {
-            // 亮度平面：height 行，每行有效宽度 width 字节。
-            for row in 0..height {
-                std::ptr::copy_nonoverlapping(
-                    source.add(row * row_pitch),
-                    destination.add(row * width),
-                    width,
-                );
-            }
-            // 色度平面：紧跟在亮度平面之后，偏移 RowPitch * height，
-            // 行数减半、每行仍是 width 字节（UV 交错）。
-            let chroma_source = source.add(row_pitch * height);
-            let chroma_destination = destination.add(width * height);
-            for row in 0..height / 2 {
-                std::ptr::copy_nonoverlapping(
-                    chroma_source.add(row * row_pitch),
-                    chroma_destination.add(row * width),
-                    width,
-                );
+            if row_pitch == width {
+                // RowPitch 与有效宽度一致时 NV12 两平面在内存中完全连续，一次拷贝完成。
+                std::ptr::copy_nonoverlapping(source, destination, self.buffer_size as usize);
+            } else {
+                // 亮度平面：height 行，每行有效宽度 width 字节。
+                for row in 0..height {
+                    std::ptr::copy_nonoverlapping(
+                        source.add(row * row_pitch),
+                        destination.add(row * width),
+                        width,
+                    );
+                }
+                // 色度平面：紧跟在亮度平面之后，偏移 RowPitch * height，
+                // 行数减半、每行仍是 width 字节（UV 交错）。
+                let chroma_source = source.add(row_pitch * height);
+                let chroma_destination = destination.add(width * height);
+                for row in 0..height / 2 {
+                    std::ptr::copy_nonoverlapping(
+                        chroma_source.add(row * row_pitch),
+                        chroma_destination.add(row * width),
+                        width,
+                    );
+                }
             }
         }
 
         // SAFETY: 同一缓冲区的 Unmap / Unlock 必须与上面的 Map / Lock 配对。
-        unsafe {
-            self.context.Unmap(&self.staging, 0);
-            buffer.SetCurrentLength(self.buffer_size)?;
-            buffer.Unlock()?;
-        }
+        let length_result = unsafe { buffer.SetCurrentLength(self.buffer_size) };
+        unsafe { self.context.Unmap(&self.staging, 0) };
+        let unlock_result = unsafe { buffer.Unlock() };
+        length_result?;
+        unlock_result?;
         Ok(())
     }
 }

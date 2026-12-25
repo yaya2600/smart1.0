@@ -71,6 +71,14 @@ const HARDWARE_STALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// 无需傻等 5 秒超时，立即退回 NV12 回读硬件编码。
 const ZERO_COPY_GARBAGE_FALLBACK_THRESHOLD: u64 = 5;
 
+/// 零拷贝槽位被判定为「编码器仍持有」的最长等待时间。
+///
+/// 异步 MFT 正常在几十毫秒内就会完成上一帧并吐出输出事件；若某个槽位的提交
+/// 序号超过该时限仍未被 `completed_frames()` 追上，说明驱动可能吞掉了输出/空
+/// 输出事件。继续等待会在槽位耗尽后永久丢帧，因此超时后直接降级到 NV12 回读
+/// 硬件编码，避免已出过帧后看门狗不再触发的静默卡死。
+const ZERO_COPY_SLOT_STALL_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// DXGI 重绑连续失败多少次后，尝试切换到 WGC 采集后端。
 ///
 /// 连续 3 次对应 2+4+8 秒退避：足够排除一次短暂的 UAC / 分辨率抖动，
@@ -345,6 +353,13 @@ fn scale_dimensions(base_width: u32, base_height: u32, tier: ResolutionTier) -> 
 /// 旋转 90°/270° 时，旋转后的宽高与采集纹理互换。
 fn rotation_swaps_dimensions(rotation: DXGI_MODE_ROTATION) -> bool {
     rotation == DXGI_MODE_ROTATION_ROTATE90 || rotation == DXGI_MODE_ROTATION_ROTATE270
+}
+
+/// 判断零拷贝槽位等待是否已超过降级阈值。
+///
+/// 抽成纯函数便于单测覆盖起点为空、刚等待、刚好到期和超时几种情况。
+fn slot_wait_timed_out(busy_since: Option<Instant>, now: Instant, timeout: Duration) -> bool {
+    busy_since.is_some_and(|since| now.saturating_duration_since(since) >= timeout)
 }
 
 /// 窗口内编码吞吐是否达标。
@@ -954,6 +969,10 @@ pub struct ScreenStreamer {
     /// 编码器按 FIFO 消费，`completed_frames()` 追上该序号之前不能再次覆盖对应
     /// 纹理数组层，否则会毁掉编码器仍在读取的画面。
     slot_last_submit_serial: Vec<u64>,
+    /// 零拷贝下一个槽位因编码器尚未完成而开始等待的时刻；槽位可用时清空。
+    ///
+    /// 用于识别驱动丢失输出事件导致的槽位永久占用，超时后降级到 CPU 回读。
+    zero_copy_slot_busy_since: Option<Instant>,
     /// 静帧复送节拍器；模型对齐 rustdesk `static_refresh`。
     static_refresh: StaticRefreshPacer,
     /// 当前管道的目标帧率，单位 fps；用于编码器配置与吞吐健康线。
@@ -1217,6 +1236,7 @@ impl ScreenStreamer {
             submit_rejected: 0,
             last_slot: None,
             slot_last_submit_serial: Vec::new(),
+            zero_copy_slot_busy_since: None,
             static_refresh,
             target_fps,
             // 目标帧间隔按初始化帧率给值，主循环每轮也会通过 `set_target_interval` 同步。
@@ -1409,17 +1429,24 @@ impl ScreenStreamer {
         let zero_copy_garbage = self.encoder.is_zero_copy_hardware()
             && self.emitted_packets == 0
             && self.encoder.garbage_outputs() >= ZERO_COPY_GARBAGE_FALLBACK_THRESHOLD;
+        let zero_copy_slot_stalled = self.encoder.is_zero_copy_hardware()
+            && slot_wait_timed_out(
+                self.zero_copy_slot_busy_since,
+                Instant::now(),
+                ZERO_COPY_SLOT_STALL_TIMEOUT,
+            );
         let hardware_stalled = self.encoder.is_hardware()
             && self.submitted_frames > 0
             && self.emitted_packets == 0
             && self.last_output_at.elapsed() >= HARDWARE_STALL_TIMEOUT;
-        if zero_copy_garbage || hardware_stalled {
+        if zero_copy_garbage || zero_copy_slot_stalled || hardware_stalled {
             if self.encoder.is_zero_copy_hardware() {
                 warn!(
                     encoder = self.encoder.encoder_name(),
                     submitted = self.submitted_frames,
                     garbage = self.encoder.garbage_outputs(),
-                    "硬件零拷贝直通无有效输出，自动回退到 NV12 回读硬件编码"
+                    slot_stalled = zero_copy_slot_stalled,
+                    "硬件零拷贝直通无有效输出或槽位超时，自动回退到 NV12 回读硬件编码"
                 );
                 self.force_cpu_input_hardware = true;
                 self.submitted_frames = 0;
@@ -1598,6 +1625,12 @@ impl ScreenStreamer {
         // 本拍不能覆盖它，需要丢弃抓到的画面等编码器完成。
         let zero_copy_slot_busy =
             self.encoder.is_zero_copy_hardware() && !self.can_reuse_next_slot();
+        if zero_copy_slot_busy {
+            // 记录等待起点；持续推进说明编码器还在正常消费，卡死时由看门狗按超时降级。
+            self.zero_copy_slot_busy_since.get_or_insert_with(Instant::now);
+        } else {
+            self.zero_copy_slot_busy_since = None;
+        }
 
         match &mut self.capture {
             CaptureBackend::Dxgi(capture) => {
@@ -1887,6 +1920,7 @@ impl ScreenStreamer {
     /// 清空零拷贝槽位提交跟踪（编码器被替换后旧序号失效）。
     fn clear_slot_submission_tracking(&mut self) {
         self.slot_last_submit_serial.clear();
+        self.zero_copy_slot_busy_since = None;
     }
     /// 桌面复制会话失效后的恢复流程。
     ///
@@ -3260,6 +3294,8 @@ mod tests {
         const SMOKE_TIMER_PERIOD_MS: u32 = 1;
         /// 采集等待上限，单位毫秒；与生产 `STREAM_ACQUIRE_WAIT_MS_MAX` 对齐。
         const SMOKE_ACQUIRE_WAIT_MAX_MS: u32 = 100;
+        /// 编码器忙且本拍无输出时的短轮询间隔，单位毫秒；对齐生产推流线程。
+        const SMOKE_ENCODER_BUSY_POLL_MS: u64 = 2;
 
         let _ = tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).try_init();
         // SAFETY: 测试进程单线程运行，清理可能影响默认 DXGI 硬件路径的环境变量。
@@ -3286,13 +3322,20 @@ mod tests {
         let mut next_tick = started;
         let mut frames = 0usize;
         while Instant::now() < deadline {
-            frames += streamer.pump(acquire_wait_ms).expect("pump 不应失败").len();
-            next_tick += interval;
-            let now = Instant::now();
-            if next_tick < now {
-                next_tick = now;
-            }
-            let wait = next_tick.saturating_duration_since(now);
+            let tick_frames = streamer.pump(acquire_wait_ms).expect("pump 不应失败").len();
+            frames += tick_frames;
+            let after_pump = Instant::now();
+            let wait = if tick_frames == 0 && !streamer.needs_input() {
+                // 编码器只差几毫秒就绪时短轮询，但保留原帧截止相位，
+                // 不因为忙等把后续帧的 next_tick 整体向后推。
+                Duration::from_millis(SMOKE_ENCODER_BUSY_POLL_MS)
+            } else {
+                next_tick += interval;
+                if next_tick < after_pump {
+                    next_tick = after_pump;
+                }
+                next_tick.saturating_duration_since(after_pump)
+            };
             if !wait.is_zero() {
                 std::thread::sleep(wait);
             }
@@ -3415,5 +3458,22 @@ mod tests {
         assert!(p1080_60 < p1080_90);
         assert!(p1080_90 <= p4k_60);
         assert_eq!(p4k_60, SCREEN_MAX_BITRATE_BPS);
+    }
+
+    /// 零拷贝槽位等待超时判定：未等待、刚等待不算超时，到达阈值才降级。
+    #[test]
+    fn slot_wait_timeout_triggers_only_after_threshold() {
+        let now = Instant::now();
+        assert!(!slot_wait_timed_out(None, now, ZERO_COPY_SLOT_STALL_TIMEOUT));
+        assert!(!slot_wait_timed_out(
+            Some(now),
+            now + Duration::from_millis(500),
+            ZERO_COPY_SLOT_STALL_TIMEOUT
+        ));
+        assert!(slot_wait_timed_out(
+            Some(now),
+            now + ZERO_COPY_SLOT_STALL_TIMEOUT,
+            ZERO_COPY_SLOT_STALL_TIMEOUT
+        ));
     }
 }
