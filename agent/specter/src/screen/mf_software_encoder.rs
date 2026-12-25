@@ -189,16 +189,15 @@ impl Nv12Readback {
         Ok(buffer)
     }
 
-    /// 把 NV12 纹理的指定子资源回读到调用方提供的缓冲区。
+    /// 把 NV12 纹理的指定子资源异步拷到 STAGING 纹理。
     ///
     /// 当前槽位都是独立 2D 纹理（ArraySize=1，子资源下标恒为 0），走
-    /// `CopyResource` 整张拷贝，API 开销比 `CopySubresourceRegion` 更小；
-    /// 只有未来传入非 0 子资源时才走区域拷贝分支。
-    pub(crate) fn copy_into(
+    /// `CopyResource` 整张拷贝；调用后立即 `Flush`，让 GPU 在下一拍
+    /// [`Self::finish_copy_into`] 读取前先把拷贝做完，从而与编码器消费上一帧重叠。
+    pub(crate) fn begin_copy(
         &self,
         texture: &ID3D11Texture2D,
         subresource_index: u32,
-        buffer: &IMFMediaBuffer,
     ) -> Result<(), MfEncoderError> {
         // SAFETY: staging 是单层 2D NV12 纹理（子资源 0），与 texture 尺寸/格式一致。
         unsafe {
@@ -217,7 +216,13 @@ impl Nv12Readback {
                 );
             }
         }
+        // SAFETY: context 有效；Flush 只是把已提交的 GPU 命令推给驱动。
+        unsafe { self.context.Flush() };
+        Ok(())
+    }
 
+    /// 把 STAGING 纹理里已拷好的 NV12 帧复制到 CPU 内存缓冲区。
+    pub(crate) fn finish_copy_into(&self, buffer: &IMFMediaBuffer) -> Result<(), MfEncoderError> {
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         // SAFETY: staging 是 STAGING 用途、CPU 可读纹理；mapped 是栈上输出结构。
         if let Err(error) =
@@ -293,6 +298,20 @@ impl Nv12Readback {
         length_result?;
         unlock_result?;
         Ok(())
+    }
+
+    /// 同步完成一次回读：发起 GPU 拷贝后立刻等待并复制到 CPU 缓冲区。
+    ///
+    /// 同步软件编码器使用；硬件 CPU 输入兜底走 [`Self::begin_copy`] +
+    /// [`Self::finish_copy_into`] 的跨拍流水线，避免 Map 卡在 GPU 拷贝上。
+    pub(crate) fn copy_into(
+        &self,
+        texture: &ID3D11Texture2D,
+        subresource_index: u32,
+        buffer: &IMFMediaBuffer,
+    ) -> Result<(), MfEncoderError> {
+        self.begin_copy(texture, subresource_index)?;
+        self.finish_copy_into(buffer)
     }
 }
 

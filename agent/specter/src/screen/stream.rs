@@ -2280,6 +2280,7 @@ impl ScreenStreamer {
         self.queue = ScreenFrameQueue::new();
         self.throttle.take();
         self.last_slot = None;
+        self.encoder.clear_pending_readback();
         reset_static_refresh_for_encoder(&mut self.static_refresh, self.encoder.is_amf());
         self.pending_submit = None;
         self.last_output_at = Instant::now();
@@ -3541,7 +3542,7 @@ mod tests {
         /// 采集等待上限，单位毫秒；与生产 `STREAM_ACQUIRE_WAIT_MS_MAX` 对齐。
         const SMOKE_ACQUIRE_WAIT_MAX_MS: u32 = 100;
         /// 编码器忙且本拍无输出时的短轮询间隔，单位毫秒；对齐生产推流线程。
-        const SMOKE_ENCODER_BUSY_POLL_MS: u64 = 2;
+        const SMOKE_ENCODER_BUSY_POLL_MS: u64 = 3;
         /// 冒烟测试默认时长，单位秒；可用 `SPECTER_SMOKE_SECS` 缩短调试实验。
         const SMOKE_DEFAULT_SECS: u64 = 12;
 
@@ -3550,6 +3551,11 @@ mod tests {
             .and_then(|raw| raw.trim().parse::<u64>().ok())
             .filter(|value| (1..=60).contains(value))
             .unwrap_or(SMOKE_DEFAULT_SECS);
+        let busy_poll_ms = std::env::var("SPECTER_TEST_BUSY_POLL_MS")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .filter(|value| (1..=20).contains(value))
+            .unwrap_or(SMOKE_ENCODER_BUSY_POLL_MS);
 
         let _ = tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).try_init();
         // SAFETY: 测试进程单线程运行，清理可能影响默认 DXGI 硬件路径的环境变量。
@@ -3618,7 +3624,7 @@ mod tests {
             let wait = if tick_frame_count == 0 && !streamer.needs_input() {
                 // 编码器只差几毫秒就绪时短轮询，但保留原帧截止相位，
                 // 不因为忙等把后续帧的 next_tick 整体向后推。
-                Duration::from_millis(SMOKE_ENCODER_BUSY_POLL_MS)
+                Duration::from_millis(busy_poll_ms)
             } else {
                 next_tick += interval;
                 if next_tick < after_pump {

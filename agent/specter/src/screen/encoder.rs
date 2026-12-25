@@ -360,6 +360,13 @@ impl ScreenEncoder {
         }
     }
 
+    /// 清空 CPU 回读流水线中尚未提交的帧（会话恢复复用编码器时调用）。
+    pub fn clear_pending_readback(&mut self) {
+        if let Self::Hardware(encoder) = self {
+            encoder.clear_pending_readback();
+        }
+    }
+
     /// 直接送一帧 CPU 内存里的 NV12（GDI 兜底路径专用）。
     ///
     /// 硬件编码器只接受 GPU 纹理，因此这里明确报错；调用方在 GDI 路径

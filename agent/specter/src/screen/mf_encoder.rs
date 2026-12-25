@@ -612,6 +612,11 @@ pub struct MfH264Encoder {
     copy_back_elapsed: Duration,
     /// 已完成回读的帧数，用于把累计耗时换算成单帧平均值。
     copy_back_frames: u64,
+    /// CPU 回读流水线里已排入 STAGING 纹理、等待下一拍 Map/提交的帧时间戳。
+    ///
+    /// 只有 CPU 输入硬件路径使用：上一拍发起 GPU→staging 拷贝后先返回，
+    /// 下一拍再 Map（此时拷贝已完成）并送进编码器，隐藏约 2 ms 的同步等待。
+    pending_readback_timestamp: Option<i64>,
     /// MF 运行时守卫；必须保持在最后一个字段，保证先释放 COM 对象再 MFShutdown。
     /// 本字段只用于 Drop 时配对关闭运行时，代码里不会主动读取。
     #[allow(dead_code)]
@@ -726,6 +731,7 @@ impl MfH264Encoder {
                         input_buffer_pool,
                         copy_back_elapsed: Duration::ZERO,
                         copy_back_frames: 0,
+                        pending_readback_timestamp: None,
                         session,
                     });
                 }
@@ -746,6 +752,11 @@ impl MfH264Encoder {
     /// 编码器是否准备好接收下一帧。
     pub fn needs_input(&self) -> bool {
         self.needs_input
+    }
+
+    /// 丢弃回读流水线里尚未提交的待处理帧（编码器复用/会话恢复时调用）。
+    pub fn clear_pending_readback(&mut self) {
+        self.pending_readback_timestamp = None;
     }
 
     /// 请求下一个提交的帧编码成关键帧。
@@ -917,20 +928,39 @@ impl MfH264Encoder {
             return Err(MfEncoderError::InvalidConfig("NV12 纹理子资源层下标超出纹理数组层数"));
         }
 
-        // CPU 回读路径（显式开关或运行期降级时使用）：先把 NV12 纹理回读到 CPU，
-        // 再用普通内存样本送帧。
+        // CPU 回读路径（显式开关或运行期降级时使用）：一帧流水线。
+        // 上一拍只发起 GPU→staging 拷贝；本拍趁拷贝早已完成再 Map 到内存并
+        // 送进编码器，同时把当前帧的拷贝排给下一拍，隐藏约 2 ms 的 Map 同步等待。
         if self.readback.is_some() {
+            let Some(pending_timestamp) = self.pending_readback_timestamp.take() else {
+                // 流水线首帧：先排拷贝并视为已接收，下一拍再真正送入编码器。
+                // 返回 true 是为了让上层正常打开静帧复送窗口，避免静止桌面死锁。
+                let readback = self.readback.as_ref().ok_or_else(|| {
+                    MfEncoderError::InvalidConfig("硬件回读器缺失，编码器状态不一致")
+                })?;
+                readback.begin_copy(texture, subresource_index)?;
+                self.pending_readback_timestamp = Some(timestamp_100ns);
+                return Ok(true);
+            };
             let buffer = self.next_input_buffer()?;
-            let readback_start = Instant::now();
+            let copy_start = Instant::now();
             {
                 let readback = self.readback.as_ref().ok_or_else(|| {
                     MfEncoderError::InvalidConfig("硬件回读器缺失，编码器状态不一致")
                 })?;
-                readback.copy_into(texture, subresource_index, &buffer)?;
+                readback.finish_copy_into(&buffer)?;
             }
-            self.copy_back_elapsed += readback_start.elapsed();
+            self.copy_back_elapsed += copy_start.elapsed();
             self.copy_back_frames = self.copy_back_frames.saturating_add(1);
-            return self.try_submit_buffer(&buffer, timestamp_100ns);
+            let accepted = self.try_submit_buffer(&buffer, pending_timestamp)?;
+            // 无论上一帧是否被编码器暂时拒收，都把当前帧排进流水线供下一拍提交。
+            let readback = self
+                .readback
+                .as_ref()
+                .ok_or_else(|| MfEncoderError::InvalidConfig("硬件回读器缺失，编码器状态不一致"))?;
+            readback.begin_copy(texture, subresource_index)?;
+            self.pending_readback_timestamp = Some(timestamp_100ns);
+            return Ok(accepted);
         }
 
         // SAFETY: 以下调用都使用编码器自己返回/要求的对象和流编号；

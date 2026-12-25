@@ -54,8 +54,10 @@ const STREAM_TARGET_FPS_DEFAULT: u32 = 60;
 
 /// 异步硬件编码器尚未就绪（`needs_input == false` 且本拍无输出）时的短轮询间隔，单位毫秒。
 ///
-/// 避免编码器只差 2~3 ms 就吐出上一帧时主循环白睡满一整拍（16.7 / 33.3 ms）。
-const ENCODER_BUSY_POLL_INTERVAL: Duration = Duration::from_millis(2);
+/// 避免编码器只差几毫秒就吐出上一帧时主循环白睡满一整拍（16.7 / 33.3 ms）。
+/// 本机 RX 580 实测 3 ms 相比 2 ms：零拷贝 1080p60 编码帧率保持约 59.8 fps，
+/// 忙等 `pump` 调用从约 287 次/秒降到约 181 次/秒；CPU 回读兜底约 59.6 fps。
+const ENCODER_BUSY_POLL_INTERVAL: Duration = Duration::from_millis(3);
 
 /// 2590 启动载荷中可选目标帧率字段之前的固定头长度（action + port + host_len）。
 const SCREEN_START_HEADER_LEN: usize = 4;
