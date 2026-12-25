@@ -1,0 +1,199 @@
+/* ============================================================
+ * 【WP-0.2b 冻结规约 · 只删不增】
+ * 本文件仅承载全局设计 token（:root / @theme inline）与历史兼容样式：
+ * - 禁止往本文件追加新的页面或组件样式规则；
+ * - 新增或重构样式一律使用 Tailwind 工具类（或组件私有 CSS）；
+ * - 随重构逐步删除不再引用的历史样式块，使本文件单调变薄。
+ * ============================================================ */
+
+/* ============================================================
+ * Tailwind 主题映射（shadcn/ui 依赖这一层）
+ * Tailwind v4 的 @theme inline 把下面的语义变量登记成工具类：
+ * bg-surface / text-text-2 / border-line / ring-ring 等。
+ * 变量本身仍由 :root 定义，这里只做“别名 + 登记”，
+ * 所以换肤色只需改 :root，不必动组件。
+ * ============================================================ */
+@theme inline {
+  --color-background: var(--canvas);
+  --color-foreground: var(--text);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-border: var(--line);
+  --color-input: var(--control-line);
+  --color-text: var(--text);
+  --color-text-2: var(--text-2);
+  --color-text-3: var(--text-3);
+  --color-primary: var(--accent);
+  --color-primary-foreground: #ffffff;
+  --color-accent-strong: var(--accent-strong);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-line: var(--accent-line);
+  --color-success: var(--green);
+  --color-success-soft: var(--green-soft);
+  --color-warning: var(--amber);
+  --color-warning-soft: var(--amber-soft);
+  --color-danger: var(--red);
+  --color-danger-strong: var(--red-strong);
+  --color-danger-soft: var(--red-soft);
+  --color-danger-line: var(--red-line);
+  --color-ring: var(--accent);
+  --color-navy: var(--navy);
+  /* 圆角直接接管 Tailwind 的 rounded-* 刻度，保证与旧 .card / .btn 一致 */
+  --radius-sm: var(--r-sm);
+  --radius-md: var(--r-md);
+  --radius-lg: var(--r-lg);
+  /* 字体族：font-sans / font-mono 走设计稿字体栈 */
+  --font-sans: var(--sans);
+  --font-mono: var(--mono);
+}
+
+/* ============================================================
+ * SmartLink 设计 token（来源：pic/index.html 参考稿）
+ * 全项目唯一颜色/圆角/阴影/字体来源，页面禁止私写字面量样式。
+ * ============================================================ */
+:root {
+  color-scheme: light;
+  --canvas: #edf2f9; /* 应用底色（比白色面板深一档，靠投影拉开层次） */
+  --surface: #ffffff; /* 一级面板 */
+  --surface-2: #f8fafd; /* 二级面板/悬停底 */
+  --surface-3: #eef2f8; /* 三级面板/按压底 */
+  --line: #e4eaf3; /* 常规分隔线 */
+  --line-strong: #d5dfec; /* 装饰性描边：卡片、气泡、状态徽章、弹层外框 */
+  --control-line: #788cab; /* 表单控件描边（白底 3.43:1 / surface-2 底约 3.3:1，留出余量） */
+  --text: #0f1c30; /* 主文本 */
+  --text-2: #4c5c74; /* 次级文本 */
+  --text-3: #5b6b80; /* 辅助文本（白底 5.44:1） */
+  --nav-icon: #64748b; /* 侧栏图标（白底 4.76:1，比正文再淡一档） */
+  --nav-icon-hover: #3c4d66; /* 侧栏图标悬停 */
+  --accent: #1f6fd9; /* 品牌蓝 */
+  --accent-strong: #185dbb; /* 品牌蓝-按压 */
+  --accent-soft: #eaf2ff; /* 品牌蓝-浅底 */
+  --accent-line: #cfe2fb; /* 品牌蓝-描边 */
+  --navy: #0d1b2f; /* 大数字/标题 */
+  --tint-win: #2c67a8; /* Windows 页签专色（仅选中态使用） */
+  --green: #0f7a55; /* 成功/在线（白底 4.77:1） */
+  --green-soft: #e6f6ee;
+  --amber: #8f5400; /* 注意/休眠（白底 5.56:1） */
+  --amber-soft: #fff3dd;
+  --red: #b52f2f; /* 失败/离线（白底 5.39:1） */
+  --red-strong: #a32a2a;
+  --red-soft: #fdecec;
+  --red-line: #f0caca; /* 错误提示描边 */
+  --shadow-1: 0 1px 2px rgba(15, 35, 70, 0.06), 0 0 0 1px rgba(15, 35, 70, 0.02);
+  --shadow-brand: 0 2px 8px rgba(13, 27, 47, 0.18); /* 标题栏品牌方块投影 */
+  --shadow-2: 0 12px 32px rgba(21, 45, 84, 0.09);
+  --shadow-pop: 0 18px 48px rgba(12, 30, 60, 0.18);
+  --r-sm: 8px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --sidebar-w: 120px;
+  /* 字号刻度：正文 12~13，辅助 11，标题 15~20；禁止再出现 10px 以下的正文 */
+  --fs-2xs: 11px;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  /* 全站动效：统一时长与缓动，避免每个组件各写一套 0.12/0.15s */
+  --dur-1: 160ms;
+  --ease: cubic-bezier(0.2, 0.6, 0.2, 1);
+  --mono: "Cascadia Mono", "Cascadia Code", Consolas, "SFMono-Regular", monospace;
+  --sans:
+    "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --display:
+    "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+
+  /* ===== 语义扩展色板（2026-11-28 全界面 token 化） =====
+     组件层不再写裸 hex：同一含义只在这里改一次。 */
+  --on-accent: #ffffff; /* 强调色/深色块上的文字 */
+  --surface-warm: #fffdfd; /* 面板顶部渐变高光 */
+  --titlebar-close: #d83b3b; /* 标题栏关闭键悬停底 */
+  --icon-quiet: #4a5768; /* 标题栏静默图标（与窗口三键同灰阶） */
+  --text-4: #8492a5; /* 更淡的标签文字（抽屉小标题、移动端行前缀） */
+  --separator-weak: #b3bfce; /* 极弱分隔符 */
+  --toolbar-bg: #fcfdff; /* 工具条底色 */
+  --table-th: #5e6f86; /* 表头文字 */
+  --row-line: #eef2f7; /* 表格行分隔线 */
+  --line-hover-strong: #c3d0e1; /* 次级按钮悬停描边 */
+  --hover-tint: #f7faff; /* 表格行悬停底 */
+  --slate-bg: #f1f5fa; /* 中性灰蓝底（徽章、状态块） */
+  --slate-text: #53647c; /* 中性灰蓝底上的文字 */
+  --slate-line: #e2e9f2; /* 中性灰蓝描边 */
+  --legend-offline-text: #6b7a90; /* 图例离线文字 */
+  --dot-offline: #94a3b8; /* 图例离线圆点 */
+  /* 状态色：每档只差一层面，语义不混用 */
+  --red-ink: #b12f2f; /* 错误文字/进度条（比 --red 略亮，配浅底） */
+  --red-soft-2: #fffafa; /* 失败行/无效表单底 */
+  --red-soft-3: #fff0f0; /* 错误徽章底 */
+  --red-soft-4: #fdf0f0; /* 错误空态图标底 */
+  --red-soft-5: #fff2f2; /* 错误弹层渐变顶 */
+  --red-line-2: #f6d7d7; /* 错误徽章描边 */
+  --red-line-3: #f0cfcf; /* 危险按钮描边 */
+  --red-line-4: #e9bcbc; /* 危险按钮悬停描边 */
+  --red-line-5: #f6dada; /* 错误弹层图标描边 */
+  --red-on-dark: #ffb4b4; /* 深底上的错误文字 */
+  --amber-bg-2: #fff8e8; /* 提示条底 */
+  --amber-bg-3: #fffdf6; /* 进行中行底 */
+  --amber-line-2: #f4e4c4; /* 提示条/警示徽章描边 */
+  --amber-line-3: #f2e0bb; /* 提示条分隔线 */
+  --amber-line-4: #f0e2b6; /* 终端告警徽章描边 */
+  --amber-text-2: #93600a; /* 警示徽章文字 */
+  --amber-text-3: #8a5c07; /* 提示条文字 */
+  --amber-text-4: #a96300; /* Linux/温心跳文字 */
+  --amber-text-5: #b45309; /* 陈旧心跳文字 */
+  --amber-text-6: #8a6d1a; /* 终端告警徽章文字 */
+  --amber-icon-2: #b07a10; /* 提示条图标 */
+  --amber-soft-2: #fff6e6; /* 警示徽章底 */
+  --amber-soft-3: #fdf6e3; /* 终端告警徽章底 */
+  --amber-toast: #f0c36a; /* 深底 Toast 的警告色 */
+  --green-line-2: #cfe9df; /* 成功徽章描边 */
+  --green-line-3: #bfe6d3; /* 在线状态描边 */
+  --green-soft-2: #eaf6f1; /* 成功徽章底 */
+  --green-bg-2: #f6fcf9; /* 成功行底 */
+  --green-toast: #6fd8a8; /* 深底 Toast 的成功色 */
+  --blue-text: #235f9f; /* Windows/协议蓝文字 */
+  --blue-soft: #eef5ff; /* 协议/选中行底 */
+  --blue-soft-2: #e3efff; /* 主行动悬停底 */
+  --blue-line: #d8e6f8; /* 协议徽章描边 */
+  --switch-on-soft: #f5f9ff; /* 开关开启态底 */
+  --pick-tint: #f2f7ff; /* 多选行底 */
+  --pick-tint-2: #ecf4ff; /* 多选行悬停底 */
+  --violet-soft: #f6efff; /* Specter 徽章底 */
+  --violet-line: #e6d9f7; /* Specter 徽章描边 */
+  --agent-demon: #3f6fa8;
+  --agent-archon: #9a6a12;
+  --agent-specter: #7a3fa8;
+  --proto-ssh: #2c7a5a; /* SSH 页签选中色 */
+  --proto-rdp: #8b4a9c; /* RDP 页签选中色 */
+  --toast-bg: #0f1c30; /* 深色 Toast 底 */
+  --toast-text: #f6faff; /* 深色 Toast 文字 */
+  --toast-error: #ff8f8f; /* 深色 Toast 的错误色 */
+  /* 阴影/描边用的透明层，避免组件里再写 rgba */
+  --accent-tint: rgba(31, 111, 217, 0.1);
+  --accent-tint-2: rgba(31, 111, 217, 0.14);
+  --accent-tint-3: rgba(31, 111, 217, 0.18);
+  --accent-ring: rgba(31, 111, 217, 0.24);
+  --accent-ring-2: rgba(31, 111, 217, 0.25);
+  --seg-shadow: rgba(20, 40, 75, 0.1);
+  --seg-ring: rgba(20, 40, 75, 0.03);
+  --scrim: rgba(15, 28, 48, 0.75); /* 弹层遮罩 */
+  --scrim-strong: rgba(15, 28, 48, 0.24);
+  --scrim-nav: rgba(12, 30, 60, 0.08);
+  --heartbeat-ring: rgba(19, 132, 92, 0.1);
+  --amber-ring: rgba(169, 99, 0, 0.1);
+  --danger-ring: rgba(179, 47, 47, 0.13);
+  --danger-ring-2: rgba(220, 38, 38, 0.35);
+  --danger-ring-3: rgba(220, 38, 38, 0.38);
+  --danger-tint: rgba(220, 38, 38, 0.07);
+  --focus-ring: rgba(15, 23, 42, 0.16);
+  --overlay-white: rgba(255, 255, 255, 0.7);
+  --drawer-scrim: rgba(15, 28, 48, 0.18); /* 抽屉遮罩（比弹层轻） */
+  --drawer-shadow: rgba(14, 32, 60, 0.16); /* 抽屉投影 */
+  --knob-shadow: rgba(20, 40, 75, 0.25); /* 开关滑块投影 */
+  --track-off: #cfd9e6; /* 开关关闭态轨道 */
+  --scrim-dialog: rgba(13, 27, 47, 0.42); /* 弹窗遮罩 */
+  --scrim-chat: rgba(13, 27, 47, 0.32); /* AI 会话内浮层遮罩 */
+}

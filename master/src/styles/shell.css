@@ -1,0 +1,481 @@
+/* ============================================================
+ * 基础样式
+ * ============================================================ */
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 14px;
+  color: var(--text);
+  background: var(--canvas);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+/* 只继承字体，不继承颜色：否则未分层的 color 会盖掉 Tailwind 变体上的 text-primary-foreground */
+button,
+input,
+select {
+  font: inherit;
+}
+button {
+  cursor: pointer;
+}
+svg {
+  display: block;
+}
+.mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 键盘焦点：统一 2px 品牌蓝描边，鼠标点击不出现（:focus-visible 只在键盘/读屏导航时命中）。
+ * 用 :where() 把选择器优先级降到 0，局部规则（.session-row / .term-input 的 offset）仍可覆盖；
+ * 输入框自带 accent 描边 + 光晕，优先级高于本条，保持原样。 */
+:where(button, a[href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ============================================================
+ * 图标尺寸层（自参考稿 od-layout 层裁剪而来）
+ * 参考稿的 .od-stack / .od-row / .od-grid 等布局原语从未在正式页面使用，
+ * 已于 2026-11-19 整族删除；这里只留图标相关的三组：
+ * .od-icon（图标几何）、.i-*（尺寸档位）、.svg-defs（<symbol> 素材容器）。
+ * ============================================================ */
+@layer od-layout {
+  /* 功能性内联 SVG 图标用受限几何；内容型 SVG 保持自身尺寸 */
+  .od-icon {
+    display: inline-block;
+    inline-size: var(--od-icon-size, 1em);
+    block-size: var(--od-icon-size, 1em);
+    flex: none;
+    vertical-align: -0.15em;
+  }
+  /* 尺寸档位：组件按图标大小挂 i-12 / i-14 / i-16 / i-18 / i-20 */
+  .i-12 {
+    --od-icon-size: 12px;
+  }
+  .i-14 {
+    --od-icon-size: 14px;
+  }
+  .i-16 {
+    --od-icon-size: 16px;
+  }
+  .i-18 {
+    --od-icon-size: 18px;
+  }
+  .i-19 {
+    --od-icon-size: 19px;
+  }
+  .i-20 {
+    --od-icon-size: 20px;
+  }
+  /* 内联 SVG 素材容器：绝对定位 + 零尺寸，仅提供 <defs>/<symbol> 定义，不占布局 */
+  .svg-defs {
+    position: absolute;
+    width: 0;
+    height: 0;
+    overflow: hidden;
+  }
+}
+
+/* ============================================================
+ * 应用骨架：标题栏 / 侧边导航 / 主内容区（M1 按参考稿 1:1 复刻）
+ * 参考稿 .app 为 height:100vh 纵向 flex 列，四层：titlebar / shell / statusbar。
+ * 注意：参考稿正文没有统计带，也没有页头区——sessions 面板直接铺满 content。
+ * ============================================================ */
+.app {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  min-width: 320px;
+  background: var(--canvas);
+}
+
+.titlebar {
+  flex: none;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-left: 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  position: relative;
+  z-index: 50;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: none;
+}
+.brand-mark {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 8px;
+  box-shadow: var(--shadow-brand);
+}
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.brand-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.brand-name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  font-family: var(--display);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  color: var(--navy);
+}
+.brand-accent {
+  color: var(--accent);
+  font-weight: 750;
+  letter-spacing: 0;
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+  flex: none;
+}
+.dot.is-sleep {
+  background: var(--amber);
+}
+.dot.is-offline {
+  background: var(--red);
+}
+.titlebar-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  height: 100%;
+  /* 五键（静音 + AI + 最小化 + 最大化 + 关闭）紧排成一条 5x44 的控制带，键与键之间不留沟 */
+  gap: 0;
+}
+.win-controls {
+  display: flex;
+  align-self: stretch;
+  /* 与左侧静音键、AI 键零间隙，所有控件共用一条水平节奏 */
+  margin-left: 0;
+}
+.win-btn {
+  width: 44px;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  transition:
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
+}
+.win-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.win-btn.close:hover {
+  background: var(--titlebar-close);
+  color: var(--on-accent);
+}
+/* 标题栏智能助手开关：静默态与窗口三键同灰阶（var(--icon-quiet)），开启态才用强调色 */
+.win-btn.ai-toggle {
+  color: var(--icon-quiet);
+}
+/* 开启态只换字色，不铺底色：各键保持同一平面，避免标题栏出现一块蓝底 */
+.win-btn.ai-toggle.is-on {
+  color: var(--accent);
+}
+/* AI 键悬停/按压同样不铺底色：只把图标从静默灰提到正文色，避免标题栏出现第四种体量 */
+.win-btn.ai-toggle:hover,
+.win-btn.ai-toggle:active {
+  background: transparent;
+  color: var(--text);
+}
+/* 开启态悬停只加深蓝，不回到灰，避免「开着却像关着」 */
+.win-btn.ai-toggle.is-on:hover,
+.win-btn.ai-toggle.is-on:active {
+  background: transparent;
+  color: var(--accent-strong);
+}/* 标题栏远程声音开关：静默态与窗口三键同灰阶，静音时只换字色，不铺底色 */
+.win-btn.audio-toggle {
+  color: var(--icon-quiet);
+}
+/* 静音是「注意」而非「开启」，用 --amber 标出，避免与 AI 键的蓝色开启态混淆 */
+.win-btn.audio-toggle.is-muted {
+  color: var(--amber);
+}
+.win-btn.audio-toggle:hover,
+.win-btn.audio-toggle:active {
+  background: transparent;
+  color: var(--text);
+}
+.win-btn.audio-toggle.is-muted:hover,
+.win-btn.audio-toggle.is-muted:active {
+  background: transparent;
+  color: var(--amber);
+}
+.nav-toggle {
+  display: none;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  place-items: center;
+  color: var(--text-2);
+  flex: none;
+}
+.nav-toggle:hover {
+  background: var(--surface-3);
+}
+.nav-collapse {
+  color: var(--text-3);
+}
+.nav-collapse:hover {
+  color: var(--text);
+}
+.nav-collapse .chev-right {
+  display: none;
+}
+.app.is-collapsed .nav-collapse .chev-left {
+  display: none;
+}
+.app.is-collapsed .nav-collapse .chev-right {
+  display: block;
+}
+
+/* ── shell：侧边导航 ─────────────────────────────────────────── */
+.shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.sidebar {
+  width: var(--sidebar-w);
+  flex: none;
+  min-height: 0;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  /* 用户要求展开态也压到 120px：6px 内边距刚好容下图标 + 徽章 */
+  padding: 10px 6px 8px;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  transition:
+    width var(--dur-1) var(--ease),
+    padding var(--dur-1) var(--ease);
+}
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 36px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  text-decoration: none;
+  transition:
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
+}
+.nav-item .nav-icon {
+  color: var(--nav-icon);
+  transition: color var(--dur-1) var(--ease);
+}
+.nav-item:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.nav-item:hover .nav-icon {
+  color: var(--nav-icon-hover);
+}
+.nav-item.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+.nav-item.is-active .nav-icon {
+  color: var(--accent);
+}
+.nav-item.is-active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+.nav-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-bottom {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* ── main content ─────────────────────────────────────────────── */
+.main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.content {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── 通用按钮 ───────────────────────────────────────────────── */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 13px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: none;
+  transition:
+    background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
+}
+.btn .od-icon {
+  flex: none;
+}
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 1px 2px var(--accent-ring);
+}
+.btn-primary:hover {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+.btn-soft {
+  background: var(--surface);
+  border-color: var(--control-line);
+  color: var(--text-2);
+  box-shadow: var(--shadow-1);
+}
+.btn-soft:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.btn-ghost {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--text-2);
+}
+.btn-ghost:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.btn-danger {
+  background: var(--red);
+  border-color: var(--red);
+  color: var(--on-accent);
+}
+.btn-danger:hover {
+  background: var(--red-strong);
+  border-color: var(--red-strong);
+}
+.btn-danger-soft {
+  background: var(--surface);
+  border-color: var(--danger-ring-3);
+  color: var(--red-strong);
+}
+.btn-danger-soft:hover {
+  background: var(--danger-tint);
+  border-color: var(--red-strong);
+}
+.btn:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+.btn.is-loading .od-icon {
+  animation: spin 0.85s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.icon-btn {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-3);
+  transition:
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
+}
+.icon-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+

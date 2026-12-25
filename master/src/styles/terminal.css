@@ -1,0 +1,257 @@
+/* ==== 交互终端（M3）====
+   视觉基准与首页会话面板一致：同一张白色卡片、同一套描边/圆角/阴影；
+   输出区改用浅色二级底，避免终端页与首页像两个不同产品。
+   错误提示改为居中浮层，不再挤在输入行右侧。 */
+
+/* 终端面板：头部 + 输出区 + 输入行，纵向撑满 content 高度 */
+.term-panel {
+  height: 100%;
+  min-height: 0;
+}
+
+/* 头部操作区：紧凑按钮，避免快捷命令把标题挤成两行 */
+.term-panel .panel-head {
+  padding: 12px 16px;
+}
+.term-panel .panel-actions .btn {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+/* 会话同步失败角标：黄色（warn 语义），不新增颜色 */
+.term-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.term-badge.is-warn {
+  background: var(--amber-soft-3);
+  color: var(--amber-text-6);
+  border: 1px solid var(--amber-line-4);
+}
+
+/* 输出舞台：给居中错误浮层提供定位基准 */
+.term-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  background: var(--surface-2);
+}
+
+/* 输出滚动区：等宽字体、浅色底，和首页内容区同一明度层级 */
+.term-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.6;
+  scrollbar-gutter: stable;
+}
+
+/* 单行输出：时间戳灰色窄列 + 文本自适应 */
+.term-line {
+  display: flex;
+  gap: 12px;
+  padding: 2px 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.term-time {
+  flex: none;
+  min-width: 76px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.term-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 空态：复用首页 .empty 结构，仅补显示规则 */
+.term-body:has(.empty) {
+  display: flex;
+}
+.term-body:has(.empty) .empty {
+  display: flex;
+  flex: 1;
+}
+
+/* 命令回显 / 错误 / 退出：分别用品牌蓝、红、绿语义 */
+.term-line.is-command .term-text {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+.term-line.is-error .term-text {
+  color: var(--red-strong);
+}
+.term-line.is-exit .term-text {
+  color: var(--green);
+}
+
+/* 居中错误浮层：不占输入行，不挤压按钮；内容过长时自动换行 */
+.term-error-pop {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 4;
+  transform: translate(-50%, -50%);
+  width: min(460px, calc(100% - 40px));
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 14px 16px 16px;
+  background: linear-gradient(180deg, var(--surface) 0%, var(--surface-warm) 100%);
+  border: 1px solid var(--red-line);
+  border-radius: var(--r-lg);
+  box-shadow:
+    0 24px 64px var(--danger-ring),
+    0 6px 18px var(--scrim-nav);
+  animation: term-error-pop-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.term-error-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: linear-gradient(180deg, var(--red-soft-5) 0%, var(--red-soft) 100%);
+  border: 1px solid var(--red-line-5);
+  color: var(--red);
+}
+.term-error-copy {
+  flex: 1;
+  min-width: 0;
+}
+.term-error-copy strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--red-strong);
+}
+.term-error-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.term-error-status,
+.term-error-code {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.term-error-status {
+  background: var(--red-soft);
+  border: 1px solid var(--red-line);
+  color: var(--red-strong);
+}
+.term-error-code {
+  background: var(--surface-3);
+  border: 1px solid var(--line);
+  color: var(--text-3);
+  font-family: var(--mono);
+}
+.term-error-copy p {
+  margin: 5px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.term-error-close {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  margin: -2px -2px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+}
+.term-error-close:hover {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+/* 浮层入场：轻微上浮 + 淡入，避免错误出现时像突然贴上去 */
+@keyframes term-error-pop-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 8px)) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+/* 输入行：提示符 + 输入框 + 执行按钮 */
+.term-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.term-prompt {
+  color: var(--accent);
+  font-weight: 700;
+}
+.term-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 11px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--control-line);
+  border-radius: var(--r-sm);
+}
+.term-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.term-input:disabled {
+  color: var(--text-3);
+  background: var(--surface-3);
+}
+
+/* 窄屏：输出区减小内边距，错误浮层留出安全边距 */
+@media (max-width: 760px) {
+  .term-panel .panel-head {
+    padding: 12px 13px;
+  }
+  .term-panel .panel-actions {
+    width: 100%;
+  }
+  .term-body {
+    padding: 12px 13px;
+  }
+  .term-error-pop {
+    width: calc(100% - 24px);
+  }
+}
+
+/* ==== 交互终端（M3）结束 ====*/

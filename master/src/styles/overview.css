@@ -1,0 +1,682 @@
+/* ── 通用面板：会话列表与交互终端共用同一套表面样式 ─────────── */
+.panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-1);
+}
+
+/* ── sessions 面板 ───────────────────────────────────────────── */
+.sessions {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-1);
+}
+.panel-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--navy);
+  white-space: nowrap;
+}
+.panel-title .od-icon {
+  color: var(--accent);
+}
+.panel-title-group {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--surface-3);
+}
+.seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  transition:
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
+}
+.seg:hover {
+  color: var(--text);
+}
+/* 专色只在选中态出现，未选中统一辅助色，避免一行四五个颜色 */
+.seg.is-active[data-tab="windows"] {
+  color: var(--tint-win);
+}
+.seg.is-active[data-tab="linux"] {
+  color: var(--amber);
+}
+.seg.is-active[data-tab="windows"] .seg-count {
+  color: var(--tint-win);
+}
+.seg.is-active[data-tab="linux"] .seg-count {
+  color: var(--amber);
+}
+.seg.is-active {
+  background: var(--surface);
+  color: var(--navy);
+  font-weight: 600;
+  box-shadow:
+    0 1px 2px var(--seg-shadow),
+    0 0 0 1px var(--seg-ring);
+}
+/* 页签数字：单独一层 inline-flex 居中，等宽数字防止翻页时宽度跳动 */
+.seg-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--mono);
+  font-size: var(--fs-2xs);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+.seg.is-active .seg-count {
+  color: var(--accent);
+}
+/* 相邻页签之间 1px 分隔线：把一排计数页签收成一个整体；
+   选中页签与其右侧邻居不画线，避免竖线压在白色药丸边上 */
+.seg {
+  position: relative;
+}
+.seg + .seg::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 50%;
+  width: 1px;
+  height: 12px;
+  transform: translateY(-50%);
+  background: var(--line);
+}
+.seg.is-active::before,
+.seg.is-active + .seg::before {
+  background: transparent;
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.search-box {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  /* 工具区固定「仅在线 + 搜索 + + 会话」三件：搜索框定宽 150px，不参与伸缩 */
+  width: 150px;
+  height: 32px;
+  padding: 0 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--control-line);
+  border-radius: var(--r-sm);
+  transition: background var(--dur-1) var(--ease);
+}
+.search-box .od-icon {
+  color: var(--text-3);
+  transition: color var(--dur-1) var(--ease);
+}
+/* 聚焦反馈只把放大镜压深一档：不加边框、不加外环、不换底色 */
+.search-box:focus-within .od-icon {
+  color: var(--text);
+}
+.search-box input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--text);
+}
+/* Input 原语自带键盘聚焦描边；外层容器已经有边框，内层再画一层会叠成双线 */
+.search-box input:focus,
+.search-box input:focus-visible {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  outline: 0;
+}
+.search-box input::placeholder {
+  color: var(--text-3);
+}
+
+/* 会话总览页头固定单行：页签 + 仅在线 + 搜索 + + 会话。
+   中间栏宽度会被右侧 AI 面板压窄，这里禁止折行；搜索框定宽并允许工具区整体右对齐，
+   其余元素保持不收缩，避免页签文字被挤成两行。 */
+.sessions .panel-head {
+  flex-wrap: nowrap;
+  gap: 12px;
+}
+.sessions .panel-title-group {
+  flex-wrap: nowrap;
+  gap: 10px;
+  min-width: 0;
+}
+.sessions .tools {
+  flex: 1 1 auto;
+  /* 工具区右对齐：页签占左侧，仅在线 / 搜索 / + 会话贴右缘，一行不折行 */
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  width: auto;
+  min-width: 0;
+}
+/* 页签与「仅在线」各收一点内边距，为同一行里的搜索框腾出余量 */
+.sessions .segmented {
+  gap: 1px;
+  padding: 2px;
+}
+.sessions .seg {
+  padding: 0 7px;
+  gap: 4px;
+}
+.sessions .online-switch {
+  padding: 0 8px;
+  gap: 6px;
+}
+.sessions .search-box {
+  flex: 0 0 150px;
+  width: 150px;
+  min-width: 150px;
+}
+
+/* ── 会话表格 ───────────────────────────────────────────────── */
+.table-wrap {
+  flex: 1;
+  min-height: 0;
+  /* 只做纵向滚动：表格列宽全部是百分比，横向本就不该溢出。
+     之前 overflow:auto 会让表头/单元格里 nowrap 文本露出的那几像素
+     撑出一条横贯表格底部的假横向滚动轨（见 P13 截图 y≈810）。
+     滚动条槽位固定，切换空态/有数据时表头不抖动。 */
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  position: relative;
+  background: var(--surface);
+}
+.table-wrap [data-slot="table-container"] {
+  /* 表格外层不再自建横向滚动：.table-wrap 已是唯一滚动容器。
+     否则页面纵向滚动时，内层 overflow-x:auto 会在表格底部画出一条
+     宽度与表格相同、高度为零内容区的假横向滚动轨（见 P12 截图 y≈250）。 */
+  overflow-x: visible;
+}
+.session-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  font-size: 13px;
+  /* 数字列（端口/心跳/计数）等宽，轮询刷新时不抖动 */
+  font-variant-numeric: tabular-nums;
+}
+.session-table th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  height: 40px;
+  /* 12px 比 14px 少 16px/行：给 7%～9% 的窄列留出表头文字宽度，
+     否则 nowrap 表头会溢出单元格，成为横向滚动条的来源之一。 */
+  padding: 0 12px;
+  text-align: left;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+  /* 滚动时用投影补一条实线：部分 Chromium 版本下 sticky 表头的 border 会随内容滚走 */
+  box-shadow: 0 1px 0 var(--line);
+  font-size: var(--fs-2xs);
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.session-table th.col-id {
+  width: 12.5%;
+}
+.session-table th.col-host {
+  width: 14%;
+}
+.session-table th.col-user {
+  /* 12%：11% 时 Administrator 被截成 Administra…（P15 截图），补 1% 后完整 */
+  width: 12%;
+}
+.session-table th.col-ip {
+  /* 13% 才放得下 11 字符的点分 IP（10.10.10.63）与 4 位端口，
+     11.5% 时被 ellipsis 截成 10.10.10.…（P14 截图） */
+  width: 13%;
+}
+.session-table th.col-procperm {
+  width: 18%;
+}
+.session-table th.col-os {
+  /* 12%：远程行的操作系统格改显示「—/未探测」，不再需要 13% 容纳协议徽章 */
+  width: 12%;
+}
+.session-table th.col-sleep {
+  width: 9.5%;
+}
+.session-table th.col-heartbeat {
+  width: 9%;
+}
+
+.th-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  width: 100%;
+  min-width: 0;
+  /* 窄列里表头文字超出按钮时直接裁掉，不再撑破表格宽度 */
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+}
+.th-sort:hover {
+  color: var(--text);
+}
+.sort-ico {
+  color: var(--accent);
+  opacity: 0;
+  transition:
+    transform var(--dur-1) var(--ease),
+    opacity var(--dur-1) var(--ease);
+}
+.th-sort.is-sorted {
+  color: var(--text-2);
+}
+.th-sort.is-sorted .sort-ico {
+  opacity: 1;
+}
+.th-sort.is-desc .sort-ico {
+  transform: rotate(180deg);
+}
+
+.session-row {
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease);
+}
+.session-row:hover {
+  background: var(--surface-2);
+}
+.session-row.is-selected {
+  background: var(--accent-soft);
+}
+/* 选中行首 2px 强调条：不占布局宽度，不引入复选框 */
+.session-row td:first-child {
+  box-shadow: inset 2px 0 0 transparent;
+}
+.session-row.is-selected td:first-child {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.session-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.session-row[hidden] {
+  display: none !important;
+}
+.session-row td {
+  height: 40px;
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+.session-row:last-child td {
+  border-bottom: 0;
+}
+.cell-primary {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cell-secondary {
+  margin-top: 1px;
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.session-id {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.session-id .mono {
+  letter-spacing: 0.01em;
+}
+.session-row[data-agent="Demon"] .col-id .cell-secondary {
+  color: var(--agent-demon);
+}
+.session-row[data-agent="Archon"] .col-id .cell-secondary {
+  color: var(--agent-archon);
+}
+.session-row[data-agent="Phantom"] .col-id .cell-secondary {
+  color: var(--green);
+}
+.session-row[data-agent="Specter"] .col-id .cell-secondary {
+  color: var(--agent-specter);
+}
+.session-row[data-os^="Windows"] .col-os .cell-primary {
+  color: var(--blue-text);
+}
+.session-row[data-os^="Ubuntu"] .col-os .cell-primary,
+.session-row[data-os^="Linux"] .col-os .cell-primary {
+  color: var(--amber-text-4);
+}
+.session-row[data-os^="macOS"] .col-os .cell-primary {
+  color: var(--green);
+}
+.col-heartbeat .heartbeat-ago {
+  font-variant-numeric: tabular-nums;
+}
+.heartbeat-ago.is-fresh {
+  color: var(--green);
+}
+.heartbeat-ago.is-warm {
+  color: var(--amber-text-4);
+}
+.heartbeat-ago.is-stale {
+  color: var(--amber-text-5);
+}
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--green);
+  box-shadow: 0 0 0 3px var(--heartbeat-ring);
+}
+.status-dot.is-sleep {
+  background: var(--amber);
+  box-shadow: 0 0 0 3px var(--amber-ring);
+}
+.perm-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: var(--fs-2xs);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.perm-pill.is-system {
+  background: var(--red-soft-3);
+  color: var(--red-ink);
+  border: 1px solid var(--red-line-2);
+}
+.perm-pill.is-admin {
+  background: var(--amber-soft-2);
+  color: var(--amber-text-2);
+  border: 1px solid var(--amber-line-2);
+}
+.perm-pill.is-user {
+  background: var(--slate-bg);
+  color: var(--slate-text);
+  border: 1px solid var(--slate-line);
+}
+
+/* ── 空态 / 面板脚 ──────────────────────────────────────────── */
+.empty {
+  display: none;
+  height: 100%;
+  min-height: 246px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  /* 垂直重心压到 12vh：空态是引导而不是占位，主标题落在视觉上三分之一处 */
+  padding: 12vh 26px 26px;
+  text-align: center;
+}
+.table-wrap.is-empty .empty {
+  display: flex;
+}
+.table-wrap.is-empty .session-table {
+  display: none;
+}
+.empty-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+  margin-bottom: 8px;
+}
+.empty h3 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+}
+.empty p {
+  margin: 0;
+  max-width: 460px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.empty > button,
+.empty .actions {
+  margin-top: 14px;
+}
+.empty .actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* 连接失败空态：图标与标题使用错误色，布局沿用原型空态 */
+.empty.is-error .empty-icon {
+  background: var(--red-soft-4);
+  color: var(--red-strong);
+}
+.empty.is-error h3 {
+  color: var(--red-strong);
+}
+/* 错误说明可能包含接口原始信息：限宽并允许任意断行，避免撑破面板 */
+.empty.is-error p {
+  max-width: 560px;
+  overflow-wrap: anywhere;
+}
+
+.panel-foot {
+  flex: none;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  font-size: var(--fs-2xs);
+  color: var(--text-3);
+}
+.foot-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.legend-item.is-active {
+  color: var(--green);
+  font-weight: 600;
+}
+.legend-item.is-sleep {
+  color: var(--amber-text-4);
+  font-weight: 600;
+}
+.legend-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+}
+.legend-dot.is-sleep {
+  background: var(--amber);
+}
+.foot-sep {
+  width: 1px;
+  height: 10px;
+  background: var(--line);
+}
+
+/* 表格分页脚：所有表格的分页条统一放在表格之后的页脚里，位置固定在最右 */
+.panel-foot .pager {
+  margin-left: auto;
+}
+.files-card-foot,
+.transfer-history-foot {
+  flex: none;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  font-size: var(--fs-2xs);
+  color: var(--text-3);
+}
+/* 卡片内只有分页条时靠右，和面板脚的视觉位置保持一致 */
+.files-card-foot .pager,
+.transfer-history-foot .pager {
+  margin-left: auto;
+}
+
+/* ── status bar ─────────────────────────────────────────────── */
+.statusbar {
+  flex: none;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 13px;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-2xs);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  z-index: 20;
+}
+.status-right {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.status-right > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+/* 左半边：连接态 / 在线数 / 监听器 / 屏幕端口。
+ * min-width:0 + overflow:hidden 让窄窗时先截断左侧，不挤压右侧入口与版本号。 */
+.statusbar-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+/* 单项：文字与数字同一行居中，数字统一用 .mono 等宽，指标变化时不抖动 */
+.statusbar-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+/* 相邻项用左侧细分隔线，比逐项描边轻，且只用既有 --line */
+.statusbar-left > .statusbar-item + .statusbar-item {
+  border-left: 1px solid var(--line);
+  padding-left: 14px;
+}
+/* 连接正常时用品牌蓝点一下，其余状态沿用状态栏灰，不引入第四种语义色 */
+.statusbar-item.is-online {
+  color: var(--accent);
+}
+/* 「运行日志」入口：文本样式按钮，保留键盘焦点与可点击语义 */
+.statusbar-link {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: inherit;
+  line-height: 1;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.statusbar-link:hover,
+.statusbar-link:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
+}
+

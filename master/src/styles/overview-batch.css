@@ -1,0 +1,349 @@
+/* 设置页与证书弹窗共用：错误提示条，红底红字，长地址允许断行。 */
+.settings-error {
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--red-soft);
+  border: 1px solid var(--red-line);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--red-strong);
+  overflow-wrap: anywhere;
+}
+/* ── 监听器证书弹窗与行内四按钮 ───────────────────────────── */
+.tls-form {
+  margin-top: 4px;
+}
+.tls-error {
+  margin-top: 10px;
+}
+/* 启动/停止/编辑/删除四按钮：压缩内边距以塞进 44px 行高 */
+.listener-row-actions {
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+.listener-row-actions .row-action {
+  min-width: 34px;
+  padding: 0 5px;
+  font-size: 12px;
+}
+
+/* 响应式：监听器行内四按钮在窄屏允许换行 */
+@media (max-width: 760px) {
+  .listener-row-actions {
+    flex-wrap: wrap;
+  }
+}
+
+/* ── 会话总览「仅在线」开关 ─────────────────────────────────── */
+/* 外形与会话页签同高（32px、同圆角），开启时用主色描边强调 */
+.online-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 10px;
+  background: var(--surface);
+  border: 1px solid var(--control-line);
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition:
+    border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
+}
+.online-switch:hover {
+  border-color: var(--line-hover-strong);
+  background: var(--surface-2);
+}
+.online-switch.is-on {
+  border-color: var(--accent-line);
+  background: var(--switch-on-soft);
+  color: var(--accent-strong);
+}
+.online-switch .online-track {
+  position: relative;
+  flex: none;
+  width: 26px;
+  height: 15px;
+  border-radius: 999px;
+  background: var(--track-off);
+  transition: background 0.16s;
+}
+.online-switch .online-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 1px 2px var(--knob-shadow);
+  transition: transform 0.16s;
+}
+.online-switch.is-on .online-track {
+  background: var(--accent);
+}
+.online-switch.is-on .online-knob {
+  transform: translateX(11px);
+}
+/* 在线数量：与「仅在线」文字同基线，等宽数字避免轮询时宽度抖动 */
+.online-switch .online-count {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+.online-switch.is-on .online-count {
+  color: var(--accent);
+}
+
+/* ============================================================
+ * 会话批量选择（2026-10-24）
+ * 结构：行点击多选（Ctrl 切换 / Shift 连选）+ 选中工具条 + 批量确认弹窗。
+ * 只复用现有 token，不新增颜色字面量，保证与首页其他控件同风格。
+ * ============================================================ */
+
+/* 会话列：不再有复选框，正文直接占满单元格并允许省略号 */
+.col-id-body {
+  flex: 1;
+  min-width: 0;
+}
+.col-id-body .session-id .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 进程 · 权限合并列：进程名一行，PID 与权限胶囊用 · 分隔排第二行 */
+.procperm-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.procperm-sep {
+  color: var(--text-3);
+}
+
+/* 批量选中态：浅蓝底 + 左侧品牌色细条，与抽屉单行高亮（is-selected）区分 */
+.session-row.is-picked {
+  background: var(--pick-tint);
+}
+.session-row.is-picked:hover {
+  background: var(--pick-tint-2);
+}
+.session-row.is-picked .col-id {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* 批量工具条：位于面板头与表格之间，不挤压表头固定高度 */
+.batch-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 14px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--accent-line);
+}
+.batch-info {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.batch-count {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent-strong);
+  white-space: nowrap;
+}
+.batch-hint {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.batch-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: none;
+  flex-wrap: wrap;
+}
+
+/* 批量弹窗：比单行确认更宽，容纳三种模式的说明文字 */
+.batch-modes {
+  display: grid;
+  gap: 7px;
+  margin: 13px 20px 0;
+}
+.batch-mode {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  cursor: pointer;
+  transition:
+    border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
+}
+.batch-mode:hover {
+  background: var(--surface-2);
+}
+.batch-mode.is-active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+.batch-mode input {
+  margin: 2px 0 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+.batch-mode input:disabled {
+  cursor: not-allowed;
+}
+.batch-mode-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.batch-mode-body strong {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text);
+}
+.batch-mode-body span {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+/* 进度条：只在请求进行中显示，避免静态占位 */
+.batch-progress {
+  margin: 13px 20px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.batch-progress-text {
+  font-size: 12px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.batch-progress-track {
+  display: block;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.batch-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width var(--dur-1) var(--ease);
+}
+
+@media (max-width: 760px) {
+  .batch-bar {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .batch-actions {
+    justify-content: flex-end;
+  }
+  /* 卡片模式下复选框与「会话」标签同排，不再单独占一行 */
+  .session-row .col-id::before {
+    display: none;
+  }
+}
+
+/* ── 导入载荷弹窗 ────────────────────────────────────────────── */
+/* 路径输入与「检查文件」同排：输入框吃掉剩余宽度，按钮保持内容宽度。 */
+.import-path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.import-path-row input {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+.import-path-row .btn {
+  flex: none;
+  height: 36px;
+  white-space: nowrap;
+}
+
+/* 构建说明区：与表单字段同一张卡片语言，用等宽字体显示命令。 */
+.import-plan {
+  margin-top: 13px;
+  padding: 10px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.import-plan-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 7px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-2);
+}
+.import-plan code {
+  display: block;
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.import-plan-path {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3);
+  word-break: break-all;
+}
+.import-plan-warn {
+  margin: 7px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+
+/* 行内错误提示：保存失败等非阻断错误，沿用告警底色但不阻断操作。 */
+.inline-error-note {
+  margin: 12px 20px 0;
+  padding: 9px 10px;
+  border: 1px solid var(--red-line);
+  border-radius: 8px;
+  background: var(--red-soft);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--red-strong);
+  overflow-wrap: anywhere;
+}

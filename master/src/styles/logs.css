@@ -1,0 +1,352 @@
+/* ===== 运行日志页（logs_list / logs_tail 增量跟随） =====
+   组件：pages/Logs.tsx（薄壳，切「运行日志 / 事件流」）+ pages/logs/LogPanel.tsx + pages/logs/LogStream.tsx
+   面板本体沿用 .panel / .panel-head / .panel-foot；这里只补流视图、空态与选择控件。 */
+/* 薄壳里的两个子面板：占满剩余高度，内部自己滚动 */
+.logs-panel-body,
+.events-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+/* 面板头在窄屏要优先保住文件选择与搜索，比审计页再紧一点 */
+.logs-panel .panel-head {
+  gap: 10px;
+}
+.logs-panel .panel-title-group {
+  gap: 10px;
+}
+/* 搜索框固定宽一点，避免和下拉、两个按钮挤成两行 */
+.logs-panel .search-box.is-compact {
+  width: 190px;
+}
+/* 读取失败提示：沿用监听管理的琥珀告警配色，不新增颜色 token */
+.logs-alert {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 18px;
+  background: var(--amber-bg-2);
+  border-bottom: 1px solid var(--amber-line-3);
+  font-size: 12px;
+  color: var(--amber-text-3);
+  overflow-wrap: anywhere;
+}
+/* 流视图容器：占满剩余高度并作为「跳到最新」的定位父级 */
+.logs-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+/* 日志正文：等宽、可换行（JSON 行很长，横向滚动比换行更难读） */
+.logs-stream {
+  margin: 0;
+  height: 100%;
+  padding: 10px 16px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* 行内三段：时间弱化、级别等宽加粗、正文继承行色；不铺底色 */
+.log-ts {
+  color: var(--text-3);
+  margin-right: 8px;
+}
+.log-level {
+  display: inline-block;
+  min-width: 42px;
+  margin-right: 6px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+}
+.log-line.is-info .log-level {
+  color: var(--text-2);
+}
+.log-line.is-warn .log-level {
+  color: var(--amber);
+}
+.log-line.is-error .log-level {
+  color: var(--red);
+}
+.log-line.is-debug .log-level,
+.log-line.is-trace .log-level,
+.log-line.is-other .log-level {
+  color: var(--text-3);
+}
+/* 逐行着色：级别只影响文字颜色，不做背景块，避免长日志闪烁 */
+.log-line.is-info {
+  color: var(--text);
+}
+.log-line.is-warn {
+  color: var(--amber);
+}
+.log-line.is-error {
+  color: var(--red);
+}
+.log-line.is-debug,
+.log-line.is-trace,
+.log-line.is-other {
+  color: var(--text-3);
+}
+/* 空态：无文件 / 筛选无结果共用，结构与 .empty 对齐但常显 */
+.logs-empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 26px;
+  text-align: center;
+}
+.logs-empty h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.logs-empty p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+/* 跳到最新：贴右下角的小号主按钮，只在上滚暂停跟随时出现 */
+.logs-jump {
+  position: absolute;
+  right: 16px;
+  bottom: 12px;
+  z-index: 5;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: var(--shadow-2);
+}
+.logs-jump:hover {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+/* 页脚文件名：超长时截断，hover 由 title 补全 */
+.logs-foot-file {
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  /* 窄屏：文件选择与搜索各占一行，避免按钮被挤出可视区 */
+
+  .logs-panel .search-box.is-compact {
+    width: 100%;
+  }
+  .logs-foot-file {
+    max-width: 180px;
+  }
+}
+/* ===== 事件流视图（agent:event 实时订阅） =====
+   组件：pages/logs/EventPanel.tsx + pages/logs/EventTable.tsx，由运行日志页签切进来；
+   外层面板 .panel 由 pages/Logs.tsx 提供，这里补事件表列宽、族与级别徽章、展开详情和「跳到最新」浮层。 */
+/* 面板头：与运行日志同一节奏，页签优先，搜索与按钮靠右 */
+.events-panel .panel-head {
+  gap: 10px;
+}
+.events-panel .panel-title-group {
+  gap: 10px;
+}
+.events-panel .search-box.is-compact {
+  width: 200px;
+}
+/* 订阅失败提示：沿用琥珀告警，不新增颜色 token */
+.events-alert {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 18px;
+  background: var(--amber-bg-2);
+  border-bottom: 1px solid var(--amber-line-3);
+  font-size: 12px;
+  color: var(--amber-text-3);
+  overflow-wrap: anywhere;
+}
+/* 表格容器：作为「跳到最新」浮层的定位父级 */
+.events-wrap {
+  position: relative;
+}
+/* 列宽：摘要吃掉剩余宽度，时间与级别保持可读的最小值 */
+.events-table {
+  font-size: 12.5px;
+}
+.events-table th.col-time,
+.events-table td.col-time {
+  width: 9.5%;
+}
+.events-table th.col-family,
+.events-table td.col-family {
+  width: 9%;
+}
+.events-table th.col-kind,
+.events-table td.col-kind {
+  width: 15%;
+}
+.events-table th.col-level,
+.events-table td.col-level {
+  width: 8%;
+}
+/* 数据行：整行可点，展开详情挂在下一行 */
+.events-row {
+  cursor: pointer;
+}
+.events-row td {
+  height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background var(--dur-1) var(--ease);
+}
+.events-row:hover td {
+  background: var(--surface-2);
+}
+.events-row.is-open td {
+  background: var(--surface-2);
+}
+/* 级别只染左缘条与摘要文字，不给整行铺底色，长列表不闪 */
+.events-row td:first-child {
+  border-left: 2px solid transparent;
+}
+.events-row.is-warn td:first-child {
+  border-left-color: var(--amber);
+}
+.events-row.is-error td:first-child {
+  border-left-color: var(--red);
+}
+.events-row.is-warn .col-summary {
+  color: var(--amber);
+}
+.events-row.is-error .col-summary {
+  color: var(--red);
+}
+.events-row .col-time {
+  color: var(--text-3);
+  font-size: 12px;
+}
+.events-row .col-kind {
+  color: var(--text);
+}
+.events-row .col-summary {
+  color: var(--text);
+}
+/* 族徽章：三族各用一套既有 token，不写颜色字面量 */
+.events-family {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.events-family.is-session {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.events-family.is-listener {
+  background: var(--green-soft);
+  color: var(--green);
+}
+.events-family.is-other {
+  background: var(--surface-3);
+  color: var(--text-2);
+}
+/* 级别徽章：等宽小字，颜色与行级一致 */
+.events-level {
+  font-family: var(--mono);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+.events-level.is-info {
+  color: var(--green);
+}
+.events-level.is-warn {
+  color: var(--amber);
+}
+.events-level.is-error {
+  color: var(--red);
+}
+/* 展开详情：原始 JSON，保留换行与缩进，超高时内部滚动 */
+.events-detail-row td {
+  padding: 0 12px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.events-detail-row pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 320px;
+  overflow: auto;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* 跳到最新：与运行日志同规格，贴右下角 */
+.events-jump {
+  position: absolute;
+  right: 16px;
+  bottom: 12px;
+  z-index: 5;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: var(--shadow-2);
+}
+.events-jump:hover {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+/* 页脚当前页签名：超长时截断 */
+.events-foot-family {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  /* 窄屏：搜索独占一行，类型列让位给摘要 */
+  .events-panel .search-box.is-compact {
+    width: 100%;
+  }
+  .events-table .col-kind {
+    display: none;
+  }
+  .events-foot-family {
+    display: none;
+  }
+}

@@ -1,0 +1,405 @@
+/* ===== 抓取结果页（loot 浏览 / 预览 / 另存） =====
+   组件：pages/Loot.tsx + pages/loot/LootTable.tsx + pages/loot/LootDrawer.tsx
+   面板沿用 .panel / .panel-head / .panel-foot / .table-wrap；这里补列宽、行态、类型徽章与预览。 */
+/* 两个搜索框并排时各收窄到 200px，给页签与刷新按钮留出同一行空间 */
+.loot-panel .search-box.is-compact {
+  width: 200px;
+}
+/* 列宽必须带 .loot-table 前缀，否则会被通用 .session-table th.col-id 规则覆盖 */
+.loot-table {
+  font-size: 12.5px;
+}
+/* 九列宽度合计 98%：勾选与操作各占窄带，名称列保留主要空间 */
+.loot-table th.col-select,
+.loot-table td.col-select {
+  width: 4%;
+}
+.loot-table th.col-id,
+.loot-table td.col-id {
+  width: 6%;
+}
+.loot-table th.col-agent,
+.loot-table td.col-agent {
+  width: 10%;
+}
+.loot-table th.col-kind,
+.loot-table td.col-kind {
+  width: 8%;
+}
+.loot-table th.col-name,
+.loot-table td.col-name {
+  width: 26%;
+}
+.loot-table th.col-size,
+.loot-table td.col-size {
+  width: 7%;
+}
+.loot-table th.col-time,
+.loot-table td.col-time {
+  width: 15%;
+}
+.loot-table th.col-data,
+.loot-table td.col-data {
+  width: 10%;
+}
+.loot-table th.col-actions,
+.loot-table td.col-actions {
+  width: 12%;
+}
+/* 面板头右侧工具组：排序下拉 + 两个搜索框 + 刷新按钮同一行，窄屏自动换行 */
+.loot-panel .panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+/* 操作列：两个图标按钮右对齐；列宽只有 12%，按钮压到 28px */
+.loot-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.loot-actions .row-action {
+  min-width: 28px;
+  padding: 0 4px;
+}
+.loot-row .col-actions {
+  padding: 0 8px;
+}
+/* 数据行：整行可点开抽屉，单元格统一省略避免长路径撑破表格 */
+.loot-row {
+  cursor: pointer;
+}
+.loot-row td {
+  height: 38px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background var(--dur-1) var(--ease);
+}
+.loot-row:hover td {
+  background: var(--surface-2);
+}
+.loot-row.is-open td {
+  background: var(--accent-soft);
+}
+/* 批量选中态：浅品牌底 + 复选框列左侧细条，与抽屉打开的 is-open 并存时仍可辨认 */
+.loot-row.is-picked td {
+  background: var(--accent-soft);
+}
+.loot-row.is-picked .col-select {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.loot-row .col-id {
+  color: var(--text-3);
+}
+.loot-row .col-agent {
+  color: var(--text-2);
+}
+.loot-row .col-name {
+  color: var(--text);
+}
+.loot-row .col-time {
+  color: var(--text-3);
+  font-size: 12px;
+}
+/* 类型徽章：按 kindClass 白名单落在既有 token 上，未知类型统一走灰色 */
+.loot-kind {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.loot-kind.is-screenshot {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.loot-kind.is-download {
+  background: var(--green-soft);
+  color: var(--green);
+}
+.loot-kind.is-credential {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.loot-kind.is-hash {
+  background: var(--red-soft);
+  color: var(--red);
+}
+.loot-kind.is-keylog {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.loot-kind.is-log {
+  background: var(--surface-3);
+  color: var(--text-2);
+}
+.loot-kind.is-note,
+.loot-kind.is-text,
+.loot-kind.is-clipboard {
+  background: var(--surface-3);
+  color: var(--text-2);
+}
+.loot-kind.is-other {
+  background: var(--surface-3);
+  color: var(--text-3);
+}
+/* 正文标记：有内联数据或已落盘正文时提示可预览，否则显示占位横线 */
+.loot-data-flag {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--green);
+}
+.loot-data-flag.is-none {
+  font-weight: 400;
+  color: var(--text-3);
+}
+/* 详情抽屉：比会话抽屉宽一点，图片预览才有足够横向空间 */
+.loot-drawer {
+  width: 520px;
+}
+.loot-drawer .drawer-title-line h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 图片预览：限宽限高并居中，大截图不撑破抽屉 */
+.loot-preview-image {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  margin: 0 auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  object-fit: contain;
+}
+/* 文本预览：最多 320px 高，内部滚动；保留换行但允许长串断行 */
+.loot-preview-text {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 320px;
+  overflow: auto;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* 十六进制预览保留定宽列，横向滚动比强行折行更容易对齐 */
+.loot-preview-hex {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+/* 预览提示：加载中 / 截断 / 空正文共用，失败时切红色 */
+.loot-preview-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+.loot-preview-hint.is-error {
+  color: var(--red);
+}
+
+@media (max-width: 760px) {
+  /* 窄屏：两个搜索框各占一行，刷新按钮跟随其后 */
+  .loot-panel .search-box.is-compact {
+    width: 100%;
+  }
+  /* 窄屏隐藏勾选 / 操作 / Agent / 大小 / 正文五列，把宽度让给名称与时间 */
+  .loot-table .col-select,
+  .loot-table .col-actions,
+  .loot-table .col-agent,
+  .loot-table .col-size,
+  .loot-table .col-data {
+    display: none;
+  }
+  .loot-table th.col-id,
+  .loot-table td.col-id {
+    width: 10%;
+  }
+  .loot-table th.col-kind,
+  .loot-table td.col-kind {
+    width: 16%;
+  }
+  .loot-table th.col-name,
+  .loot-table td.col-name {
+    width: 44%;
+  }
+  .loot-table th.col-time,
+  .loot-table td.col-time {
+    width: 30%;
+  }
+  .loot-drawer {
+    width: 100%;
+  }
+}
+
+/* ===== 面板头单行（抓取结果 / 日志文件 / 事件流） =====
+   三处工具组（下拉 + 搜索 + 按钮）内容多，通用规则会把它们折成两排甚至三排。
+   做法：面板头禁止换行；标题与页签保持原宽；工具组吃掉剩余宽度；
+   搜索框改为可收缩的弹性宽度（内部 input 已是 flex:1 + min-width:0），
+   并设上限避免宽屏下拉成一条长条；按钮不收缩，防止中文被压断。
+   日志文件下拉允许收缩到 150px，长文件名交给触发器自带的 truncate 省略。
+   窄屏还原见本段末尾的 1140px 覆写。 */
+.loot-panel .panel-head,
+.logs-panel-body .panel-head,
+.events-panel .panel-head {
+  flex-wrap: nowrap;
+}
+/* 标题与页签是定宽内容，被压窄只会让页签文字折断 */
+.loot-panel .panel-title-group,
+.logs-panel-body .panel-title-group,
+.events-panel .panel-title-group {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+/* 日志 / 事件两个工具组此前没有 flex 声明，子元素（下拉、搜索框都是块级 flex）
+   会各占一行，这里补成与抓取结果同一套横向排布 */
+.loot-panel .panel-actions,
+.logs-panel-body .panel-actions,
+.events-panel .panel-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex: 1 1 auto;
+  /* 允许工具组被压到比内容更窄，多出来的宽度由搜索框让出 */
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+/* 搜索框：可伸可缩，下限 84px 仍能看见放大镜和几个字，上限 320px 防止宽屏拉成条 */
+.loot-panel .panel-actions .search-box,
+.logs-panel-body .panel-actions .search-box,
+.events-panel .panel-actions .search-box {
+  flex: 1 1 120px;
+  width: auto;
+  min-width: 84px;
+  max-width: 320px;
+}
+/* 抓取结果的两个搜索框并排，上限再收紧一点，和原来 200px 的观感对齐 */
+.loot-panel .panel-actions .search-box {
+  max-width: 220px;
+}
+/* 下拉触发器：抓取结果按 120px 固定；日志文件按 210px 起步，空间不够时可缩到 150px */
+.loot-panel .panel-actions [data-slot="select-trigger"] {
+  flex: none;
+  width: 120px;
+}
+.logs-panel-body .panel-actions [data-slot="select-trigger"] {
+  flex: 0 1 auto;
+  width: 210px;
+  min-width: 150px;
+  /* 日志文件名动辄 30 多个字符，不省略就会把触发器撑成三行高 */
+  overflow: hidden;
+}
+.logs-panel-body .panel-actions [data-slot="select-trigger"] span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 按钮不参与收缩，避免中文按钮文字被压断 */
+.loot-panel .panel-actions > button:not([data-slot="select-trigger"]),
+.logs-panel-body .panel-actions > button:not([data-slot="select-trigger"]),
+.events-panel .panel-actions > button:not([data-slot="select-trigger"]) {
+  flex: none;
+}
+
+@media (max-width: 1140px) {
+  /* 断点定在 1140 而非更小的值：侧栏 244px + 内容内边距 52px 吃掉近 300px，
+     1100px 窗口下工具组只剩约 800px，而日志页“标题+5 个页签”单独就要 396px，
+     单行最低需求约 810px，再窄必定溢出。低于 1140px 恢复换行，搜索框独占一行。 */
+  .loot-panel .panel-head,
+  .logs-panel-body .panel-head,
+  .events-panel .panel-head {
+    flex-wrap: wrap;
+  }
+  .loot-panel .panel-actions,
+  .logs-panel-body .panel-actions,
+  .events-panel .panel-actions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .loot-panel .panel-actions .search-box,
+  .logs-panel-body .panel-actions .search-box,
+  .events-panel .panel-actions .search-box {
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: none;
+  }
+  .logs-panel-body .panel-actions [data-slot="select-trigger"] {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+}
+
+/* 系统信息：左侧固定标签列 + 右侧等宽路径值；长路径允许折行不溢出。 */
+.system-body {
+  padding: 14px 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.system-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.system-heading {
+  margin: 0;
+  font-size: var(--fs-2xs);
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  color: var(--text-3);
+}
+.system-group .info-grid {
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 10px 16px;
+}
+.system-value {
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.system-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+
+@media (max-width: 760px) {
+  /* 窄屏：标签与值各占一行，长路径不被挤成竖排单字 */
+  .system-group .info-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* SSH / RDP 页签配色：与会话页签同规则，计数跟着页签色 */
+/* 只有选中态才上协议色；未选中一律辅助灰，避免一行四种颜色同时亮 */
+.seg.is-active[data-tab="ssh"] {
+  color: var(--proto-ssh);
+}
+.seg.is-active[data-tab="rdp"] {
+  color: var(--proto-rdp);
+}
+.seg.is-active[data-tab="ssh"] .seg-count {
+  color: var(--proto-ssh);
+}
+.seg.is-active[data-tab="rdp"] .seg-count {
+  color: var(--proto-rdp);
+}

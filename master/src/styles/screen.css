@@ -1,0 +1,260 @@
+/* ==== 屏幕监控（S10）开始 ==== */
+/* 面板结构与交互终端一致：头部 + 舞台 + 底栏；只有舞台换成画面。
+   舞台用深色底（--navy），因为视频画面四周需要低亮度衬托，
+   同时避免浅色卡片里出现一块亮底导致刺眼。 */
+.screen-panel {
+  height: 100%;
+  min-height: 0;
+}
+
+/* 头部：与 .term-panel 保持完全一致的紧凑度 */
+.screen-panel .panel-head {
+  padding: 12px 16px;
+}
+.screen-panel .panel-actions .btn {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+/* 连接状态胶囊：绿=实时、黄=连接中、红=异常、灰=空闲/已断开 */
+.screen-status {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--line);
+  background: var(--surface-3);
+  color: var(--text-3);
+}
+.screen-status.is-live {
+  background: var(--green-soft);
+  border-color: var(--green-line-3);
+  color: var(--green);
+}
+.screen-status.is-pending {
+  background: var(--amber-soft);
+  border-color: var(--amber-line-2);
+  color: var(--amber);
+}
+.screen-status.is-warn {
+  background: var(--red-soft);
+  border-color: var(--red-line);
+  color: var(--red-strong);
+}
+
+/* 舞台：深色背景 + 居中画面；overflow 裁掉超出的画布 */
+.screen-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: var(--navy);
+}
+
+/* 画布：按容器等比缩放。canvas 是替换元素，max-width/max-height 配合
+   auto 宽高会保持帧的宽高比，不需要 JS 计算缩放系数。 */
+.screen-canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  background: var(--navy);
+}
+/* 2600 控制态：准星光标 + 绿色描边，提示「此画面接受键鼠」 */
+.screen-canvas.is-controlling {
+  cursor: crosshair;
+  outline: 2px solid var(--green);
+}
+/* 2510 截图态：canvas 只隐藏不卸载，输入 hook 手里的节点才不会被替换 */
+.screen-stage.is-snapshot .screen-canvas {
+  visibility: hidden;
+}
+
+/* 单张截图（2510）：与 canvas 一样按容器等比缩放。
+   Archon / Specter 返回 BMP，Chromium 可直接解码；Phantom 返回 PNG。 */
+.screen-snapshot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  background: var(--navy);
+}
+/* 截图来源角标：标明这是 2510 单帧，不是实时流 */
+.screen-snapshot-meta {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: var(--scrim);
+  color: var(--on-accent);
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+/* 抓取失败提示：放在空态文案下方，不遮挡 canvas */
+.screen-capture-error {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 22px);
+  transform: translateX(-50%);
+  max-width: 80%;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--red-on-dark);
+  text-align: center;
+}
+
+/* 空态/连接中提示：画面中央一行白字 */
+.screen-hint {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 12.5px;
+  color: var(--surface);
+  opacity: 0.82;
+  letter-spacing: 0.02em;
+}
+
+/* 底栏：与终端输入行同高同底色，只是内容换成指标 */
+.screen-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-height: 38px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--text-3);
+}
+.screen-foot .mono {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.screen-foot-weak {
+  color: var(--text-3);
+}
+/* 剪切板面板：夹在头部与舞台之间，只占内容高度，不抢画面空间。 */
+.screen-clipboard {
+  flex: none;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.screen-clipboard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.screen-clipboard-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--navy);
+}
+.screen-clipboard-count {
+  font-size: 12px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.screen-clipboard-count.is-over {
+  color: var(--red-strong);
+}
+.screen-clipboard-input {
+  width: 100%;
+  min-height: 64px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  resize: vertical;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
+.screen-clipboard-input:disabled {
+  opacity: 0.6;
+}
+.screen-clipboard-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+.screen-clipboard-actions .btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.screen-clipboard-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.screen-clipboard-error {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--red-strong);
+}
+.screen-clipboard-result {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
+.screen-clipboard-result-meta {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.screen-clipboard-result-message {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text);
+}
+.screen-clipboard-result-text {
+  margin: 6px 0 0;
+  max-height: 120px;
+  overflow: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
+  color: var(--text);
+}
+
+/* 窄屏：头部内边距收紧，错误浮层留安全边距（与 .term-* 断点对齐） */
+@media (max-width: 760px) {
+  .screen-panel .panel-head {
+    padding: 12px 13px;
+  }
+  .screen-panel .panel-actions {
+    width: 100%;
+  }
+  .screen-foot {
+    padding: 8px 13px;
+    gap: 8px;
+  }
+  .screen-clipboard {
+    padding: 10px 13px;
+  }
+}
+/* ==== 屏幕监控（S10）结束 ====*/

@@ -1,0 +1,548 @@
+/* ── 监听管理：真实监听器列表 ─────────────────────────────── */
+/* 七列宽度合计 100%，与 ListenerRow 的 td 顺序一一对应 */
+.listener-table th.col-name {
+  width: 15%;
+}
+.listener-table th.col-proto {
+  width: 9%;
+}
+.listener-table th.col-bind {
+  width: 17%;
+}
+.listener-table th.col-target {
+  width: 15%;
+}
+.listener-table th.col-status {
+  width: 11%;
+}
+.listener-table th.col-params {
+  width: 16%;
+}
+.listener-table th.col-actions {
+  width: 17%;
+}
+/* 行本身不可点击，去掉会话行的手型光标，避免误导 */
+.listener-row {
+  cursor: default;
+}
+.listener-panel .panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.listener-sync {
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* 刷新失败但仍展示旧数据时的顶部黄条（warn 语义，不阻断浏览） */
+.listener-alert {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 18px;
+  background: var(--amber-bg-2);
+  border-bottom: 1px solid var(--amber-line-3);
+  font-size: 12px;
+  color: var(--amber-text-3);
+}
+.listener-alert .od-icon {
+  flex: none;
+  color: var(--amber-icon-2);
+}
+/* 协议胶囊：仅 HTTP（蓝） */
+.listener-proto {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: var(--blue-soft);
+  color: var(--blue-text);
+  border: 1px solid var(--blue-line);
+  white-space: nowrap;
+}
+/* 状态胶囊：运行中绿、未启动灰、已停止黄、异常红；四色即 Toast 三色 + 中性灰 */
+.listener-status {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: var(--fs-2xs);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  background: var(--slate-bg);
+  color: var(--slate-text);
+  border: 1px solid var(--slate-line);
+}
+.listener-status.is-running {
+  background: var(--green-soft-2);
+  color: var(--green);
+  border-color: var(--green-line-2);
+}
+.listener-status.is-stopped {
+  background: var(--amber-soft-2);
+  color: var(--amber-text-2);
+  border-color: var(--amber-line-2);
+}
+.listener-status.is-error {
+  background: var(--red-soft-3);
+  color: var(--red-ink);
+  border-color: var(--red-line-2);
+}
+/* 真实启动错误用红字，正常状态保持普通辅助文本 */
+.listener-error {
+  color: var(--red-ink);
+}
+/* 行内操作：启动/停止 + 删除，按钮高度控制在 26px 以塞进 44px 行高 */
+.row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+}
+.row-action {
+  height: 28px;
+  min-width: 40px;
+  padding: 0 7px;
+  border: 1px solid var(--control-line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
+}
+.row-action:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.row-action.is-primary {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.row-action.is-primary:hover {
+  border-color: var(--accent);
+  background: var(--blue-soft-2);
+}
+.row-action.is-danger {
+  border-color: var(--red-line-3);
+  background: var(--surface);
+  color: var(--red);
+}
+.row-action.is-danger:hover {
+  border-color: var(--red-line-4);
+  background: var(--red-soft);
+}
+.row-action:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+/* 两档协议按钮：HTTPS / HTTP 各占一列 */
+.listener-proto-group {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* 监听表格响应式：先收窄列宽，再逐列隐藏，760px 以下走 .session-row 卡片规则 */
+@media (max-width: 1280px) {
+  .listener-table th.col-name {
+    width: 14%;
+  }
+  .listener-table th.col-proto {
+    width: 9%;
+  }
+  .listener-table th.col-bind {
+    width: 17%;
+  }
+  .listener-table th.col-target {
+    width: 14%;
+  }
+  .listener-table th.col-status {
+    width: 11%;
+  }
+  .listener-table th.col-params {
+    width: 16%;
+  }
+  .listener-table th.col-actions {
+    width: 19%;
+  }
+}
+@media (max-width: 1120px) {
+  .listener-table .col-params {
+    display: none;
+  }
+  .listener-table th.col-name {
+    width: 17%;
+  }
+  .listener-table th.col-proto {
+    width: 10%;
+  }
+  .listener-table th.col-bind {
+    width: 23%;
+  }
+  .listener-table th.col-target {
+    width: 19%;
+  }
+  .listener-table th.col-status {
+    width: 12%;
+  }
+  .listener-table th.col-actions {
+    width: 19%;
+  }
+}
+@media (max-width: 980px) {
+  .listener-table .col-proto {
+    display: none;
+  }
+  .listener-table th.col-name {
+    width: 22%;
+  }
+  .listener-table th.col-bind {
+    width: 26%;
+  }
+  .listener-table th.col-target {
+    width: 22%;
+  }
+  .listener-table th.col-status {
+    width: 11%;
+  }
+  .listener-table th.col-actions {
+    width: 19%;
+  }
+}
+@media (max-width: 760px) {
+  /* 窄屏卡片：名称与运行参数整行，协议/状态、绑定/回连目标两两并排；
+     DOM 顺序是 名称→协议→绑定→回连→状态→参数，用 order 把状态提到协议旁边 */
+  .listener-row .col-name {
+    order: 1;
+    grid-column: 1 / -1;
+  }
+  .listener-row .col-proto {
+    order: 2;
+  }
+  .listener-row .col-status {
+    order: 3;
+  }
+  .listener-row .col-bind {
+    order: 4;
+  }
+  .listener-row .col-target {
+    order: 5;
+  }
+  .listener-row .col-params {
+    order: 6;
+    grid-column: 1 / -1;
+  }
+  .listener-row .col-actions {
+    order: 7;
+    grid-column: 1 / -1;
+  }
+  .listener-table .col-proto,
+  .listener-table .col-params {
+    display: block;
+  }
+  .row-actions {
+    justify-content: flex-start;
+  }
+  .listener-panel .panel-actions {
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  .listener-alert {
+    padding: 8px 13px;
+  }
+}
+/* 面板脚离线图例：与状态胶囊同色，避免把离线误读成“暂停”黄色 */
+.legend-item.is-offline {
+  color: var(--legend-offline-text);
+  font-weight: 600;
+}
+.legend-dot.is-offline {
+  background: var(--dot-offline);
+}
+/* ── 通用分页条 ─────────────────────────────────────────────── */
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+.pager-info {
+  white-space: nowrap;
+  line-height: 1;
+  font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
+}
+.pager-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.pager-size select {
+  height: 28px;
+  padding: 0 4px;
+  border: 1px solid var(--control-line);
+  border-radius: 5px;
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--text-2);
+}
+.pager-buttons {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pager-btn {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--control-line);
+  border-radius: 5px;
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--text-2);
+  transition:
+    background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
+}
+.pager-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: var(--line-hover-strong);
+  color: var(--text);
+}
+.pager-btn:disabled {
+  cursor: default;
+  opacity: 0.48;
+}
+
+/* 文本域：与 .field input 同一套描边/聚焦/错误态 */
+.field textarea {
+  width: 100%;
+  min-height: 78px;
+  padding: 9px 10px;
+  border: 1px solid var(--control-line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+  outline: 0;
+  resize: vertical;
+  transition:
+    border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
+}
+.field textarea:focus {
+  background: var(--surface);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
+.field textarea.is-invalid {
+  border-color: var(--red);
+  background: var(--red-soft-2);
+}
+
+@media (max-width: 760px) {
+  .pager {
+    margin-left: 0;
+    width: 100%;
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 640px) {
+  .pager-info {
+    width: 100%;
+  }
+  .pager-buttons {
+    flex: 1;
+  }
+  .pager-btn {
+    flex: 1;
+  }
+}
+
+/* ── 会话详情子弹窗：进程列表 / 文件浏览 ─────────────────────── */
+.task-state {
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 18px;
+  text-align: center;
+  color: var(--text-3);
+}
+.task-state h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.task-state p {
+  margin: 0;
+  max-width: 520px;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.task-state.is-error h3 {
+  color: var(--red-strong);
+}
+.task-state .btn {
+  margin-top: 4px;
+}
+.task-state-icon {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--surface-2);
+  color: var(--text-3);
+}
+.task-state.is-error .task-state-icon {
+  background: var(--red-soft);
+  color: var(--red-strong);
+}
+.task-spinner {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent);
+  animation: spin 0.85s linear infinite;
+}
+.task-table-wrap {
+  flex: 1;
+  min-height: 0;
+  max-height: 52vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.task-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+}
+.task-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 44px;
+  padding: 0 14px;
+  text-align: left;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-2xs);
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.task-table td {
+  height: 44px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--row-line);
+  color: var(--text-2);
+  vertical-align: middle;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task-table tbody tr:hover {
+  background: var(--hover-tint);
+}
+.task-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.task-table tbody tr.is-dir {
+  cursor: default;
+}
+.process-table .col-name {
+  width: 32%;
+}
+.process-table .col-pid {
+  width: 10%;
+}
+.process-table .col-ppid {
+  width: 10%;
+}
+.process-table .col-session {
+  width: 9%;
+}
+.process-table .col-arch {
+  width: 9%;
+}
+.process-table .col-threads {
+  width: 9%;
+}
+.process-table .col-user {
+  width: 21%;
+}
+
+.action-btn:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.action-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+/* ── 结束会话：两种模式的差异说明 ───────────────────────────── */
+.kill-modes {
+  display: grid;
+  gap: 8px;
+  margin: 12px 20px 0;
+}
+.kill-mode {
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.kill-mode strong {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text);
+}
+.kill-mode span {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+
+@media (max-width: 760px) {
+  .task-table-wrap {
+    max-height: 46vh;
+  }
+}
+
+/* 窄窗口下文件工具栏折成两行：第一行地址栏 + 前往，第二行上级靠左、刷新靠右。
+   实测 master 窗口 CSS 宽度约 538px，若按 560px 直接换行会散成三排。 */

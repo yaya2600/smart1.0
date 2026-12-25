@@ -1,0 +1,369 @@
+/* ── 载荷管理：真实构建列表 + 构建任务 ─────────────────────── */
+/* 七列宽度合计 100%，与 PayloadRow 的 td 顺序一一对应 */
+.payload-table th.col-payload {
+  width: 28%;
+}
+.payload-table th.col-agent {
+  width: 12%;
+}
+.payload-table th.col-arch {
+  width: 8%;
+}
+.payload-table th.col-listener {
+  width: 13%;
+}
+.payload-table th.col-size {
+  width: 9%;
+}
+.payload-table th.col-built {
+  width: 17%;
+}
+.payload-table th.col-actions {
+  width: 13%;
+}
+/* 行本身不可点击，去掉会话行的手型光标 */
+.payload-row {
+  cursor: default;
+}
+.payload-panel .panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.payload-sync {
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* 刷新失败但仍展示旧数据时的顶部黄条，与监听页同款 */
+.payload-alert {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 18px;
+  background: var(--amber-bg-2);
+  border-bottom: 1px solid var(--amber-line-3);
+  font-size: 12px;
+  color: var(--amber-text-3);
+}
+.payload-alert .od-icon {
+  flex: none;
+  color: var(--amber-icon-2);
+}
+/* Agent 胶囊：沿用首页会话行的四种 agent 配色 */
+.payload-agent {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: var(--fs-2xs);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  background: var(--slate-bg);
+  color: var(--slate-text);
+  border: 1px solid var(--slate-line);
+}
+.payload-agent.is-demon {
+  background: var(--blue-soft);
+  color: var(--blue-text);
+  border-color: var(--blue-line);
+}
+.payload-agent.is-archon {
+  background: var(--amber-soft-2);
+  color: var(--amber-text-2);
+  border-color: var(--amber-line-2);
+}
+.payload-agent.is-phantom {
+  background: var(--green-soft-2);
+  color: var(--green);
+  border-color: var(--green-line-2);
+}
+.payload-agent.is-specter {
+  background: var(--violet-soft);
+  color: var(--agent-specter);
+  border-color: var(--violet-line);
+}
+/* 行内下载按钮带图标，需要 flex 才能让图标与文字垂直居中 */
+.payload-row .row-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+/* 构建任务卡片：三态配色（进行中蓝 / 完成绿 / 失败红），与 Toast 语义一致 */
+.payload-job {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 14px;
+  margin: 12px 18px 0;
+  padding: 11px 13px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+}
+.payload-job.is-ok {
+  background: var(--green-soft-2);
+  border-color: var(--green-line-2);
+}
+.payload-job.is-bad {
+  background: var(--red-soft);
+  border-color: var(--red-line-2);
+}
+.payload-job-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.payload-job-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--navy);
+}
+.payload-job-status {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--overlay-white);
+  color: var(--accent-strong);
+  border: 1px solid var(--accent-tint-3);
+}
+.payload-job-status.is-ok {
+  color: var(--green);
+  border-color: var(--green-line-2);
+}
+.payload-job-status.is-bad {
+  color: var(--red-ink);
+  border-color: var(--red-line-2);
+}
+.payload-job-meta {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3);
+  word-break: break-word;
+}
+.payload-job-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  grid-row: 1 / span 2;
+  grid-column: 2;
+}
+/* 进度条：进行中显示流动条，完成/失败显示整条实色 */
+.payload-job-bar {
+  grid-column: 1 / -1;
+  height: 3px;
+  margin-top: 5px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--accent-tint-2);
+}
+.payload-job-bar i {
+  display: block;
+  width: 38%;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  animation: payload-progress 1.4s ease-in-out infinite;
+}
+.payload-job-bar[data-tone="ok"] {
+  background: var(--green-line-2);
+}
+.payload-job-bar[data-tone="ok"] i {
+  width: 100%;
+  background: var(--green);
+  animation: none;
+}
+.payload-job-bar[data-tone="bad"] {
+  background: var(--red-line-2);
+}
+.payload-job-bar[data-tone="bad"] i {
+  width: 100%;
+  background: var(--red-ink);
+  animation: none;
+}
+@keyframes payload-progress {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
+/* 弹窗内的下拉框与两档/三档分段按钮 */
+.field select {
+  width: 100%;
+  height: 36px;
+  padding: 0 8px;
+  border: 1px solid var(--control-line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--text);
+  outline: 0;
+  transition:
+    border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
+}
+.field select:focus {
+  background: var(--surface);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
+.field select.is-invalid {
+  border-color: var(--red);
+  background: var(--red-soft-2);
+}
+.field select:disabled {
+  color: var(--text-3);
+  background: var(--surface-3);
+}
+.proto-group.is-two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.proto-group.is-three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+/* 五档格式按钮（exe / dll / bin / staged / raw）：三列两行，
+   弹窗里格式区仅约 200px 宽，五列会把 STAGED 这类长标签挤爆。 */
+.proto-group.is-five {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.proto-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.field-row.payload-choice-row {
+  grid-template-columns: 1fr 1fr;
+}
+/* 等分两列：同一排两个字段各占一半（如「监听器 / 端口」）。
+   默认 .field-row 是 1fr + 118px，为窄控件（端口、域、语言）预留；需要等分时加 is-even。 */
+.field-row.is-even {
+  grid-template-columns: 1fr 1fr;
+}
+/* 单列字段行：外层仍保留 field-row 的上边距与间距，只占满一行。 */
+.field-row.is-single {
+  grid-template-columns: 1fr;
+}
+/* 三等分字段行：token 预算与价格这类短数字输入并排，窄屏自动退回单列。 */
+.field-row.is-three {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+@media (max-width: 980px) {
+  .field-row.is-three {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+@media (max-width: 640px) {
+  .field-row.is-three {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 载荷表格响应式：先隐藏次要列，760px 以下走 .session-row 卡片规则 */
+@media (max-width: 1120px) {
+  .payload-table .col-arch {
+    display: none;
+  }
+  .payload-table th.col-payload {
+    width: 32%;
+  }
+  .payload-table th.col-agent {
+    width: 14%;
+  }
+  .payload-table th.col-listener {
+    width: 15%;
+  }
+  .payload-table th.col-size {
+    width: 10%;
+  }
+  .payload-table th.col-built {
+    width: 17%;
+  }
+  .payload-table th.col-actions {
+    width: 12%;
+  }
+}
+@media (max-width: 980px) {
+  .payload-table .col-size {
+    display: none;
+  }
+  .payload-table th.col-payload {
+    width: 38%;
+  }
+  .payload-table th.col-agent {
+    width: 16%;
+  }
+  .payload-table th.col-listener {
+    width: 18%;
+  }
+  .payload-table th.col-built {
+    width: 16%;
+  }
+  .payload-table th.col-actions {
+    width: 12%;
+  }
+}
+@media (max-width: 760px) {
+  .payload-row .col-payload {
+    order: 1;
+    grid-column: 1 / -1;
+  }
+  .payload-row .col-agent {
+    order: 2;
+  }
+  .payload-row .col-arch {
+    order: 3;
+  }
+  .payload-row .col-listener {
+    order: 4;
+  }
+  .payload-row .col-size {
+    order: 5;
+  }
+  .payload-row .col-built {
+    order: 6;
+  }
+  .payload-row .col-actions {
+    order: 7;
+    grid-column: 1 / -1;
+  }
+  .payload-table .col-arch,
+  .payload-table .col-listener,
+  .payload-table .col-size {
+    display: block;
+  }
+  .payload-panel .panel-actions {
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  .payload-alert {
+    padding: 8px 13px;
+  }
+  .payload-job {
+    margin: 10px 13px 0;
+    grid-template-columns: 1fr;
+  }
+  .payload-job-actions {
+    grid-row: auto;
+    grid-column: 1;
+    justify-content: flex-end;
+  }
+}
