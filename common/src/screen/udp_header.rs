@@ -12,8 +12,8 @@
 //! 8  frame_seq  u32    明文
 //! 12 frag_idx   u16
 //! 14 frag_cnt   u16
-//! 16 reserved2  u16    发送端写 0，接收端忽略（把 18 字节头填满，
-//!                     避免未初始化字节被发到线上）
+//! 16 ext        u16    多块尾块描述（0=旧固定 255 片/块；低 8 位尾块 k，
+//!                      bit8..12 尾块 m；高位保留写 0）
 //! 18 payload    载荷，≤1200 字节
 //! ```
 //!
@@ -51,13 +51,13 @@ pub const SCREEN_UDP_MAX_DATAGRAM_LEN: usize = SCREEN_UDP_HEADER_LEN + SCREEN_UD
 
 /// 一帧最多能切成的分片数。
 ///
-/// 直接取 [`SCREEN_REASSEMBLY_MAX_SHARDS`]（2040 片，即 8 个 255 片
-/// FEC 块）：接收端重组器遇到 `frag_cnt > 2040` 会按
+/// 直接取 [`SCREEN_REASSEMBLY_MAX_SHARDS`]（4080 片，即 16 个 255 片
+/// FEC 块上限）：接收端重组器遇到 `frag_cnt > 4080` 会按
 /// [`super::reassembly::ReassemblyError::TooManyShards`] 整帧拒收，所以
 /// 发送端与协议文档都只能承诺到这个上限。
 ///
-/// 单块小帧仍受 FEC 的 `k + m ≤ 255` 限制；超过单块上限的大帧由发送端按
-/// 固定 224+31 片/块切分，接收端按 `frag_idx / 255` 分块 FEC 解码后拼接。
+/// 单块小帧仍受 FEC 的 `k + m ≤ 255` 限制；超过单块上限的大帧前 n-1 块按
+/// 224+31 固定档位、最后一块按变长档位切分，接收端按 ext 字段分块解码。
 /// 这条上限同时挡住伪造的大 `frag_cnt`——不设限的话一个空包就能让对端
 /// 预分配 65536 个槽位，构成内存放大。
 pub const SCREEN_UDP_MAX_FRAGMENTS: usize = SCREEN_REASSEMBLY_MAX_SHARDS;
@@ -121,6 +121,19 @@ pub const SCREEN_UDP_META_ENCODER_SOFTWARE: u16 = 0b0000_0010;
 /// `reserved` 字段已定义扩展位的掩码；高位保留位在写入时一律清零，防残留内存泄露。
 pub const SCREEN_UDP_META_KNOWN_MASK: u16 =
     SCREEN_UDP_META_ENCODER_HARDWARE | SCREEN_UDP_META_ENCODER_SOFTWARE;
+
+/// 18 字节头最后 2 字节 `ext` 中尾块数据片数 k 的位掩码（bit0..7）。
+pub const SCREEN_UDP_EXT_TAIL_DATA_MASK: u16 = 0x00FF;
+
+/// 18 字节头最后 2 字节 `ext` 中尾块校验片数 m 的位移（bit8..12）。
+pub const SCREEN_UDP_EXT_TAIL_PARITY_SHIFT: u16 = 8;
+
+/// 18 字节头最后 2 字节 `ext` 中尾块校验片数 m 的位掩码（5 位）。
+pub const SCREEN_UDP_EXT_TAIL_PARITY_MASK: u16 = 0x1F00;
+
+/// `ext` 字段已定义位的掩码；高位保留位写入时清零。
+pub const SCREEN_UDP_EXT_KNOWN_MASK: u16 =
+    SCREEN_UDP_EXT_TAIL_DATA_MASK | SCREEN_UDP_EXT_TAIL_PARITY_MASK;
 
 /// 数据报类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,6 +248,11 @@ pub struct ScreenUdpHeader {
     pub frag_idx: u16,
     /// 该帧被切成的总片数，至少为 1。
     pub frag_cnt: u16,
+    /// 多 FEC 块尾块描述：低 8 位尾块数据片数 k，bit8..12 尾块校验片数 m。
+    ///
+    /// 0 表示旧格式（单块帧，或旧发送端固定的 255 片/块多块帧）；高位保留位
+    /// 写入时清零。旧接收端完全忽略这 2 字节，因此对 ≤255 片的小帧零影响。
+    pub reserved2: u16,
 }
 
 impl ScreenUdpHeader {
@@ -250,7 +268,16 @@ impl ScreenUdpHeader {
         frag_idx: u16,
         frag_cnt: u16,
     ) -> Self {
-        Self { datagram_type, flags, reserved: 0, agent_id, frame_seq, frag_idx, frag_cnt }
+        Self {
+            datagram_type,
+            flags,
+            reserved: 0,
+            agent_id,
+            frame_seq,
+            frag_idx,
+            frag_cnt,
+            reserved2: 0,
+        }
     }
 
     /// 该片是否属于关键帧。
@@ -295,6 +322,7 @@ impl ScreenUdpHeader {
             frame_seq: self.frame_seq,
             frag_idx: self.frag_idx,
             frag_cnt: self.frag_cnt,
+            reserved2: self.reserved2,
         }
     }
 
@@ -314,6 +342,7 @@ impl ScreenUdpHeader {
             frame_seq: self.frame_seq,
             frag_idx: self.frag_idx,
             frag_cnt: self.frag_cnt,
+            reserved2: self.reserved2,
         }
     }
 
@@ -326,6 +355,26 @@ impl ScreenUdpHeader {
         } else {
             None
         }
+    }
+
+    /// 读取多 FEC 块尾块的 (数据片 k, 校验片 m)。
+    ///
+    /// 返回 `None` 表示 `reserved2` 为 0：单块帧或旧发送端固定的 255 片/块。
+    pub const fn multi_block_tail_profile(&self) -> Option<(u8, u8)> {
+        let data = (self.reserved2 & SCREEN_UDP_EXT_TAIL_DATA_MASK) as u8;
+        let parity = ((self.reserved2 & SCREEN_UDP_EXT_TAIL_PARITY_MASK)
+            >> SCREEN_UDP_EXT_TAIL_PARITY_SHIFT) as u8;
+        if data == 0 || parity == 0 { None } else { Some((data, parity)) }
+    }
+
+    /// 返回一个附带多 FEC 块尾块档位的包头。
+    ///
+    /// `data_shards` 超过 8 位、`parity_shards` 超过 5 位会被掩码截断；调用方
+    /// 只应传入合法的 `2..=224` / `2..=31`（由 FEC 档位常量保证）。
+    pub const fn with_multi_block_tail(self, data_shards: u8, parity_shards: u8) -> Self {
+        let raw = (data_shards as u16 & SCREEN_UDP_EXT_TAIL_DATA_MASK)
+            | ((parity_shards as u16 & 0x1F) << SCREEN_UDP_EXT_TAIL_PARITY_SHIFT);
+        Self { reserved2: raw, ..self }
     }
 
     /// 把包头写进固定长度的缓冲区。
@@ -353,9 +402,8 @@ impl ScreenUdpHeader {
         out[8..12].copy_from_slice(&self.frame_seq.to_be_bytes());
         out[12..14].copy_from_slice(&self.frag_idx.to_be_bytes());
         out[14..16].copy_from_slice(&self.frag_cnt.to_be_bytes());
-        // 16..18 是第二段保留位。必须显式写 0：调用方可能复用未清零的
-        // 缓冲区，漏写就会把栈/堆残留内容发到线上。
-        out[16..18].copy_from_slice(&0u16.to_be_bytes());
+        // 16..18 多块尾块描述；未定义高位一律清零，避免残留字节泄露。
+        out[16..18].copy_from_slice(&(self.reserved2 & SCREEN_UDP_EXT_KNOWN_MASK).to_be_bytes());
         Ok(())
     }
 
@@ -375,6 +423,7 @@ impl ScreenUdpHeader {
         let frame_seq = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
         let frag_idx = u16::from_be_bytes([bytes[12], bytes[13]]);
         let frag_cnt = u16::from_be_bytes([bytes[14], bytes[15]]);
+        let reserved2 = u16::from_be_bytes([bytes[16], bytes[17]]) & SCREEN_UDP_EXT_KNOWN_MASK;
         let payload = &bytes[SCREEN_UDP_HEADER_LEN..];
 
         if frag_cnt == 0 {
@@ -391,7 +440,16 @@ impl ScreenUdpHeader {
         }
 
         Ok((
-            Self { datagram_type, flags, reserved, agent_id, frame_seq, frag_idx, frag_cnt },
+            Self {
+                datagram_type,
+                flags,
+                reserved,
+                agent_id,
+                frame_seq,
+                frag_idx,
+                frag_cnt,
+                reserved2,
+            },
             payload,
         ))
     }
@@ -596,10 +654,28 @@ mod tests {
     #[test]
     fn trailing_reserved_bytes_are_zeroed() {
         // 缓冲区先填 0xFF，模拟调用方复用了未清零的栈/堆内存。
-        // 头写完后 16..18 必须是 0，否则残留字节会被原样发到线上。
+        // 默认包头 ext=0 时 16..18 必须写 0，否则残留字节会被原样发到线上。
         let mut buf = [0xFFu8; SCREEN_UDP_HEADER_LEN];
         sample_header().write_to(&mut buf).unwrap();
         assert_eq!(&buf[16..18], &[0, 0]);
+    }
+
+    #[test]
+    fn multi_block_tail_descriptor_roundtrips_and_masks_unknown_bits() {
+        let header = sample_header().with_multi_block_tail(42, 6).with_parity(6);
+        let mut buf = [0u8; SCREEN_UDP_HEADER_LEN];
+        header.write_to(&mut buf).unwrap();
+        let (parsed, _) = ScreenUdpHeader::parse(&buf).unwrap();
+        assert_eq!(parsed.multi_block_tail_profile(), Some((42, 6)));
+        assert_eq!(parsed.parity(), 6);
+
+        // 高位保留位不得写上线。
+        let mut dirty = header;
+        dirty.reserved2 = 0xFFFF;
+        dirty.write_to(&mut buf).unwrap();
+        let (parsed, _) = ScreenUdpHeader::parse(&buf).unwrap();
+        assert_eq!(parsed.reserved2, SCREEN_UDP_EXT_KNOWN_MASK);
+        assert_eq!(parsed.multi_block_tail_profile(), Some((255, 31)));
     }
 
     #[test]

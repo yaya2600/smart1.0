@@ -31,12 +31,19 @@ pub const SCREEN_REASSEMBLY_MAX_PENDING_FRAMES: usize = 8;
 
 /// 单帧允许的最大分片数。
 ///
-/// 多 FEC 块大帧每块固定 255 片、最多 8 块（合计 2040 片，约 2.15 MiB
-/// 原始帧），覆盖 3440×1440 约 1 MiB 的硬件 IDR。这个上限仍然挡住伪造
-/// `frag_cnt=65535` 造成的内存放大：不设限的话一个空包就能让对端预分配
-/// 65536 个槽位。数值必须与 `fec::FEC_MULTI_BLOCK_TOTAL_SHARDS *
+/// 多 FEC 块大帧最多 16 块 × 255 片（合计 4080 片，最大约 4.3 MiB 原始
+/// 帧），覆盖 4K 高复杂度 IDR。这个上限仍然挡住伪造 `frag_cnt=65535`
+/// 造成的内存放大：不设限的话一个空包就能让对端预分配 65536 个槽位。
+/// 数值必须与 `fec::FEC_MULTI_BLOCK_TOTAL_SHARDS *
 /// fec::FEC_MULTI_BLOCK_MAX_BLOCKS` 保持一致。
-pub const SCREEN_REASSEMBLY_MAX_SHARDS: usize = 255 * 8;
+pub const SCREEN_REASSEMBLY_MAX_SHARDS: usize = 255 * 16;
+
+/// 单 agent 重组缓冲区允许同时持有的未完成分片总字节上限（8 MiB）。
+///
+/// 最大单帧 16 块满片约 4.7 MiB，8 MiB 能完整容纳 4K IDR 再挂几个 P 帧；
+/// 超过时优先淘汰最旧未完成帧，避免异常/恶意流量把单个 agent 的重组内存
+/// 无界放大。
+pub const SCREEN_REASSEMBLY_MAX_PENDING_BYTES: usize = 8 * 1024 * 1024;
 
 /// 单次 NACK 最多点名多少个缺失分片（普通单块帧）。
 ///
@@ -113,6 +120,15 @@ pub enum ReassemblyError {
         /// 帧头里写的 `frag_cnt`。
         declared: u16,
     },
+    /// 本片加入后会超过单 agent 重组字节预算。
+    PendingBytesExceeded {
+        /// 当前已占用的未完成分片字节数。
+        used: usize,
+        /// 本次分片载荷字节数。
+        incoming: usize,
+        /// 单 agent 字节上限。
+        limit: usize,
+    },
     /// 帧序号已经落后于当前推进位置，属于迟到的旧帧。
     StaleFrame {
         /// 本片所属的帧序号。
@@ -138,6 +154,10 @@ impl std::fmt::Display for ReassemblyError {
                     "frag_cnt {declared} exceeds reassembly limit {SCREEN_REASSEMBLY_MAX_SHARDS}"
                 )
             }
+            Self::PendingBytesExceeded { used, incoming, limit } => write!(
+                f,
+                "pending reassembly bytes {used} + {incoming} exceed per-agent limit {limit}"
+            ),
             Self::StaleFrame { frame_seq, newest } => {
                 write!(f, "stale frame_seq {frame_seq} behind newest {newest}")
             }
@@ -252,6 +272,8 @@ struct PendingFrame {
     deadline_reported: bool,
     /// 已发出的 NACK 轮数。
     nack_rounds: u8,
+    /// 已收集分片的载荷字节数，用于单 agent 字节预算核算。
+    bytes: usize,
 }
 
 impl PendingFrame {
@@ -279,12 +301,19 @@ pub struct FrameReassembler {
     newest_seq: Option<u32>,
     /// 因表满而被动淘汰的帧，`poll` 时作为 `Dropped` 事件补报。
     overflow_drops: Vec<(u32, usize)>,
+    /// 当前所有未完成帧已收集分片的载荷字节总和。
+    pending_bytes: usize,
 }
 
 impl FrameReassembler {
     /// 新建一个空重组器。
     pub const fn new() -> Self {
-        Self { pending: BTreeMap::new(), newest_seq: None, overflow_drops: Vec::new() }
+        Self {
+            pending: BTreeMap::new(),
+            newest_seq: None,
+            overflow_drops: Vec::new(),
+            pending_bytes: 0,
+        }
     }
 
     /// 投入一片。
@@ -321,8 +350,19 @@ impl FrameReassembler {
             });
         }
 
-        if !self.pending.contains_key(&frame_seq) {
+        let is_new_frame = !self.pending.contains_key(&frame_seq);
+        if is_new_frame {
             self.make_room();
+        }
+        self.make_byte_room(frame_seq, payload.len());
+        if self.pending_bytes.saturating_add(payload.len()) > SCREEN_REASSEMBLY_MAX_PENDING_BYTES {
+            return IngestOutcome::Rejected(ReassemblyError::PendingBytesExceeded {
+                used: self.pending_bytes,
+                incoming: payload.len(),
+                limit: SCREEN_REASSEMBLY_MAX_PENDING_BYTES,
+            });
+        }
+        if is_new_frame {
             self.pending.insert(
                 frame_seq,
                 PendingFrame {
@@ -333,6 +373,7 @@ impl FrameReassembler {
                     received: 0,
                     deadline_reported: false,
                     nack_rounds: 0,
+                    bytes: 0,
                 },
             );
         }
@@ -358,14 +399,18 @@ impl FrameReassembler {
             return IngestOutcome::Duplicate;
         }
 
+        let payload_len = payload.len();
         *slot = Some(payload.to_vec());
         pending.received += 1;
+        pending.bytes = pending.bytes.saturating_add(payload_len);
         pending.is_idr |= is_idr;
+        self.pending_bytes = self.pending_bytes.saturating_add(payload_len);
 
         if pending.received == pending.shards.len() {
             let Some(done) = self.pending.remove(&frame_seq) else {
                 return IngestOutcome::Accepted;
             };
+            self.pending_bytes = self.pending_bytes.saturating_sub(done.bytes);
             return IngestOutcome::Complete(done.snapshot(frame_seq));
         }
 
@@ -398,6 +443,7 @@ impl FrameReassembler {
 
         for frame_seq in expired {
             if let Some(pending) = self.pending.remove(&frame_seq) {
+                self.pending_bytes = self.pending_bytes.saturating_sub(pending.bytes);
                 events.push(AssemblyEvent::Dropped {
                     frame_seq,
                     missing: pending.shards.len().saturating_sub(pending.received),
@@ -470,6 +516,7 @@ impl FrameReassembler {
         self.pending.clear();
         self.newest_seq = None;
         self.overflow_drops.clear();
+        self.pending_bytes = 0;
     }
 
     /// 表满时淘汰最旧的帧，为新的帧让位。
@@ -482,8 +529,33 @@ impl FrameReassembler {
                 return;
             };
             let missing = pending.shards.len().saturating_sub(pending.received);
+            let bytes = pending.bytes;
             self.pending.remove(&oldest);
+            self.pending_bytes = self.pending_bytes.saturating_sub(bytes);
             self.overflow_drops.push((oldest, missing));
+        }
+    }
+
+    /// 字节预算不足时淘汰最旧的非当前帧。
+    ///
+    /// 当前正在接收的帧不淘汰，避免永远收不完最新关键帧；淘汰事件同样
+    /// 记进 `overflow_drops` 由下一次 `poll` 补报。
+    fn make_byte_room(&mut self, current_frame_seq: u32, incoming: usize) {
+        while self.pending_bytes.saturating_add(incoming) > SCREEN_REASSEMBLY_MAX_PENDING_BYTES {
+            let candidate = self
+                .pending
+                .iter()
+                .find(|(seq, _)| **seq != current_frame_seq)
+                .map(|(seq, _)| *seq);
+            let Some(candidate) = candidate else {
+                return;
+            };
+            let Some(pending) = self.pending.remove(&candidate) else {
+                return;
+            };
+            let missing = pending.shards.len().saturating_sub(pending.received);
+            self.pending_bytes = self.pending_bytes.saturating_sub(pending.bytes);
+            self.overflow_drops.push((candidate, missing));
         }
     }
 }
@@ -698,6 +770,27 @@ mod tests {
             event,
             AssemblyEvent::Dropped { frame_seq: 2, missing } if *missing == usize::from(frag_cnt) - 1
         )));
+    }
+
+    #[test]
+    fn pending_byte_budget_evicts_oldest_and_frees_accounting() {
+        let mut reasm = FrameReassembler::new();
+        let large = vec![0xABu8; SCREEN_REASSEMBLY_MAX_PENDING_BYTES / 2 + 1];
+        assert!(matches!(reasm.ingest(1, 0, 2, true, &large, 0), IngestOutcome::Accepted));
+        assert!(reasm.pending_bytes > SCREEN_REASSEMBLY_MAX_PENDING_BYTES / 2);
+        // 第二帧同样大：总字节超预算，必须淘汰最旧的第一帧。
+        assert!(matches!(reasm.ingest(2, 0, 2, true, &large, 0), IngestOutcome::Accepted));
+        assert_eq!(reasm.pending_frames(), 1);
+        let events = reasm.poll(0);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, AssemblyEvent::Dropped { frame_seq: 1, missing: 1 }))
+        );
+        // 第二帧补齐后字节账必须归零。
+        let outcome = reasm.ingest(2, 1, 2, true, &payload_for(1), 1_000);
+        assert!(matches!(outcome, IngestOutcome::Complete(_)));
+        assert_eq!(reasm.pending_bytes, 0);
     }
 
     #[test]

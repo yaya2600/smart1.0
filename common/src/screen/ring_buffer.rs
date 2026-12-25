@@ -6,7 +6,7 @@
 //! 还能把「刚刚发出去的那几帧」原样再发一次。存**已经加密好的整包**
 //! 而不是明文：重传路径不该再走一遍加密，且明文多留一份就多一份泄露面。
 //!
-//! 容量取 8 帧 / 4 MiB：多 FEC 块大帧的单帧 IDR 约 1–2.4 MiB，需要完整留在
+//! 容量取 8 帧 / 8 MiB：多 FEC 块大帧最大约 4.9 MiB，需要完整留在
 //! 重传窗口里；8 帧 = 1080p30 下约 267 ms，刚好覆盖一个最坏 RTT（200 ms）
 //! 的 NACK 来回。再大的缓冲对实时视频没有意义：补回来的帧早就错过解码时机。
 
@@ -19,14 +19,14 @@ pub const SCREEN_RING_MAX_FRAMES: usize = 8;
 
 /// 环形缓冲最多占多少字节。
 ///
-/// 多 FEC 块大帧 8 块 × 255 片 × 约 1.2 KiB 约 2.4 MiB，预留 4 MiB
+/// 多 FEC 块大帧 16 块 × 255 片 × 约 1.2 KiB 约 4.9 MiB，预留 8 MiB
 /// 让最大的单帧 IDR 完整留在重传窗口里，同时还能容纳紧随其后的若干 P 帧。
-pub const SCREEN_RING_MAX_BYTES: usize = 4 * 1024 * 1024;
+pub const SCREEN_RING_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// 单帧体积超过整个缓冲上限时直接拒绝，避免刚存进去就被自己淘汰。
 ///
 /// 这一条同时挡住「对端伪造 frag_cnt=65535」造成的内存放大：合法大帧
-/// 按多 FEC 块拆分后最多约 2.4 MiB，仍在 4 MiB 上限内。
+/// 按多 FEC 块拆分后最多约 4.9 MiB，仍在 8 MiB 上限内。
 pub const SCREEN_RING_MAX_FRAME_BYTES: usize = SCREEN_RING_MAX_BYTES;
 
 /// 环形缓冲的拒绝原因。

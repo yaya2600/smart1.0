@@ -545,7 +545,14 @@ mod tests {
         let mut sender = ScreenChannel::new(AGENT_ID, &TEST_KEY, T0_US).unwrap();
         sender.send_frame(&payload, true, T0_US).unwrap();
         let datagrams = sender.poll_outgoing();
-        assert_eq!(datagrams.len(), 3 * 255, "600 KB IDR 应拆成 3 个固定 255 片块");
+        let tail = red_cell_common::screen::fec::multi_block_profile_for_chunk(
+            600_000 - 2 * red_cell_common::screen::fec::FEC_MULTI_BLOCK_MAX_RAW_BYTES,
+        );
+        assert_eq!(
+            datagrams.len(),
+            2 * red_cell_common::screen::fec::FEC_MULTI_BLOCK_TOTAL_SHARDS + tail.total_shards(),
+            "600 KB IDR 应拆成 2 个满块和 1 个变长尾块"
+        );
 
         let hub = FrameSink::new();
         let keys = keys_for(AGENT_ID, &TEST_KEY);

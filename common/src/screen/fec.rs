@@ -76,16 +76,17 @@ pub const FEC_MULTI_BLOCK_PARITY_SHARDS: usize = 31;
 
 /// 多 FEC 块大帧：每块的总片数（数据片 + 校验片）。
 ///
-/// 发送端除最后一块外都按完整块切分，最后一块也用同一固定档位补齐，
-/// 接收端据此直接用 `frag_idx / 255` 得到块号、`frag_idx % 255` 得到块内序号。
+/// 前 n-1 块按该固定档位切分；最后一块按 [`multi_block_profile_for_chunk`]
+/// 取变长档位（完整尾块仍等于 255 片），UDP 头 reserved2 携带尾块档位。
 pub const FEC_MULTI_BLOCK_TOTAL_SHARDS: usize =
     FEC_MULTI_BLOCK_DATA_SHARDS + FEC_MULTI_BLOCK_PARITY_SHARDS;
 
 /// 多 FEC 块大帧：最多允许的块数。
 ///
-/// 8 块 × 255 片 = 2040 个数据报，对应约 2.15 MiB 原始帧，足以覆盖
-/// 本机 3440×1440 约 1 MiB 的硬件 IDR 关键帧，同时与重组上限保持一致。
-pub const FEC_MULTI_BLOCK_MAX_BLOCKS: usize = 8;
+/// 16 块上限：前 15 块固定 255 片，最后一块按实际长度用变长档位（见
+/// [`multi_block_profile_for_chunk`]），最大约 4.3 MiB 原始帧，覆盖 4K
+/// 高复杂度 IDR；同时与重组/发件箱上限保持一致。
+pub const FEC_MULTI_BLOCK_MAX_BLOCKS: usize = 16;
 
 /// 多 FEC 块大帧：单块最大原始帧字节数。
 ///
@@ -94,12 +95,28 @@ pub const FEC_MULTI_BLOCK_MAX_BLOCKS: usize = 8;
 pub const FEC_MULTI_BLOCK_MAX_RAW_BYTES: usize =
     FEC_MULTI_BLOCK_DATA_SHARDS * SCREEN_UDP_MAX_PAYLOAD - FRAME_LENGTH_PREFIX_LEN;
 
-/// 多 FEC 块大帧每块固定使用的 FEC 参数。
+/// 多 FEC 块大帧完整块固定使用的 FEC 参数。
 pub const fn multi_block_profile() -> FecProfile {
     FecProfile {
         data_shards: FEC_MULTI_BLOCK_DATA_SHARDS,
         parity_shards: FEC_MULTI_BLOCK_PARITY_SHARDS,
     }
+}
+
+/// 多 FEC 块大帧最后一块使用的变长参数。
+///
+/// 按 `ceil((4 + chunk_len) / 1200)` 选数据片数，保证单片仍不超过 1200 B，
+/// 校验片数按完整块 31/224 的冗余比例折算并夹在 2..=31；小尾块不再固定
+/// 补满 255 片（例如 12 KiB 尾块从 255 包降到约 13 包）。
+pub fn multi_block_profile_for_chunk(chunk_len: usize) -> FecProfile {
+    let payload_len = FRAME_LENGTH_PREFIX_LEN.saturating_add(chunk_len);
+    let data_shards =
+        payload_len.div_ceil(SCREEN_UDP_MAX_PAYLOAD).clamp(1, FEC_MULTI_BLOCK_DATA_SHARDS);
+    let parity_shards = data_shards
+        .saturating_mul(FEC_MULTI_BLOCK_PARITY_SHARDS)
+        .div_ceil(FEC_MULTI_BLOCK_DATA_SHARDS)
+        .clamp(FEC_DYNAMIC_MIN_PARITY, FEC_MULTI_BLOCK_PARITY_SHARDS);
+    FecProfile { data_shards, parity_shards }
 }
 
 /// 一份 FEC 参数：`k` 个数据片 + `m` 个校验片。
@@ -235,7 +252,7 @@ pub enum FecError {
         /// 算出来的单片长度。
         shard_size: usize,
     },
-    /// 大帧切分成多块后块数超过上限（约 2.15 MiB）。
+    /// 大帧切分成多块后块数超过上限（约 4.3 MiB）。
     FrameTooManyBlocks {
         /// 原始帧长度。
         frame_len: usize,

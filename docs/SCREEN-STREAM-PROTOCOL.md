@@ -491,7 +491,7 @@ Specter / Phantom 的解析实现与 master 的组包逻辑都必须以此为准
 | 8 | 4 | `frame_seq` | **明文** |
 | 12 | 2 | `frag_idx` | 分片下标 |
 | 14 | 2 | `frag_cnt` | 本帧分片总数 |
-| 16 | 2 | `reserved2` | 发送端写 0，接收端忽略 |
+| 16 | 2 | `ext` | 多 FEC 块尾块描述：低 8 位尾块数据片 `k`，bit8..12 尾块校验片 `m`；0 表示旧发送端固定 255 片/块，高位保留写 0 |
 | 18 | N | `payload` | 密文，单包 ≤ 1200 字节 |
 
 常量与约束：
@@ -501,7 +501,7 @@ Specter / Phantom 的解析实现与 master 的组包逻辑都必须以此为准
 | `SCREEN_UDP_HEADER_LEN` | 18 | 头长度（字节） |
 | `SCREEN_UDP_MAX_PAYLOAD` | 1200 | 单包密文上限（字节） |
 | `SCREEN_UDP_MAX_DATAGRAM_LEN` | 1218 | 单包总长上限（18 + 1200） |
-| `SCREEN_UDP_MAX_FRAGMENTS` | 256 | 单帧分片上限，等于 `SCREEN_REASSEMBLY_MAX_SHARDS` |
+| `SCREEN_UDP_MAX_FRAGMENTS` | 4080 | 单帧分片上限（16 个 255 片 FEC 块），等于 `SCREEN_REASSEMBLY_MAX_SHARDS` |
 
 前 16 字节（含 `agent_id`、`frame_seq`）必须明文：接收端要先读 `agent_id`
 才能取密钥解密 payload，这是设计约束不是疏漏。
@@ -552,12 +552,21 @@ fps 0.8、零关键帧、4.6 s 空窗。动态扩片把同一帧切成 141 + 29 
 回退「按 `frag_cnt` 反查四组固定参数」的老路径。因此新旧任意组合都能解小帧，
 新发新收能解大帧，只有「旧发送端 + 大帧」仍会失败（旧端本来就发不出去）。
 
+**多 FEC 块大帧（>268,796 B）**：最多 16 块；前 n-1 块固定 `RS(224,31)=255` 片，
+最后一块按 `k = clamp(ceil((4 + chunk_len) / 1200), 1, 224)`、`m = clamp(ceil(k×31/224), 2, 31)`
+取变长档位，小尾块不再补满 255 包（1 B 尾块从 255 包降到 3 包）。块内独立带 4 字节
+帧长前缀，UDP 头 `frame_seq` 与全局 `frag_idx/frag_cnt` 保持整帧语义；`ext` 字段
+在每个数据报里重复尾块 `(k,m)`，新接收端按 `full_blocks × 255 + k + m` 分块解码后
+顺序拼接。`ext=0` 时（旧版多块发送端）回退固定 255 片/块解码。旧接收端
+（`u8` 时代 `frag_cnt≤256`）遇到 `frag_cnt>256` 会按 `TooManyShards` 丢弃并依赖
+后续 IDR；大帧能力需要两端都升级。16 块上限约 4.3 MiB，覆盖 4K 高复杂度 IDR。
+
 ### 11.5 NACK（重传兜底）
 
 | 项 | 值 |
 |---|---|
-| 最大缺失片数 | 64（`SCREEN_NACK_MAX_MISSING`） |
-| 最大轮数 | 1（`SCREEN_NACK_MAX_ROUNDS`） |
+| 最大缺失片数 | 普通帧 64（`SCREEN_NACK_MAX_MISSING`）；大帧 255（`SCREEN_NACK_LARGE_FRAME_MAX_MISSING`，受 count u8 限制） |
+| 最大轮数 | 普通帧 1（`SCREEN_NACK_MAX_ROUNDS`）；大帧 2（`SCREEN_NACK_LARGE_FRAME_MAX_ROUNDS`） |
 | 载荷头 | 2 字节（`round` u8 + `count` u8） |
 | 表项 | 2 字节（`frag_idx` u16 大端） |
 | 触发条件 | 只有 FEC 解不出的帧才进 NACK |
@@ -586,12 +595,14 @@ fps 0.8、零关键帧、4.6 s 空窗。动态扩片把同一帧切成 141 + 29 
 
 | 常量 | 值 | 含义 |
 |---|---|---|
-| `SCREEN_FRAME_DECODE_DEADLINE_US` | 30 ms | 收齐或超时后尝试 FEC 解码 |
-| `SCREEN_FRAME_DROP_TIMEOUT_US` | 200 ms | 帧重组超时后丢弃 |
+| `SCREEN_FRAME_DECODE_DEADLINE_US` | 30 ms | 收齐或超时后尝试 FEC 解码；大帧按 `(frag_cnt-255)×600µs` 追加（1020 片约 642 ms） |
+| `SCREEN_FRAME_DROP_TIMEOUT_US` | 200 ms | 帧重组超时后丢弃；大帧按 `(frag_cnt-255)×1500µs` 追加（1020 片约 1.73 s） |
 | `SCREEN_REASSEMBLY_MAX_PENDING_FRAMES` | 8 | 同时挂起的帧上限 |
-| `SCREEN_REASSEMBLY_MAX_SHARDS` | 256 | 单帧分片上限 |
+| `SCREEN_REASSEMBLY_MAX_SHARDS` | 4080 | 单帧分片上限（16 块 × 255 片） |
+| `SCREEN_REASSEMBLY_MAX_PENDING_BYTES` | 8 MiB | 单 agent 未完成分片总字节上限，超限淘汰最旧帧 |
 | `SCREEN_CHANNEL_POLL_TICK_US` | 5 ms | 通道状态机推进节拍 |
-| `SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS` | 512 | 发送队列深度上限 |
+| `SCREEN_CHANNEL_MAX_OUTBOX_DATAGRAMS` | 6144 | 发送队列深度上限（4080 最大帧 + P 帧余量） |
+| `SCREEN_RING_MAX_BYTES` | 8 MiB | 重传环字节上限，保证最大多块帧完整可重传 |
 | `SCREEN_CHANNEL_COMPLETED_MEMORY` | 32 | 已完成帧记录数 |
 | `SCREEN_CHANNEL_MAX_FRAME_NOTES` | 32 | 每帧备注上限 |
 | `SCREEN_UDP_RECV_BUFFER_LEN` | 2048 B | 收包缓冲 |
@@ -605,7 +616,7 @@ fps 0.8、零关键帧、4.6 s 空窗。动态扩片把同一帧切成 141 + 29 
 | 密钥 | `HKDF-SHA256(salt = "screen-udp", info = agent_id 的 4 字节大端, ikm = 会话密钥)` |
 | IV | 8 字节 nonce 放在 IV 低 64 位，`block_offset = 0` |
 | 计数器 | `ctr_nonce(frame_seq, frag_idx) = (frame_seq << 16) | frag_idx`，每包唯一 |
-| 断言 | `frag_idx < frag_cnt ≤ SCREEN_UDP_MAX_FRAGMENTS (256)` 由包头编解码拦截；`frame_seq` 会话内单调，回绕前必须换密钥 |
+| 断言 | `frag_idx < frag_cnt ≤ SCREEN_UDP_MAX_FRAGMENTS (4080)` 由包头编解码拦截；`frame_seq` 会话内单调，回绕前必须换密钥 |
 | 重传 | 只置 `retransmit` 位，**不重新加密** |
 
 ---
