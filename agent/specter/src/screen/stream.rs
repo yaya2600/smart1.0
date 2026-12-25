@@ -654,6 +654,14 @@ impl FrameConverter {
             Self::Cpu(_) => 1,
         }
     }
+
+    /// 按需扩容一张 GPU 输出纹理；CPU 路径无池可扩。
+    fn grow_slot(&mut self) -> Result<Option<usize>, Nv12ConverterError> {
+        match self {
+            Self::Gpu(converter) => converter.grow_slot(),
+            Self::Cpu(_) => Ok(None),
+        }
+    }
     /// 把 DXGI 抓到的 BGRA 纹理转成 NV12；仅 GPU 路径可用。
     fn convert_texture(&mut self, texture: &ID3D11Texture2D) -> Result<usize, ScreenStreamError> {
         match self {
@@ -1621,10 +1629,17 @@ impl ScreenStreamer {
         // 时间戳必须在借用采集后端之前取，避免同一作用域里同时可变借 self。
         let timestamp_100ns = self.elapsed_100ns();
 
-        // 零拷贝硬件路径：下一次要写的纹理数组层如果仍被异步编码器持有，
-        // 本拍不能覆盖它，需要丢弃抓到的画面等编码器完成。
-        let zero_copy_slot_busy =
+        // 零拷贝硬件路径：下一次要写的纹理如果仍被异步编码器持有，先尝试按需
+        // 扩容一张新纹理；达到池上限仍无可用槽位时才丢弃本拍等待。
+        let mut zero_copy_slot_busy =
             self.encoder.is_zero_copy_hardware() && !self.can_reuse_next_slot();
+        if zero_copy_slot_busy
+            && let Some(new_slot) =
+                self.converter.grow_slot().map_err(ScreenStreamError::Convert)?
+        {
+            debug!(new_slot, slots = self.converter.slot_count(), "零拷贝输出纹理池按需扩容");
+            zero_copy_slot_busy = false;
+        }
         if zero_copy_slot_busy {
             // 记录等待起点；持续推进说明编码器还在正常消费，卡死时由看门狗按超时降级。
             self.zero_copy_slot_busy_since.get_or_insert_with(Instant::now);
@@ -3387,11 +3402,12 @@ mod tests {
             0.0
         };
         eprintln!(
-            "DXGI_SMOKE encoder={encoder_name} target_fps={SMOKE_TARGET_FPS} started_zero_copy={started_zero_copy} final_zero_copy={} force_cpu_fallback={} size={}x{} captured={} no_change={} idle_reused={} submitted={} emitted={} packets={} empty={} garbage={} frames_out={} bytes_out={} avg_bps={avg_bps:.0} elapsed={:?}",
+            "DXGI_SMOKE encoder={encoder_name} target_fps={SMOKE_TARGET_FPS} started_zero_copy={started_zero_copy} final_zero_copy={} force_cpu_fallback={} size={}x{} slots={} captured={} no_change={} idle_reused={} submitted={} emitted={} packets={} empty={} garbage={} frames_out={} rejected={} bytes_out={} avg_bps={avg_bps:.0} elapsed={:?}",
             streamer.encoder.is_zero_copy_hardware(),
             streamer.force_cpu_input_hardware,
             streamer.width(),
             streamer.height(),
+            streamer.converter.slot_count(),
             streamer.captured_frames,
             streamer.no_change_calls,
             streamer.idle_reused,
@@ -3401,6 +3417,7 @@ mod tests {
             streamer.encoder.empty_outputs(),
             streamer.encoder.garbage_outputs(),
             frames,
+            streamer.submit_rejected,
             bytes_out,
             elapsed
         );

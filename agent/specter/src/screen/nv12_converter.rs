@@ -14,10 +14,10 @@
 //! `VideoProcessorSetStreamRotation` 在 GPU 内旋转，90°/270° 时输出宽高互换。
 //!
 //! GPU 同步：Blt 是异步提交，返回时像素未必算完；同时编码器可能还握着上一张
-//! NV12 纹理。转换器维护 12 张独立 NV12 输出纹理（对齐旧 C++ FFmpeg hwframe 池
-//! 的实际实现：`RENDER_TARGET | SHADER_RESOURCE` 的 2D NV12 纹理池），每个槽位
-//! 带一个 D3D11 事件查询；复用槽位前先等它上一次的 Blt 真正完成，并由上层保证
-//! 编码器已不再引用该纹理后再写入。
+//! NV12 纹理。转换器按需维护独立 NV12 输出纹理池（初始 1 张、上限 12 张，
+//! `RENDER_TARGET | SHADER_RESOURCE`，对齐旧 C++ FFmpeg hwframe 池约定），每个
+//! 槽位带一个 D3D11 事件查询；复用槽位前先等它上一次的 Blt 真正完成，并由上层
+//! 保证编码器已不再引用该纹理后再写入。
 #![allow(unsafe_code)]
 
 use std::mem::ManuallyDrop;
@@ -68,12 +68,18 @@ const STREAM_INDEX: u32 = 0;
 /// 视频处理器创建时的码率转换索引，0 表示默认处理器。
 const DEFAULT_RATE_CONVERSION_INDEX: u32 = 0;
 
-/// NV12 输出槽位数量（等于独立 NV12 2D 纹理的张数）。
+/// 初始预创建的 NV12 输出槽位数（独立 2D NV12 纹理张数）。
 ///
-/// 对齐旧 C++ 版本已实证可编码的 FFmpeg hwframe 池大小（12）。异步硬件 MFT
-/// 可能持有若干在途帧，槽位太少时复用会覆盖编码器尚未读完的纹理；按 1080p
-/// NV12 每张约 3.1 MB 计算，12 张共约 37 MB 显存，可以接受。
-pub(crate) const OUTPUT_SLOT_COUNT: usize = 12;
+/// 本机 RX 580 实测初始 1 张即可维持 1080p60 零拷贝满帧（编码器在下一拍前
+/// 就已完成上一帧）；若某拍编码器尚未完成，上层会调用 `grow_slot` 按需扩池。
+/// 因此默认只分配 1 张，避免一开流就固定占 12 张纹理的显存。
+pub(crate) const INITIAL_OUTPUT_SLOT_COUNT: usize = 1;
+
+/// NV12 输出槽位上限，同时也是旧 C++ FFmpeg hwframe 池约定的 12 张。
+///
+/// 极端驱动/高延迟场景下异步 MFT 可能持有更多在途帧，按需扩到这里为止；
+/// 达到上限仍无可用槽位才由上层判定槽位卡住并触发降级。
+pub(crate) const MAX_OUTPUT_SLOT_COUNT: usize = 12;
 
 /// 复用槽位前等待 GPU 完成的上限，单位毫秒。
 ///
@@ -213,9 +219,11 @@ struct OutputSlot {
 
 /// BGRA → NV12 的 GPU 转换器。
 ///
-/// 内部维护 12 张独立 NV12 2D 纹理（对齐旧 C++ FFmpeg hwframe 池），每个槽位
-/// 独立同步；编码器拿到槽位下标后直接提交对应纹理，下一帧再回来要新的槽位。
+/// 内部按需维护 NV12 2D 纹理池（初始 2 张、上限 12 张），每个槽位独立同步；
+/// 编码器拿到槽位下标后直接提交对应纹理，下一帧再回来要新的槽位。
 pub struct Nv12Converter {
+    /// D3D11 设备，用于按需扩容时创建纹理和事件查询。
+    device: ID3D11Device,
     /// 视频设备接口，负责创建输入/输出视图。
     video_device: ID3D11VideoDevice,
     /// 视频上下文接口，负责提交转换命令。
@@ -228,8 +236,10 @@ pub struct Nv12Converter {
     enumerator: ID3D11VideoProcessorEnumerator,
     /// 实际的色彩转换处理器。
     processor: ID3D11VideoProcessor,
-    /// NV12 输出槽位。
+    /// NV12 输出槽位；按需扩容，长度不超过 `MAX_OUTPUT_SLOT_COUNT`。
     slots: Vec<OutputSlot>,
+    /// 下一次转换使用的槽位下标；扩容后指向新追加的槽位。
+    next_slot: usize,
     /// 输入（桌面纹理）宽度，单位像素。
     input_width: u32,
     /// 输入（桌面纹理）高度，单位像素。
@@ -419,8 +429,16 @@ impl Nv12Converter {
                 video_context.VideoProcessorSetOutputColorSpace(&processor, &output_space);
             }
 
-            let mut slots = Vec::with_capacity(OUTPUT_SLOT_COUNT);
-            for slot_index in 0..OUTPUT_SLOT_COUNT {
+            let initial_slots = std::env::var("SPECTER_NV12_SLOTS")
+                .ok()
+                .and_then(|raw| raw.trim().parse::<usize>().ok())
+                .filter(|count| (1..=MAX_OUTPUT_SLOT_COUNT).contains(count))
+                .unwrap_or(INITIAL_OUTPUT_SLOT_COUNT);
+            if initial_slots != INITIAL_OUTPUT_SLOT_COUNT {
+                tracing::warn!(slots = initial_slots, "诊断开关生效：覆盖 NV12 初始输出槽位数量");
+            }
+            let mut slots = Vec::with_capacity(initial_slots);
+            for slot_index in 0..initial_slots {
                 slots.push(create_output_slot(
                     device,
                     &video_device,
@@ -437,12 +455,14 @@ impl Nv12Converter {
                 output_width,
                 output_height,
                 rotation = rotation.0,
-                slots = OUTPUT_SLOT_COUNT,
+                slots = initial_slots,
+                max_slots = MAX_OUTPUT_SLOT_COUNT,
                 color_space = "BT.709 limited",
-                "NV12 转换器已就绪（GPU 内 BGRA→NV12，带旋转与 GPU 同步）"
+                "NV12 转换器已就绪（GPU 内 BGRA→NV12，按需扩池与 GPU 同步）"
             );
 
             Ok(Self {
+                device: device.clone(),
                 video_device,
                 video_context,
                 video_context1,
@@ -450,6 +470,7 @@ impl Nv12Converter {
                 enumerator,
                 processor,
                 slots,
+                next_slot: 0,
                 input_width: width,
                 input_height: height,
                 output_width,
@@ -463,7 +484,7 @@ impl Nv12Converter {
     /// 把一帧 BGRA 桌面纹理转换成 NV12，返回本次写入的槽位下标。
     ///
     /// 返回时命令已提交到 GPU；调用方应尽快把 [`Self::texture`] 包成样本送给
-    /// 编码器。槽位会在 12 帧后复用，复用前会等待上一次 Blt 真正完成，并由
+    /// 编码器。槽位会按当前池大小轮转，复用前会等待上一次 Blt 真正完成，并由
     /// 上层保证编码器已不再引用该纹理。
     pub fn convert(&mut self, source: &ID3D11Texture2D) -> Result<usize, Nv12ConverterError> {
         let mut source_desc = D3D11_TEXTURE2D_DESC::default();
@@ -480,6 +501,7 @@ impl Nv12Converter {
 
         let slot_index = self.next_slot_index();
         self.wait_slot_idle(slot_index)?;
+        self.next_slot = (slot_index + 1) % self.slots.len();
 
         let input_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
             FourCC: 0,
@@ -582,22 +604,48 @@ impl Nv12Converter {
         self.rotation
     }
 
-    /// 输出槽位数量。
-    pub fn slot_count(&self) -> usize {
-        self.slots.len()
-    }
-
     /// 是否使用 Win10+ 的 DXGI 色彩空间接口。
     pub fn uses_modern_color_space(&self) -> bool {
         self.video_context1.is_some()
     }
 
-    /// 计算下一个要写入的槽位，按 0..OUTPUT_SLOT_COUNT 循环。
+    /// 计算下一个要写入的槽位，按当前池大小循环。
     pub(crate) fn next_slot_index(&self) -> usize {
-        match self.last_slot {
-            Some(last) => (last + 1) % self.slots.len(),
-            None => 0,
+        if self.slots.is_empty() { 0 } else { self.next_slot % self.slots.len() }
+    }
+
+    /// 当前已分配的 NV12 输出槽位数量。
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// 按需扩容一张输出纹理并让它成为下一次转换的目标。
+    ///
+    /// 达到 [`MAX_OUTPUT_SLOT_COUNT`] 后返回 `Ok(None)`，由上层按槽位背压处理。
+    pub fn grow_slot(&mut self) -> Result<Option<usize>, Nv12ConverterError> {
+        if self.slots.len() >= MAX_OUTPUT_SLOT_COUNT {
+            return Ok(None);
         }
+        let slot_index = self.slots.len();
+        let slot = create_output_slot(
+            &self.device,
+            &self.video_device,
+            &self.enumerator,
+            self.output_width,
+            self.output_height,
+            slot_index,
+        )?;
+        self.slots.push(slot);
+        self.next_slot = slot_index;
+        tracing::info!(
+            slot_index,
+            slots = self.slots.len(),
+            max_slots = MAX_OUTPUT_SLOT_COUNT,
+            width = self.output_width,
+            height = self.output_height,
+            "NV12 输出纹理池按需扩容"
+        );
+        Ok(Some(slot_index))
     }
 
     /// 复用槽位前等待它上一次的 GPU 写入完成。
