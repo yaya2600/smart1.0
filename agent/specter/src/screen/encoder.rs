@@ -344,11 +344,6 @@ impl ScreenEncoder {
             .saturating_add(self.garbage_outputs())
     }
 
-    /// 已提交但编码器尚未消费完成的帧数（按 FIFO 估算在途量）。
-    pub fn in_flight_frames(&self) -> u64 {
-        self.frames_submitted().saturating_sub(self.completed_frames())
-    }
-
     /// 直接送一帧 CPU 内存里的 NV12（GDI 兜底路径专用）。
     ///
     /// 硬件编码器只接受 GPU 纹理，因此这里明确报错；调用方在 GDI 路径

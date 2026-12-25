@@ -3263,10 +3263,10 @@ mod tests {
 
         let _ = tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).try_init();
         // SAFETY: 测试进程单线程运行，清理可能影响默认 DXGI 硬件路径的环境变量。
+        // 保留 `SPECTER_SCREEN_CPU_INPUT`，便于手动设置该变量对照验证回读兜底路径。
         unsafe {
             std::env::remove_var("SPECTER_SCREEN_CAPTURE");
             std::env::remove_var("SPECTER_SCREEN_SOFTWARE");
-            std::env::remove_var("SPECTER_SCREEN_CPU_INPUT");
         }
         // 模拟生产推流线程：请求 1 ms 定时器粒度，否则 Windows 默认 15.6 ms
         // 粒度会把 60fps 的 16.7 ms 节拍拖成 ~17 ms 甚至 31 ms。

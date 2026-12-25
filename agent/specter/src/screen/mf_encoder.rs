@@ -1,13 +1,15 @@
 //! Media Foundation 硬件 H.264 编码器（S6）。
 //!
 //! 输入是 `Nv12Converter` 产出的 D3D11 NV12 纹理，输出是 Annex-B 码流。
-//! 生产链路：DXGI 复制 → GPU 转 NV12 → STAGING 回读 NV12 → 内存样本 →
-//! 硬件编码器编码。H.264 编码仍由 GPU 完成，CPU 只承担一次 NV12 拷贝。
+//! 默认链路：DXGI 复制 → GPU 转 NV12 → 12 张独立 2D NV12 纹理池
+//! （`RENDER_TARGET | SHADER_RESOURCE`）→ `MFCreateDXGISurfaceBuffer` 显存直通
+//! 硬件编码；[`MfH264Encoder::new_cpu_input`] 保留为显式回读/看门狗降级路径
+//! （NV12 回读到 CPU 后再进硬件编码器）。
 //!
-//! 为什么必须回读：本机 AMD Radeon RX 580 + AMDh264Encoder 实测，
-//! 用 `MFCreateDXGISurfaceBuffer` 直读显存时编码器只输出无效样本（全 0xFF）；
-//! 改成 CPU 内存样本后输出率恢复到 96%。因此默认构造入口是
-//! [`MfH264Encoder::new_cpu_input`]，直读变体只保留给探针对照。
+//! 历史记录：旧实现只准备 3 张未带 `SHADER_RESOURCE` 的 2D 纹理时，本机
+//! AMD Radeon RX 580 + AMDh264Encoder 直读显存会输出全 0xFF 无效样本；
+//! 对齐旧 C++ FFmpeg hwframe 池（12 张独立纹理 + `SHADER_RESOURCE`）后，
+//! 本机 1080p60 动态画面实测零拷贝稳定出流、垃圾帧为 0。
 //!
 //! 与 `DxgiCapture` / `Nv12Converter` 的配合约束：
 //! - 只支持主屏，分辨率由采集器决定；
@@ -621,9 +623,9 @@ impl MfH264Encoder {
 
     /// 创建「硬件编码 + CPU 内存输入」的编码器。
     ///
-    /// 硬件 MFT 依然负责 H.264 编码（GPU 加速），但输入先用一条
-    /// STAGING 纹理回读到 CPU。本机 AMD 实测这是唯一稳定的组合：
-    /// 直读显存的输出样本全是 0xFF，回读后输出率恢复到 96%。
+    /// 硬件 MFT 依然负责 H.264 编码（GPU 加速），但输入先经 STAGING 纹理回读
+    /// 到 CPU 内存样本。用于 `SPECTER_SCREEN_CPU_INPUT=1` 对照或运行期看门狗
+    /// 判定零拷贝异常后的自动降级路径。
     pub fn new_cpu_input(
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
@@ -861,8 +863,8 @@ impl MfH264Encoder {
             return Err(MfEncoderError::InvalidConfig("NV12 纹理子资源层下标超出纹理数组层数"));
         }
 
-        // 生产路径：先把 NV12 纹理回读到 CPU，再用普通内存样本送帧。
-        // 直接包显存纹理在本机 AMD 驱动上会产出全 0xFF 的无效码流。
+        // CPU 回读路径（显式开关或运行期降级时使用）：先把 NV12 纹理回读到 CPU，
+        // 再用普通内存样本送帧。
         if self.readback.is_some() {
             let buffer = self.next_input_buffer()?;
             let readback_start = Instant::now();
