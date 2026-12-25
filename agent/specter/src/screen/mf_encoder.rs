@@ -825,7 +825,10 @@ impl MfH264Encoder {
         Ok(buffer)
     }
 
-    /// 把一张 NV12 纹理送进编码器。
+    /// 把一张 NV12 纹理数组的指定层送进编码器。
+    ///
+    /// `subresource_index` 是纹理数组层号（MipLevels=1，即 D3D11 子资源下标）；
+    /// 零拷贝路径把它传给 `MFCreateDXGISurfaceBuffer`，CPU 回读路径据此挑层。
     ///
     /// 返回 `Ok(true)` 表示已接收；`Ok(false)` 表示编码器暂时不收
     /// （还没收到 `METransformNeedInput`，或刚返回 `MF_E_NOTACCEPTING`），
@@ -833,6 +836,7 @@ impl MfH264Encoder {
     pub fn try_submit(
         &mut self,
         texture: &ID3D11Texture2D,
+        subresource_index: u32,
         timestamp_100ns: i64,
     ) -> Result<bool, MfEncoderError> {
         if !self.needs_input {
@@ -853,6 +857,9 @@ impl MfH264Encoder {
         if desc.Format != DXGI_FORMAT_NV12 {
             return Err(MfEncoderError::UnexpectedTextureFormat { actual: desc.Format });
         }
+        if subresource_index >= desc.ArraySize {
+            return Err(MfEncoderError::InvalidConfig("NV12 纹理子资源层下标超出纹理数组层数"));
+        }
 
         // 生产路径：先把 NV12 纹理回读到 CPU，再用普通内存样本送帧。
         // 直接包显存纹理在本机 AMD 驱动上会产出全 0xFF 的无效码流。
@@ -863,7 +870,7 @@ impl MfH264Encoder {
                 let readback = self.readback.as_ref().ok_or_else(|| {
                     MfEncoderError::InvalidConfig("硬件回读器缺失，编码器状态不一致")
                 })?;
-                readback.copy_into(texture, &buffer)?;
+                readback.copy_into(texture, subresource_index, &buffer)?;
             }
             self.copy_back_elapsed += readback_start.elapsed();
             self.copy_back_frames = self.copy_back_frames.saturating_add(1);
@@ -871,10 +878,15 @@ impl MfH264Encoder {
         }
 
         // SAFETY: 以下调用都使用编码器自己返回/要求的对象和流编号；
-        // DXGI 表面缓冲区只是包装纹理，不复制像素。
+        // DXGI 表面缓冲区只是包装纹理数组的一个层，不复制像素。
         unsafe {
             let sample = MFCreateSample()?;
-            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false)?;
+            let buffer = MFCreateDXGISurfaceBuffer(
+                &ID3D11Texture2D::IID,
+                texture,
+                subresource_index,
+                false,
+            )?;
             buffer.SetCurrentLength(buffer.GetMaxLength()?)?;
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(timestamp_100ns)?;

@@ -615,6 +615,30 @@ impl FrameConverter {
             Self::Cpu(_) => None,
         }
     }
+
+    /// 取 GPU 路径指定槽位的纹理数组层号；CPU 路径恒为 `None`。
+    fn gpu_texture_slice(&self, slot: usize) -> Option<u32> {
+        match self {
+            Self::Gpu(converter) => converter.slice_index(slot),
+            Self::Cpu(_) => None,
+        }
+    }
+
+    /// 下一次 GPU 转换要写入的槽位（纹理数组层）。
+    fn next_slot_index(&self) -> usize {
+        match self {
+            Self::Gpu(converter) => converter.next_slot_index(),
+            Self::Cpu(_) => 0,
+        }
+    }
+
+    /// NV12 输出槽位数量；CPU 路径恒为 1。
+    fn slot_count(&self) -> usize {
+        match self {
+            Self::Gpu(converter) => converter.slot_count(),
+            Self::Cpu(_) => 1,
+        }
+    }
     /// 把 DXGI 抓到的 BGRA 纹理转成 NV12；仅 GPU 路径可用。
     fn convert_texture(&mut self, texture: &ID3D11Texture2D) -> Result<usize, ScreenStreamError> {
         match self {
@@ -925,6 +949,11 @@ pub struct ScreenStreamer {
     submit_rejected: u64,
     /// 上一次成功转换出的 NV12 槽位；桌面静止时重复提交它。
     last_slot: Option<usize>,
+    /// 每个零拷贝槽位最近一次被编码器接收时的累计提交帧序号；0 表示尚未提交。
+    ///
+    /// 编码器按 FIFO 消费，`completed_frames()` 追上该序号之前不能再次覆盖对应
+    /// 纹理数组层，否则会毁掉编码器仍在读取的画面。
+    slot_last_submit_serial: Vec<u64>,
     /// 静帧复送节拍器；模型对齐 rustdesk `static_refresh`。
     static_refresh: StaticRefreshPacer,
     /// 当前管道的目标帧率，单位 fps；用于编码器配置与吞吐健康线。
@@ -1187,6 +1216,7 @@ impl ScreenStreamer {
             no_change_calls: 0,
             submit_rejected: 0,
             last_slot: None,
+            slot_last_submit_serial: Vec::new(),
             static_refresh,
             target_fps,
             // 目标帧间隔按初始化帧率给值，主循环每轮也会通过 `set_target_interval` 同步。
@@ -1564,6 +1594,11 @@ impl ScreenStreamer {
         // 时间戳必须在借用采集后端之前取，避免同一作用域里同时可变借 self。
         let timestamp_100ns = self.elapsed_100ns();
 
+        // 零拷贝硬件路径：下一次要写的纹理数组层如果仍被异步编码器持有，
+        // 本拍不能覆盖它，需要丢弃抓到的画面等编码器完成。
+        let zero_copy_slot_busy =
+            self.encoder.is_zero_copy_hardware() && !self.can_reuse_next_slot();
+
         match &mut self.capture {
             CaptureBackend::Dxgi(capture) => {
                 // 重绑失败后 `duplication` 为空，后续每拍都会返回
@@ -1597,6 +1632,22 @@ impl ScreenStreamer {
                         return self.handle_access_lost();
                     }
                 };
+
+                // 零拷贝硬件路径：下一次要写的纹理数组层如果仍被异步编码器持有，
+                // 先释放这帧并丢弃本拍，等编码器产出完成再覆盖，避免读到半张画面/垃圾。
+                if zero_copy_slot_busy {
+                    if let Err(error) = capture.release() {
+                        return Err(ScreenStreamError::Capture(error));
+                    }
+                    self.submit_rejected = self.submit_rejected.saturating_add(1);
+                    debug!(
+                        next_slot = self.converter.next_slot_index(),
+                        submitted = self.encoder.frames_submitted(),
+                        completed = self.encoder.completed_frames(),
+                        "零拷贝纹理层仍被编码器持有，丢弃当前帧"
+                    );
+                    return Ok(());
+                }
 
                 let converted = self.converter.convert_texture(captured.texture());
 
@@ -1785,9 +1836,12 @@ impl ScreenStreamer {
             .converter
             .gpu_texture(slot)
             .ok_or(ScreenStreamError::MissingConvertedTexture { slot })?;
+        let slice_index = self.converter.gpu_texture_slice(slot).unwrap_or(0);
         let submit_start = Instant::now();
-        let accepted =
-            self.encoder.try_submit(texture, timestamp_100ns).map_err(ScreenStreamError::Submit)?;
+        let accepted = self
+            .encoder
+            .try_submit(texture, slice_index, timestamp_100ns)
+            .map_err(ScreenStreamError::Submit)?;
         self.submit_elapsed += submit_start.elapsed();
         self.submit_count = self.submit_count.saturating_add(1);
         self.pending_submit = Some(match kind {
@@ -1795,6 +1849,7 @@ impl ScreenStreamer {
             SubmitKind::Repeat => PendingSubmit::Repeat { accepted },
         });
         if accepted {
+            self.mark_slot_submitted(slot);
             self.submitted_frames = self.submitted_frames.saturating_add(1);
             Ok(())
         } else {
@@ -1804,6 +1859,34 @@ impl ScreenStreamer {
             debug!("编码器背压，丢弃当前帧");
             Ok(())
         }
+    }
+
+    /// 记录某槽位最近一次被编码器接收时的累计提交帧序号。
+    fn mark_slot_submitted(&mut self, slot: usize) {
+        let slot_count = self.converter.slot_count();
+        if self.slot_last_submit_serial.len() < slot_count {
+            self.slot_last_submit_serial.resize(slot_count, 0);
+        }
+        if let Some(entry) = self.slot_last_submit_serial.get_mut(slot) {
+            *entry = self.encoder.frames_submitted();
+        }
+    }
+
+    /// 下一次 GPU 转换目标槽位是否已经可以安全覆盖。
+    ///
+    /// 该槽位上次被接收时的提交序号若尚未被编码器完成帧数追上，就说明编码器
+    /// 可能还持有那一层纹理；未提交过或已完成则允许复用。
+    fn can_reuse_next_slot(&self) -> bool {
+        let next_slot = self.converter.next_slot_index();
+        let Some(&last_serial) = self.slot_last_submit_serial.get(next_slot) else {
+            return true;
+        };
+        last_serial == 0 || last_serial <= self.encoder.completed_frames()
+    }
+
+    /// 清空零拷贝槽位提交跟踪（编码器被替换后旧序号失效）。
+    fn clear_slot_submission_tracking(&mut self) {
+        self.slot_last_submit_serial.clear();
     }
     /// 桌面复制会话失效后的恢复流程。
     ///
@@ -1961,6 +2044,7 @@ impl ScreenStreamer {
         encoder.request_keyframe();
 
         self.encoder = encoder;
+        self.clear_slot_submission_tracking();
         self.current_bitrate_bps = bitrate_bps;
         // 记录升档重建时刻，冷却期内不再触发下一次自适应重建。
         self.last_adaptive_rebuild_at = Instant::now();
@@ -2207,6 +2291,7 @@ impl ScreenStreamer {
 
         self.converter = FrameConverter::Gpu(converter);
         self.encoder = encoder;
+        self.clear_slot_submission_tracking();
         self.current_bitrate_bps = next_bitrate;
         self.current_resolution_tier = tier;
         // 记录升档重建时刻，冷却期内不再触发下一次自适应重建。
@@ -2274,6 +2359,7 @@ impl ScreenStreamer {
 
         self.converter = converter;
         self.encoder = encoder;
+        self.clear_slot_submission_tracking();
         self.reset_after_session_resume();
 
         info!(
@@ -2311,6 +2397,7 @@ impl ScreenStreamer {
         self.capture = capture;
         self.converter = converter;
         self.encoder = encoder;
+        self.clear_slot_submission_tracking();
         // 旧队列里的帧属于旧尺寸/旧参考链，继续发会让接收端花屏。
         self.reset_after_session_resume();
 
@@ -2344,6 +2431,7 @@ impl ScreenStreamer {
         self.capture = capture;
         self.converter = converter;
         self.encoder = encoder;
+        self.clear_slot_submission_tracking();
         // 旧队列属于旧尺寸/旧参考链，继续发会让接收端花屏。
         self.reset_after_session_resume();
 

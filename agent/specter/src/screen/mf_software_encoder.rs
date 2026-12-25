@@ -177,21 +177,27 @@ impl Nv12Readback {
         self.buffer_size
     }
 
-    /// 把 NV12 纹理回读到新建的内存缓冲区。
+    /// 把 NV12 纹理的指定数组层回读到新建的内存缓冲区。
     pub(crate) fn copy_to_buffer(
         &self,
         texture: &ID3D11Texture2D,
+        subresource_index: u32,
     ) -> Result<IMFMediaBuffer, MfEncoderError> {
         // SAFETY: 缓冲区大小由构造时校验过的帧尺寸决定。
         let buffer = unsafe { MFCreateMemoryBuffer(self.buffer_size)? };
-        self.copy_into(texture, &buffer)?;
+        self.copy_into(texture, subresource_index, &buffer)?;
         Ok(buffer)
     }
 
-    /// 把 NV12 纹理回读到调用方提供的缓冲区。
+    /// 把 NV12 纹理数组的指定层回读到调用方提供的缓冲区。
+    ///
+    /// `subresource_index` 是纹理数组的层下标（纹理 MipLevels=1，所以层下标就是
+    /// D3D11 子资源下标）。用 `CopySubresourceRegion` 只取这一层，避免把整张
+    /// 纹理数组当成 2D 纹理去 `CopyResource` 导致类型不匹配。
     pub(crate) fn copy_into(
         &self,
         texture: &ID3D11Texture2D,
+        subresource_index: u32,
         buffer: &IMFMediaBuffer,
     ) -> Result<(), MfEncoderError> {
         let mut destination: *mut u8 = std::ptr::null_mut();
@@ -209,8 +215,20 @@ impl Nv12Readback {
             });
         }
 
-        // SAFETY: staging 与 texture 都是本设备上的 NV12 纹理，尺寸在构造时已绑定。
-        unsafe { self.context.CopyResource(&self.staging, texture) };
+        // SAFETY: staging 是单层 2D NV12 纹理（子资源 0），texture 是纹理数组；
+        // 只从指定的数组层整幅拷贝到 staging，尺寸在构造时已绑定。
+        unsafe {
+            self.context.CopySubresourceRegion(
+                &self.staging,
+                0,
+                0,
+                0,
+                0,
+                texture,
+                subresource_index,
+                None,
+            );
+        }
 
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         // SAFETY: staging 是 STAGING 用途、CPU 可读纹理；mapped 是栈上输出结构。
@@ -477,13 +495,14 @@ impl MfSoftwareH264Encoder {
         self.copy_back_frames
     }
 
-    /// 把一张 NV12 纹理送进软件编码器。
+    /// 把一张 NV12 纹理数组的指定层送进软件编码器。
     ///
     /// 返回 `Ok(true)` 表示已接收；`Ok(false)` 表示编码器暂时不收
     /// （输出还没取走，返回 `MF_E_NOTACCEPTING`），调用方应保留这一帧稍后重试。
     pub fn try_submit(
         &mut self,
         texture: &ID3D11Texture2D,
+        subresource_index: u32,
         timestamp_100ns: i64,
     ) -> Result<bool, MfEncoderError> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -500,6 +519,9 @@ impl MfSoftwareH264Encoder {
         if desc.Format != DXGI_FORMAT_NV12 {
             return Err(MfEncoderError::UnexpectedTextureFormat { actual: desc.Format });
         }
+        if subresource_index >= desc.ArraySize {
+            return Err(MfEncoderError::InvalidConfig("NV12 纹理子资源层下标超出纹理数组层数"));
+        }
 
         // 上一帧还在编码器里时不能覆写复用缓冲，直接按背压返回。
         if self.input_in_use {
@@ -508,7 +530,7 @@ impl MfSoftwareH264Encoder {
 
         // GPU 回读是软件路径的主要额外成本，单独计时。
         let readback_start = Instant::now();
-        self.readback.copy_into(texture, &self.input_buffer)?;
+        self.readback.copy_into(texture, subresource_index, &self.input_buffer)?;
         self.copy_back_elapsed += readback_start.elapsed();
         self.copy_back_frames = self.copy_back_frames.saturating_add(1);
 
@@ -726,8 +748,9 @@ impl MfSoftwareH264Encoder {
     pub fn copy_texture_to_memory_buffer(
         &self,
         texture: &ID3D11Texture2D,
+        subresource_index: u32,
     ) -> Result<IMFMediaBuffer, MfEncoderError> {
-        self.readback.copy_to_buffer(texture)
+        self.readback.copy_to_buffer(texture, subresource_index)
     }
 }
 

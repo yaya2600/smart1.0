@@ -14,8 +14,9 @@
 //! `VideoProcessorSetStreamRotation` 在 GPU 内旋转，90°/270° 时输出宽高互换。
 //!
 //! GPU 同步：Blt 是异步提交，返回时像素未必算完；同时编码器可能还握着上一张
-//! NV12 纹理。转换器维护 3 个输出槽位，每个槽位带一个 D3D11 事件查询：
-//! 复用槽位前先等它上一次的 Blt 真正完成，避免编码器读到写了一半的画面。
+//! NV12 纹理。转换器把输出组织成一张 12 层的 NV12 纹理数组（对齐旧 C++ 实测
+//! 可用的 hwframe 池约定），每个槽位带一个 D3D11 事件查询；复用槽位前先等它
+//! 上一次的 Blt 真正完成，并由上层保证编码器已不再引用该层后再写入。
 #![allow(unsafe_code)]
 
 use std::mem::ManuallyDrop;
@@ -23,8 +24,8 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::TRUE;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_TEX2D_VPIV,
-    D3D11_TEX2D_VPOV, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_QUERY_DESC, D3D11_QUERY_EVENT,
+    D3D11_TEX2D_ARRAY_VPOV, D3D11_TEX2D_VPIV, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
     D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CAPS,
     D3D11_VIDEO_PROCESSOR_COLOR_SPACE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
     D3D11_VIDEO_PROCESSOR_DEVICE_CAPS_RGB_RANGE_CONVERSION,
@@ -36,7 +37,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_VIDEO_PROCESSOR_ROTATION_90, D3D11_VIDEO_PROCESSOR_ROTATION_180,
     D3D11_VIDEO_PROCESSOR_ROTATION_270, D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY,
     D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
-    D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Device,
+    D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2DARRAY, ID3D11Device,
     ID3D11DeviceContext, ID3D11Query, ID3D11Texture2D, ID3D11VideoContext, ID3D11VideoContext1,
     ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
     ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
@@ -66,15 +67,16 @@ const STREAM_INDEX: u32 = 0;
 /// 视频处理器创建时的码率转换索引，0 表示默认处理器。
 const DEFAULT_RATE_CONVERSION_INDEX: u32 = 0;
 
-/// NV12 输出槽位数量。
+/// NV12 输出槽位数量，同时也是纹理数组的层数。
 ///
-/// 3 个槽位可以让编码器握着上一帧时，CPU 继续转换后面两帧；
-/// 按 4K NV12 每张约 12.4 MB 计算，额外显存约 25 MB，可以接受。
-const OUTPUT_SLOT_COUNT: usize = 3;
+/// 对齐旧 C++ 版本已实证可编码的 FFmpeg hwframe 池大小（12）。异步硬件 MFT
+/// 可能持有若干在途帧，槽位太少时复用会覆盖编码器尚未读完的纹理；按 1080p
+/// NV12 每层约 3.1 MB 计算，整张纹理数组约 37 MB 显存，可以接受。
+pub(crate) const OUTPUT_SLOT_COUNT: usize = 12;
 
 /// 复用槽位前等待 GPU 完成的上限，单位毫秒。
 ///
-/// 正常情况 3 帧之后早已完成，这里只是防止驱动异常时无限挂起。
+/// 正常情况十几帧之后早已完成，这里只是防止驱动异常时无限挂起。
 const FENCE_TIMEOUT_MS: u64 = 50;
 
 /// 旧版 `D3D11_VIDEO_PROCESSOR_COLOR_SPACE` 的 YCbCr 矩阵位：1 表示 BT.709。
@@ -194,13 +196,15 @@ pub enum Nv12ConverterError {
     },
 }
 
-/// 单个 NV12 输出槽位。
+/// 单个 NV12 输出槽位（纹理数组的一层）。
 struct OutputSlot {
-    /// NV12 纹理，编码器的输入。
+    /// 共享 NV12 纹理数组的 COM 引用（每个槽位指向同一张数组纹理）。
     texture: ID3D11Texture2D,
-    /// 纹理对应的视频处理器输出视图。
+    /// 该槽位对应的数组层下标；`MFCreateDXGISurfaceBuffer` 与回读都按它取子资源。
+    slice_index: u32,
+    /// 纹理数组该层的视频处理器输出视图。
     view: ID3D11VideoProcessorOutputView,
-    /// 标记「上一次写入这张纹理的 GPU 工作是否完成」的事件查询。
+    /// 标记「上一次写入这层纹理的 GPU 工作是否完成」的事件查询。
     fence: ID3D11Query,
     /// 是否已经提交过 GPU 工作、还没等到完成。
     fence_pending: bool,
@@ -208,8 +212,8 @@ struct OutputSlot {
 
 /// BGRA → NV12 的 GPU 转换器。
 ///
-/// 内部维护 3 个 NV12 输出槽位，每个槽位独立同步；编码器拿到槽位下标后
-/// 可以直接把对应纹理包成 `IMFSample`，下一帧再回来要新的槽位。
+/// 内部维护一张 12 层 NV12 纹理数组，每层对应一个输出槽位并独立同步；编码器
+/// 拿到槽位下标后按对应数组层提交样本，下一帧再回来要新的槽位。
 pub struct Nv12Converter {
     /// 视频设备接口，负责创建输入/输出视图。
     video_device: ID3D11VideoDevice,
@@ -414,14 +418,14 @@ impl Nv12Converter {
                 video_context.VideoProcessorSetOutputColorSpace(&processor, &output_space);
             }
 
+            let output_texture = create_output_texture_array(device, output_width, output_height)?;
             let mut slots = Vec::with_capacity(OUTPUT_SLOT_COUNT);
             for slot_index in 0..OUTPUT_SLOT_COUNT {
                 slots.push(create_output_slot(
                     device,
                     &video_device,
                     &enumerator,
-                    output_width,
-                    output_height,
+                    &output_texture,
                     slot_index,
                 )?);
             }
@@ -458,7 +462,8 @@ impl Nv12Converter {
     /// 把一帧 BGRA 桌面纹理转换成 NV12，返回本次写入的槽位下标。
     ///
     /// 返回时命令已提交到 GPU；调用方应尽快把 [`Self::texture`] 包成样本送给
-    /// 编码器。槽位会在 3 帧后复用，复用前会等待上一次 Blt 真正完成。
+    /// 编码器。槽位会在 12 帧后复用，复用前会等待上一次 Blt 真正完成，并由
+    /// 上层保证编码器已不再引用该数组层。
     pub fn convert(&mut self, source: &ID3D11Texture2D) -> Result<usize, Nv12ConverterError> {
         let mut source_desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: source 是调用方传入的有效纹理，指针指向栈上结构体。
@@ -541,9 +546,14 @@ impl Nv12Converter {
         self.last_slot.map(|slot| &self.slots[slot].texture)
     }
 
-    /// 指定槽位的 NV12 纹理。
+    /// 指定槽位的 NV12 纹理（共享纹理数组，需配合 [`Self::slice_index`] 使用）。
     pub fn texture(&self, slot_index: usize) -> Option<&ID3D11Texture2D> {
         self.slots.get(slot_index).map(|slot| &slot.texture)
+    }
+
+    /// 指定槽位在纹理数组中的层下标（也是 MipLevels=1 时的 D3D11 子资源下标）。
+    pub fn slice_index(&self, slot_index: usize) -> Option<u32> {
+        self.slots.get(slot_index).map(|slot| slot.slice_index)
     }
 
     /// 输入宽度（桌面纹理），单位像素。
@@ -581,8 +591,8 @@ impl Nv12Converter {
         self.video_context1.is_some()
     }
 
-    /// 计算下一个要写入的槽位，按 0、1、2 循环。
-    fn next_slot_index(&self) -> usize {
+    /// 计算下一个要写入的槽位，按 0..OUTPUT_SLOT_COUNT 循环。
+    pub(crate) fn next_slot_index(&self) -> usize {
         match self.last_slot {
             Some(last) => (last + 1) % self.slots.len(),
             None => 0,
@@ -658,25 +668,24 @@ fn legacy_output_color_space() -> u32 {
     LEGACY_USAGE_PLAYBACK | LEGACY_COLOR_MATRIX_BT709 | LEGACY_NOMINAL_RANGE_16_235
 }
 
-/// 创建一张 NV12 输出纹理、对应的视频处理器输出视图和事件查询。
-fn create_output_slot(
+/// 创建共享的 NV12 输出纹理数组（`OUTPUT_SLOT_COUNT` 层）。
+///
+/// 对齐旧 C++ FFmpeg hwframe 池的纹理描述：NV12、DEFAULT 用途、
+/// `RENDER_TARGET | SHADER_RESOURCE` 绑定（兼容 AMF/MF 编码器对输入纹理的要求）。
+fn create_output_texture_array(
     device: &ID3D11Device,
-    video_device: &ID3D11VideoDevice,
-    enumerator: &ID3D11VideoProcessorEnumerator,
     width: u32,
     height: u32,
-    slot_index: usize,
-) -> Result<OutputSlot, Nv12ConverterError> {
-    // NV12 纹理只作为 Blt 的输出和编码器输入，不需要 CPU 访问。
+) -> Result<ID3D11Texture2D, Nv12ConverterError> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: width,
         Height: height,
         MipLevels: 1,
-        ArraySize: 1,
+        ArraySize: OUTPUT_SLOT_COUNT as u32,
         Format: DXGI_FORMAT_NV12,
         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+        BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
         CPUAccessFlags: 0,
         MiscFlags: 0,
     };
@@ -687,20 +696,36 @@ fn create_output_slot(
             .CreateTexture2D(&desc, None, Some(&mut texture))
             .map_err(Nv12ConverterError::OutputTexture)?;
     }
-    let texture = texture.ok_or(Nv12ConverterError::Incomplete("ID3D11Texture2D"))?;
+    texture.ok_or(Nv12ConverterError::Incomplete("ID3D11Texture2D"))
+}
+
+/// 创建单个槽位：共享纹理数组的引用、该层的视频处理器输出视图和事件查询。
+fn create_output_slot(
+    device: &ID3D11Device,
+    video_device: &ID3D11VideoDevice,
+    enumerator: &ID3D11VideoProcessorEnumerator,
+    texture: &ID3D11Texture2D,
+    slot_index: usize,
+) -> Result<OutputSlot, Nv12ConverterError> {
+    let slice_index = u32::try_from(slot_index)
+        .map_err(|_| Nv12ConverterError::Incomplete("NV12 输出槽位下标越界"))?;
 
     let output_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-        ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+        ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2DARRAY,
         Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-            Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+            Texture2DArray: D3D11_TEX2D_ARRAY_VPOV {
+                MipSlice: 0,
+                FirstArraySlice: slice_index,
+                ArraySize: 1,
+            },
         },
     };
     let mut output_view: Option<ID3D11VideoProcessorOutputView> = None;
-    // SAFETY: 纹理与枚举器有效，描述指向栈上数据。
+    // SAFETY: 纹理与枚举器有效，描述指向栈上数据；层下标来自 0..OUTPUT_SLOT_COUNT。
     unsafe {
         video_device
             .CreateVideoProcessorOutputView(
-                &texture,
+                texture,
                 enumerator,
                 &output_desc,
                 Some(&mut output_view),
@@ -720,9 +745,9 @@ fn create_output_slot(
     }
     let fence = fence.ok_or(Nv12ConverterError::Incomplete("ID3D11Query"))?;
 
-    tracing::debug!(slot_index, width, height, "NV12 输出槽位已创建");
+    tracing::debug!(slot_index, slice_index, "NV12 输出槽位已创建");
 
-    Ok(OutputSlot { texture, view, fence, fence_pending: false })
+    Ok(OutputSlot { texture: texture.clone(), slice_index, view, fence, fence_pending: false })
 }
 
 #[cfg(all(test, windows))]

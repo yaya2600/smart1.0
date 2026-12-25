@@ -324,18 +324,36 @@ impl ScreenEncoder {
         }
     }
 
-    /// 送一帧 NV12 纹理。
+    /// 送一帧 NV12 纹理数组的指定层。
     ///
+    /// `subresource_index` 是纹理数组层号（MipLevels=1，即 D3D11 子资源下标）。
     /// `Ok(false)` 表示编码器暂时不收，调用方应保留该帧稍后重试。
     pub fn try_submit(
         &mut self,
         texture: &ID3D11Texture2D,
+        subresource_index: u32,
         timestamp_100ns: i64,
     ) -> Result<bool, MfEncoderError> {
         match self {
-            Self::Hardware(encoder) => encoder.try_submit(texture, timestamp_100ns),
-            Self::Software(encoder) => encoder.try_submit(texture, timestamp_100ns),
+            Self::Hardware(encoder) => {
+                encoder.try_submit(texture, subresource_index, timestamp_100ns)
+            }
+            Self::Software(encoder) => {
+                encoder.try_submit(texture, subresource_index, timestamp_100ns)
+            }
         }
+    }
+
+    /// 编码器已消费完成的帧数（码流段 + 空输出 + 垃圾输出共同对应一次输入完成）。
+    pub fn completed_frames(&self) -> u64 {
+        self.packets_emitted()
+            .saturating_add(self.empty_outputs())
+            .saturating_add(self.garbage_outputs())
+    }
+
+    /// 已提交但编码器尚未消费完成的帧数（按 FIFO 估算在途量）。
+    pub fn in_flight_frames(&self) -> u64 {
+        self.frames_submitted().saturating_sub(self.completed_frames())
     }
 
     /// 直接送一帧 CPU 内存里的 NV12（GDI 兜底路径专用）。
