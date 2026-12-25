@@ -72,7 +72,7 @@ use super::fec::{
 use super::keepalive::KeepAliveTimer;
 use super::reassembly::{
     AssemblyEvent, FrameReassembler, FrameShards, IngestOutcome, NackRequest, ReassemblyError,
-    SCREEN_NACK_MAX_MISSING,
+    SCREEN_NACK_LARGE_FRAME_MAX_MISSING, SCREEN_NACK_MAX_MISSING,
 };
 use super::ring_buffer::{RetransmitRing, RingError};
 use super::udp_header::{
@@ -644,7 +644,10 @@ impl ScreenChannel {
         }
 
         // 重组层不知道哪些帧已经交付过，NACK 请求在这里过滤。
-        let requests = self.reassembler.nack_hints(SCREEN_NACK_MAX_MISSING);
+        // 大帧按更宽的单次点名数和两轮补片处理，小帧维持原有 64 片/1 轮。
+        let requests = self
+            .reassembler
+            .nack_hints_with_limits(SCREEN_NACK_MAX_MISSING, SCREEN_NACK_LARGE_FRAME_MAX_MISSING);
         for request in requests {
             if self.completed.contains(&request.frame_seq) {
                 continue;
@@ -674,6 +677,12 @@ impl ScreenChannel {
     /// 取走当前全部待发数据报。
     pub fn poll_outgoing(&mut self) -> Vec<Vec<u8>> {
         self.outbox.drain(..).collect()
+    }
+
+    /// 最多取走 `max` 个待发数据报，供上层对大关键帧突发做节流发送。
+    pub fn poll_outgoing_up_to(&mut self, max: usize) -> Vec<Vec<u8>> {
+        let count = max.min(self.outbox.len());
+        self.outbox.drain(..count).collect()
     }
 
     /// 距离下一次必须调用 `poll` 的建议时刻。
@@ -933,7 +942,7 @@ impl ScreenChannel {
 
     /// 生成一个 NACK 数据报。
     fn build_nack(&self, request: &NackRequest) -> Result<Vec<u8>, ChannelError> {
-        let count = request.missing.len().min(SCREEN_NACK_MAX_MISSING);
+        let count = request.missing.len().min(SCREEN_NACK_LARGE_FRAME_MAX_MISSING);
         let count_u8 = u8::try_from(count)
             .map_err(|_| ChannelError::MalformedNack { reason: "nack entry count overflow" })?;
         let mut payload =
@@ -1085,7 +1094,7 @@ fn parse_nack(payload: &[u8]) -> Option<(u8, Vec<u16>)> {
     }
     let round = payload[0];
     let count = usize::from(payload[1]);
-    if count > SCREEN_NACK_MAX_MISSING {
+    if count > SCREEN_NACK_LARGE_FRAME_MAX_MISSING {
         return None;
     }
     let expected = SCREEN_NACK_PAYLOAD_HEADER_LEN + count * SCREEN_NACK_ENTRY_LEN;
@@ -1755,7 +1764,9 @@ mod tests {
             }
             receiver.on_datagram(datagram, T0);
         }
-        let actions = receiver.poll(T0 + SCREEN_FRAME_DECODE_DEADLINE_US);
+        let deadline_us =
+            crate::screen::reassembly::frame_decode_deadline_us(datagrams.len() as u16);
+        let actions = receiver.poll(T0 + deadline_us);
         let (_, _, bytes) = first_frame(&actions).expect("多块 FEC 应联手救回整帧");
         assert_eq!(bytes, frame);
         assert_eq!(receiver.stats().fec_recoveries, 1);

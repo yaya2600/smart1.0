@@ -203,6 +203,23 @@ pub enum Nv12ConverterError {
     },
 }
 
+impl Nv12ConverterError {
+    /// 是否由 GPU 设备丢失/驱动重置引起（底层 D3D11 调用 HRESULT 判定）。
+    pub(crate) fn is_device_lost(&self) -> bool {
+        match self {
+            Self::VideoInterface(error)
+            | Self::EnumeratorCreation(error)
+            | Self::ProcessorCreation(error)
+            | Self::OutputTexture(error)
+            | Self::OutputView(error)
+            | Self::InputView(error)
+            | Self::QueryCreation(error)
+            | Self::Blt(error) => super::dxgi_capture::is_device_lost_error(error),
+            _ => false,
+        }
+    }
+}
+
 /// 单个 NV12 输出槽位（一张独立 2D NV12 纹理）。
 struct OutputSlot {
     /// 该槽位自己的 NV12 2D 纹理（ArraySize=1，子资源下标恒为 0）。

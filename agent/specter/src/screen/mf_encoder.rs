@@ -494,6 +494,22 @@ pub enum MfEncoderError {
     H264OutputUnsupported,
 }
 
+impl MfEncoderError {
+    /// 是否由 GPU 设备丢失/驱动重置引起。
+    pub fn is_device_lost(&self) -> bool {
+        match self {
+            Self::Windows(error) | Self::SubmitInput(error) | Self::GetEvent(error) => {
+                super::dxgi_capture::is_device_lost_error(error)
+            }
+            Self::ProcessOutput { source, .. } => super::dxgi_capture::is_device_lost_error(source),
+            Self::EncoderEvent(code) => {
+                super::dxgi_capture::is_device_lost_code(windows::core::HRESULT(*code))
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Media Foundation 运行时的 RAII 守卫。
 ///
 /// `MFStartup` / `MFShutdown` 是引用计数式的；本结构保证异常路径也会配对关闭。

@@ -19,11 +19,29 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_IDENTITY,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_SESSION_DISCONNECTED,
+    CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED,
+    DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR, DXGI_ERROR_SESSION_DISCONNECTED,
     DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput,
     IDXGIOutput1, IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource,
 };
 use windows::core::{Error as WinError, Interface};
+
+/// 判断 HRESULT 是否表示 GPU/DXGI 设备丢失或驱动重置，需要重建整条图形管线。
+///
+/// `DEVICE_REMOVED` / `DEVICE_RESET` / `DEVICE_HUNG` / `DRIVER_INTERNAL_ERROR`
+/// 都意味着当前 `ID3D11Device` 已不可复用，继续在旧设备上重绑复制接口只会
+/// 反复失败（实测报 `0x887A0005 GPU 设备实例已经暂停`）。
+pub(crate) fn is_device_lost_code(code: windows::core::HRESULT) -> bool {
+    code == DXGI_ERROR_DEVICE_REMOVED
+        || code == DXGI_ERROR_DEVICE_RESET
+        || code == DXGI_ERROR_DEVICE_HUNG
+        || code == DXGI_ERROR_DRIVER_INTERNAL_ERROR
+}
+
+/// 判断任意 Win32/DXGI 错误是否属于 GPU 设备丢失类错误。
+pub(crate) fn is_device_lost_error(error: &WinError) -> bool {
+    is_device_lost_code(error.code())
+}
 
 /// `AcquireNextFrame` 的等待时长，单位毫秒。
 ///
@@ -135,6 +153,10 @@ pub enum DxgiCaptureError {
     #[error("抓帧失败：{0}")]
     Acquire(#[source] WinError),
 
+    /// GPU/DXGI 设备丢失、暂停或驱动重置，需要重建整条采集与编码管线。
+    #[error("GPU 设备丢失或暂停：{0}")]
+    DeviceLost(#[source] WinError),
+
     /// 桌面资源无法转换成 2D 纹理。
     #[error("桌面资源转换为 ID3D11Texture2D 失败：{0}")]
     ResourceCast(#[source] WinError),
@@ -155,6 +177,21 @@ pub enum DxgiCaptureError {
         /// 检测到的高度，单位像素。
         height: u32,
     },
+}
+
+impl DxgiCaptureError {
+    /// 是否由 GPU 设备丢失/驱动重置引起。
+    pub fn is_device_lost(&self) -> bool {
+        match self {
+            Self::DeviceLost(error)
+            | Self::Acquire(error)
+            | Self::ResourceCast(error)
+            | Self::Release(error)
+            | Self::DuplicationCreation(error)
+            | Self::DeviceCreation(error) => is_device_lost_error(error),
+            _ => false,
+        }
+    }
 }
 
 /// 单个显示器在 Windows 虚拟桌面坐标系中的矩形区域（单位像素）。
@@ -406,6 +443,13 @@ impl DxgiCapture {
             let code = error.code();
             if code == DXGI_ERROR_WAIT_TIMEOUT {
                 return Ok(CaptureOutcome::NoChange);
+            }
+            if is_device_lost_error(&error) {
+                tracing::warn!(
+                    hr = format_args!("0x{:08X}", code.0 as u32),
+                    "检测到 GPU 设备丢失或暂停，需要重建整条图形管线"
+                );
+                return Err(DxgiCaptureError::DeviceLost(error));
             }
             if code == DXGI_ERROR_ACCESS_LOST || code == DXGI_ERROR_SESSION_DISCONNECTED {
                 // 锁屏、改分辨率、UAC、远程会话切换都会走到这里，属于可恢复状态。

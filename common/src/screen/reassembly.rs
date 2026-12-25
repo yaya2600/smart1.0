@@ -38,16 +38,70 @@ pub const SCREEN_REASSEMBLY_MAX_PENDING_FRAMES: usize = 8;
 /// fec::FEC_MULTI_BLOCK_MAX_BLOCKS` 保持一致。
 pub const SCREEN_REASSEMBLY_MAX_SHARDS: usize = 255 * 8;
 
-/// 单次 NACK 最多点名多少个缺失分片。
+/// 单次 NACK 最多点名多少个缺失分片（普通单块帧）。
 ///
 /// 64 × 2 字节 = 128 字节，远小于 1200 字节的载荷上限，也给未来的扩展字段
 /// 留了空间。缺片超过这个数说明是突发丢包，NACK 也补不回来，直接等 IDR。
 pub const SCREEN_NACK_MAX_MISSING: usize = 64;
 
-/// NACK 最多发几轮。
+/// 大帧（多 FEC 块）单次 NACK 可点名的缺失分片上限。
+///
+/// 255 条 = 512 字节，且不超过 NACK 载荷里 count 字段的 u8 上限；1020 片
+/// 依赖帧丢 3% 约 31 片，放大到 255 足够覆盖中等突发，避免大关键帧只能
+/// 靠下一帧 IDR 重来。
+pub const SCREEN_NACK_LARGE_FRAME_MAX_MISSING: usize = 255;
+
+/// NACK 最多发几轮（普通单块帧）。
 ///
 /// §4.4 明确「最多 1 轮」：200 ms 一个来回等于 6 帧，补回来的帧参考链已断。
 pub const SCREEN_NACK_MAX_ROUNDS: u8 = 1;
+
+/// 大帧 NACK 最多发几轮。
+///
+/// 大帧重组窗口已按分片数放宽，允许多一轮补片；普通小帧仍保持 1 轮。
+pub const SCREEN_NACK_LARGE_FRAME_MAX_ROUNDS: u8 = 2;
+
+/// 单块帧的分片上限；超过它按多 FEC 块大帧处理。
+pub const SCREEN_REASSEMBLY_SINGLE_BLOCK_SHARDS: u16 = 255;
+
+/// 大帧解码时限按分片数追加的预算，单位微秒/片。
+///
+/// 1020 片追加约 612 ms（总时限约 642 ms），避免大关键帧还在陆续到达时
+/// 30 ms 就过早触发 FEC / NACK。
+const LARGE_FRAME_DEADLINE_PER_SHARD_US: u64 = 600;
+
+/// 大帧丢弃窗口按分片数追加的预算，单位微秒/片。
+///
+/// 1020 片追加约 1.53 s（总窗口约 1.73 s），覆盖 10 Mbps 链路传输约 1.2 MiB
+/// IDR 所需的时间；小帧仍严格保持 200 ms 丢弃窗口。
+const LARGE_FRAME_DROP_TIMEOUT_PER_SHARD_US: u64 = 1_500;
+
+/// 普通帧的解码时限，单位微秒。
+pub const fn frame_decode_deadline_us(frag_cnt: u16) -> u64 {
+    if frag_cnt <= SCREEN_REASSEMBLY_SINGLE_BLOCK_SHARDS {
+        return SCREEN_FRAME_DECODE_DEADLINE_US;
+    }
+    let extra = (frag_cnt - SCREEN_REASSEMBLY_SINGLE_BLOCK_SHARDS) as u64;
+    SCREEN_FRAME_DECODE_DEADLINE_US + extra.saturating_mul(LARGE_FRAME_DEADLINE_PER_SHARD_US)
+}
+
+/// 按帧分片数计算丢弃窗口，单位微秒。
+pub const fn frame_drop_timeout_us(frag_cnt: u16) -> u64 {
+    if frag_cnt <= SCREEN_REASSEMBLY_SINGLE_BLOCK_SHARDS {
+        return SCREEN_FRAME_DROP_TIMEOUT_US;
+    }
+    let extra = (frag_cnt - SCREEN_REASSEMBLY_SINGLE_BLOCK_SHARDS) as u64;
+    SCREEN_FRAME_DROP_TIMEOUT_US + extra.saturating_mul(LARGE_FRAME_DROP_TIMEOUT_PER_SHARD_US)
+}
+
+/// 按帧分片数选择 NACK 最大轮数。
+pub const fn frame_nack_max_rounds(frag_cnt: u16) -> u8 {
+    if frag_cnt <= SCREEN_REASSEMBLY_SINGLE_BLOCK_SHARDS {
+        SCREEN_NACK_MAX_ROUNDS
+    } else {
+        SCREEN_NACK_LARGE_FRAME_MAX_ROUNDS
+    }
+}
 
 /// 重组阶段拒绝一次分片的原因。
 ///
@@ -332,11 +386,11 @@ impl FrameReassembler {
         let mut expired: Vec<u32> = Vec::new();
         for (&frame_seq, pending) in self.pending.iter_mut() {
             let age_us = now_us.saturating_sub(pending.first_seen_us);
-            if age_us >= SCREEN_FRAME_DROP_TIMEOUT_US {
+            if age_us >= frame_drop_timeout_us(pending.frag_cnt) {
                 expired.push(frame_seq);
                 continue;
             }
-            if age_us >= SCREEN_FRAME_DECODE_DEADLINE_US && !pending.deadline_reported {
+            if age_us >= frame_decode_deadline_us(pending.frag_cnt) && !pending.deadline_reported {
                 pending.deadline_reported = true;
                 events.push(AssemblyEvent::Deadline(pending.snapshot(frame_seq)));
             }
@@ -359,13 +413,31 @@ impl FrameReassembler {
     /// 只在「已经过了 30 ms 解码时限、FEC 又没救回来」的帧上发，符合
     /// §4.4 的 FEC → NACK → IDR 顺序。每帧最多发 [`SCREEN_NACK_MAX_ROUNDS`] 轮。
     pub fn nack_hints(&mut self, max_per_frame: usize) -> Vec<NackRequest> {
-        let limit = max_per_frame.min(SCREEN_NACK_MAX_MISSING);
+        self.nack_hints_with_limits(max_per_frame, max_per_frame)
+    }
+
+    /// 按普通/大帧分别指定单次 NACK 点名上限生成 NACK 请求。
+    ///
+    /// 大帧（`frag_cnt > 255`）可以在 600ms 级大帧时限后最多发两轮，
+    /// 普通帧保持原有的一轮 64 片限制。
+    pub fn nack_hints_with_limits(
+        &mut self,
+        normal_limit: usize,
+        large_limit: usize,
+    ) -> Vec<NackRequest> {
         let mut requests = Vec::new();
 
         for (&frame_seq, pending) in self.pending.iter_mut() {
-            if !pending.deadline_reported || pending.nack_rounds >= SCREEN_NACK_MAX_ROUNDS {
+            if !pending.deadline_reported
+                || pending.nack_rounds >= frame_nack_max_rounds(pending.frag_cnt)
+            {
                 continue;
             }
+            let limit = if pending.frag_cnt <= SCREEN_REASSEMBLY_SINGLE_BLOCK_SHARDS {
+                normal_limit.min(SCREEN_NACK_MAX_MISSING)
+            } else {
+                large_limit.min(SCREEN_NACK_LARGE_FRAME_MAX_MISSING)
+            };
             let missing: Vec<u16> = pending
                 .shards
                 .iter()
@@ -579,6 +651,53 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].missing.len(), 8);
         assert_eq!(requests[0].missing, (1..9).collect::<Vec<u16>>());
+    }
+
+    #[test]
+    fn large_frame_timeout_scales_and_nack_allows_more_shards_and_rounds() {
+        let frag_cnt = 1020u16;
+        assert!(frame_decode_deadline_us(frag_cnt) > SCREEN_FRAME_DECODE_DEADLINE_US);
+        assert!(frame_drop_timeout_us(frag_cnt) > SCREEN_FRAME_DROP_TIMEOUT_US);
+        assert_eq!(frame_nack_max_rounds(frag_cnt), SCREEN_NACK_LARGE_FRAME_MAX_ROUNDS);
+
+        let mut reasm = FrameReassembler::new();
+        reasm.ingest(1, 0, frag_cnt, true, &payload_for(0), 0);
+        // 30 ms 不再提前触发大帧 deadline；到按分片数放宽后的时限才触发。
+        assert!(reasm.poll(SCREEN_FRAME_DECODE_DEADLINE_US).is_empty());
+        let deadline = frame_decode_deadline_us(frag_cnt);
+        let events = reasm.poll(deadline);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(events[0], AssemblyEvent::Deadline(_)));
+
+        // 大帧单次 NACK 最多点名 255 片，并且允许第二轮。
+        let first = reasm
+            .nack_hints_with_limits(SCREEN_NACK_MAX_MISSING, SCREEN_NACK_LARGE_FRAME_MAX_MISSING);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].missing.len(), SCREEN_NACK_LARGE_FRAME_MAX_MISSING);
+        assert_eq!(first[0].round, 1);
+        let second = reasm
+            .nack_hints_with_limits(SCREEN_NACK_MAX_MISSING, SCREEN_NACK_LARGE_FRAME_MAX_MISSING);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].round, 2);
+        assert!(
+            reasm
+                .nack_hints_with_limits(
+                    SCREEN_NACK_MAX_MISSING,
+                    SCREEN_NACK_LARGE_FRAME_MAX_MISSING
+                )
+                .is_empty()
+        );
+
+        // 大帧丢弃窗口也随分片数放宽。
+        let mut drop_reasm = FrameReassembler::new();
+        drop_reasm.ingest(2, 0, frag_cnt, true, &payload_for(0), 0);
+        assert!(drop_reasm.poll(SCREEN_FRAME_DROP_TIMEOUT_US).is_empty());
+        let drop_timeout = frame_drop_timeout_us(frag_cnt);
+        let events = drop_reasm.poll(drop_timeout);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AssemblyEvent::Dropped { frame_seq: 2, missing } if *missing == usize::from(frag_cnt) - 1
+        )));
     }
 
     #[test]

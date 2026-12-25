@@ -65,6 +65,12 @@ pub const MAX_ACQUIRE_WAIT_MS: u32 = 100;
 /// 说明当前驱动与这套调用方式不兼容，必须整条管道重建并降级。
 const HARDWARE_STALL_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// GPU 设备丢失/暂停后整条管道重建的最小重试间隔。
+///
+/// 驱动重置瞬间新设备创建也可能失败；1 秒节流避免每拍都重建 D3D11/MF，
+/// 又能比零拷贝 60 秒自动重试更快把画面拉回来。
+const DEVICE_LOST_REBUILD_INTERVAL: Duration = Duration::from_secs(1);
+
 /// 零拷贝硬件直通脏包降级阈值。
 ///
 /// 首帧阶段（尚无有效码流）累计 5 个垃圾输出，或运行中途连续 5 个垃圾输出
@@ -1079,6 +1085,8 @@ pub struct ScreenStreamer {
     pending_resume_rebuild: bool,
     /// 上一次会话恢复重建尝试时刻，用于失败重试限流。
     last_resume_rebuild_at: Option<Instant>,
+    /// GPU 设备丢失后整链重建尝试时刻；`Some` 表示正在按 1 秒间隔重试。
+    last_device_lost_rebuild_at: Option<Instant>,
     /// 采集阶段累计耗时（DXGI 抓帧 / WGC 回读 / GDI BitBlt），用于定位瓶颈。
     capture_elapsed: Duration,
     /// 累计 BGRA → NV12 转换耗时（CPU 降级路径）。
@@ -1339,6 +1347,7 @@ impl ScreenStreamer {
             session_watch: SessionWatch::new(),
             pending_resume_rebuild: false,
             last_resume_rebuild_at: None,
+            last_device_lost_rebuild_at: None,
             capture_elapsed: Duration::ZERO,
             convert_elapsed: Duration::ZERO,
             submit_elapsed: Duration::ZERO,
@@ -1550,7 +1559,19 @@ impl ScreenStreamer {
                 );
                 self.submitted_frames = 0;
                 self.schedule_zero_copy_retry();
-                self.rebuild_pipeline_components(false)?;
+                if let Err(error) = self.rebuild_pipeline_components(false) {
+                    warn!(
+                        error = %error,
+                        "零拷贝降级重建组件失败，尝试重建整条图形管线"
+                    );
+                    if let Err(rebuild_error) = self.rebuild_pipeline(false) {
+                        warn!(
+                            error = %rebuild_error,
+                            "整条图形管线重建失败，稍后按设备恢复节拍重试"
+                        );
+                        self.last_device_lost_rebuild_at = Some(Instant::now());
+                    }
+                }
             } else {
                 warn!(
                     encoder = self.encoder.encoder_name(),
@@ -1618,6 +1639,10 @@ impl ScreenStreamer {
                 // 提交链路已经出错，本拍不会再有 poll；仍要结算节拍器，
                 // 否则「已放行未结算」的状态会让复送窗口无法推进。
                 self.settle_pending_submit(pump_started, 0);
+                if error.is_device_lost() {
+                    self.handle_device_lost()?;
+                    return Ok(Vec::new());
+                }
                 return Err(error);
             }
         }
@@ -1719,6 +1744,10 @@ impl ScreenStreamer {
     /// DXGI 分支无论成功失败都保证释放帧；GDI 分支没有「持有帧」的概念，
     /// 每拍抓一张新位图、上传后走同一条转换与编码链路。
     fn submit_one_frame(&mut self, wait_ms: u32) -> Result<(), ScreenStreamError> {
+        // 设备丢失后处于退避期：不要继续在已暂停的 D3D 设备上抓帧，按节拍重试整链重建。
+        if self.last_device_lost_rebuild_at.is_some() {
+            return self.handle_device_lost();
+        }
         // 时间戳必须在借用采集后端之前取，避免同一作用域里同时可变借 self。
         let timestamp_100ns = self.elapsed_100ns();
 
@@ -1752,6 +1781,9 @@ impl ScreenStreamer {
                     Err(DxgiCaptureError::SessionUnavailable) => {
                         return self.handle_access_lost();
                     }
+                    Err(error) if error.is_device_lost() => {
+                        return self.handle_device_lost();
+                    }
                     Err(error) => return Err(ScreenStreamError::Capture(error)),
                 };
                 let captured = match outcome {
@@ -1779,6 +1811,9 @@ impl ScreenStreamer {
                 // 先释放这帧并丢弃本拍，等编码器产出完成再覆盖，避免读到半张画面/垃圾。
                 if zero_copy_slot_busy {
                     if let Err(error) = capture.release() {
+                        if error.is_device_lost() {
+                            return self.handle_device_lost();
+                        }
                         return Err(ScreenStreamError::Capture(error));
                     }
                     self.submit_rejected = self.submit_rejected.saturating_add(1);
@@ -1795,10 +1830,17 @@ impl ScreenStreamer {
 
                 // DXGI 规定拿到帧后必须 ReleaseFrame，否则下一次抓帧会一直失败。
                 if let Err(error) = capture.release() {
+                    if error.is_device_lost() {
+                        return self.handle_device_lost();
+                    }
                     return Err(ScreenStreamError::Capture(error));
                 }
 
-                let slot = converted?;
+                let slot = match converted {
+                    Ok(slot) => slot,
+                    Err(error) if error.is_device_lost() => return self.handle_device_lost(),
+                    Err(error) => return Err(error),
+                };
                 // 新画面到达：清零复送窗口，等这张纹理编码成功后重新开窗。
                 self.static_refresh.on_new_frame();
                 self.last_slot = Some(slot);
@@ -2090,8 +2132,17 @@ impl ScreenStreamer {
             }
             Err(error) => {
                 self.force_cpu_input_hardware = true;
-                self.schedule_zero_copy_retry();
-                warn!(%error, "零拷贝自动重试重建失败，稍后重试");
+                if error.is_device_lost() {
+                    self.zero_copy_retry_at = None;
+                    warn!(%error, "零拷贝自动重试遇到 GPU 设备丢失，转为整链重建");
+                    self.handle_device_lost()?;
+                    if self.last_device_lost_rebuild_at.is_none() {
+                        self.schedule_zero_copy_retry();
+                    }
+                } else {
+                    self.schedule_zero_copy_retry();
+                    warn!(%error, "零拷贝自动重试重建失败，稍后重试");
+                }
                 Ok(())
             }
         }
@@ -2160,6 +2211,48 @@ impl ScreenStreamer {
             }
         }
     }
+    /// GPU 设备丢失/暂停后的恢复流程。
+    ///
+    /// 与 [`Self::handle_access_lost`] 不同：`DEVICE_REMOVED/RESET/PAUSED`
+    /// 后旧 `ID3D11Device` 不可复用，在原设备上重绑或重建转换器只会继续
+    /// 报 `0x887A0005`。这里重建整条采集/转换/编码管线，并按 1 秒间隔重试
+    /// 直到新设备创建成功；失败只记日志不向上抛，避免喂给 agent 停流计数。
+    fn handle_device_lost(&mut self) -> Result<(), ScreenStreamError> {
+        let now = Instant::now();
+        if let Some(last) = self.last_device_lost_rebuild_at
+            && now.saturating_duration_since(last) < DEVICE_LOST_REBUILD_INTERVAL
+        {
+            return Ok(());
+        }
+        self.last_device_lost_rebuild_at = Some(now);
+        warn!(
+            capture = self.capture.kind(),
+            "检测到 GPU 设备丢失/暂停，重建整条屏幕采集与编码管道"
+        );
+        match self.rebuild_pipeline(false) {
+            Ok(()) => {
+                self.last_device_lost_rebuild_at = None;
+                info!(
+                    capture = self.capture.kind(),
+                    width = self.converter.width(),
+                    height = self.converter.height(),
+                    hardware = self.encoder.is_hardware(),
+                    encoder = self.encoder.encoder_name(),
+                    "GPU 设备丢失恢复成功，屏幕流管道已重建"
+                );
+                Ok(())
+            }
+            Err(error) => {
+                warn!(
+                    error = %error,
+                    retry_in_ms = DEVICE_LOST_REBUILD_INTERVAL.as_millis() as u64,
+                    "GPU 设备丢失后整链重建失败，稍后重试"
+                );
+                Ok(())
+            }
+        }
+    }
+
     /// 桌面复制会话失效后的恢复流程。
     ///
     /// 锁屏、UAC 安全桌面、改分辨率都会返回 `ACCESS_LOST`。这里做两件事：
@@ -2193,6 +2286,13 @@ impl ScreenStreamer {
         };
         match rebind_result {
             Err(error) => {
+                if error.is_device_lost() {
+                    warn!(
+                        error = %error,
+                        "桌面复制重绑时检测到 GPU 设备丢失，改为重建整条图形管线"
+                    );
+                    return self.handle_device_lost();
+                }
                 warn!(
                     error = %error,
                     retry_in_ms = retry_delay.as_millis() as u64,
@@ -2260,6 +2360,9 @@ impl ScreenStreamer {
                             consecutive_failures = failures,
                             "几何变化后重建转换器/编码器失败，尝试整条管道重建"
                         );
+                        if error.is_device_lost() {
+                            return self.handle_device_lost();
+                        }
                         if let Err(rebuild_error) = self.rebuild_pipeline(true) {
                             warn!(
                                 error = %rebuild_error,
@@ -3161,6 +3264,16 @@ impl ScreenStreamError {
     pub fn is_recoverable_capture_session(&self) -> bool {
         matches!(self, Self::Capture(DxgiCaptureError::SessionUnavailable))
     }
+
+    /// 是否为 GPU 设备丢失/暂停/驱动重置类错误，需要整条图形管线重建。
+    pub fn is_device_lost(&self) -> bool {
+        match self {
+            Self::Capture(error) => error.is_device_lost(),
+            Self::Convert(error) => error.is_device_lost(),
+            Self::Submit(error) => error.is_device_lost(),
+            _ => false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3474,6 +3587,25 @@ mod tests {
 
         let unrelated = ScreenStreamError::Capture(DxgiCaptureError::Incomplete("test"));
         assert!(!unrelated.is_recoverable_capture_session());
+    }
+
+    /// GPU 设备丢失类错误要从普通采集/转换错误里识别出来，走整链重建。
+    #[test]
+    fn gpu_device_lost_errors_are_classified() {
+        let removed = || {
+            windows::core::Error::from_hresult(
+                windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED,
+            )
+        };
+        let capture = ScreenStreamError::Capture(DxgiCaptureError::DeviceLost(removed()));
+        assert!(capture.is_device_lost());
+        assert!(!capture.is_recoverable_capture_session());
+
+        let convert = ScreenStreamError::Convert(Nv12ConverterError::Blt(removed()));
+        assert!(convert.is_device_lost());
+
+        let unrelated = ScreenStreamError::Capture(DxgiCaptureError::Incomplete("test"));
+        assert!(!unrelated.is_device_lost());
     }
 
     #[test]

@@ -21,7 +21,7 @@ use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::{Arc, Mutex};
 
 use red_cell_common::screen::channel::{ChannelAction, ChannelStats, ScreenChannel};
-use red_cell_common::screen::transport::{SCREEN_UDP_RECV_BUFFER_LEN, ScreenClock, poll_cycle};
+use red_cell_common::screen::transport::{SCREEN_UDP_RECV_BUFFER_LEN, ScreenClock};
 use red_cell_common::transport::kcp::{KCP_TICK_INTERVAL_MS, KcpSession};
 use tracing::{debug, info, warn};
 
@@ -45,6 +45,15 @@ const SCREEN_UDP_BIND_ADDR: &str = "0.0.0.0:0";
 /// Windows 默认 UDP 缓冲约 64 KiB，60/90 fps 关键帧突发放包容易触顶触发
 /// `WouldBlock` 或内核直接丢包；放大到 4 MiB 显著降低 NACK 与抖动。
 const SCREEN_UDP_SOCKET_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+
+/// 单次 `pump` / 发送帧后最多从发件箱冲刷多少个数据报。
+///
+/// 多 FEC 块大帧的 IDR 可达 1020 个数据报，如果一次 `send_to` 全量倾泻，
+/// 会瞬间打满中继/接收端内核缓冲（实测默认 64 KiB 缓冲会丢 3~8% 分片）。
+/// 48 × ~1.2 KiB ≈ 58 KiB，单拍突发不超过常见 64 KiB 接收缓冲；60fps 下
+/// 约 2.9k 包/秒，1020 片 IDR 约 21 拍（350ms）平滑发完，仍在放宽后的
+/// 大帧重组窗口内；普通 P 帧一拍内全部发走。
+const SCREEN_BURST_FLUSH_BUDGET: usize = 48;
 
 /// 2590 启动载荷里「仅端口」形态的长度：动作 1 字节 + 端口 2 字节。
 const SCREEN_ENDPOINT_PORT_ONLY_LEN: usize = 3;
@@ -227,14 +236,10 @@ impl ScreenUdpTransport {
         self.drain_incoming(now_us);
 
         // 先 poll 再取发件箱：poll 会顺手生成 NACK / 保活包，必须同一拍带走。
-        let cycle = poll_cycle(&mut self.channel, now_us);
-        let peer = self.peer;
-        for datagram in &cycle.outgoing {
-            if let Err(error) = self.socket.send_to(datagram, peer) {
-                self.note_send_failure(&error, datagram.len());
-            }
-        }
-        self.handle_actions(cycle.actions);
+        // 每拍最多冲刷固定预算，避免大关键帧一次性灌爆对端缓冲。
+        let actions = self.channel.poll(now_us);
+        self.flush_screen_outbox_budget(SCREEN_BURST_FLUSH_BUDGET);
+        self.handle_actions(actions);
         // 屏幕 lane 收尾后顺手推一拍 KCP：两条 lane 共用一个 socket，
         // 但状态机、发件箱、超时判定完全独立。
         self.pump_kcp();
@@ -269,22 +274,25 @@ impl ScreenUdpTransport {
             return false;
         }
 
-        // 立刻冲刷：UDP 没有连接建立成本，压到下一拍只会平白多一拍延迟。
-        self.flush_screen_outbox();
+        // 立刻冲刷预算内的数据报：UDP 没有连接建立成本，小帧一拍发完；
+        // 大关键帧剩余分片由后续 pump 每拍继续平滑排空。
+        self.flush_screen_outbox_budget(SCREEN_BURST_FLUSH_BUDGET);
         true
     }
 
-    /// 把屏幕通道发件箱排空到 peer。
-    ///
-    /// 建链保活、每帧数据、NACK / 关键帧请求都往同一个发件箱里排队，
-    /// 统一从这里发出，避免三处各写一份发送循环。
-    fn flush_screen_outbox(&mut self) {
+    /// 把屏幕通道发件箱最多 `budget` 个数据报发到 peer。
+    fn flush_screen_outbox_budget(&mut self, budget: usize) {
         let peer = self.peer;
-        for datagram in self.channel.poll_outgoing() {
+        for datagram in self.channel.poll_outgoing_up_to(budget) {
             if let Err(error) = self.socket.send_to(&datagram, peer) {
                 self.note_send_failure(&error, datagram.len());
             }
         }
+    }
+
+    /// 把屏幕通道发件箱全部排空到 peer（建链阶段与控制路径使用）。
+    fn flush_screen_outbox(&mut self) {
+        self.flush_screen_outbox_budget(usize::MAX);
     }
 
     /// 取走「对端请求关键帧」标志；返回 `true` 表示下一拍要强制 IDR。
