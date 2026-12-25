@@ -2052,12 +2052,19 @@ impl ScreenStreamer {
         self.keyframe_requested_at_us = Some(self.started.elapsed().as_micros() as u64);
     }
 
-    /// 按新码率只重建编码器，保留采集器、转换器与推流序号。
+    /// 按新码率调整编码器：优先运行中热更新，驱动不支持时再重建。
     ///
-    /// 码控参数必须在编码器创建时写入，运行中修改会返回 `E_NOTIMPL`
-    /// （见 `mf_encoder.rs` 的 `apply_codec_options` 注释），因此自适应
-    /// 码率只能换一个编码器实例。转换器输出尺寸不变，无需重建采集链路。
+    /// 本机 AMDh264Encoder 实测支持在线改写 MeanBitRate/MaxBitRate，热更新
+    /// 可避免重建编码器带来的预热、丢帧和参考链重置；只有热更新被驱动拒绝
+    /// 或当前为软件编码器时才回退到换新编码器实例。
     fn rebuild_encoder_at_bitrate(&mut self, bitrate_bps: u32) -> Result<(), ScreenStreamError> {
+        if self.encoder.update_bitrate(bitrate_bps) {
+            self.current_bitrate_bps = bitrate_bps;
+            // 仍然记录最近变更时刻，沿用升档冷却策略避免来回震荡。
+            self.last_adaptive_rebuild_at = Instant::now();
+            info!(bitrate_bps, encoder = self.encoder.encoder_name(), "屏幕流编码器已热更新码率");
+            return Ok(());
+        }
         let width = self.converter.width();
         let height = self.converter.height();
         let config = MfEncoderConfig::new(width, height, self.target_fps, bitrate_bps);
@@ -2213,14 +2220,14 @@ impl ScreenStreamer {
         else {
             return;
         };
-        // 升码率同样要换编码器实例；升 10% 换来一次重新预热并不划算，
-        // 冷却期内宁可保持当前码率。降码率不受限制。
+        // 升码率受冷却节拍限制，避免每个评估窗口连续上探造成画质/带宽震荡；
+        // 降码率不受限制。硬件编码器支持热更新时不会再重建编码器。
         if next_bps > self.current_bitrate_bps && !raise_ready {
             debug!(
                 current_bps = self.current_bitrate_bps,
                 target_bps = next_bps,
                 cooldown_secs = ENCODER_REBUILD_MIN_INTERVAL.as_secs(),
-                "自适应升码率处于重建冷却期，本窗口保持不动"
+                "自适应升码率处于冷却期，本窗口保持不动"
             );
             return;
         }
@@ -3296,6 +3303,14 @@ mod tests {
         const SMOKE_ACQUIRE_WAIT_MAX_MS: u32 = 100;
         /// 编码器忙且本拍无输出时的短轮询间隔，单位毫秒；对齐生产推流线程。
         const SMOKE_ENCODER_BUSY_POLL_MS: u64 = 2;
+        /// 冒烟测试默认时长，单位秒；可用 `SPECTER_SMOKE_SECS` 缩短调试实验。
+        const SMOKE_DEFAULT_SECS: u64 = 12;
+
+        let smoke_secs = std::env::var("SPECTER_SMOKE_SECS")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .filter(|value| (1..=60).contains(value))
+            .unwrap_or(SMOKE_DEFAULT_SECS);
 
         let _ = tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).try_init();
         // SAFETY: 测试进程单线程运行，清理可能影响默认 DXGI 硬件路径的环境变量。
@@ -3318,14 +3333,37 @@ mod tests {
         let acquire_wait_ms =
             interval.as_millis().clamp(1, u128::from(SMOKE_ACQUIRE_WAIT_MAX_MS)) as u32;
         let started = Instant::now();
-        let deadline = started + Duration::from_secs(12);
+        let deadline = started + Duration::from_secs(smoke_secs);
         let mut next_tick = started;
         let mut frames = 0usize;
+        let mut bytes_out = 0u64;
+        // 可选诊断：运行到一半时热切码率，验证在线码控是否生效。
+        let step_bitrate_bps = std::env::var("SPECTER_SMOKE_STEP_BITRATE_BPS")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u32>().ok())
+            .filter(|value| *value > 0);
+        let step_at = started + Duration::from_secs(smoke_secs / 2);
+        let mut step_applied = false;
         while Instant::now() < deadline {
-            let tick_frames = streamer.pump(acquire_wait_ms).expect("pump 不应失败").len();
-            frames += tick_frames;
+            if !step_applied
+                && let Some(bps) = step_bitrate_bps
+                && Instant::now() >= step_at
+            {
+                let ok = streamer.encoder.update_bitrate(bps);
+                eprintln!(
+                    "DXGI_SMOKE_STEP bitrate_bps={bps} ok={ok} at_ms={}",
+                    started.elapsed().as_millis()
+                );
+                step_applied = true;
+            }
+            let tick_frames = streamer.pump(acquire_wait_ms).expect("pump 不应失败");
+            let tick_frame_count = tick_frames.len();
+            frames += tick_frame_count;
+            for frame in &tick_frames {
+                bytes_out = bytes_out.saturating_add(frame.payload.len() as u64);
+            }
             let after_pump = Instant::now();
-            let wait = if tick_frames == 0 && !streamer.needs_input() {
+            let wait = if tick_frame_count == 0 && !streamer.needs_input() {
                 // 编码器只差几毫秒就绪时短轮询，但保留原帧截止相位，
                 // 不因为忙等把后续帧的 next_tick 整体向后推。
                 Duration::from_millis(SMOKE_ENCODER_BUSY_POLL_MS)
@@ -3342,8 +3380,14 @@ mod tests {
         }
         // SAFETY: 与上面的 timeBeginPeriod 成对调用。
         let _ = unsafe { windows::Win32::Media::timeEndPeriod(SMOKE_TIMER_PERIOD_MS) };
+        let elapsed = started.elapsed();
+        let avg_bps = if elapsed.as_secs_f64() > 0.0 {
+            bytes_out as f64 * 8.0 / elapsed.as_secs_f64()
+        } else {
+            0.0
+        };
         eprintln!(
-            "DXGI_SMOKE encoder={encoder_name} target_fps={SMOKE_TARGET_FPS} started_zero_copy={started_zero_copy} final_zero_copy={} force_cpu_fallback={} size={}x{} captured={} no_change={} idle_reused={} submitted={} emitted={} packets={} empty={} garbage={} frames_out={} elapsed={:?}",
+            "DXGI_SMOKE encoder={encoder_name} target_fps={SMOKE_TARGET_FPS} started_zero_copy={started_zero_copy} final_zero_copy={} force_cpu_fallback={} size={}x{} captured={} no_change={} idle_reused={} submitted={} emitted={} packets={} empty={} garbage={} frames_out={} bytes_out={} avg_bps={avg_bps:.0} elapsed={:?}",
             streamer.encoder.is_zero_copy_hardware(),
             streamer.force_cpu_input_hardware,
             streamer.width(),
@@ -3357,7 +3401,8 @@ mod tests {
             streamer.encoder.empty_outputs(),
             streamer.encoder.garbage_outputs(),
             frames,
-            started.elapsed()
+            bytes_out,
+            elapsed
         );
         assert!(frames > 0, "12 秒内没有产出任何 H.264 帧");
     }

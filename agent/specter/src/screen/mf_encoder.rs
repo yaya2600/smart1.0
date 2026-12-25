@@ -33,11 +33,13 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_NV12};
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonBufferSize, CODECAPI_AVEncCommonMaxBitRate,
-    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQualityVsSpeed,
-    CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncCommonRealTime,
-    CODECAPI_AVEncH264CABACEnable, CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
-    CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, CODECAPI_AVScenarioInfo,
-    ICodecAPI, IMFActivate, IMFAttributes, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaBuffer,
+    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQuality,
+    CODECAPI_AVEncCommonQualityVsSpeed, CODECAPI_AVEncCommonRateControlMode,
+    CODECAPI_AVEncCommonRealTime, CODECAPI_AVEncH264CABACEnable,
+    CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoEncodeQP,
+    CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVEncVideoMaxQP, CODECAPI_AVEncVideoMinQP,
+    CODECAPI_AVEncVideoUsage, CODECAPI_AVLowLatencyMode, CODECAPI_AVScenarioInfo, ICodecAPI,
+    IMFActivate, IMFAttributes, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaBuffer,
     IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform, METransformHaveOutput,
     METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE, MF_E_NOTACCEPTING,
     MF_E_TRANSFORM_NEED_MORE_INPUT, MF_EVENT_FLAG_NO_WAIT, MF_LOW_LATENCY, MF_MT_AVG_BITRATE,
@@ -72,10 +74,10 @@ pub const DEFAULT_FPS: u32 = 60;
 
 /// 默认平均码率，单位 bit/s（8 Mbps）。
 ///
-/// 这只是「码控目标」的提示值：本机 RX 580 的 AMDh264Encoder 会接受写入并
-/// 原样回读，但码流大小完全不受它影响（详见 `RATE_CONTROL_CBR` 注释）。
-/// 真正决定码率的是分辨率、实际帧率与 `CODECAPI_AVEncCommonQualityVsSpeed`。
-/// 桌面文字场景下 8 Mbps 的 H.264 足够清晰；后续可由服务端按网络状况下发。
+/// 本机 RX 580 的 AMDh264Encoder 在动态画面下实测会按 mean/max 码率目标收敛
+/// （2 Mbps → 2.10 Mbps、9.98 Mbps → 9.87 Mbps、20 Mbps → 19.77 Mbps），
+/// 自适应码率可以据此调节带宽。桌面文字场景下 8 Mbps 的 H.264 足够清晰；
+/// 后续可由服务端按网络状况下发。
 pub const DEFAULT_BITRATE_BPS: u32 = 8_000_000;
 
 /// 允许的最大帧率。超过 240 没有实际意义，也容易触发驱动拒绝。
@@ -229,11 +231,11 @@ fn probe_input_buffer(buffer: &IMFMediaBuffer, sequence: u64) {
 /// `eAVEncCommonRateControlMode_CBR`：请求固定码率模式。
 ///
 /// 取值来自 Windows SDK `codecapi.h` 的 `eAVEncCommonRateControlMode` 枚举。
-/// 仍然写入，是因为别的驱动/别的 GPU 世代可能真的遵守它；但必须清楚：
-/// 本机 RX 580 的 AMDh264Encoder **接受写入并原样回读，码流却毫无变化**。
-/// 实测 CBR、MaxBitRate、BufferSize、MeanBitRate、MeanBitRateInterval、
-/// MinQP、MaxQP 全部无效，唯一能改变输出的是 `QualityVsSpeed`。
-/// 结论：码率 ≈ 每帧固定字节数 × 实际帧率，不是这里配出来的。
+/// 本机 RX 580 实测（2580x1080@60 动态全屏画面、6 秒窗口）：AMDh264Encoder
+/// 的 MeanBitRate/MaxBitRate 实际生效，2 Mbps → 2.10 Mbps、9.98 Mbps →
+/// 9.87 Mbps、20 Mbps → 19.77 Mbps；PeakConstrainedVBR(1)/LowDelayVBR(4)
+/// 也能收敛到目标。此前「码率设置无效」的结论是在静止桌面/重复帧下测的：
+/// 那种场景本来就没有新画面可编码，码流大小与目标码率无关。
 const RATE_CONTROL_CBR: u32 = 0;
 
 /// 码控缓冲区时长，单位毫秒。
@@ -804,6 +806,48 @@ impl MfH264Encoder {
         self.input_buffer_pool
     }
 
+    /// 运行中热更新码率目标。
+    ///
+    /// 通过 `ICodecAPI` 直接改写 MeanBitRate/MaxBitRate/BufferSize，并回读确认；
+    /// 驱动不支持动态修改时返回 `false`，由上层重建编码器兜底。
+    pub fn update_bitrate(&mut self, bitrate_bps: u32) -> bool {
+        if bitrate_bps == 0 {
+            return false;
+        }
+        let Some(api) = self.codec_api.as_ref() else {
+            return false;
+        };
+        let buffer_bits = bitrate_bps.saturating_mul(RATE_CONTROL_BUFFER_MS) / MILLIS_PER_SECOND;
+        let updates = [
+            (&CODECAPI_AVEncCommonMeanBitRate, bitrate_bps, "平均码率"),
+            (&CODECAPI_AVEncCommonMaxBitRate, bitrate_bps, "最大码率"),
+            (&CODECAPI_AVEncCommonBufferSize, buffer_bits, "码控缓冲"),
+        ];
+        for (key, value, label) in updates {
+            let variant = variant_u32(value);
+            // SAFETY: key 是静态 GUID，variant 在调用期间有效。
+            if let Err(error) = unsafe { api.SetValue(key, &variant) } {
+                tracing::debug!(%error, option = label, value, "运行中热更新码率失败");
+                return false;
+            }
+        }
+        // 回读确认驱动真的采用新值，而不是只返回 S_OK。
+        match read_codec_u32(api, &CODECAPI_AVEncCommonMeanBitRate) {
+            Ok(actual) if actual == bitrate_bps => {
+                self.config.bitrate_bps = bitrate_bps;
+                true
+            }
+            Ok(actual) => {
+                tracing::debug!(expected = bitrate_bps, actual, "码率热更新回读不一致");
+                false
+            }
+            Err(error) => {
+                tracing::debug!(%error, "码率热更新回读失败");
+                false
+            }
+        }
+    }
+
     /// 取一块本帧可写的 CPU 输入缓冲。
     ///
     /// 池容量为 0 时每帧新建；否则按下标轮转，保证本帧写入的缓冲
@@ -1349,9 +1393,18 @@ pub(crate) fn activate_name(activate: &IMFActivate) -> String {
 fn configure_candidate(
     activate: &IMFActivate,
     device_manager: &IMFDXGIDeviceManager,
-    config: MfEncoderConfig,
+    mut config: MfEncoderConfig,
 ) -> Result<ConfiguredEncoder, MfEncoderError> {
     let encoder_name = activate_name(activate);
+    // 诊断开关 SPECTER_MF_BITRATE_BPS：覆盖码控目标码率，便于 A/B 验证码控是否生效。
+    if let Some(bps) = std::env::var("SPECTER_MF_BITRATE_BPS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
+        .filter(|value| *value > 0)
+    {
+        tracing::warn!(encoder = %encoder_name, bitrate_bps = bps, "诊断开关生效：覆盖码控目标码率");
+        config.bitrate_bps = bps;
+    }
 
     // SAFETY: activate 由 MFTEnumEx 返回且在本函数内保持存活。
     let mft: IMFTransform = unsafe { activate.ActivateObject()? };
@@ -1388,6 +1441,9 @@ fn configure_candidate(
     // 写入后立刻回读：SetValue 返回 S_OK 不代表驱动真的采用该值，
     // 有些 MFT 会静默忽略不支持的属性。
     log_codec_readback(codec_api.as_ref(), &encoder_name, "类型协商前");
+    if std::env::var_os("SPECTER_MF_DUMP_CODECAPI").is_some() {
+        log_codec_api_support(codec_api.as_ref(), &encoder_name);
+    }
 
     // 诊断开关 SPECTER_MF_PROFILE：直接钉死 Profile，跳过 High→Main 回退链。
     // 取值 100 = High，77 = Main；其他值按未设置处理。
@@ -1576,10 +1632,18 @@ fn apply_codec_options(
 
     // 码控模式必须先写：硬件 MFT 的默认档位是「画质优先」，只写平均码率
     // 不构成上限，实测 3440x1440 会输出 137 Mbps。
+    let rate_control_mode = std::env::var("SPECTER_MF_RC_MODE")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
+        .filter(|value| *value <= 6)
+        .unwrap_or(RATE_CONTROL_CBR);
+    if rate_control_mode != RATE_CONTROL_CBR {
+        tracing::warn!(encoder = %encoder_name, rate_control_mode, "诊断开关生效：覆盖码控模式");
+    }
     set_codec_u32(
         api,
         &CODECAPI_AVEncCommonRateControlMode,
-        RATE_CONTROL_CBR,
+        rate_control_mode,
         encoder_name,
         "码控模式(CBR)",
     );
@@ -1643,6 +1707,22 @@ fn apply_codec_options(
     }
     set_codec_u32(api, &CODECAPI_AVEncMPVDefaultBPictureCount, 0, encoder_name, "B 帧数量");
 
+    // 诊断开关：QP / Quality / Usage 覆盖，用于验证 AMD MFT 上哪些码控入口真正生效。
+    for (env_name, key, label) in [
+        ("SPECTER_MF_ENCODE_QP", &CODECAPI_AVEncVideoEncodeQP, "固定 QP"),
+        ("SPECTER_MF_MIN_QP", &CODECAPI_AVEncVideoMinQP, "最小 QP"),
+        ("SPECTER_MF_MAX_QP", &CODECAPI_AVEncVideoMaxQP, "最大 QP"),
+        ("SPECTER_MF_QUALITY", &CODECAPI_AVEncCommonQuality, "画质档位"),
+        ("SPECTER_MF_USAGE", &CODECAPI_AVEncVideoUsage, "编码用途"),
+    ] {
+        if let Some(value) =
+            std::env::var(env_name).ok().and_then(|raw| raw.trim().parse::<u32>().ok())
+        {
+            tracing::warn!(encoder = %encoder_name, option = label, value, "诊断开关生效：覆盖编码参数");
+            set_codec_u32(api, key, value, encoder_name, label);
+        }
+    }
+
     // CABAC 在部分驱动里只接受 VT_BOOL，用 UI4 会被拒绝。
     let value = variant_bool(true);
     // SAFETY: GUID 静态有效，VARIANT 在调用期间存活。
@@ -1699,6 +1779,68 @@ fn read_codec_bool(api: &ICodecAPI, key: &windows::core::GUID) -> windows::core:
     let value = unsafe { api.GetValue(key) }?;
     // SAFETY: value 由 GetValue 填充；BOOL 非零即真。
     unsafe { VariantToBoolean(&value) }.map(|flag| flag.as_bool())
+}
+
+/// 诊断：列出 MFT 通过 `ICodecAPI` 声明支持/可读的参数，辅助定位码控开关。
+///
+/// 仅在设置 `SPECTER_MF_DUMP_CODECAPI=1` 时调用一次，不影响正常编码路径。
+fn log_codec_api_support(api: Option<&ICodecAPI>, encoder_name: &str) {
+    use windows::Win32::Media::MediaFoundation as mf;
+    let Some(api) = api else {
+        tracing::info!(encoder = %encoder_name, "ICodecAPI 不可用，无法枚举参数");
+        return;
+    };
+    let properties: [(&str, windows::core::GUID); 25] = [
+        ("CommonRateControlMode", mf::CODECAPI_AVEncCommonRateControlMode),
+        ("CommonMeanBitRate", mf::CODECAPI_AVEncCommonMeanBitRate),
+        ("CommonMaxBitRate", mf::CODECAPI_AVEncCommonMaxBitRate),
+        ("CommonMinBitRate", mf::CODECAPI_AVEncCommonMinBitRate),
+        ("CommonBufferSize", mf::CODECAPI_AVEncCommonBufferSize),
+        ("CommonMeanBitRateInterval", mf::CODECAPI_AVEncCommonMeanBitRateInterval),
+        ("CommonQuality", mf::CODECAPI_AVEncCommonQuality),
+        ("CommonQualityVsSpeed", mf::CODECAPI_AVEncCommonQualityVsSpeed),
+        ("CommonRealTime", mf::CODECAPI_AVEncCommonRealTime),
+        ("CommonLowLatency", mf::CODECAPI_AVEncCommonLowLatency),
+        ("CommonAllowFrameDrops", mf::CODECAPI_AVEncCommonAllowFrameDrops),
+        ("CommonMultipassMode", mf::CODECAPI_AVEncCommonMultipassMode),
+        ("VideoCBRMotionTradeoff", mf::CODECAPI_AVEncVideoCBRMotionTradeoff),
+        ("VideoEncodeQP", mf::CODECAPI_AVEncVideoEncodeQP),
+        ("VideoEncodeFrameTypeQP", mf::CODECAPI_AVEncVideoEncodeFrameTypeQP),
+        ("VideoMinQP", mf::CODECAPI_AVEncVideoMinQP),
+        ("VideoMaxQP", mf::CODECAPI_AVEncVideoMaxQP),
+        ("VideoRateControlParams", mf::CODECAPI_AVEncVideoRateControlParams),
+        ("VideoMaxKeyframeDistance", mf::CODECAPI_AVEncVideoMaxKeyframeDistance),
+        ("VideoMaxNumRefFrame", mf::CODECAPI_AVEncVideoMaxNumRefFrame),
+        ("VideoMaxTemporalLayers", mf::CODECAPI_AVEncVideoMaxTemporalLayers),
+        ("VideoContentType", mf::CODECAPI_AVEncVideoContentType),
+        ("VideoUsage", mf::CODECAPI_AVEncVideoUsage),
+        ("AdaptiveMode", mf::CODECAPI_AVEncAdaptiveMode),
+        ("MPVGOPSize", mf::CODECAPI_AVEncMPVGOPSize),
+    ];
+    for (name, key) in properties {
+        let key_ptr: *const windows::core::GUID = &key;
+        // SAFETY: key 指向本栈上的 GUID，ICodecAPI 在调用期间有效。
+        let supported = unsafe { api.IsSupported(key_ptr) }.is_ok();
+        // SAFETY: 同上，GetValue 返回的 VARIANT 在本作用域内被释放。
+        let value = unsafe { api.GetValue(key_ptr) }.ok();
+        let summary = match &value {
+            Some(v) => {
+                // SAFETY: 逐类型尝试转换，仅读取 VARIANT 内的标量。
+                let as_u32 = unsafe { VariantToUInt32(v) }.ok();
+                let as_u64 = unsafe { windows::Win32::System::Variant::VariantToUInt64(v) }.ok();
+                let as_bool = unsafe { VariantToBoolean(v) }.ok();
+                format!("u32={as_u32:?} u64={as_u64:?} bool={as_bool:?}")
+            }
+            None => "unreadable".to_string(),
+        };
+        tracing::info!(
+            encoder = %encoder_name,
+            property = name,
+            supported,
+            value = %summary,
+            "ICodecAPI 参数探测"
+        );
+    }
 }
 
 /// 把关键编码参数回读出来打日志，用于区分「参数没生效」与「编码器本身慢」。

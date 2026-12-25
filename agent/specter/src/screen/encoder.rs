@@ -344,6 +344,14 @@ impl ScreenEncoder {
             .saturating_add(self.garbage_outputs())
     }
 
+    /// 运行中热更新码率；硬件编码器支持时返回 `true`。
+    pub fn update_bitrate(&mut self, bitrate_bps: u32) -> bool {
+        match self {
+            Self::Hardware(encoder) => encoder.update_bitrate(bitrate_bps),
+            Self::Software(_) => false,
+        }
+    }
+
     /// 直接送一帧 CPU 内存里的 NV12（GDI 兜底路径专用）。
     ///
     /// 硬件编码器只接受 GPU 纹理，因此这里明确报错；调用方在 GDI 路径
