@@ -3246,6 +3246,52 @@ mod tests {
         assert!(frames > 0, "5 秒内没有产出任何 H.264 帧");
     }
 
+    /// DXGI + 硬件编码器的端到端冒烟测试：抓屏 → GPU NV12 → 硬件 H.264。
+    ///
+    /// 默认忽略：需要真实桌面、DXGI 与硬件编码器。AMD 机器默认回退到 NV12
+    /// 回读硬件编码；要验证纹理数组零拷贝直通，先设置
+    /// `SPECTER_SCREEN_AMD_ZERO_COPY=1` 再运行：
+    /// `cargo test -p specter --lib dxgi_hardware_path_smoke -- --ignored --test-threads=1 --nocapture`
+    #[test]
+    #[ignore = "需要真实桌面、DXGI 与硬件编码器，手动在目标机运行"]
+    fn dxgi_hardware_path_smoke() {
+        let _ = tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).try_init();
+        // SAFETY: 测试进程单线程运行，清理可能影响默认 DXGI 硬件路径的环境变量。
+        unsafe {
+            std::env::remove_var("SPECTER_SCREEN_CAPTURE");
+            std::env::remove_var("SPECTER_SCREEN_SOFTWARE");
+            std::env::remove_var("SPECTER_SCREEN_CPU_INPUT");
+        }
+
+        // 1080p 档：按高度上限等比缩放，保持偶数对齐。
+        let mut streamer =
+            ScreenStreamer::new_with_options(30, Some(1080)).expect("DXGI 硬件管道应创建成功");
+        let started_zero_copy = streamer.encoder.is_zero_copy_hardware();
+        let encoder_name = streamer.encoder.encoder_name().to_owned();
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(12);
+        let mut frames = 0usize;
+        while Instant::now() < deadline {
+            frames += streamer.pump(0).expect("pump 不应失败").len();
+            std::thread::sleep(Duration::from_millis(33));
+        }
+        eprintln!(
+            "DXGI_SMOKE encoder={encoder_name} started_zero_copy={started_zero_copy} final_zero_copy={} force_cpu_fallback={} size={}x{} submitted={} emitted={} packets={} empty={} garbage={} frames_out={} elapsed={:?}",
+            streamer.encoder.is_zero_copy_hardware(),
+            streamer.force_cpu_input_hardware,
+            streamer.width(),
+            streamer.height(),
+            streamer.encoder.frames_submitted(),
+            streamer.encoder.packets_emitted(),
+            streamer.emitted_packets,
+            streamer.encoder.empty_outputs(),
+            streamer.encoder.garbage_outputs(),
+            frames,
+            started.elapsed()
+        );
+        assert!(frames > 0, "12 秒内没有产出任何 H.264 帧");
+    }
+
     /// GDI 兜底链路的端到端冒烟测试：抓屏 → CPU NV12 → H.264。
     ///
     /// 默认忽略：需要真实桌面、D3D11 运行库和可用的软件编码器，

@@ -34,6 +34,13 @@ const HARDWARE_ENCODER_ENV: &str = "SPECTER_SCREEN_HARDWARE";
 /// 取值为 `1` / `true` / `yes` 时跳过 D3D11 显存零拷贝直通，用于排查特定驱动兼容性。
 const CPU_INPUT_ENCODER_ENV: &str = "SPECTER_SCREEN_CPU_INPUT";
 
+/// 强制 AMD/AMF 硬件编码器尝试 D3D11 显存零拷贝直通的诊断环境变量名。
+///
+/// 默认 AMD/AMF 直接跳到 NV12 回读硬件编码（历史驱动直读会吐出全 0xFF 样本）；
+/// 改为 12 层纹理数组 + `SHADER_RESOURCE` 后，设 `1` / `true` / `yes` 可以强制
+/// 走直通做真机 A/B 验证。
+const AMD_ZERO_COPY_ENV: &str = "SPECTER_SCREEN_AMD_ZERO_COPY";
+
 /// 已知会让宿主进程直接崩溃的硬件编码器名称片段。
 ///
 /// 2026-10-23 曾在本机 AMD 驱动上观测到 `AMDh264Encoder` 首次提交 DXGI
@@ -137,7 +144,7 @@ impl ScreenEncoder {
                         drop(encoder);
                         return Self::new_software(device, context, config);
                     }
-                    if is_amf_encoder(name) {
+                    if is_amf_encoder(name) && !env_flag(AMD_ZERO_COPY_ENV) {
                         // 本机 AMD/AMF 驱动直读 DXGI 显存纹理会产出全 0xFF 无效样本，
                         // 直接回落到已验证稳定的 NV12 回读硬件编码路径。
                         tracing::info!(
@@ -146,6 +153,13 @@ impl ScreenEncoder {
                         );
                         drop(encoder);
                     } else {
+                        if is_amf_encoder(name) {
+                            tracing::warn!(
+                                encoder = name,
+                                variable = AMD_ZERO_COPY_ENV,
+                                "诊断开关生效：强制 AMD/AMF 编码器使用显存零拷贝直通"
+                            );
+                        }
                         tracing::info!(
                             encoder = name,
                             "已启用 D3D11 显存零拷贝直通硬件 H.264 编码"
