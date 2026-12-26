@@ -11,7 +11,8 @@
 > - ✅ Phase 4 前置：IPv6 harness 支持 + 场景 39 纯 `[::1]` 回连/屏幕 UDP（DXGI 与 WGC 均 PASS）
 > - ✅ Phase 5 部分：深色主题与设置页切换、icons.tsx 未用图标清理
 > - ✅ Phase 3 部分：Tauri 命令侧 agents/payload/loot/listeners/remote/server/files 全部改为 `Core` 强类型方法直调，删除 `session_command` 字符串路由助手；Specter screen 三处资源泄漏（MFTEnumEx COM、MF 锁、GDI HGDI_ERROR）已修
-> - ⏳ 剩余：Phase 3（AI 工具侧 `CoreCommand::SessionCommand` JSON 适配去重、`OperatorMessage` 信封替换、拆 `core` 巨石）、Phase 4（Native v3 AEAD/去 legacy CTR、KCP 与屏幕解耦、Phantom 屏幕流对齐）、Phase 5（FileBrowser/SftpBrowser 合并、CSS 收口、30 分钟长跑 + 10 分钟 M1 验收）、release 重编
+> - ✅ Phase 3 续：Tauri 命令全量强类型直调收尾（server/remote/files），删除 `session_command`；拆出独立 `smartlink-logging` crate（core 通过 `pub use` 保持兼容）
+> - ⏳ 剩余：Phase 3（`OperatorMessage` 信封替换、AI 工具侧 `CoreCommand::SessionCommand` 逐步收拢、继续拆 `core` 巨石）、Phase 4（Native v3 AEAD/去 legacy CTR、KCP 与屏幕解耦、Phantom 屏幕流对齐）、Phase 5（FileBrowser/SftpBrowser 合并、CSS 收口、30 分钟长跑 + 10 分钟 M1 验收）、release 重编
 
 ---
 
