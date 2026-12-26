@@ -61,6 +61,30 @@ pub const MAX_ACQUIRE_WAIT_MS: u32 = 100;
 /// 同刻 WGC 正常出帧的情况；超过该阈值改走 WGC/GDI，避免远程黑屏卡死。
 const DXGI_NO_FRAME_FALLBACK_DELAY: Duration = Duration::from_secs(4);
 
+/// 判断 DXGI 运行期零帧看门狗是否应当触发降级。
+///
+/// 只有尚未抓到首帧、连续无变化已满等待阈值、且距上次降级尝试超过退避间隔时
+/// 才返回 `true`；纯函数便于单测覆盖。
+fn dxgi_no_frame_fallback_due(
+    captured_frames: u64,
+    no_frame_since: Option<Instant>,
+    now: Instant,
+    last_fallback_at: Option<Instant>,
+) -> bool {
+    if captured_frames > 0 {
+        return false;
+    }
+    let Some(since) = no_frame_since else {
+        return false;
+    };
+    if now.saturating_duration_since(since) < DXGI_NO_FRAME_FALLBACK_DELAY {
+        return false;
+    }
+    last_fallback_at
+        .map(|at| now.saturating_duration_since(at) >= recovery::DXGI_FALLBACK_RETRY_INTERVAL)
+        .unwrap_or(true)
+}
+
 /// 关键帧请求的最长等待时间，单位微秒（2 秒）。
 ///
 /// 编码器可能因为驱动兼容性问题忽略 `request_keyframe`。若不设时限，
@@ -879,13 +903,12 @@ impl ScreenStreamer {
                         if self.captured_frames == 0 {
                             let now = Instant::now();
                             let since = *self.dxgi_no_frame_since.get_or_insert(now);
-                            let fallback_due = self
-                                .last_dxgi_fallback_at
-                                .map(|at| now.saturating_duration_since(at) >= crate::screen::stream::recovery::DXGI_FALLBACK_RETRY_INTERVAL)
-                                .unwrap_or(true);
-                            if now.saturating_duration_since(since) >= DXGI_NO_FRAME_FALLBACK_DELAY
-                                && fallback_due
-                            {
+                            if dxgi_no_frame_fallback_due(
+                                self.captured_frames,
+                                Some(since),
+                                now,
+                                self.last_dxgi_fallback_at,
+                            ) {
                                 self.last_dxgi_fallback_at = Some(now);
                                 self.dxgi_no_frame_since = Some(now);
                                 match self.rebuild_pipeline_avoiding_dxgi() {

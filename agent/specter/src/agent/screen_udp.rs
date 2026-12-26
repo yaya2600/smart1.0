@@ -507,12 +507,17 @@ impl ScreenUdpTransport {
         if let Some(conv) = dead_conv {
             // 死链只关 KCP lane：屏幕 lane 有自己的保活与关键帧恢复，
             // 绝不能因为文件传输卡住就连带重置（那会复用 AES-CTR nonce）。
+            // 先保留本拍 tick 产生的待发数据报由下方 flush 统一发出（包含
+            // 判死前的最后重传/关闭通知），发完再清空，避免静默丢包。
             warn!(conv, "KCP 链路判定已死，关闭 KCP lane（屏幕 lane 不受影响）");
             self.kcp = None;
-            self.kcp_outbox.clear();
         }
 
         self.flush_kcp_outbox();
+        // 死链清理后 outbox 已排空；防御性清一次，防止新包误挂在死会话上。
+        if dead_conv.is_some() {
+            self.kcp_outbox.clear();
+        }
     }
 
     /// 把 KCP 发件箱排空到 peer。

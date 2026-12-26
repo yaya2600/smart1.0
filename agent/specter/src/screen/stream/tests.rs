@@ -698,3 +698,31 @@ fn nv12_shrink_target_keeps_initial_and_last_slot() {
     assert_eq!(nv12_pool_shrink_target(4, 1, 2), 3);
     assert_eq!(nv12_pool_shrink_target(2, 1, 5), 2);
 }
+
+/// DXGI 零帧看门狗：仅尚未出首帧、超过等待阈值且不在退避期时触发降级。
+#[test]
+fn dxgi_no_frame_fallback_due_respects_initial_delay_and_backoff() {
+    let now = Instant::now();
+    assert!(!dxgi_no_frame_fallback_due(0, None, now, None));
+    assert!(!dxgi_no_frame_fallback_due(
+        0,
+        Some(now),
+        now + DXGI_NO_FRAME_FALLBACK_DELAY - Duration::from_millis(1),
+        None
+    ));
+    assert!(dxgi_no_frame_fallback_due(0, Some(now), now + DXGI_NO_FRAME_FALLBACK_DELAY, None));
+    // 已产出首帧后不再触发（静止桌面是正常状态）。
+    assert!(!dxgi_no_frame_fallback_due(
+        1,
+        Some(now),
+        now + DXGI_NO_FRAME_FALLBACK_DELAY * 10,
+        None
+    ));
+    // 距上次降级尝试不足退避间隔时不重复重建。
+    assert!(!dxgi_no_frame_fallback_due(
+        0,
+        Some(now),
+        now + DXGI_NO_FRAME_FALLBACK_DELAY * 2,
+        Some(now + DXGI_NO_FRAME_FALLBACK_DELAY)
+    ));
+}

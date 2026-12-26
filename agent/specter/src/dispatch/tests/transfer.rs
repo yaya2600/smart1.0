@@ -633,43 +633,52 @@ fn memfile_below_threshold_stays_in_memory() {
 
 /// 磁盘后端写入失败时应回 nack 并丢弃条目，不留半截暂存文件。
 ///
-/// 直接单元测试 [`MemFile::append`] 的失败分支：把已打开句柄背后的文件换成
-/// 同名目录后写仍可能成功（Windows 句柄带共享删除语义），因此改为在句柄已
-/// 关闭的状态下验证错误传播，再验证条目被丢弃时 Drop 会清掉临时文件。
+/// 用只读句柄替换已打开的暂存文件句柄来稳定触发 `write_all` 失败，不依赖
+/// Windows 文件锁/共享删除语义，也不做全局临时目录快照，避免并发或残留
+/// 文件导致的偶发失败；同时只断言该条目自己创建的临时文件路径。
 #[test]
 fn memfile_disk_append_failure_drops_entry() {
-    use crate::dispatch::{MEMFILE_DISK_STAGING_THRESHOLD, MemFile};
+    use crate::dispatch::{MEMFILE_DISK_STAGING_THRESHOLD, MemFile, MemFileBacking};
 
     let total: usize = MEMFILE_DISK_STAGING_THRESHOLD + 1024;
     let mut mf = MemFile::new(total).expect("disk-backed memfile");
     assert!(mf.is_on_disk());
+
+    let temp_path = match mf.backing.as_ref() {
+        Some(MemFileBacking::Disk { temp_path: Some(path), .. }) => path.clone(),
+        other => panic!("expected disk backing with temp path, got {other:?}"),
+    };
+    assert!(temp_path.is_file(), "disk-backed memfile must create its staging file");
 
     // 正常追加成功。
     assert!(mf.append(&[1u8; 16]).is_ok());
     assert_eq!(mf.len(), 16);
     assert!(!mf.is_complete());
 
-    // 丢弃条目 → Drop 必须删掉临时文件。通过「枚举快照差集」判断，
-    // 避免与其他并行测试扫描同一 temp 目录时互相干扰。
-    let before = staging_files();
-    drop(mf);
-    let after = staging_files();
-    assert!(
-        after.iter().all(|p| before.contains(p)),
-        "dropping an incomplete disk memfile must remove its temp file"
-    );
-}
+    // 换成只读句柄后，后续 write_all 在任何平台都必然失败。
+    let readonly = std::fs::OpenOptions::new()
+        .read(true)
+        .open(&temp_path)
+        .expect("open staging file read-only");
+    match mf.backing.as_mut() {
+        Some(MemFileBacking::Disk { file, .. }) => *file = readonly,
+        other => panic!("expected disk backing, got {other:?}"),
+    }
 
-/// 枚举临时目录下的 specter 暂存文件快照。
-fn staging_files() -> Vec<std::path::PathBuf> {
-    std::fs::read_dir(std::env::temp_dir())
-        .expect("list temp dir")
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .map(|n| n.to_string_lossy().starts_with("specter_stage_"))
-                .unwrap_or(false)
-        })
-        .collect()
+    let mut store: MemFileStore = HashMap::new();
+    store.insert(17, mf);
+    let payload = memfile_payload(17, total as u64, &[2u8; 8]);
+    let result = handle_memfile(&payload, 1, &mut store);
+    let DispatchResult::Respond(resp) = result else {
+        panic!("expected Respond nack");
+    };
+    assert_eq!(resp.command_id, u32::from(DemonCommand::CommandMemFile));
+    assert_eq!(u32::from_le_bytes(resp.payload[0..4].try_into().expect("u32")), 17);
+    assert_eq!(
+        u32::from_le_bytes(resp.payload[4..8].try_into().expect("u32")),
+        0,
+        "append failure must nack the chunk"
+    );
+    assert!(!store.contains_key(&17), "failed entry must be dropped from the store");
+    assert!(!temp_path.exists(), "dropping a failed entry must remove its temp file");
 }

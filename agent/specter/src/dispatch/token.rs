@@ -3,7 +3,7 @@
 use red_cell_common::demon::{DemonCommand, DemonTokenCommand};
 use tracing::{info, warn};
 
-use crate::token::TokenVault;
+use crate::token::{FoundToken, TokenVault};
 
 use super::{
     DispatchResult, Response, decode_utf16le_null, error_output_response, parse_bytes_le,
@@ -450,6 +450,17 @@ fn handle_token_find(subcmd_raw: u32) -> DispatchResult {
 
     info!(count = tokens.len(), "Token::FindTokens: scan complete");
 
+    DispatchResult::Respond(Response::new(
+        DemonCommand::CommandToken,
+        encode_token_find(subcmd_raw, &tokens),
+    ))
+}
+
+/// 编码 `Token::FindTokens` 成功回包。
+///
+/// 单独拆出便于在单元测试里用合成 [`FoundToken`] 列表稳定覆盖非空条目
+/// 的线格式，而不依赖运行主机实际存在可模拟的其他用户令牌。
+pub(super) fn encode_token_find(subcmd_raw: u32, tokens: &[FoundToken]) -> Vec<u8> {
     let mut out = Vec::new();
     write_u32_le(&mut out, subcmd_raw);
     write_u32_le(&mut out, 1); // success = TRUE
@@ -457,7 +468,7 @@ fn handle_token_find(subcmd_raw: u32) -> DispatchResult {
     #[allow(clippy::cast_possible_truncation)]
     write_u32_le(&mut out, tokens.len() as u32);
 
-    for tok in &tokens {
+    for tok in tokens {
         write_utf16le(&mut out, &tok.domain_user);
         write_u32_le(&mut out, tok.process_id);
         write_u32_le(&mut out, tok.handle);
@@ -466,5 +477,5 @@ fn handle_token_find(subcmd_raw: u32) -> DispatchResult {
         write_u32_le(&mut out, tok.token_type);
     }
 
-    DispatchResult::Respond(Response::new(DemonCommand::CommandToken, out))
+    out
 }

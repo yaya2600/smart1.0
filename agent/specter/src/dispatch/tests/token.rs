@@ -335,19 +335,74 @@ fn token_find_returns_success_with_token_list() {
     let success = parse_u32_le(&resp.payload, &mut off).expect("success");
     assert_eq!(success, 1);
     let count = parse_u32_le(&resp.payload, &mut off).expect("count");
+    // 扫描器会按设计过滤掉与当前进程同所有者的令牌，并要求能打开目标进程；
+    // 单用户主机 / 无 SeDebugPrivilege 的 CI 环境合法地返回空列表，因此这里
+    // 只断言「返回什么都必须能按协议完整解析」，不强制 count > 0。
     // Every entry is [username: wbytes][pid][handle][integrity][imp][type] = 6 fields.
     for _ in 0..count {
-        let _user = parse_bytes_le(&resp.payload, &mut off).expect("user");
-        let _pid = parse_u32_le(&resp.payload, &mut off).expect("pid");
+        let user_bytes = parse_bytes_le(&resp.payload, &mut off).expect("user");
+        let user = decode_utf16le_null(&user_bytes);
+        assert!(!user.is_empty(), "found token must carry a domain\\user string");
+        let pid = parse_u32_le(&resp.payload, &mut off).expect("pid");
+        assert!(pid != 0 && pid != 4, "system id {pid} must never be reported as a token owner");
         let _handle = parse_u32_le(&resp.payload, &mut off).expect("handle");
         let _integrity = parse_u32_le(&resp.payload, &mut off).expect("integrity");
         let _imp = parse_u32_le(&resp.payload, &mut off).expect("imp");
-        let _type = parse_u32_le(&resp.payload, &mut off).expect("type");
+        let token_type = parse_u32_le(&resp.payload, &mut off).expect("type");
+        // TOKEN_TYPE: 1 = TokenPrimary, 2 = TokenImpersonation.
+        assert!(
+            token_type == 1 || token_type == 2,
+            "unexpected TOKEN_TYPE {token_type} in FindTokens response"
+        );
     }
     assert_eq!(off, resp.payload.len(), "payload has trailing bytes");
-    // A live Windows host exposes impersonatable tokens from other processes.
-    #[cfg(windows)]
-    assert!(count > 0, "expected at least one impersonatable token on Windows");
+}
+
+/// 非空令牌列表的线格式必须与 teamserver 侧解析完全一致。
+///
+/// 真实系统扫描结果受主机用户/权限影响不适合作为稳定断言，这里用合成条目
+/// 覆盖 `[subcmd][success][count]` 头与每个条目的 6 个字段。
+#[test]
+fn token_find_encodes_non_empty_token_list() {
+    use crate::dispatch::token::encode_token_find;
+    use crate::token::FoundToken;
+
+    let tokens = vec![
+        FoundToken {
+            domain_user: "CORP\\alice".to_string(),
+            process_id: 1234,
+            handle: 0x88,
+            integrity_level: 0x2000,
+            impersonation_level: 2,
+            token_type: 2,
+        },
+        FoundToken {
+            domain_user: "CORP\\bob".to_string(),
+            process_id: 5678,
+            handle: 0,
+            integrity_level: 0x3000,
+            impersonation_level: 0,
+            token_type: 1,
+        },
+    ];
+    let subcmd = u32::from(DemonTokenCommand::FindTokens);
+    let payload = encode_token_find(subcmd, &tokens);
+
+    let mut off = 0;
+    assert_eq!(parse_u32_le(&payload, &mut off).expect("subcmd"), subcmd);
+    assert_eq!(parse_u32_le(&payload, &mut off).expect("success"), 1);
+    assert_eq!(parse_u32_le(&payload, &mut off).expect("count"), 2);
+
+    for expected in &tokens {
+        let user_bytes = parse_bytes_le(&payload, &mut off).expect("user");
+        assert_eq!(decode_utf16le_null(&user_bytes), expected.domain_user);
+        assert_eq!(parse_u32_le(&payload, &mut off).expect("pid"), expected.process_id);
+        assert_eq!(parse_u32_le(&payload, &mut off).expect("handle"), expected.handle);
+        assert_eq!(parse_u32_le(&payload, &mut off).expect("integrity"), expected.integrity_level);
+        assert_eq!(parse_u32_le(&payload, &mut off).expect("imp"), expected.impersonation_level);
+        assert_eq!(parse_u32_le(&payload, &mut off).expect("type"), expected.token_type);
+    }
+    assert_eq!(off, payload.len(), "payload has trailing bytes");
 }
 
 // ── Token::PrivsGetOrList ───────────────────────────────────────────────
