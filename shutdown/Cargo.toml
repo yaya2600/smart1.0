@@ -1,0 +1,19 @@
+[package]
+name = "smartlink-shutdown"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "SmartLink 跨任务协作的优雅关闭状态与回调 drain 追踪"
+
+[lints]
+workspace = true
+
+[dependencies]
+# 异步广播通知与 drain 超时等待。
+tokio = { version = "1.45", features = ["sync", "time"] }
+
+[dev-dependencies]
+# 单测里用 #[tokio::test]（含 multi_thread flavor）与 oneshot / spawn。
+tokio = { version = "1.45", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }

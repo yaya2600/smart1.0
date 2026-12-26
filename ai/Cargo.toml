@@ -1,0 +1,54 @@
+[package]
+name = "smartlink-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "SmartLink 单进程内置 AI 运行时：provider 客户端、run 状态机、会话与工具执行层"
+
+[lints]
+workspace = true
+
+[dependencies]
+# 领域模型与协议（AiConfig / Profile / ToolError / 命令 ID 等）。
+red-cell-common = { path = "../common" }
+# AI 纯逻辑层（预算、循环护栏、结果压缩）。
+ai-core = { path = "../ai-core" }
+# 会话、run、知识库与长期记忆的 SQLite 持久化。
+smartlink-database = { path = "../database" }
+# 远程工具层（SSH / SFTP / RDP 输入与日志 target）。
+smartlink-remote = { path = "../remote" }
+# 读屏与感知阶梯的 JPEG/PNG 编解码。
+smartlink-image = { path = "../image" }
+# 运行时优雅关闭信号与回调 drain 追踪。
+smartlink-shutdown = { path = "../shutdown" }
+# 模型 provider 与 MCP HTTP 传输；rustls+ring 静态 TLS，不引入 OpenSSL。
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# 消费 reqwest 的流式响应（StreamExt）。
+futures-util = "0.3"
+# 工具入参 / 结果与持久化模型的 JSON 序列化。
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# 内容摘要与技能指纹（SHA-256）。
+sha2 = "0.10"
+# SQLite 会话、run、知识库与记忆表查询。
+sqlx = { version = "0.8.6", features = ["sqlite", "runtime-tokio"] }
+# 异步文件 / 子进程 / 通道 / 定时与测试运行时。
+tokio = { version = "1.45", features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
+# 运行链路日志。
+tracing = "0.1"
+# run / 会话 ID 生成（v4 UUID）。
+uuid = { version = "1.18", features = ["v4"] }
+# 截图等二进制工具结果的 base64 编解码。
+base64 = "0.22"
+# 工具错误与 provider 错误枚举。
+thiserror = "2.0"
+# 读屏帧缩放与解码。
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
+
+[dev-dependencies]
+# 技能目录与文件传输测试落临时目录。
+tempfile = "3.20"
+# 凭证解析测试临时改写环境变量，用完自动还原。
+temp-env = "0.3"

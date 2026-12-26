@@ -12,7 +12,7 @@ pub mod agent_events;
 pub mod agent_liveness;
 pub mod agent_tasks;
 pub mod agents;
-pub mod ai;
+pub use smartlink_ai as ai;
 pub mod clock;
 pub use smartlink_database as database;
 pub mod demon;
@@ -29,7 +29,7 @@ pub use smartlink_remote as remote;
 pub mod screen_udp;
 pub mod screen_udp_kcp_dispatch;
 mod screen_udp_kcp_lane;
-pub mod shutdown;
+pub use smartlink_shutdown as shutdown;
 pub mod sockets;
 pub mod upload_session;
 
