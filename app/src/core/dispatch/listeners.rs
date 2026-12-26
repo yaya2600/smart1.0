@@ -5,8 +5,10 @@
 //! 保持不变，返回体直接是旧 `ListenerSummary` 的序列化结果，前端与 AI 工具
 //! 不必为同一份数据记两套字段。
 //!
-//! `control()` 服务 `CoreCommand::ListenerControl`，实现保持原样；`handle()`
-//! 服务 `CoreCommand::SessionCommand` 里的 `listener.*` 分支。
+//! 强类型 Service 以 `impl Core` 方法形式提供（`listener_*_typed`），Tauri
+//! 命令层直接调用；`control()` 服务 `CoreCommand::ListenerControl`，`handle()`
+//! 服务 `CoreCommand::SessionCommand` 里的 `listener.*` 分支，二者只做参数解析
+//! 与结果序列化，复用同一批强类型方法，业务规则不再有第二份。
 //!
 //! 命令与后端方法的对应关系（全部集中在 `ListenerManager`）：
 //! `list` → `list()`、`show` → `summary()`、`create` → `create()`、
@@ -17,17 +19,18 @@ use std::path::Path;
 
 use red_cell_common::ListenerConfig;
 use red_cell_common::operator::OperatorMessage;
+use serde::Serialize;
 use serde_json::{Value, json};
 use smartlink_core::ai::tools::runtime::ListenerAction;
 use smartlink_core::ai::types::ToolError;
 use smartlink_core::now_rfc3339;
 use smartlink_edge::listeners::{
-    ListenerEventAction, listener_event_for_action, listener_removed_event,
+    ListenerEventAction, ListenerSummary, listener_event_for_action, listener_removed_event,
 };
 
 use super::super::listener_tls::{
-    cleanup_managed_cert_files, ensure_https_listener_cert, inspect_listener_tls_cert,
-    read_listener_tls_cert_pem,
+    ListenerTlsCertSummary, cleanup_managed_cert_files, ensure_https_listener_cert,
+    inspect_listener_tls_cert, read_listener_tls_cert_pem,
 };
 use super::{Core, LOCAL_ACTOR};
 
@@ -53,10 +56,271 @@ const NOT_SUPPORTED_CODE: &str = "NOT_SUPPORTED";
 /// 调用方不必再判断 HTTP 状态码。
 const DONE: bool = true;
 
+/// 实时解析出的 TLS 证书元信息（对 `ListenerTlsCertSummary` 的公开只读包装）。
+///
+/// 原结构体位于 app crate 内部的 `listener_tls` 模块，保持 `pub(crate)`；
+/// 强类型 Service 需要把它作为公开方法返回值暴露给 master，因此在这里包一层
+/// 并委托 `Serialize`，输出字段形状与原 JSON 完全一致。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListenerTlsCertInfo(ListenerTlsCertSummary);
+
+impl Serialize for ListenerTlsCertInfo {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+/// 带实时 TLS 证书摘要的 listener 视图。
+#[derive(Debug, Clone, Serialize)]
+pub struct ListenerListView {
+    /// 基础摘要：name / protocol / state / config。
+    #[serde(flatten)]
+    pub summary: ListenerSummary,
+    /// HTTPS 监听器实时解析出的证书元信息；明文 HTTP 或解析失败时为 `None`（不序列化）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_cert: Option<ListenerTlsCertInfo>,
+}
+
+/// 导出 HTTPS 监听器 PEM 证书的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ListenerTlsCertExport {
+    /// 目标 listener 名称。
+    pub name: String,
+    /// 建议保存的文件名（`<stem>.crt`）。
+    pub filename: String,
+    /// PEM 证书正文。
+    pub cert_pem: String,
+}
+
+/// listener 域强类型服务：`Core` 直接暴露真实 Rust 类型，供 Tauri 命令与
+/// `listener.*` 会话命令适配层共同调用，业务规则只保留一份。
+impl Core {
+    /// 列出全部 listener 摘要，并为 HTTPS 监听器附加实时解析的 `tls_cert` 元信息。
+    pub async fn listener_list_typed(&self) -> Result<Vec<ListenerListView>, ToolError> {
+        let summaries =
+            self.listeners.list().await.map_err(|error| manager_error("列出", None, error))?;
+        Ok(summaries.into_iter().map(|summary| self.listener_view(summary)).collect())
+    }
+
+    /// 查询单个 listener 摘要，并在 HTTPS 场景附加实时 TLS 证书元信息。
+    pub async fn listener_show_typed(&self, raw_name: &str) -> Result<ListenerListView, ToolError> {
+        let name = normalize_name(raw_name)?;
+        let summary = self
+            .listeners
+            .summary(name)
+            .await
+            .map_err(|error| manager_error("查询", Some(name), error))?;
+        Ok(self.listener_view(summary))
+    }
+
+    /// 创建 listener：自动补齐 HTTPS 持久化自签证书、落库并广播生命周期事件。
+    pub async fn listener_create_typed(
+        &self,
+        mut config: ListenerConfig,
+    ) -> Result<ListenerSummary, ToolError> {
+        // 旧 REST 在写库前先卡名称：空名会让摘要、删除、启停全部失去锚点。
+        if config.name().trim().is_empty() {
+            return Err(ToolError::invalid("listener 名称不能为空"));
+        }
+
+        ensure_https_listener_cert(Path::new(&self.data_dir), &mut config, false)?;
+
+        // 先取出名字再移动配置，错误消息里仍然能带上具体 listener。
+        let name = config.name().to_owned();
+        let summary = self
+            .listeners
+            .create(config)
+            .await
+            .map_err(|error| manager_error("创建", Some(&name), error))?;
+        // 建好即登记生命周期事件，事件流页与会话面板都能立刻看到新监听器。
+        broadcast_listener(
+            self,
+            listener_event_for_action(LOCAL_ACTOR, &summary, ListenerEventAction::Created),
+        );
+        Ok(summary)
+    }
+
+    /// 启动指定 listener，返回操作后的持久化摘要。
+    pub async fn listener_start_typed(&self, raw_name: &str) -> Result<ListenerSummary, ToolError> {
+        self.listener_set_running_typed(raw_name, ListenerAction::Start).await
+    }
+
+    /// 停止指定 listener，返回操作后的持久化摘要。
+    pub async fn listener_stop_typed(&self, raw_name: &str) -> Result<ListenerSummary, ToolError> {
+        self.listener_set_running_typed(raw_name, ListenerAction::Stop).await
+    }
+
+    /// 整体替换 listener 配置，并在配置真的变化时把旧的 payload 构建记录标成过期。
+    pub async fn listener_update_typed(
+        &self,
+        raw_name: &str,
+        mut config: ListenerConfig,
+    ) -> Result<ListenerSummary, ToolError> {
+        let name = normalize_name(raw_name)?;
+
+        // 旧 REST 要求路径上的名字与配置里的名字一致，这里同样拒绝隐式改名。
+        if config.name() != name {
+            return Err(ToolError::invalid(format!(
+                "listener 配置名 `{}` 必须与参数 `name` `{name}` 一致",
+                config.name()
+            )));
+        }
+
+        // 更新语义是整份替换而不是字段合并；缺字段在反序列化阶段就会被拒绝。
+        // 先取旧配置做快照：原样重提（或只改空白）不能把可下载的产物误标为过期。
+        let old_config = self.listeners.summary(name).await.ok().map(|summary| summary.config);
+
+        // 若为 HTTPS 且新配置清空了证书路径，自动生成持久化自签证书：
+        // 旧配置原本有证书（用户主动清空意图重签）或回连主机变化时强制重签覆盖 SAN。
+        let force_regenerate = old_config.as_ref().is_some_and(|old| {
+            let ListenerConfig::Http(old_http) = old;
+            let ListenerConfig::Http(new_http) = &config;
+            old_http.cert.is_some() || old_http.hosts != new_http.hosts
+        });
+        ensure_https_listener_cert(Path::new(&self.data_dir), &mut config, force_regenerate)?;
+
+        let summary = self
+            .listeners
+            .update(config)
+            .await
+            .map_err(|error| manager_error("更新", Some(name), error))?;
+
+        if old_config.as_ref() != Some(&summary.config) {
+            // 失效失败不阻断更新本身：最多留下一个旧产物，listener 配置已经生效。
+            match self
+                .db
+                .payload_builds()
+                .invalidate_done_builds_for_listener(&summary.name, &now_rfc3339())
+                .await
+            {
+                // 没有 done 记录时无事可做，不必打日志刷屏。
+                Ok(0) => {}
+                Ok(count) => tracing::info!(
+                    listener = %summary.name,
+                    invalidated = count,
+                    "listener 配置变更后已把旧的 payload 构建记录标成过期"
+                ),
+                Err(error) => tracing::warn!(
+                    listener = %summary.name,
+                    error = %error,
+                    "listener 配置变更后标记旧的 payload 构建记录失败"
+                ),
+            }
+        }
+
+        // 配置已落库；广播放在旧产物失效之后，事件里带的是最终生效的摘要。
+        broadcast_listener(
+            self,
+            listener_event_for_action(LOCAL_ACTOR, &summary, ListenerEventAction::Updated),
+        );
+        Ok(summary)
+    }
+
+    /// 删除 listener（运行中的由 `ListenerManager` 先停止），返回完成标记。
+    pub async fn listener_delete_typed(&self, raw_name: &str) -> Result<bool, ToolError> {
+        let name = normalize_name(raw_name)?;
+        let previous_config = self.listeners.summary(name).await.ok().map(|summary| summary.config);
+        // 删除前 manager 会先停掉运行中的监听器；不存在时返回 `ListenerNotFound`。
+        self.listeners
+            .delete(name)
+            .await
+            .map_err(|error| manager_error("删除", Some(name), error))?;
+        // 仅清理本程序自动生成在 `<data_dir>/certs/` 的自签文件，用户自定义路径不动。
+        if let Some(config) = previous_config.as_ref() {
+            cleanup_managed_cert_files(Path::new(&self.data_dir), config);
+        }
+        // 删除成功后再广播，避免「事件已发、删除却失败」的假象。
+        broadcast_listener(self, listener_removed_event(LOCAL_ACTOR, name));
+        Ok(DONE)
+    }
+
+    /// 热加载运行中 HTTPS listener 的证书链与私钥，返回完成标记。
+    pub async fn listener_reload_tls_typed(
+        &self,
+        raw_name: &str,
+        cert_pem: &str,
+        key_pem: &str,
+    ) -> Result<bool, ToolError> {
+        let name = normalize_name(raw_name)?;
+        // 证书和私钥都按 UTF-8 字节透传，解析、配对和过期校验由传输层完成。
+        self.listeners
+            .reload_tls_cert(name, cert_pem.as_bytes(), key_pem.as_bytes())
+            .await
+            .map_err(|error| manager_error("热加载 TLS 证书", Some(name), error))?;
+        Ok(DONE)
+    }
+
+    /// 导出指定 HTTPS 监听器的 PEM 证书全文与建议文件名。
+    pub async fn listener_export_tls_cert_typed(
+        &self,
+        raw_name: &str,
+    ) -> Result<ListenerTlsCertExport, ToolError> {
+        let name = normalize_name(raw_name)?;
+        let summary = self
+            .listeners
+            .summary(name)
+            .await
+            .map_err(|error| manager_error("查询", Some(name), error))?;
+        let (cert_pem, filename) = read_listener_tls_cert_pem(&summary.config)?;
+        Ok(ListenerTlsCertExport { name: summary.name, filename, cert_pem })
+    }
+
+    /// 启停共用实现：补齐 HTTPS 证书、调用 manager、广播事件并返回摘要。
+    async fn listener_set_running_typed(
+        &self,
+        raw_name: &str,
+        action: ListenerAction,
+    ) -> Result<ListenerSummary, ToolError> {
+        // 与 `param_name` 共用同一归一化口径，命令通道与工具通道不会出现分歧。
+        let name = normalize_name(raw_name)?;
+
+        // 启动 HTTPS 监听器前兜底补齐持久化自签证书（兼容历史缺证书配置）。
+        if matches!(action, ListenerAction::Start)
+            && let Ok(existing) = self.listeners.summary(name).await
+        {
+            let mut config = existing.config;
+            if ensure_https_listener_cert(Path::new(&self.data_dir), &mut config, false)? {
+                let _ = self.listeners.update(config).await;
+            }
+        }
+
+        let result = match action {
+            // 启动会绑定端口并派生 accept 循环，失败原因以 ListenerManagerError 原样透出。
+            ListenerAction::Start => self.listeners.start(name).await,
+            // 停止只关监听套接字，已建立的回连会话保持不动。
+            ListenerAction::Stop => self.listeners.stop(name).await,
+        };
+
+        let summary = result.map_err(|error| {
+            ToolError::api(
+                LISTENER_ERROR_CODE,
+                format!("{} listener `{name}` 失败：{error}", action.as_str()),
+            )
+        })?;
+
+        // 启停成功才广播：失败由命令错误返回给调用方，不伪装成状态变更。
+        // 启动与停止在线上格式里都是 ListenerMark，靠 mark 文本区分。
+        let event_action = match action {
+            ListenerAction::Start => ListenerEventAction::Started,
+            ListenerAction::Stop => ListenerEventAction::Stopped,
+        };
+        broadcast_listener(self, listener_event_for_action(LOCAL_ACTOR, &summary, event_action));
+        Ok(summary)
+    }
+
+    /// 给摘要附加实时解析的 TLS 证书元信息；明文 HTTP 或解析失败时保持 `None`。
+    fn listener_view(&self, summary: ListenerSummary) -> ListenerListView {
+        let tls_cert = inspect_listener_tls_cert(Path::new(&self.data_dir), &summary.config)
+            .map(ListenerTlsCertInfo);
+        ListenerListView { summary, tls_cert }
+    }
+}
+
 /// `listener.*` 会话命令的统一分发入口；命令名不匹配时返回 `None`。
 ///
 /// `Some(Err(..))` 表示命令命中但执行失败（参数错误也算失败），调用方只需
-/// 区分「没这条命令」与「命令失败」两种状态，不用再猜第三态。
+/// 区分「没这条命令」与「命令失败」两种状态，不用再猜第三态。参数解析成强类型
+/// 后调用 `impl Core` 上的强类型方法并序列化，业务逻辑不在此重复。
 pub(super) async fn handle(
     core: &Core,
     command: &str,
@@ -65,26 +329,26 @@ pub(super) async fn handle(
     // 单一出口：命中任何分支都返回 `Some`，未命中的命令落到最后的 `_` 分支。
     let out = match command {
         // 列出全部已持久化的 listener，返回裸数组，对齐旧 `GET /listeners`。
-        "listener.list" => list(core).await,
+        "listener.list" => list_json(core).await,
         // 单个 listener 详情，对齐旧 `GET /listeners/{name}`。
-        "listener.show" => show(core, params).await,
+        "listener.show" => show_json(core, params).await,
         // 新建 listener，参数就是完整的 `ListenerConfig`。
-        "listener.create" => create(core, params).await,
+        "listener.create" => create_json(core, params).await,
         // 启停复用 `control()`，保证命令通道与 `ListenerControl` 行为完全一致。
         "listener.start" => start_stop(core, params, ListenerAction::Start).await,
         "listener.stop" => start_stop(core, params, ListenerAction::Stop).await,
         // 整体替换配置，对齐旧 `PUT /listeners/{name}`。
-        "listener.update" => update(core, params).await,
+        "listener.update" => update_json(core, params).await,
         // 删除，对齐旧 `DELETE /listeners/{name}`（旧版返回 204 无正文）。
-        "listener.delete" => delete(core, params).await,
+        "listener.delete" => delete_json(core, params).await,
         // mark 是 start / stop 的别名层，旧前端用 online / offline 的叫法。
         "listener.mark" => mark(core, params).await,
         // 访问控制已在 v2 删除（没有 operator / RBAC），保留命令名只为给出明确错误。
         "listener.access" | "listener.set_access" => removed_access(command, params),
         // TLS 证书热加载，对齐旧 `POST /listeners/{name}/tls-cert`。
-        "listener.reload_tls" => reload_tls(core, params).await,
+        "listener.reload_tls" => reload_tls_json(core, params).await,
         // 导出 HTTPS 监听器的 PEM 证书内容，供前端一键保存或分发固定证书。
-        "listener.export_tls_cert" => export_tls_cert(core, params).await,
+        "listener.export_tls_cert" => export_tls_cert_json(core, params).await,
         // 不认识的命令交回上层，继续匹配其它业务模块。
         _ => return None,
     };
@@ -102,8 +366,8 @@ fn param_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
 
 /// 归一化 listener 名称：去掉首尾空白，空串直接报参数错误。
 ///
-/// `param_name` 与 `control()` 共用这一口径：前者来自 JSON 的 `name` 字段，
-/// 后者来自 `CoreCommand::ListenerControl` 的结构化参数，两条入口都必须
+/// `param_name` 与强类型 Service 共用这一口径：前者来自 JSON 的 `name` 字段，
+/// 后者来自 Tauri 命令或 `CoreCommand::ListenerControl` 的参数，所有入口都必须
 /// 拒绝空名，否则仓储层会出现无法定位的 listener 记录。
 fn normalize_name(raw: &str) -> Result<&str, ToolError> {
     let name = raw.trim();
@@ -143,6 +407,14 @@ fn manager_error(action: &str, name: Option<&str>, error: impl std::fmt::Display
     ToolError::api(LISTENER_ERROR_CODE, detail)
 }
 
+/// 把配置 JSON 反序列化成完整的 `ListenerConfig`。
+///
+/// 反序列化失败按参数错误返回，避免把 serde 的内部细节当成后端故障。
+fn parse_config(value: Value) -> Result<ListenerConfig, ToolError> {
+    serde_json::from_value(value)
+        .map_err(|error| ToolError::invalid(format!("listener 配置非法：{error}")))
+}
+
 /// 从会话参数里还原完整的 `ListenerConfig`。
 ///
 /// 会话层把 listener 名放在顶层 `name`，而配置自己的 `name` 在 `config.name`
@@ -154,64 +426,32 @@ fn config_from_params(params: &Value) -> Result<ListenerConfig, ToolError> {
         object.remove("name");
     }
     // 顶层 `name` 只用于定位路径；`ListenerConfig` 的字段名在 `config.name` 里。
-    serde_json::from_value(value)
-        .map_err(|error| ToolError::invalid(format!("listener 配置非法：{error}")))
-}
-
-/// 序列化单条 `ListenerSummary` 并附加实时解析的 `tls_cert` 元信息（仅 HTTPS 监听器非空）。
-fn serialize_summary_with_tls(
-    core: &Core,
-    summary: &smartlink_edge::listeners::ListenerSummary,
-) -> Result<Value, ToolError> {
-    let mut value = serialize(summary, "listener 摘要")?;
-    if let Value::Object(ref mut obj) = value
-        && let Some(cert_info) =
-            inspect_listener_tls_cert(Path::new(&core.data_dir), &summary.config)
-    {
-        obj.insert("tls_cert".to_owned(), serialize(&cert_info, "listener TLS 证书摘要")?);
-    }
-    Ok(value)
+    parse_config(value)
 }
 
 /// 列出全部 listener；返回裸数组，与旧 `GET /listeners` 的 `Vec<ListenerSummary>` 同形，
 /// 并为 HTTPS 监听器附加解析后的 `tls_cert` 证书详情。
-async fn list(core: &Core) -> Result<Value, ToolError> {
-    // 元素是 `ListenerSummary`，含运行态 `state` 与持久化 `config`，由 manager 统一拼装。
-    let summaries =
-        core.listeners.list().await.map_err(|error| manager_error("列出", None, error))?;
-    let mut out = Vec::with_capacity(summaries.len());
-    for summary in &summaries {
-        out.push(serialize_summary_with_tls(core, summary)?);
+async fn list_json(core: &Core) -> Result<Value, ToolError> {
+    let views = core.listener_list_typed().await?;
+    let mut out = Vec::with_capacity(views.len());
+    for view in &views {
+        out.push(serialize(view, "listener 摘要")?);
     }
     Ok(Value::Array(out))
 }
 
 /// 查询单个 listener 摘要；名字不存在时由仓储层给出 `ListenerNotFound`。
-async fn show(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    // 与列表元素同形的摘要；不存在时 manager 返回 `ListenerNotFound`。
+async fn show_json(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let name = param_name(params)?;
-    let summary = core
-        .listeners
-        .summary(name)
-        .await
-        .map_err(|error| manager_error("查询", Some(name), error))?;
-    serialize_summary_with_tls(core, &summary)
+    let view = core.listener_show_typed(name).await?;
+    serialize(&view, "listener 摘要")
 }
 
 /// 导出指定 HTTPS 监听器的 PEM 证书全文与建议文件名。
-async fn export_tls_cert(core: &Core, params: &Value) -> Result<Value, ToolError> {
+async fn export_tls_cert_json(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let name = param_name(params)?;
-    let summary = core
-        .listeners
-        .summary(name)
-        .await
-        .map_err(|error| manager_error("查询", Some(name), error))?;
-    let (cert_pem, filename) = read_listener_tls_cert_pem(&summary.config)?;
-    Ok(json!({
-        "name": summary.name,
-        "filename": filename,
-        "cert_pem": cert_pem,
-    }))
+    let exported = core.listener_export_tls_cert_typed(name).await?;
+    serialize(&exported, "listener TLS 证书导出结果")
 }
 
 /// 把 listener 生命周期事件广播到进程内总线，供事件流页等订阅者实时展示。
@@ -229,31 +469,10 @@ fn broadcast_listener(core: &Core, message: OperatorMessage) {
 /// 若为 HTTPS 且未指定自定义证书路径，自动在 `<data_dir>/certs/` 生成并落盘
 /// 持久化自签证书（ECDSA P-256），保证重启指纹稳定且 Specter / Phantom 构建
 /// 时能自动内嵌固定证书。
-async fn create(core: &Core, params: &Value) -> Result<Value, ToolError> {
+async fn create_json(core: &Core, params: &Value) -> Result<Value, ToolError> {
     // 协议标签由 `ListenerConfig` 的 serde 属性决定，这里不做二次解释。
-    // 反序列化失败按参数错误返回，避免把 serde 的内部细节当成后端故障。
-    let mut config: ListenerConfig = serde_json::from_value(params.clone())
-        .map_err(|error| ToolError::invalid(format!("listener 配置非法：{error}")))?;
-
-    // 旧 REST 在写库前先卡名称：空名会让摘要、删除、启停全部失去锚点。
-    if config.name().trim().is_empty() {
-        return Err(ToolError::invalid("listener 名称不能为空"));
-    }
-
-    ensure_https_listener_cert(Path::new(&core.data_dir), &mut config, false)?;
-
-    // 先取出名字再移动配置，错误消息里仍然能带上具体 listener。
-    let name = config.name().to_owned();
-    let summary = core
-        .listeners
-        .create(config)
-        .await
-        .map_err(|error| manager_error("创建", Some(&name), error))?;
-    // 建好即登记生命周期事件，事件流页与会话面板都能立刻看到新监听器。
-    broadcast_listener(
-        core,
-        listener_event_for_action(LOCAL_ACTOR, &summary, ListenerEventAction::Created),
-    );
+    let config = parse_config(params.clone())?;
+    let summary = core.listener_create_typed(config).await?;
     serialize(&summary, "listener 摘要")
 }
 
@@ -271,82 +490,19 @@ async fn start_stop(
 }
 
 /// 整体替换 listener 配置，并在配置真的变化时把旧的 payload 构建记录标成过期。
-async fn update(core: &Core, params: &Value) -> Result<Value, ToolError> {
+async fn update_json(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let name = param_name(params)?;
-    let mut config = config_from_params(params)?;
-
-    // 旧 REST 要求路径上的名字与配置里的名字一致，这里同样拒绝隐式改名。
-    if config.name() != name {
-        return Err(ToolError::invalid(format!(
-            "listener 配置名 `{}` 必须与参数 `name` `{name}` 一致",
-            config.name()
-        )));
-    }
-
-    // 更新语义是整份替换而不是字段合并；缺字段在反序列化阶段就会被拒绝。
-    // 先取旧配置做快照：原样重提（或只改空白）不能把可下载的产物误标为过期。
-    let old_config = core.listeners.summary(name).await.ok().map(|summary| summary.config);
-
-    // 若为 HTTPS 且新配置清空了证书路径，自动生成持久化自签证书：
-    // 旧配置原本有证书（用户主动清空意图重签）或回连主机变化时强制重签覆盖 SAN。
-    let force_regenerate = old_config.as_ref().is_some_and(|old| {
-        let ListenerConfig::Http(old_http) = old;
-        let ListenerConfig::Http(new_http) = &config;
-        old_http.cert.is_some() || old_http.hosts != new_http.hosts
-    });
-    ensure_https_listener_cert(Path::new(&core.data_dir), &mut config, force_regenerate)?;
-
-    let summary = core
-        .listeners
-        .update(config)
-        .await
-        .map_err(|error| manager_error("更新", Some(name), error))?;
-
-    if old_config.as_ref() != Some(&summary.config) {
-        // 失效失败不阻断更新本身：最多留下一个旧产物，listener 配置已经生效。
-        match core
-            .db
-            .payload_builds()
-            .invalidate_done_builds_for_listener(&summary.name, &now_rfc3339())
-            .await
-        {
-            // 没有 done 记录时无事可做，不必打日志刷屏。
-            Ok(0) => {}
-            Ok(count) => tracing::info!(
-                listener = %summary.name,
-                invalidated = count,
-                "listener 配置变更后已把旧的 payload 构建记录标成过期"
-            ),
-            Err(error) => tracing::warn!(
-                listener = %summary.name,
-                error = %error,
-                "listener 配置变更后标记旧的 payload 构建记录失败"
-            ),
-        }
-    }
-
-    // 配置已落库；广播放在旧产物失效之后，事件里带的是最终生效的摘要。
-    broadcast_listener(
-        core,
-        listener_event_for_action(LOCAL_ACTOR, &summary, ListenerEventAction::Updated),
-    );
+    let config = config_from_params(params)?;
+    let summary = core.listener_update_typed(name, config).await?;
     serialize(&summary, "listener 摘要")
 }
 
 /// 删除 listener；运行中的会先被停止（由 `ListenerManager` 内部处理）。
-async fn delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
+async fn delete_json(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let name = param_name(params)?;
-    let previous_config = core.listeners.summary(name).await.ok().map(|summary| summary.config);
-    // 删除前 manager 会先停掉运行中的监听器；不存在时返回 `ListenerNotFound`。
-    core.listeners.delete(name).await.map_err(|error| manager_error("删除", Some(name), error))?;
-    // 仅清理本程序自动生成在 `<data_dir>/certs/` 的自签文件，用户自定义路径不动。
-    if let Some(config) = previous_config.as_ref() {
-        cleanup_managed_cert_files(Path::new(&core.data_dir), config);
-    }
-    // 删除成功后再广播，避免「事件已发、删除却失败」的假象。
-    broadcast_listener(core, listener_removed_event(LOCAL_ACTOR, name));
+    let deleted = core.listener_delete_typed(name).await?;
     // 旧 REST 返回 204 无正文；这里回显被删对象，便于前端直接更新本地列表。
-    Ok(json!({ "name": name, "deleted": DONE }))
+    Ok(json!({ "name": name, "deleted": deleted }))
 }
 
 /// `listener.mark` 的别名层：`start|online` 走启动，`stop|offline` 走停止。
@@ -392,20 +548,13 @@ fn removed_access(command: &str, params: &Value) -> Result<Value, ToolError> {
 ///
 /// `ListenerManager` 要求证书链与私钥同时给出，这里把两个 PEM 原样传下去，
 /// 校验（解析、配对、过期检查）都在传输层完成。
-async fn reload_tls(core: &Core, params: &Value) -> Result<Value, ToolError> {
+async fn reload_tls_json(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let name = param_name(params)?;
     let cert_pem = param_str(params, "cert_pem")?;
     let key_pem = param_str(params, "key_pem")?;
 
-    // 证书和私钥都按 UTF-8 字节透传，解析、配对和过期校验由传输层完成。
-    core.listeners
-        .reload_tls_cert(name, cert_pem.as_bytes(), key_pem.as_bytes())
-        .await
-        .map_err(|error| manager_error("热加载 TLS 证书", Some(name), error))?;
-
-    // 占位说明：以上三个参数都是必填，缺任何一个在 `param_str` 处就会返回
-    // `INVALID_ARGS`，不会走到传输层。
-    Ok(json!({ "name": name, "reloaded": DONE }))
+    let reloaded = core.listener_reload_tls_typed(name, cert_pem, key_pem).await?;
+    Ok(json!({ "name": name, "reloaded": reloaded }))
 }
 
 /// 启动或停止指定 listener，返回操作后的持久化摘要。
@@ -417,41 +566,10 @@ pub(super) async fn control(
     name: &str,
     action: ListenerAction,
 ) -> Result<Value, ToolError> {
-    // 与 `param_name` 共用同一归一化口径，命令通道与工具通道不会出现分歧。
-    let name = normalize_name(name)?;
-
-    // 启动 HTTPS 监听器前兜底补齐持久化自签证书（兼容历史缺证书配置）。
-    if matches!(action, ListenerAction::Start)
-        && let Ok(existing) = core.listeners.summary(name).await
-    {
-        let mut config = existing.config;
-        if ensure_https_listener_cert(Path::new(&core.data_dir), &mut config, false)? {
-            let _ = core.listeners.update(config).await;
-        }
-    }
-
-    let result = match action {
-        // 启动会绑定端口并派生 accept 循环，失败原因以 ListenerManagerError 原样透出。
-        ListenerAction::Start => core.listeners.start(name).await,
-        // 停止只关监听套接字，已建立的回连会话保持不动。
-        ListenerAction::Stop => core.listeners.stop(name).await,
+    let summary = match action {
+        ListenerAction::Start => core.listener_start_typed(name).await?,
+        ListenerAction::Stop => core.listener_stop_typed(name).await?,
     };
-
-    let summary = result.map_err(|error| {
-        ToolError::api(
-            LISTENER_ERROR_CODE,
-            format!("{} listener `{name}` 失败：{error}", action.as_str()),
-        )
-    })?;
-
-    // 启停成功才广播：失败由命令错误返回给调用方，不伪装成状态变更。
-    // 启动与停止在线上格式里都是 ListenerMark，靠 mark 文本区分。
-    let event_action = match action {
-        ListenerAction::Start => ListenerEventAction::Started,
-        ListenerAction::Stop => ListenerEventAction::Stopped,
-    };
-    broadcast_listener(core, listener_event_for_action(LOCAL_ACTOR, &summary, event_action));
-
     serde_json::to_value(&summary).map_err(|error| {
         ToolError::api(SERIALIZE_FAILED_CODE, format!("序列化 listener 摘要失败：{error}"))
     })
@@ -592,6 +710,22 @@ mod tests {
             assert_eq!(error.code, "INVALID_ARGS");
             assert!(error.message.starts_with("listener 配置非法："), "{error:?}");
         }
+    }
+
+    /// 列表 / 详情视图序列化后与裸 `ListenerSummary` 同形，`tls_cert` 为 `None` 时不出现。
+    #[test]
+    fn listener_view_flattens_summary_and_omits_empty_tls_cert() {
+        use smartlink_core::database::{ListenerStatus, PersistedListenerState};
+
+        let summary = ListenerSummary {
+            name: "alpha".to_owned(),
+            protocol: ListenerProtocol::Http,
+            state: PersistedListenerState { status: ListenerStatus::Stopped, last_error: None },
+            config: config_from_params(&http_config_params()).unwrap(),
+        };
+        let view = ListenerListView { summary: summary.clone(), tls_cert: None };
+
+        assert_eq!(serialize(&view, "测试值").unwrap(), serialize(&summary, "测试值").unwrap());
     }
 
     /// 已废除的访问控制命令先校验名字，再回 NOT_SUPPORTED 并说明原因。
