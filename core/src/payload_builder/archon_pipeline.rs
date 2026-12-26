@@ -1,7 +1,7 @@
-//! Demon/Archon C/ASM build pipeline.
+//! Archon C/ASM build pipeline.
 //!
 //! Extracted from `payload_builder/mod.rs` to isolate the MinGW + NASM
-//! cross-compilation flow (Demon DLL/EXE/Shellcode/RawShellcode/StagedShellcode)
+//! cross-compilation flow (Archon DLL/EXE/Shellcode/RawShellcode/StagedShellcode)
 //! from the Rust agent (Phantom/Specter) pipeline and module bootstrap code.
 
 use std::ffi::OsString;
@@ -12,6 +12,7 @@ use tempfile::TempDir;
 
 use red_cell_common::ListenerConfig;
 
+use super::agent_config::pack_config;
 use super::build_defs::{
     archon_ecdh_defines, archon_http_log_define, archon_magic_from_seed, build_defines,
     build_stager_defines, default_compiler_flags, generate_archon_export_name, main_args,
@@ -19,7 +20,6 @@ use super::build_defs::{
 };
 use super::cache::{compute_cache_key, file_fingerprint, source_fingerprint};
 use super::compiler::{asm_sources, c_sources, run_command};
-use super::demon_config::pack_config;
 use super::formats::{Architecture, OutputFormat};
 use super::pe_patch::patch_payload;
 use super::{
@@ -190,7 +190,7 @@ impl PayloadBuilderService {
     where
         F: FnMut(BuildProgress),
     {
-        let config_bytes = pack_config(listener, config, agent.name)?;
+        let config_bytes = pack_config(listener, config)?;
         progress(BuildProgress {
             level: "Info".to_owned(),
             message: format!("config size [{} bytes]", config_bytes.len()),
@@ -336,7 +336,7 @@ impl PayloadBuilderService {
 
     /// Build path for the staged shellcode format.
     ///
-    /// The stager does not embed a Demon config — it only needs the listener
+    /// The stager does not embed an Archon config — it only needs the listener
     /// connection parameters.  The cache key is derived from the listener
     /// connection info so that re-builds with the same listener are cached.
     pub(super) async fn build_staged_payload<F>(
@@ -350,14 +350,14 @@ impl PayloadBuilderService {
         F: FnMut(BuildProgress),
     {
         let stager_key_bytes = stager_cache_bytes(listener)?;
-        // Staged shellcode stagers are always built from the Demon source tree,
+        // Staged shellcode stagers are always built from the Archon source tree,
         // and the stager C template lives outside that tree — both must be in
         // the key, otherwise editing either one keeps returning the old stager.
-        let source_fp = source_fingerprint(&self.inner.source_root)?;
+        let source_fp = source_fingerprint(&self.inner.archon_source_root)?;
         let template_fp = file_fingerprint(&self.inner.stager_template)?;
         let combined_fp = format!("{source_fp}:{template_fp}");
         let cache_key = compute_cache_key(
-            "demon",
+            "archon",
             architecture,
             OutputFormat::StagedShellcode,
             &stager_key_bytes,
@@ -371,7 +371,7 @@ impl PayloadBuilderService {
                 message: "cache hit — returning cached artifact".to_owned(),
             });
             let file_name = format!(
-                "demon{}{}",
+                "archon{}{}",
                 architecture.suffix(),
                 OutputFormat::StagedShellcode.file_extension()
             );
@@ -392,7 +392,7 @@ impl PayloadBuilderService {
         let compiled =
             self.compile_stager(listener, architecture, temp_dir.path(), progress).await?;
         let file_name = format!(
-            "demon{}{}",
+            "archon{}{}",
             architecture.suffix(),
             OutputFormat::StagedShellcode.file_extension()
         );
@@ -409,9 +409,9 @@ impl PayloadBuilderService {
 
     /// Compile the staged shellcode stager from `payloads/templates/MainStager.c`.
     ///
-    /// The stager is a standalone Windows EXE that downloads the Demon
+    /// The stager is a standalone Windows EXE that downloads the Archon
     /// shellcode payload from the listener at run time and executes it.
-    /// It is compiled without the Demon source tree.
+    /// It is compiled without the Archon source tree.
     async fn compile_stager<F>(
         &self,
         listener: &ListenerConfig,

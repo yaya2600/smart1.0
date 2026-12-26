@@ -1,8 +1,8 @@
-//! Demon agent configuration packing.
+//! Agent configuration packing.
 //!
 //! This module merges operator-supplied build request fields with profile
 //! defaults and serialises the resulting config into the compact binary layout
-//! the Demon (and Archon) implant expects at runtime.
+//! the Archon implant expects at runtime.
 
 use red_cell_common::config::{DemonConfig, JobExecutionMode};
 use red_cell_common::{HttpListenerConfig, ListenerConfig};
@@ -15,12 +15,12 @@ use super::config_values::{
     required_object, required_string, required_u32, sleep_jump_bypass, sleep_obfuscation_value,
 };
 
-/// HTTP methods that the Demon agent supports for listener callbacks.
+/// HTTP methods that the Archon agent supports for listener callbacks.
 ///
-/// Demon callbacks carry an encrypted body, so only methods that allow a
+/// Archon callbacks carry an encrypted body, so only methods that allow a
 /// request body are valid.  The Havoc reference implementation uses POST
-/// exclusively; extend this list only after verifying Demon-side support.
-const DEMON_SUPPORTED_HTTP_METHODS: &[&str] = &["POST"];
+/// exclusively; extend this list only after verifying Archon-side support.
+const SUPPORTED_HTTP_METHODS: &[&str] = &["POST"];
 
 /// Specter 载荷固定烘焙的 AMSI / ETW 绕过模式。
 ///
@@ -54,7 +54,7 @@ pub(crate) fn merged_request_config(
     insert_default_bool(&mut config, "Stack Duplication", defaults.stack_duplication);
     insert_default_string(&mut config, "Sleep Technique", defaults.sleep_technique.clone());
     insert_default_string(&mut config, "Proxy Loading", defaults.proxy_loading.clone());
-    // ARC-01: Archon 缺省进程内存补丁；Demon 保持不下补丁（0）。
+    // ARC-01: Archon 缺省进程内存补丁；非 Archon 的 Rust agent（Phantom）保持不下补丁（0）。
     // Specter 不再读 profile / 请求里的值：界面已去掉选项，构建期固定 hwbp，
     // 运行期装不上由 execute-assembly 自动降级内存补丁。这里必须用 insert
     // 顶掉 profile 值，不能走 insert_default_string。
@@ -114,7 +114,7 @@ pub(crate) fn merged_request_config(
 /// Phantom/Specter return early from `build_payload` and do not run [`pack_config`],
 /// but they must still honor the merged `Sleep` / `Jitter` (including API
 /// `payload build --sleep`) for `rust_agent_env_vars` and the payload manifest.
-pub(crate) fn demon_config_for_rust_agent_build(
+pub(crate) fn rust_agent_build_config(
     merged: &Map<String, Value>,
     defaults: &DemonConfig,
 ) -> Result<DemonConfig, PayloadBuildError> {
@@ -167,15 +167,11 @@ fn insert_default_bool(config: &mut Map<String, Value>, key: &str, value: bool) 
     }
 }
 
-/// Pack the merged Demon config and listener settings into the binary layout
-/// expected by the Demon agent at runtime.
-///
-/// `agent_name` is used to gate Archon-only fields (JobExecution, StompDll)
-/// that must not be written into a standard Demon binary config blob.
+/// Pack the merged Archon config and listener settings into the binary layout
+/// expected by the Archon agent at runtime.
 pub(crate) fn pack_config(
     listener: &ListenerConfig,
     config: &Map<String, Value>,
-    agent_name: &str,
 ) -> Result<Vec<u8>, PayloadBuildError> {
     let sleep = required_u32(config, "Sleep")?;
     let jitter = required_u32(config, "Jitter")?;
@@ -216,27 +212,24 @@ pub(crate) fn pack_config(
     );
     add_u32(&mut out, amsi_patch_value(optional_string(config, "Amsi/Etw Patch")));
 
-    // ARC-04 / ARC-09 / ARC-05: Archon-only fields — never written for standard Demon blobs.
-    // The frozen Demon agent does not read these; inserting them shifts every subsequent
-    // field by 4+ bytes and corrupts the transport config (hosts, port, etc.).
-    if agent_name == "archon" {
-        // ARC-04: heap encryption during sleep — default ON.
-        add_u32(&mut out, if optional_bool(config, "HeapEnc").unwrap_or(true) { 1 } else { 0 });
-        // ARC-09: job execution mode — 0 = dedicated thread (default), 1 = NT thread pool.
-        add_u32(
-            &mut out,
-            if optional_string(config, "JobExecution")
-                .unwrap_or("thread")
-                .eq_ignore_ascii_case("threadpool")
-            {
-                1
-            } else {
-                0
-            },
-        );
-        // ARC-05: StompDll — length-prefixed UTF-16LE wstring; empty = auto-select.
-        add_wstring(&mut out, optional_string(config, "StompDll").unwrap_or(""))?;
-    }
+    // ARC-04 / ARC-09 / ARC-05: Archon-only fields (the C/ASM pipeline only
+    // serves Archon, so they are always present in the binary layout).
+    // ARC-04: heap encryption during sleep — default ON.
+    add_u32(&mut out, if optional_bool(config, "HeapEnc").unwrap_or(true) { 1 } else { 0 });
+    // ARC-09: job execution mode — 0 = dedicated thread (default), 1 = NT thread pool.
+    add_u32(
+        &mut out,
+        if optional_string(config, "JobExecution")
+            .unwrap_or("thread")
+            .eq_ignore_ascii_case("threadpool")
+        {
+            1
+        } else {
+            0
+        },
+    );
+    // ARC-05: StompDll — length-prefixed UTF-16LE wstring; empty = auto-select.
+    add_wstring(&mut out, optional_string(config, "StompDll").unwrap_or(""))?;
 
     let ListenerConfig::Http(http) = listener;
     pack_http_listener(&mut out, http)?;
@@ -252,12 +245,12 @@ fn pack_http_listener(
     add_u32(out, parse_working_hours(config.working_hours.as_deref())? as u32);
 
     let method = config.method.as_deref().unwrap_or("POST");
-    if !DEMON_SUPPORTED_HTTP_METHODS.iter().any(|&m| method.eq_ignore_ascii_case(m)) {
+    if !SUPPORTED_HTTP_METHODS.iter().any(|&m| method.eq_ignore_ascii_case(m)) {
         return Err(PayloadBuildError::InvalidRequest {
             message: format!(
-                "HTTP method `{method}` is not supported for Demon payloads; \
+                "HTTP method `{method}` is not supported for Archon payloads; \
                  supported: {}",
-                DEMON_SUPPORTED_HTTP_METHODS.join(", ")
+                SUPPORTED_HTTP_METHODS.join(", ")
             ),
         });
     }
@@ -386,7 +379,7 @@ mod tests {
             &defaults,
         )?;
 
-        let demon = demon_config_for_rust_agent_build(&merged, &defaults)?;
+        let demon = rust_agent_build_config(&merged, &defaults)?;
 
         assert_eq!(demon.amsi_etw_patching.as_deref(), Some("hwbp"));
         Ok(())
@@ -399,7 +392,7 @@ mod tests {
         defaults.amsi_etw_patching = Some("none".to_owned());
         let merged = merged_request_config(r#"{"Sleep":10}"#, "specter", &defaults)?;
 
-        let demon = demon_config_for_rust_agent_build(&merged, &defaults)?;
+        let demon = rust_agent_build_config(&merged, &defaults)?;
 
         assert_eq!(demon.amsi_etw_patching.as_deref(), Some("hwbp"));
         Ok(())

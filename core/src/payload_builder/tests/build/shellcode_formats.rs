@@ -6,7 +6,7 @@ async fn build_payload_raw_shellcode_rejects_x86() -> Result<(), Box<dyn std::er
     let (service, listener, _) =
         setup_build_fixture(&temp, StubBehaviour::nasm_ok(), StubBehaviour::nasm_ok())?;
     let request = BuildPayloadRequestInfo {
-        agent_type: "Demon".to_owned(),
+        agent_type: "Archon".to_owned(),
         listener: "http".to_owned(),
         arch: "x86".to_owned(),
         format: "Windows Raw Shellcode".to_owned(),
@@ -35,7 +35,7 @@ async fn build_payload_staged_shellcode_uses_stager_template()
     let (service, listener, _) = setup_build_fixture(&temp, nasm_ok, gcc_ok)?;
 
     let request = BuildPayloadRequestInfo {
-        agent_type: "Demon".to_owned(),
+        agent_type: "Archon".to_owned(),
         listener: "http".to_owned(),
         arch: "x64".to_owned(),
         format: "Windows Shellcode Staged".to_owned(),
@@ -48,7 +48,7 @@ async fn build_payload_staged_shellcode_uses_stager_template()
         .await?;
 
     assert_eq!(artifact.bytes, b"stager");
-    assert_eq!(artifact.file_name, "demon.x64.exe");
+    assert_eq!(artifact.file_name, "archon.x64.exe");
     assert_eq!(artifact.format, "Windows Shellcode Staged");
     assert!(
         messages.iter().any(|m| m.contains("gcc-stager-ok")),
@@ -67,7 +67,7 @@ async fn build_payload_raw_shellcode_prepends_dllldr_template()
     let (service, listener, _) = setup_build_fixture(&temp, nasm_ok, gcc_ok)?;
 
     let request = BuildPayloadRequestInfo {
-        agent_type: "Demon".to_owned(),
+        agent_type: "Archon".to_owned(),
         listener: "http".to_owned(),
         arch: "x64".to_owned(),
         format: "Windows Raw Shellcode".to_owned(),
@@ -78,7 +78,7 @@ async fn build_payload_raw_shellcode_prepends_dllldr_template()
 
     assert_eq!(&artifact.bytes[..2], &[0x55, 0x48], "DllLdr header not prepended");
     assert!(artifact.bytes[2..].starts_with(b"dll"), "DLL bytes not appended after DllLdr header");
-    assert_eq!(artifact.file_name, "demon.x64.bin");
+    assert_eq!(artifact.file_name, "archon.x64.bin");
     assert_eq!(artifact.format, "Windows Raw Shellcode");
     Ok(())
 }
@@ -92,7 +92,7 @@ async fn build_payload_staged_shellcode_cache_hit_skips_compilation()
     let (service, listener, _) = setup_build_fixture(&temp, nasm_ok, gcc_ok)?;
 
     let request = BuildPayloadRequestInfo {
-        agent_type: "Demon".to_owned(),
+        agent_type: "Archon".to_owned(),
         listener: "http".to_owned(),
         arch: "x64".to_owned(),
         format: "Windows Shellcode Staged".to_owned(),

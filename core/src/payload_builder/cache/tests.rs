@@ -30,10 +30,10 @@ fn test_cache_key(hex: &str, ext: &'static str) -> CacheKey {
 fn compute_cache_key_differs_by_architecture() {
     let config_bytes = b"config";
     let key_x64 =
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, config_bytes, None)
+        compute_test_cache_key("archon", Architecture::X64, OutputFormat::Exe, config_bytes, None)
             .expect("unwrap");
     let key_x86 =
-        compute_test_cache_key("demon", Architecture::X86, OutputFormat::Exe, config_bytes, None)
+        compute_test_cache_key("archon", Architecture::X86, OutputFormat::Exe, config_bytes, None)
             .expect("unwrap");
     assert_ne!(key_x64.hex, key_x86.hex, "x64 and x86 must produce different cache keys");
 }
@@ -42,10 +42,10 @@ fn compute_cache_key_differs_by_architecture() {
 fn compute_cache_key_differs_by_format() {
     let config_bytes = b"config";
     let key_exe =
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, config_bytes, None)
+        compute_test_cache_key("archon", Architecture::X64, OutputFormat::Exe, config_bytes, None)
             .expect("unwrap");
     let key_dll =
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Dll, config_bytes, None)
+        compute_test_cache_key("archon", Architecture::X64, OutputFormat::Dll, config_bytes, None)
             .expect("unwrap");
     assert_ne!(key_exe.hex, key_dll.hex, "Exe and Dll must produce different cache keys");
 }
@@ -53,20 +53,21 @@ fn compute_cache_key_differs_by_format() {
 #[test]
 fn compute_cache_key_differs_by_config_bytes() {
     let key_a =
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"config-a", None)
+        compute_test_cache_key("archon", Architecture::X64, OutputFormat::Exe, b"config-a", None)
             .expect("unwrap");
     let key_b =
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"config-b", None)
+        compute_test_cache_key("archon", Architecture::X64, OutputFormat::Exe, b"config-b", None)
             .expect("unwrap");
     assert_ne!(key_a.hex, key_b.hex, "different config bytes must produce different cache keys");
 }
 
 #[test]
 fn compute_cache_key_ext_matches_format() {
-    let key_exe = compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"c", None)
-        .expect("unwrap");
+    let key_exe =
+        compute_test_cache_key("archon", Architecture::X64, OutputFormat::Exe, b"c", None)
+            .expect("unwrap");
     let key_bin =
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Shellcode, b"c", None)
+        compute_test_cache_key("archon", Architecture::X64, OutputFormat::Shellcode, b"c", None)
             .expect("unwrap");
     assert_eq!(key_exe.ext, ".exe");
     assert_eq!(key_bin.ext, ".bin");
@@ -74,9 +75,9 @@ fn compute_cache_key_ext_matches_format() {
 
 #[test]
 fn compute_cache_key_deterministic() {
-    let a = compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"same", None)
+    let a = compute_test_cache_key("archon", Architecture::X64, OutputFormat::Exe, b"same", None)
         .expect("unwrap");
-    let b = compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"same", None)
+    let b = compute_test_cache_key("archon", Architecture::X64, OutputFormat::Exe, b"same", None)
         .expect("unwrap");
     assert_eq!(a.hex, b.hex, "identical inputs must produce the same cache key");
 }
@@ -89,11 +90,16 @@ fn compute_cache_key_differs_by_binary_patch_presence() {
         replace_strings_x86: std::collections::BTreeMap::new(),
     };
     let key_none =
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", None)
+        compute_test_cache_key("archon", Architecture::X64, OutputFormat::Exe, b"cfg", None)
             .expect("unwrap");
-    let key_some =
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch))
-            .expect("unwrap");
+    let key_some = compute_test_cache_key(
+        "archon",
+        Architecture::X64,
+        OutputFormat::Exe,
+        b"cfg",
+        Some(&patch),
+    )
+    .expect("unwrap");
     assert_ne!(
         key_none.hex, key_some.hex,
         "present vs absent binary_patch must produce different cache keys"
@@ -113,7 +119,7 @@ fn compute_cache_key_differs_by_binary_patch_content() {
         replace_strings_x86: std::collections::BTreeMap::new(),
     };
     let key_a = compute_test_cache_key(
-        "demon",
+        "archon",
         Architecture::X64,
         OutputFormat::Exe,
         b"cfg",
@@ -121,7 +127,7 @@ fn compute_cache_key_differs_by_binary_patch_content() {
     )
     .expect("unwrap");
     let key_b = compute_test_cache_key(
-        "demon",
+        "archon",
         Architecture::X64,
         OutputFormat::Exe,
         b"cfg",
@@ -159,7 +165,7 @@ fn compute_cache_key_differs_by_header_fields() {
         replace_strings_x86: std::collections::BTreeMap::new(),
     };
     let key_a = compute_test_cache_key(
-        "demon",
+        "archon",
         Architecture::X64,
         OutputFormat::Exe,
         b"cfg",
@@ -167,7 +173,7 @@ fn compute_cache_key_differs_by_header_fields() {
     )
     .expect("unwrap");
     let key_b = compute_test_cache_key(
-        "demon",
+        "archon",
         Architecture::X64,
         OutputFormat::Exe,
         b"cfg",
@@ -205,7 +211,7 @@ fn compute_cache_key_differs_by_header_compile_time() {
         replace_strings_x86: std::collections::BTreeMap::new(),
     };
     let key_a = compute_test_cache_key(
-        "demon",
+        "archon",
         Architecture::X64,
         OutputFormat::Exe,
         b"cfg",
@@ -213,7 +219,7 @@ fn compute_cache_key_differs_by_header_compile_time() {
     )
     .expect("unwrap");
     let key_b = compute_test_cache_key(
-        "demon",
+        "archon",
         Architecture::X64,
         OutputFormat::Exe,
         b"cfg",
@@ -251,7 +257,7 @@ fn compute_cache_key_differs_by_header_image_size() {
         replace_strings_x86: std::collections::BTreeMap::new(),
     };
     let key_a = compute_test_cache_key(
-        "demon",
+        "archon",
         Architecture::X64,
         OutputFormat::Exe,
         b"cfg",
@@ -259,7 +265,7 @@ fn compute_cache_key_differs_by_header_image_size() {
     )
     .expect("unwrap");
     let key_b = compute_test_cache_key(
-        "demon",
+        "archon",
         Architecture::X64,
         OutputFormat::Exe,
         b"cfg",
@@ -285,7 +291,7 @@ fn compute_cache_key_differs_by_replace_strings_x86() {
         replace_strings_x86: [("old".into(), "new-b".into())].into_iter().collect(),
     };
     let key_a = compute_test_cache_key(
-        "demon",
+        "archon",
         Architecture::X64,
         OutputFormat::Exe,
         b"cfg",
@@ -293,7 +299,7 @@ fn compute_cache_key_differs_by_replace_strings_x86() {
     )
     .expect("unwrap");
     let key_b = compute_test_cache_key(
-        "demon",
+        "archon",
         Architecture::X64,
         OutputFormat::Exe,
         b"cfg",
@@ -321,12 +327,22 @@ fn compute_cache_key_stable_for_identical_binary_patch() {
             .collect(),
         replace_strings_x86: [("e".into(), "f".into())].into_iter().collect(),
     };
-    let key_1 =
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch))
-            .expect("unwrap");
-    let key_2 =
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", Some(&patch))
-            .expect("unwrap");
+    let key_1 = compute_test_cache_key(
+        "archon",
+        Architecture::X64,
+        OutputFormat::Exe,
+        b"cfg",
+        Some(&patch),
+    )
+    .expect("unwrap");
+    let key_2 = compute_test_cache_key(
+        "archon",
+        Architecture::X64,
+        OutputFormat::Exe,
+        b"cfg",
+        Some(&patch),
+    )
+    .expect("unwrap");
     assert_eq!(
         key_1.hex, key_2.hex,
         "identical binary_patch configs must produce identical cache keys"
@@ -347,22 +363,22 @@ fn compute_cache_key_all_dimensions_distinct() {
     // Generate keys varying exactly one dimension at a time from a baseline.
     let keys: Vec<String> = vec![
         // baseline
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, config, None)
+        compute_test_cache_key("archon", Architecture::X64, OutputFormat::Exe, config, None)
             .expect("unwrap")
             .hex,
         // vary arch
-        compute_test_cache_key("demon", Architecture::X86, OutputFormat::Exe, config, None)
+        compute_test_cache_key("archon", Architecture::X86, OutputFormat::Exe, config, None)
             .expect("unwrap")
             .hex,
         // vary format
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Dll, config, None)
+        compute_test_cache_key("archon", Architecture::X64, OutputFormat::Dll, config, None)
             .expect("unwrap")
             .hex,
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::ServiceExe, config, None)
+        compute_test_cache_key("archon", Architecture::X64, OutputFormat::ServiceExe, config, None)
             .expect("unwrap")
             .hex,
         compute_test_cache_key(
-            "demon",
+            "archon",
             Architecture::X64,
             OutputFormat::ReflectiveDll,
             config,
@@ -370,11 +386,11 @@ fn compute_cache_key_all_dimensions_distinct() {
         )
         .expect("unwrap")
         .hex,
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Shellcode, config, None)
+        compute_test_cache_key("archon", Architecture::X64, OutputFormat::Shellcode, config, None)
             .expect("unwrap")
             .hex,
         compute_test_cache_key(
-            "demon",
+            "archon",
             Architecture::X64,
             OutputFormat::StagedShellcode,
             config,
@@ -383,7 +399,7 @@ fn compute_cache_key_all_dimensions_distinct() {
         .expect("unwrap")
         .hex,
         compute_test_cache_key(
-            "demon",
+            "archon",
             Architecture::X64,
             OutputFormat::RawShellcode,
             config,
@@ -392,13 +408,19 @@ fn compute_cache_key_all_dimensions_distinct() {
         .expect("unwrap")
         .hex,
         // vary config bytes
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"other", None)
+        compute_test_cache_key("archon", Architecture::X64, OutputFormat::Exe, b"other", None)
             .expect("unwrap")
             .hex,
         // vary binary_patch
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, config, Some(&patch))
-            .expect("unwrap")
-            .hex,
+        compute_test_cache_key(
+            "archon",
+            Architecture::X64,
+            OutputFormat::Exe,
+            config,
+            Some(&patch),
+        )
+        .expect("unwrap")
+        .hex,
     ];
 
     let unique: HashSet<&str> = keys.iter().map(|s| s.as_str()).collect();
@@ -414,15 +436,15 @@ fn compute_cache_key_all_dimensions_distinct() {
 #[test]
 fn compute_cache_key_differs_by_agent_name() {
     let config_bytes = b"config";
-    let key_demon =
-        compute_test_cache_key("demon", Architecture::X64, OutputFormat::Exe, config_bytes, None)
-            .expect("unwrap");
     let key_archon =
         compute_test_cache_key("archon", Architecture::X64, OutputFormat::Exe, config_bytes, None)
             .expect("unwrap");
+    let key_specter =
+        compute_test_cache_key("specter", Architecture::X64, OutputFormat::Exe, config_bytes, None)
+            .expect("unwrap");
     assert_ne!(
-        key_demon.hex, key_archon.hex,
-        "demon and archon must produce different cache keys for identical other inputs"
+        key_archon.hex, key_specter.hex,
+        "archon and specter must produce different cache keys for identical other inputs"
     );
 }
 
@@ -772,10 +794,10 @@ fn file_fingerprint_changes_with_content() {
 #[test]
 fn compute_cache_key_differs_by_source_fingerprint() {
     let key_a =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", None, "fp-a")
+        compute_cache_key("archon", Architecture::X64, OutputFormat::Exe, b"cfg", None, "fp-a")
             .expect("unwrap");
     let key_b =
-        compute_cache_key("demon", Architecture::X64, OutputFormat::Exe, b"cfg", None, "fp-b")
+        compute_cache_key("archon", Architecture::X64, OutputFormat::Exe, b"cfg", None, "fp-b")
             .expect("unwrap");
     assert_ne!(key_a.hex, key_b.hex, "源码指纹变化后缓存键必须变化");
 }

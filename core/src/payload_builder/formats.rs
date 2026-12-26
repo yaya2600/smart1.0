@@ -15,11 +15,11 @@ pub(super) enum OutputFormat {
     Dll,
     ReflectiveDll,
     Shellcode,
-    /// Small HTTP(S) downloader EXE that fetches and executes the Demon
+    /// Small HTTP(S) downloader EXE that fetches and executes the Archon
     /// shellcode payload at run time rather than embedding it directly.
     StagedShellcode,
     /// Position-independent shellcode produced by prepending `DllLdr.x64.bin`
-    /// to the Demon DLL (x64 only; the DllLdr binary has no x86 counterpart).
+    /// to the Archon DLL (x64 only; the DllLdr binary has no x86 counterpart).
     RawShellcode,
 }
 

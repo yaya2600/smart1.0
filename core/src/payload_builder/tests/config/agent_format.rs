@@ -32,7 +32,7 @@ fn http_listener_for_tail() -> ListenerConfig {
     }))
 }
 
-// ── Agent format matrix: archon vs demon binary differences ──────────
+// ── Archon binary config layout assertions ───────────────────────────
 
 #[test]
 fn pack_config_heap_enc_false_is_packed_as_zero() -> Result<(), Box<dyn std::error::Error>> {
@@ -51,7 +51,7 @@ fn pack_config_heap_enc_false_is_packed_as_zero() -> Result<(), Box<dyn std::err
     let listener = http_listener_for_tail();
 
     // HeapEnc is Archon-only — use "archon" to verify the explicit-false case.
-    let bytes = pack_config(&listener, &config, "archon")?;
+    let bytes = pack_config(&listener, &config)?;
     let mut cursor = bytes.as_slice();
     assert_eq!(read_u32(&mut cursor)?, 5);
     assert_eq!(read_u32(&mut cursor)?, 0);
@@ -90,7 +90,7 @@ fn pack_config_job_execution_threadpool_is_packed_as_one() -> Result<(), Box<dyn
         }
     }))?;
     let listener = http_listener_for_tail();
-    let bytes = pack_config(&listener, &config, "archon")?;
+    let bytes = pack_config(&listener, &config)?;
     let mut cursor = bytes.as_slice();
     // skip sleep, jitter, alloc, execute, spawn64, spawn32, technique, bypass, stackspoof,
     // proxyloading, syscall, amsi, heapenc
@@ -127,7 +127,7 @@ fn pack_config_stomp_dll_is_packed_as_wstring() -> Result<(), Box<dyn std::error
         }
     }))?;
     let listener = http_listener_for_tail();
-    let bytes = pack_config(&listener, &config, "archon")?;
+    let bytes = pack_config(&listener, &config)?;
     let mut cursor = bytes.as_slice();
     read_u32(&mut cursor)?; // sleep
     read_u32(&mut cursor)?; // jitter
@@ -148,11 +148,12 @@ fn pack_config_stomp_dll_is_packed_as_wstring() -> Result<(), Box<dyn std::error
 }
 
 #[test]
-fn pack_config_demon_excludes_archon_only_fields() -> Result<(), Box<dyn std::error::Error>> {
-    // Demon blobs must NOT include HeapEnc, JobExecution, or StompDll, even
-    // when those keys are present in the config map.  After AmsiEtwPatch, the
-    // next field must be the HTTP listener kill date — the frozen Demon agent
-    // does not read any Archon-only fields.
+fn pack_config_writes_explicit_archon_only_field_values() -> Result<(), Box<dyn std::error::Error>>
+{
+    // The C/ASM pipeline only serves Archon, so HeapEnc, JobExecution, and
+    // StompDll are always part of the binary layout.  Explicit request values
+    // must be serialised at the positions right after AmsiEtwPatch, followed
+    // by the HTTP listener kill date.
     let config = serde_json::from_value::<Map<String, Value>>(json!({
         "Sleep": "5",
         "Jitter": "0",
@@ -168,7 +169,7 @@ fn pack_config_demon_excludes_archon_only_fields() -> Result<(), Box<dyn std::er
         }
     }))?;
     let listener = http_listener_for_tail();
-    let bytes = pack_config(&listener, &config, "demon")?;
+    let bytes = pack_config(&listener, &config)?;
     let mut cursor = bytes.as_slice();
     read_u32(&mut cursor)?; // sleep
     read_u32(&mut cursor)?; // jitter
@@ -182,9 +183,10 @@ fn pack_config_demon_excludes_archon_only_fields() -> Result<(), Box<dyn std::er
     read_u32(&mut cursor)?; // ProxyLoading
     read_u32(&mut cursor)?; // SysIndirect
     read_u32(&mut cursor)?; // AmsiEtwPatch
-    // 紧接 AmsiEtwPatch 的必须是 HTTP 监听器的 KillDate(u64)。
-    // 若 HeapEnc/JobExecution/StompDll 泄漏进来，这里读到的 u64 不可能为 0。
-    assert_eq!(read_u64(&mut cursor)?, 0, "demon blob leaked Archon-only fields");
+    assert_eq!(read_u32(&mut cursor)?, 1, "HeapEnc=true must be packed as 1");
+    assert_eq!(read_u32(&mut cursor)?, 1, "JobExecution=threadpool must be packed as 1");
+    assert_eq!(read_wstring(&mut cursor)?, "WINMM.DLL");
+    assert_eq!(read_u64(&mut cursor)?, 0); // KillDate
     assert_eq!(read_u32(&mut cursor)?, 0); // WorkingHours
     Ok(())
 }

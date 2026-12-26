@@ -5,8 +5,8 @@ async fn build_payload_uses_toolchain_and_returns_compiled_bytes()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = TempDir::new()?;
     let bin_dir = temp.path().join("bin");
-    let source_root = temp.path().join("agent/demon");
-    let shellcode_root = temp.path().join("agent/demon/payloads");
+    let source_root = temp.path().join("agent/archon");
+    let shellcode_root = temp.path().join("agent/archon/payloads");
     let cache_dir = temp.path().join("payload-cache");
     std::fs::create_dir_all(&bin_dir)?;
     std::fs::create_dir_all(source_root.join("src/core"))?;
@@ -47,7 +47,6 @@ async fn build_payload_uses_toolchain_and_returns_compiled_bytes()
             nasm_version: unknown_version,
         },
         source_root,
-        temp.path().join("agent/archon"),
         shellcode_root.join("Shellcode.x64.bin"),
         shellcode_root.join("Shellcode.x86.bin"),
         shellcode_root.join("DllLdr.x64.bin"),
@@ -75,7 +74,7 @@ async fn build_payload_uses_toolchain_and_returns_compiled_bytes()
         cache_dir,
     );
     let request = BuildPayloadRequestInfo {
-        agent_type: "Demon".to_owned(),
+        agent_type: "Archon".to_owned(),
         listener: "http".to_owned(),
         arch: "x64".to_owned(),
         format: "Windows Exe".to_owned(),
@@ -112,7 +111,7 @@ async fn build_payload_uses_toolchain_and_returns_compiled_bytes()
         .build_payload(&listener, &request, None, |message| messages.push(message.message))
         .await?;
     assert!(artifact.bytes.starts_with(b"payload"), "artifact must start with compiled payload");
-    assert_eq!(artifact.file_name, "demon.x64.exe");
+    assert_eq!(artifact.file_name, "archon.x64.exe");
     assert!(messages.iter().any(|line| line.contains("nasm-ok")));
     assert!(messages.iter().any(|line| line.contains("gcc-ok")));
     Ok(())
@@ -124,8 +123,8 @@ async fn build_payload_x86_uses_x86_compiler_and_win32_nasm_format()
     let temp = TempDir::new()?;
     let bin_dir = temp.path().join("bin");
     let cache_dir = temp.path().join("payload-cache");
-    let source_root = temp.path().join("agent/demon");
-    let shellcode_root = temp.path().join("agent/demon/payloads");
+    let source_root = temp.path().join("agent/archon");
+    let shellcode_root = temp.path().join("agent/archon/payloads");
     let nasm_args = temp.path().join("nasm.args");
     let gcc_x64_args = temp.path().join("gcc-x64.args");
     let gcc_x86_args = temp.path().join("gcc-x86.args");
@@ -174,7 +173,6 @@ async fn build_payload_x86_uses_x86_compiler_and_win32_nasm_format()
             nasm_version: unknown_version,
         },
         source_root,
-        temp.path().join("agent/archon"),
         shellcode_root.join("Shellcode.x64.bin"),
         shellcode_root.join("Shellcode.x86.bin"),
         shellcode_root.join("DllLdr.x64.bin"),
@@ -202,7 +200,7 @@ async fn build_payload_x86_uses_x86_compiler_and_win32_nasm_format()
         cache_dir,
     );
     let request = BuildPayloadRequestInfo {
-        agent_type: "Demon".to_owned(),
+        agent_type: "Archon".to_owned(),
         listener: "http".to_owned(),
         arch: "x86".to_owned(),
         format: "Windows Exe".to_owned(),
@@ -240,7 +238,7 @@ async fn build_payload_x86_uses_x86_compiler_and_win32_nasm_format()
         artifact.bytes.starts_with(b"payload-x86"),
         "artifact must start with compiled payload"
     );
-    assert_eq!(artifact.file_name, "demon.x86.exe");
+    assert_eq!(artifact.file_name, "archon.x86.exe");
     assert!(std::fs::read_to_string(&gcc_x64_args).is_err());
     let gcc_x86_args = std::fs::read_to_string(&gcc_x86_args)?;
     assert!(gcc_x86_args.contains("src/main/MainExe.c"));

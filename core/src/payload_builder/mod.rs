@@ -1,24 +1,23 @@
-//! Havoc-compatible Demon payload compilation support.
+//! Archon C/ASM payload compilation support, plus Specter/Phantom Rust agent builds.
 
+mod agent_config;
+mod archon_pipeline;
 mod build_defs;
 mod cache;
 mod compiler;
 mod config_values;
-mod demon;
-mod demon_config;
 pub mod ecdh;
 mod formats;
 mod pe_patch;
 pub mod rust_agent;
 mod toolchain;
 
+use agent_config::{
+    merged_request_config, pack_config, rust_agent_build_config, validate_rust_agent_amsi_etw,
+};
 pub use cache::PayloadCache;
 use cache::{compute_cache_key, source_fingerprint};
 pub use compiler::parse_compiler_diagnostic;
-use demon_config::{
-    demon_config_for_rust_agent_build, merged_request_config, pack_config,
-    validate_rust_agent_amsi_etw,
-};
 use formats::{Architecture, OutputFormat};
 pub use toolchain::ToolchainVersion;
 use toolchain::{
@@ -259,7 +258,7 @@ fn cargo_artifact_triple(target_triple: &str) -> &str {
     }
 }
 
-/// Incremental console output emitted while building a Demon payload.
+/// Incremental console output emitted while building an Archon payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildProgress {
     /// Havoc-style message severity label.
@@ -268,7 +267,7 @@ pub struct BuildProgress {
     pub message: String,
 }
 
-/// Compiled Demon payload bytes and metadata.
+/// Compiled payload bytes and metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayloadArtifact {
     /// Final payload bytes returned to the operator.
@@ -284,7 +283,7 @@ pub struct PayloadArtifact {
     pub export_name: Option<String>,
 }
 
-/// Errors returned by the Demon payload builder.
+/// Errors returned by the payload builder.
 #[derive(Debug, Error)]
 pub enum PayloadBuildError {
     /// A required compiler, source tree, or template file is unavailable.
@@ -352,7 +351,7 @@ fn format_stderr_preview(stderr_tail: &[String]) -> String {
     }
 }
 
-/// Teamserver service responsible for compiling Havoc-compatible Demon payloads.
+/// Teamserver service responsible for compiling payloads for all supported agents.
 #[derive(Clone, Debug)]
 pub struct PayloadBuilderService {
     pub(crate) inner: Arc<PayloadBuilderInner>,
@@ -360,17 +359,16 @@ pub struct PayloadBuilderService {
 
 /// Per-request agent identity passed through the private build pipeline.
 struct AgentBuildContext<'a> {
-    /// Lowercase agent name used in output file names (e.g. `"demon"`, `"archon"`).
+    /// Lowercase agent name used in output file names (currently only `"archon"`).
     name: &'a str,
-    /// Root of the agent C/ASM source tree to compile.
+    /// Root of the Archon C/ASM source tree to compile.
     source_root: &'a Path,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct PayloadBuilderInner {
     toolchain: Toolchain,
-    source_root: PathBuf,
-    /// Source root for the Archon agent fork — points at `agent/archon/`.
+    /// Source root for the Archon agent — points at `agent/archon/`.
     archon_source_root: PathBuf,
     /// Source root for the Phantom Rust agent — points at `agent/phantom/`.
     phantom_source_root: PathBuf,
@@ -379,7 +377,7 @@ pub(crate) struct PayloadBuilderInner {
     shellcode_x64_template: PathBuf,
     shellcode_x86_template: PathBuf,
     /// Pre-compiled DllLdr position-independent loader (x64 only).
-    /// Prepended to the Demon DLL to produce the Raw Shellcode format.
+    /// Prepended to the Archon DLL to produce the Raw Shellcode format.
     dllldr_x64_template: PathBuf,
     /// C source template compiled standalone for the Staged Shellcode format.
     stager_template: PathBuf,
@@ -468,10 +466,9 @@ impl PayloadBuilderService {
             nasm_version,
         };
 
-        let source_root = repo_root.join("agent/demon");
         let archon_source_root = repo_root.join("agent/archon");
         // Shellcode / DllLdr 模板已独立沉淀到 payloads/templates/，
-        // Archon 构建不再依赖 agent/demon/ 目录。
+        // Archon 构建不再依赖任何外部 agent 源目录。
         let shellcode_x64_template = repo_root.join("payloads/templates/Shellcode.x64.bin");
         let shellcode_x86_template = repo_root.join("payloads/templates/Shellcode.x86.bin");
         let dllldr_x64_template = repo_root.join("payloads/templates/DllLdr.x64.bin");
@@ -502,7 +499,6 @@ impl PayloadBuilderService {
         Ok(Self {
             inner: Arc::new(PayloadBuilderInner {
                 toolchain,
-                source_root,
                 archon_source_root,
                 phantom_source_root,
                 specter_source_root,
@@ -518,17 +514,16 @@ impl PayloadBuilderService {
         })
     }
 
-    /// Compile a Demon payload for `listener` using the operator `request`.
+    /// Build a payload artifact for `listener` using the operator `request`.
     ///
     /// If a cached artifact exists for the same inputs, the compilation is
     /// skipped and the cached bytes are returned immediately.
-    /// Build a payload artifact for the given listener and request.
     ///
     /// `ecdh_pub_key` — X25519 public key to embed in Archon builds targeting
     /// non-legacy listeners.  When `Some`, the compiler receives
     /// `-DARCHON_ECDH_MODE` and `-DARCHON_LISTENER_PUBKEY={…}` so the agent
     /// performs ECDH instead of sending the AES session key in plaintext.
-    /// Ignored for Demon, Phantom, and Specter builds.
+    /// Ignored for Phantom and Specter builds.
     pub async fn build_payload<F>(
         &self,
         listener: &ListenerConfig,
@@ -555,7 +550,7 @@ impl PayloadBuilderService {
             "Phantom" => {
                 let merged =
                     merged_request_config(&request.config, "phantom", &self.inner.default_demon)?;
-                let demon = demon_config_for_rust_agent_build(&merged, &self.inner.default_demon)?;
+                let demon = rust_agent_build_config(&merged, &self.inner.default_demon)?;
                 // Phantom 目标平台固定 x86_64 Linux，但链接方式按构建主机区分：
                 // Linux 主机直接用系统 cargo 编译 glibc 目标；其它主机用 zig
                 // 交叉链接到 glibc 2.17 动态 ELF（不用 musl 静态版，否则 dlopen
@@ -577,7 +572,7 @@ impl PayloadBuilderService {
             "Specter" => {
                 let merged =
                     merged_request_config(&request.config, "specter", &self.inner.default_demon)?;
-                let demon = demon_config_for_rust_agent_build(&merged, &self.inner.default_demon)?;
+                let demon = rust_agent_build_config(&merged, &self.inner.default_demon)?;
                 // Specter 构建期固定 hwbp，运行期硬件断点装不上会自动降级补丁；
                 // 这里保留守卫调用，防止将来某个 Rust agent 缺模式时悄悄编出假载荷。
                 validate_rust_agent_amsi_etw("specter", &demon)?;
@@ -598,7 +593,6 @@ impl PayloadBuilderService {
         }
 
         let (agent_name, source_root) = match agent_type {
-            "Demon" => ("demon", &self.inner.source_root),
             "Archon" => {
                 if !self.inner.archon_source_root.exists() {
                     return Err(PayloadBuildError::ToolchainUnavailable {
@@ -620,7 +614,7 @@ impl PayloadBuilderService {
         let architecture = Architecture::parse(&request.arch)?;
         let format = OutputFormat::parse(&request.format)?;
 
-        // The staged shellcode stager does not embed a Demon config — it only
+        // The staged shellcode stager does not embed an Archon config — it only
         // needs the listener connection parameters.  Route it to a
         // separate fast path that bypasses pack_config entirely.
         if format == OutputFormat::StagedShellcode {
@@ -633,8 +627,8 @@ impl PayloadBuilderService {
 
         // Compute the packed config bytes that will be embedded in the compiled
         // binary. Using these as part of the cache key ensures that any change
-        // to the listener or demon configuration produces a distinct cache entry.
-        let config_bytes = pack_config(listener, &config, agent_name)?;
+        // to the listener or agent configuration produces a distinct cache entry.
+        let config_bytes = pack_config(listener, &config)?;
 
         // Archon 的 magic 已改为由构建输入确定性派生（见 build_defs::archon），
         // 同一份配置总是编出同样的字节，因此 EXE / Service EXE / Shellcode /
@@ -649,7 +643,7 @@ impl PayloadBuilderService {
         // 源码指纹参与缓存键：只改 agent 源码、不动版本号时键也必须变化，
         // 否则会命中上一次的产物，让回归测试测到旧包。源码树只有几 MB，
         // 每次请求遍历一次的代价远小于一次误判。
-        let source_fp = source_fingerprint(source_root)?;
+        let source_fp = source_fingerprint(&self.inner.archon_source_root)?;
         tracing::debug!(
             agent = agent_name,
             fingerprint = %source_fp,
@@ -761,7 +755,6 @@ impl PayloadBuilderService {
                     nasm: PathBuf::from("/nonexistent/nasm"),
                     nasm_version: unknown_version,
                 },
-                source_root: root.join("agent/demon"),
                 archon_source_root: PathBuf::from("/nonexistent/agent/archon"),
                 phantom_source_root: PathBuf::from("/nonexistent/agent/phantom"),
                 specter_source_root: PathBuf::from("/nonexistent/agent/specter"),
@@ -799,7 +792,6 @@ impl PayloadBuilderService {
     #[allow(clippy::too_many_arguments)]
     fn with_paths_for_tests(
         toolchain: Toolchain,
-        source_root: PathBuf,
         archon_source_root: PathBuf,
         shellcode_x64_template: PathBuf,
         shellcode_x86_template: PathBuf,
@@ -812,7 +804,6 @@ impl PayloadBuilderService {
         Self {
             inner: Arc::new(PayloadBuilderInner {
                 toolchain,
-                source_root,
                 archon_source_root,
                 phantom_source_root: PathBuf::from("/nonexistent/agent/phantom"),
                 specter_source_root: PathBuf::from("/nonexistent/agent/specter"),

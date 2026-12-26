@@ -12,7 +12,7 @@ use red_cell_common::config::BinaryConfig;
 
 use super::formats::{Architecture, OutputFormat};
 
-/// Content-addressed on-disk cache for compiled Demon payload artifacts.
+/// Content-addressed on-disk cache for compiled payload artifacts.
 ///
 /// Cache entries live at `<cache_dir>/<sha256_hex>.<ext>` and are keyed by a
 /// SHA-256 hash that covers the teamserver version, target architecture, output
@@ -140,7 +140,7 @@ pub(super) struct CacheKey {
 ///
 /// The hash covers every input that determines the compiled output:
 /// - Teamserver version (from `CARGO_PKG_VERSION`)
-/// - Agent variant name (e.g. `"demon"`, `"archon"`) — ensures that builds
+/// - Agent variant name (e.g. `"archon"`, `"specter"`, `"phantom"`) — ensures that builds
 ///   for different agent types never collide even when all other inputs match
 /// - Target architecture
 /// - Output format

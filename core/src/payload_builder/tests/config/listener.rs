@@ -53,7 +53,7 @@ fn pack_config_matches_expected_http_layout() -> Result<(), Box<dyn std::error::
         suppress_opsec_warnings: true,
     }));
 
-    let bytes = pack_config(&listener, &config, "demon")?;
+    let bytes = pack_config(&listener, &config)?;
     let mut cursor = bytes.as_slice();
     assert_eq!(read_u32(&mut cursor)?, 5);
     assert_eq!(read_u32(&mut cursor)?, 15);
@@ -67,7 +67,9 @@ fn pack_config_matches_expected_http_layout() -> Result<(), Box<dyn std::error::
     assert_eq!(read_u32(&mut cursor)?, 2);
     assert_eq!(read_u32(&mut cursor)?, 1);
     assert_eq!(read_u32(&mut cursor)?, 1);
-    // HeapEnc, JobExecution, StompDll are Archon-only — absent for demon builds
+    assert_eq!(read_u32(&mut cursor)?, 1); // HeapEnc (default true)
+    assert_eq!(read_u32(&mut cursor)?, 0); // JobExecution (default thread)
+    assert_eq!(read_wstring(&mut cursor)?, ""); // StompDll (default auto)
     assert_eq!(read_u64(&mut cursor)?, 1234);
     assert_eq!(read_u32(&mut cursor)?, 5_243_968);
     assert_eq!(read_wstring(&mut cursor)?, "POST");
@@ -133,7 +135,7 @@ fn pack_config_http_without_proxy_ends_after_disabled_proxy_flag()
         suppress_opsec_warnings: true,
     }));
 
-    let bytes = pack_config(&listener, &config, "demon")?;
+    let bytes = pack_config(&listener, &config)?;
     let mut cursor = bytes.as_slice();
     assert_eq!(read_u32(&mut cursor)?, 5);
     assert_eq!(read_u32(&mut cursor)?, 0);
@@ -147,9 +149,11 @@ fn pack_config_http_without_proxy_ends_after_disabled_proxy_flag()
     assert_eq!(read_u32(&mut cursor)?, 0);
     assert_eq!(read_u32(&mut cursor)?, 0);
     assert_eq!(read_u32(&mut cursor)?, 0);
-    // HeapEnc, JobExecution, StompDll are Archon-only — absent for demon builds
-    assert_eq!(read_u64(&mut cursor)?, 0);
-    assert_eq!(read_u32(&mut cursor)?, 0);
+    assert_eq!(read_u32(&mut cursor)?, 1); // HeapEnc (default true)
+    assert_eq!(read_u32(&mut cursor)?, 0); // JobExecution (default thread)
+    assert_eq!(read_wstring(&mut cursor)?, ""); // StompDll (default auto)
+    assert_eq!(read_u64(&mut cursor)?, 0); // KillDate
+    assert_eq!(read_u32(&mut cursor)?, 0); // WorkingHours
     assert_eq!(read_wstring(&mut cursor)?, "POST");
     assert_eq!(read_u32(&mut cursor)?, 0);
     assert_eq!(read_u32(&mut cursor)?, 1);
@@ -174,7 +178,7 @@ fn pack_config_http_without_proxy_ends_after_disabled_proxy_flag()
 #[test]
 fn pack_config_accepts_post_method() -> Result<(), Box<dyn std::error::Error>> {
     let listener = http_listener_with_method(Some("POST"));
-    pack_config(&listener, &minimal_config_json(), "demon").expect("POST should be accepted");
+    pack_config(&listener, &minimal_config_json()).expect("POST should be accepted");
     Ok(())
 }
 
@@ -182,12 +186,11 @@ fn pack_config_accepts_post_method() -> Result<(), Box<dyn std::error::Error>> {
 fn pack_config_accepts_post_method_case_insensitive() -> Result<(), Box<dyn std::error::Error>> {
     let canonical = {
         let listener = http_listener_with_method(Some("POST"));
-        pack_config(&listener, &minimal_config_json(), "demon").expect("POST should be accepted")
+        pack_config(&listener, &minimal_config_json()).expect("POST should be accepted")
     };
     let normalised = {
         let listener = http_listener_with_method(Some("post"));
-        pack_config(&listener, &minimal_config_json(), "demon")
-            .expect("lowercase post should be accepted")
+        pack_config(&listener, &minimal_config_json()).expect("lowercase post should be accepted")
     };
     assert_eq!(
         canonical, normalised,
@@ -199,10 +202,9 @@ fn pack_config_accepts_post_method_case_insensitive() -> Result<(), Box<dyn std:
 #[test]
 fn pack_config_method_none_defaults_to_post() -> Result<(), Box<dyn std::error::Error>> {
     // Producing a config with method=None should yield the same bytes as method=Some("POST").
-    let bytes_default =
-        pack_config(&http_listener_with_method(None), &minimal_config_json(), "demon")?;
+    let bytes_default = pack_config(&http_listener_with_method(None), &minimal_config_json())?;
     let bytes_explicit =
-        pack_config(&http_listener_with_method(Some("POST")), &minimal_config_json(), "demon")?;
+        pack_config(&http_listener_with_method(Some("POST")), &minimal_config_json())?;
     assert_eq!(bytes_default, bytes_explicit);
     Ok(())
 }
@@ -213,9 +215,8 @@ fn pack_config_method_none_defaults_to_post() -> Result<(), Box<dyn std::error::
 fn pack_config_ja3_randomize_defaults_to_true_for_https() -> Result<(), Box<dyn std::error::Error>>
 {
     // When ja3_randomize is None and the listener is HTTPS, the emitted flag must be 1.
-    let bytes_none = pack_config(&https_listener_with_ja3(None), &minimal_config_json(), "demon")?;
-    let bytes_true =
-        pack_config(&https_listener_with_ja3(Some(true)), &minimal_config_json(), "demon")?;
+    let bytes_none = pack_config(&https_listener_with_ja3(None), &minimal_config_json())?;
+    let bytes_true = pack_config(&https_listener_with_ja3(Some(true)), &minimal_config_json())?;
     assert_eq!(
         bytes_none, bytes_true,
         "None should produce the same bytes as Some(true) for HTTPS"
@@ -227,10 +228,8 @@ fn pack_config_ja3_randomize_defaults_to_true_for_https() -> Result<(), Box<dyn 
 fn pack_config_ja3_randomize_explicit_false_disables_for_https()
 -> Result<(), Box<dyn std::error::Error>> {
     // An explicit Some(false) must override the HTTPS default and emit 0.
-    let bytes_false =
-        pack_config(&https_listener_with_ja3(Some(false)), &minimal_config_json(), "demon")?;
-    let bytes_true =
-        pack_config(&https_listener_with_ja3(Some(true)), &minimal_config_json(), "demon")?;
+    let bytes_false = pack_config(&https_listener_with_ja3(Some(false)), &minimal_config_json())?;
+    let bytes_true = pack_config(&https_listener_with_ja3(Some(true)), &minimal_config_json())?;
     assert_ne!(
         bytes_false, bytes_true,
         "Some(false) and Some(true) should produce different bytes"
@@ -292,8 +291,8 @@ fn pack_config_ja3_randomize_defaults_to_false_for_plain_http()
         doh_provider: None,
         suppress_opsec_warnings: true,
     }));
-    let bytes_none = pack_config(&http_none, &minimal_config_json(), "demon")?;
-    let bytes_false = pack_config(&http_false, &minimal_config_json(), "demon")?;
+    let bytes_none = pack_config(&http_none, &minimal_config_json())?;
+    let bytes_false = pack_config(&http_false, &minimal_config_json())?;
     assert_eq!(bytes_none, bytes_false, "None on plain HTTP should equal Some(false)");
     Ok(())
 }
@@ -356,7 +355,7 @@ fn pack_http_listener_packs_doh_domain_and_provider_cloudflare()
         doh_provider: Some("cloudflare".to_owned()),
         suppress_opsec_warnings: true,
     }));
-    let bytes = pack_config(&listener, &minimal_config_json(), "demon")?;
+    let bytes = pack_config(&listener, &minimal_config_json())?;
     let mut cursor = bytes.as_slice();
     // Skip to the DoH fields: consume all preceding fields.
     // Sleep, Jitter, Alloc, Execute, Spawn64, Spawn32, SleepTech, SleepJmp,
@@ -373,7 +372,9 @@ fn pack_http_listener_packs_doh_domain_and_provider_cloudflare()
     read_u32(&mut cursor)?; // ProxyLoading
     read_u32(&mut cursor)?; // SysIndirect
     read_u32(&mut cursor)?; // AmsiEtwPatch
-    // HeapEnc, JobExecution, StompDll are Archon-only — absent for demon builds
+    read_u32(&mut cursor)?; // HeapEnc (default true)
+    read_u32(&mut cursor)?; // JobExecution (default thread)
+    read_wstring(&mut cursor)?; // StompDll (default auto)
     // HTTP-transport fields
     read_u64(&mut cursor)?; // KillDate
     read_u32(&mut cursor)?; // WorkingHours
@@ -424,7 +425,7 @@ fn pack_http_listener_packs_doh_provider_google() -> Result<(), Box<dyn std::err
         doh_provider: Some("google".to_owned()),
         suppress_opsec_warnings: true,
     }));
-    let with_google = pack_config(&listener, &minimal_config_json(), "demon")?;
+    let with_google = pack_config(&listener, &minimal_config_json())?;
     // Verify the last 4 bytes (provider) are 1 = Google.
     let provider =
         u32::from_le_bytes(with_google[with_google.len() - 4..].try_into().expect("last 4 bytes"));
@@ -482,14 +483,14 @@ fn assert_common_fields_consumed(bytes: &[u8], cursor: &[u8]) {
 ///
 /// The Archon agent reads a `u32` at this exact byte offset to determine
 /// whether to encrypt the heap during sleep.  A wrong value (0 instead of 1,
-/// or shifted by 4+ bytes due to a missing Demon-only field) would silently
+/// or shifted by 4+ bytes due to a missing field) would silently
 /// disable HeapEnc or crash with a bad field read.
 #[test]
 fn pack_config_archon_heap_enc_true_written_as_one_at_archon_only_offset()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut config = minimal_config_json();
     config.insert("HeapEnc".to_owned(), Value::Bool(true));
-    let bytes = pack_config(&http_listener_with_method(None), &config, "archon")?;
+    let bytes = pack_config(&http_listener_with_method(None), &config)?;
     let mut cursor = bytes.as_slice();
 
     skip_common_pre_archon_fields(&mut cursor)?;
@@ -518,7 +519,7 @@ fn pack_config_archon_heap_enc_false_written_as_zero_at_archon_only_offset()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut config = minimal_config_json();
     config.insert("HeapEnc".to_owned(), Value::Bool(false));
-    let bytes = pack_config(&http_listener_with_method(None), &config, "archon")?;
+    let bytes = pack_config(&http_listener_with_method(None), &config)?;
     let mut cursor = bytes.as_slice();
 
     skip_common_pre_archon_fields(&mut cursor)?;

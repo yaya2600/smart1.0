@@ -66,33 +66,33 @@ async fn build_payload_cache_miss_on_different_architecture()
 }
 
 #[tokio::test]
-async fn build_payload_demon_and_archon_do_not_share_cache()
+async fn build_payload_rejects_legacy_demon_agent_type_instead_of_cache_hit()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = TempDir::new()?;
     let nasm_ok = StubBehaviour::nasm_ok();
-    let gcc_demon = StubBehaviour::args_capture(std::path::Path::new(""), "demon-bytes");
+    let gcc_ok = StubBehaviour::args_capture(std::path::Path::new(""), "archon-bytes");
 
-    let (service, listener, demon_request) = setup_build_fixture(&temp, nasm_ok, gcc_demon)?;
+    let (service, listener, archon_request) = setup_build_fixture(&temp, nasm_ok, gcc_ok)?;
 
-    let demon_artifact = service.build_payload(&listener, &demon_request, None, |_| {}).await?;
+    let archon_artifact = service.build_payload(&listener, &archon_request, None, |_| {}).await?;
     assert!(
-        demon_artifact.bytes.starts_with(b"demon-bytes"),
+        archon_artifact.bytes.starts_with(b"archon-bytes"),
         "artifact must start with compiled payload"
     );
 
-    write_archon_source_tree(&temp)?;
-
-    let archon_request =
-        BuildPayloadRequestInfo { agent_type: "Archon".to_owned(), ..demon_request.clone() };
-
-    let mut hit_messages = Vec::new();
-    let _ = service
-        .build_payload(&listener, &archon_request, None, |m| hit_messages.push(m.message.clone()))
-        .await;
-
+    let legacy_request =
+        BuildPayloadRequestInfo { agent_type: "Demon".to_owned(), ..archon_request.clone() };
+    let error = service
+        .build_payload(&listener, &legacy_request, None, |_| {})
+        .await
+        .expect_err("Demon must no longer be a supported agent type");
     assert!(
-        !hit_messages.iter().any(|m| m.contains("cache hit")),
-        "Archon build must not hit the Demon cache entry; messages: {hit_messages:?}"
+        matches!(
+            &error,
+            PayloadBuildError::InvalidRequest { message }
+                if message.contains("unsupported agent type `Demon`")
+        ),
+        "expected unsupported agent type rejection, got {error:?}"
     );
     Ok(())
 }

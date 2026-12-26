@@ -5,7 +5,7 @@ use crate::database::Database;
 
 /// 为 Archon / Phantom / Specter 载荷返回需要注入的监听器 X25519 公钥。
 ///
-/// 所有 HTTP(S) 监听器统一启用 ECDH + AES-256-GCM 传输，不再区分旧版 Demon `legacy_mode`。
+/// 所有 HTTP(S) 监听器统一启用 ECDH + AES-256-GCM 传输，不再区分旧版 `legacy_mode`。
 pub async fn ecdh_pub_key_for_archon_build(
     agent_type: &str,
     listener_config: &ListenerConfig,

@@ -4,10 +4,10 @@ use super::super::formats::{Architecture, OutputFormat};
 pub(in super::super) fn default_compiler_flags(format: OutputFormat) -> Vec<&'static str> {
     let mut flags = vec![
         // gcc 14+ 默认 C23：`SysInvoke()` 无原型声明在 C23 里等价于
-        // `(void)`，Demon 的系统调用 thunk 会全部报"参数过多"。
+        // `(void)`，Archon 的系统调用 thunk 会全部报"参数过多"。
         // 固定到 gnu11（与上游 Linux VM 的 gcc 语义一致）。
         "-std=gnu11",
-        // gcc 14 起把下面几类 C 问题从警告升级为默认硬错误；Demon 源码
+        // gcc 14 起把下面几类 C 问题从警告升级为默认硬错误；Archon 源码
         // （如 MiniStd 的 `MemSet` 直接以宽字符缓冲调用 `__stosb`）依赖
         // 上游老 gcc 的警告级语义，这里恢复为警告以保持源码零改动。
         "-Wno-error=incompatible-pointer-types",

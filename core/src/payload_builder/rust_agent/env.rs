@@ -134,7 +134,7 @@ pub(super) fn rust_agent_env_vars(
     if env_prefix == "SPECTER" {
         env_vars.push((
             format!("{env_prefix}_AMSI_ETW"),
-            super::super::demon_config::SPECTER_AMSI_ETW_MODE.to_owned(),
+            super::super::agent_config::SPECTER_AMSI_ETW_MODE.to_owned(),
         ));
     }
 

@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::payload_builder::demon_config::demon_config_for_rust_agent_build;
+use crate::payload_builder::agent_config::rust_agent_build_config;
 
 // ── merged_request_config profile default tests ──────────────────────
 
@@ -8,7 +8,7 @@ use crate::payload_builder::demon_config::demon_config_for_rust_agent_build;
 fn merged_request_config_applies_profile_defaults() -> Result<(), Box<dyn std::error::Error>> {
     let config = merged_request_config(
         r#"{"Injection":{"Alloc":"Win32","Execute":"Win32"}}"#,
-        "demon",
+        "archon",
         &DemonConfig {
             sleep: Some(10),
             jitter: Some(25),
@@ -123,13 +123,13 @@ fn merged_request_config_archon_profile_amsi_overrides_default()
 }
 
 #[test]
-fn merged_request_config_demon_amsi_stays_none_by_default() -> Result<(), Box<dyn std::error::Error>>
-{
-    // For Demon, absence of AmsiEtw in the profile should leave it unset
+fn merged_request_config_phantom_amsi_stays_none_by_default()
+-> Result<(), Box<dyn std::error::Error>> {
+    // For Phantom, absence of AmsiEtw in the profile should leave it unset
     // (serialises to 0 = AMSIETW_PATCH_NONE in the agent config bytes).
     let config = merged_request_config(
         r#"{}"#,
-        "demon",
+        "phantom",
         &DemonConfig {
             sleep: None,
             jitter: None,
@@ -153,7 +153,7 @@ fn merged_request_config_demon_amsi_stays_none_by_default() -> Result<(), Box<dy
     assert_eq!(
         config.get("Amsi/Etw Patch"),
         None,
-        "Demon without an explicit AmsiEtw key should leave the field absent"
+        "Phantom without an explicit AmsiEtw key should leave the field absent"
     );
     Ok(())
 }
@@ -165,7 +165,7 @@ fn merged_request_config_propagates_heap_enc_false_from_profile_defaults()
 -> Result<(), Box<dyn std::error::Error>> {
     let config = merged_request_config(
         r#"{"Sleep":"5","Jitter":"0","Sleep Technique":"WaitForSingleObjectEx","Injection":{"Alloc":"Win32","Execute":"Win32","Spawn64":"a","Spawn32":"b"}}"#,
-        "demon",
+        "archon",
         &DemonConfig {
             sleep: None,
             jitter: None,
@@ -253,11 +253,11 @@ fn merged_request_config_propagates_stomp_dll_from_archon_profile()
 }
 
 #[test]
-fn merged_request_config_does_not_propagate_archon_keys_for_demon()
+fn merged_request_config_does_not_propagate_archon_keys_for_phantom()
 -> Result<(), Box<dyn std::error::Error>> {
     let config = merged_request_config(
         r#"{"Sleep":"5","Jitter":"0","Sleep Technique":"WaitForSingleObjectEx","Injection":{"Alloc":"Win32","Execute":"Win32","Spawn64":"a","Spawn32":"b"}}"#,
-        "demon",
+        "phantom",
         &DemonConfig {
             sleep: None,
             jitter: None,
@@ -290,7 +290,7 @@ fn merged_request_config_request_overrides_profile_defaults()
 -> Result<(), Box<dyn std::error::Error>> {
     let config = merged_request_config(
         r#"{"Sleep":"20","Jitter":"50","Injection":{"Alloc":"Win32","Execute":"Win32"}}"#,
-        "demon",
+        "archon",
         &DemonConfig {
             sleep: Some(5),
             jitter: Some(10),
@@ -322,7 +322,7 @@ fn merged_request_config_injection_spawn_overrides_profile()
 -> Result<(), Box<dyn std::error::Error>> {
     let config = merged_request_config(
         r#"{"Injection":{"Alloc":"Win32","Execute":"Win32","Spawn64":"custom64.exe","Spawn32":"custom32.exe"}}"#,
-        "demon",
+        "archon",
         &DemonConfig {
             sleep: None,
             jitter: None,
@@ -352,11 +352,11 @@ fn merged_request_config_injection_spawn_overrides_profile()
 }
 
 /// Regression: API payload `sleep` is JSON `{"Sleep":N}` (number), same as
-/// `demon_config_for_rust_agent_build` must use merged request — not profile
+/// `rust_agent_build_config` must use merged request — not profile
 /// `default_demon` alone (smartlink-0h0et).
 #[test]
-fn demon_config_for_rust_agent_build_applies_numeric_sleep_from_api()
--> Result<(), Box<dyn std::error::Error>> {
+fn rust_agent_build_config_applies_numeric_sleep_from_api() -> Result<(), Box<dyn std::error::Error>>
+{
     let defaults = DemonConfig {
         sleep: Some(1),
         jitter: Some(0),
@@ -377,7 +377,7 @@ fn demon_config_for_rust_agent_build_applies_numeric_sleep_from_api()
         stomp_dll: None,
     };
     let merged = merged_request_config(r#"{"Sleep":10}"#, "phantom", &defaults)?;
-    let demon = demon_config_for_rust_agent_build(&merged, &defaults)?;
+    let demon = rust_agent_build_config(&merged, &defaults)?;
     assert_eq!(demon.sleep, Some(10));
     assert_eq!(demon.jitter, Some(0));
     Ok(())
@@ -389,7 +389,7 @@ fn demon_config_for_rust_agent_build_applies_numeric_sleep_from_api()
 fn merged_request_config_rejects_non_object_input() {
     let err = merged_request_config(
         r#""just a string""#,
-        "demon",
+        "archon",
         &DemonConfig {
             sleep: None,
             jitter: None,
@@ -423,7 +423,7 @@ async fn unavailable_builder_reports_preserved_toolchain_reason() {
         PayloadBuilderService::unavailable("executable does not exist: D:/tools/missing-gcc.exe");
     let listener = http_listener_with_method(None);
     let request = BuildPayloadRequestInfo {
-        agent_type: "Demon".to_owned(),
+        agent_type: "Archon".to_owned(),
         listener: "http".to_owned(),
         arch: "x64".to_owned(),
         format: "Windows Exe".to_owned(),

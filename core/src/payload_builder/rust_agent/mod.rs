@@ -1,7 +1,7 @@
 //! Rust-based agent build pipeline (Phantom, Specter).
 //!
 //! Extracted from `payload_builder/mod.rs` to keep the module focused on the
-//! Demon C/ASM build pipeline while isolating the `cargo build`-based flow for
+//! Archon C/ASM build pipeline while isolating the `cargo build`-based flow for
 //! Rust agents.
 
 use std::path::Path;

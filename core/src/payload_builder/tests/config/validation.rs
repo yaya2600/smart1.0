@@ -7,8 +7,8 @@ use super::*;
 #[test]
 fn pack_config_rejects_head_method() {
     let listener = http_listener_with_method(Some("HEAD"));
-    let error = pack_config(&listener, &minimal_config_json(), "demon")
-        .expect_err("HEAD should be rejected");
+    let error =
+        pack_config(&listener, &minimal_config_json()).expect_err("HEAD should be rejected");
     assert!(
         matches!(&error, PayloadBuildError::InvalidRequest { message } if message.contains("HEAD")),
         "unexpected error: {error}"
@@ -18,8 +18,7 @@ fn pack_config_rejects_head_method() {
 #[test]
 fn pack_config_rejects_get_method() {
     let listener = http_listener_with_method(Some("GET"));
-    let error = pack_config(&listener, &minimal_config_json(), "demon")
-        .expect_err("GET should be rejected");
+    let error = pack_config(&listener, &minimal_config_json()).expect_err("GET should be rejected");
     assert!(
         matches!(&error, PayloadBuildError::InvalidRequest { message } if message.contains("GET")),
         "unexpected error: {error}"
@@ -29,8 +28,8 @@ fn pack_config_rejects_get_method() {
 #[test]
 fn pack_config_rejects_delete_method() {
     let listener = http_listener_with_method(Some("DELETE"));
-    let error = pack_config(&listener, &minimal_config_json(), "demon")
-        .expect_err("DELETE should be rejected");
+    let error =
+        pack_config(&listener, &minimal_config_json()).expect_err("DELETE should be rejected");
     assert!(
         matches!(&error, PayloadBuildError::InvalidRequest { message } if message.contains("DELETE")),
         "unexpected error: {error}"
@@ -269,8 +268,7 @@ fn pack_config_rejects_jitter_above_100() {
     }))
     .expect("unwrap");
     let listener = http_listener_with_method(None);
-    let err =
-        pack_config(&listener, &config, "demon").expect_err("jitter > 100 should be rejected");
+    let err = pack_config(&listener, &config).expect_err("jitter > 100 should be rejected");
     assert!(matches!(
         err,
         PayloadBuildError::InvalidRequest { message }
@@ -292,7 +290,7 @@ fn pack_config_accepts_jitter_at_boundary_100() -> Result<(), Box<dyn std::error
         }
     }))?;
     let listener = http_listener_with_method(None);
-    pack_config(&listener, &config, "demon")?;
+    pack_config(&listener, &config)?;
     Ok(())
 }
 
@@ -310,7 +308,7 @@ fn pack_config_accepts_jitter_at_boundary_0() -> Result<(), Box<dyn std::error::
         }
     }))?;
     let listener = http_listener_with_method(None);
-    pack_config(&listener, &config, "demon")?;
+    pack_config(&listener, &config)?;
     Ok(())
 }
 

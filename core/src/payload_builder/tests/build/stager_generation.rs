@@ -39,7 +39,7 @@ async fn build_stager_passes_correct_defines_to_compiler() -> Result<(), Box<dyn
     }));
 
     let request = BuildPayloadRequestInfo {
-        agent_type: "Demon".to_owned(),
+        agent_type: "Archon".to_owned(),
         listener: "http-staging".to_owned(),
         arch: "x64".to_owned(),
         format: "Windows Shellcode Staged".to_owned(),
@@ -51,7 +51,7 @@ async fn build_stager_passes_correct_defines_to_compiler() -> Result<(), Box<dyn
         .build_payload(&listener, &request, None, |m| messages.push(m.message.clone()))
         .await?;
 
-    assert_eq!(artifact.file_name, "demon.x64.exe");
+    assert_eq!(artifact.file_name, "archon.x64.exe");
     assert_eq!(artifact.format, "Windows Shellcode Staged");
     assert!(!artifact.bytes.is_empty(), "stager artifact must not be empty");
 
@@ -86,8 +86,8 @@ async fn build_stager_x86_uses_underscore_entry_point() -> Result<(), Box<dyn st
     let temp = TempDir::new()?;
     let bin_dir = temp.path().join("bin");
     let cache_dir = temp.path().join("payload-cache");
-    let source_root = temp.path().join("agent/demon");
-    let shellcode_root = temp.path().join("agent/demon/payloads");
+    let source_root = temp.path().join("agent/archon");
+    let shellcode_root = temp.path().join("agent/archon/payloads");
     let gcc_x86_args = temp.path().join("gcc-x86.args");
 
     std::fs::create_dir_all(&bin_dir)?;
@@ -133,7 +133,6 @@ async fn build_stager_x86_uses_underscore_entry_point() -> Result<(), Box<dyn st
             nasm_version: unknown_version,
         },
         source_root,
-        temp.path().join("agent/archon"),
         shellcode_root.join("Shellcode.x64.bin"),
         shellcode_root.join("Shellcode.x86.bin"),
         shellcode_root.join("DllLdr.x64.bin"),
@@ -188,7 +187,7 @@ async fn build_stager_x86_uses_underscore_entry_point() -> Result<(), Box<dyn st
     }));
 
     let request = BuildPayloadRequestInfo {
-        agent_type: "Demon".to_owned(),
+        agent_type: "Archon".to_owned(),
         listener: "http".to_owned(),
         arch: "x86".to_owned(),
         format: "Windows Shellcode Staged".to_owned(),
@@ -198,7 +197,7 @@ async fn build_stager_x86_uses_underscore_entry_point() -> Result<(), Box<dyn st
     let artifact = service.build_payload(&listener, &request, None, |_| {}).await?;
 
     assert_eq!(artifact.bytes, b"stager-x86");
-    assert_eq!(artifact.file_name, "demon.x86.exe");
+    assert_eq!(artifact.file_name, "archon.x86.exe");
 
     let args = std::fs::read_to_string(&gcc_x86_args)?;
     assert!(args.contains("_WinMain"), "x86 stager must use _WinMain entry point: {args}");
@@ -226,7 +225,7 @@ async fn build_stager_copies_template_to_compile_dir() -> Result<(), Box<dyn std
     )?;
 
     let request = BuildPayloadRequestInfo {
-        agent_type: "Demon".to_owned(),
+        agent_type: "Archon".to_owned(),
         listener: "http".to_owned(),
         arch: "x64".to_owned(),
         format: "Windows Shellcode Staged".to_owned(),

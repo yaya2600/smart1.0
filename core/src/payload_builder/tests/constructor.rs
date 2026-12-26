@@ -80,7 +80,7 @@ fn from_profile_resolves_workspace_root_and_toolchain() -> Result<(), Box<dyn st
     );
     assert_eq!(service.inner.toolchain.compiler_x64_version.major, 12);
     assert_eq!(service.inner.toolchain.nasm_version.major, 2);
-    assert_eq!(service.inner.source_root, repo_root.join("agent/demon"));
+    assert_eq!(service.inner.archon_source_root, repo_root.join("agent/archon"));
     assert_eq!(
         service.inner.shellcode_x64_template,
         repo_root.join("payloads/templates/Shellcode.x64.bin")
@@ -133,7 +133,7 @@ fn from_profile_with_repo_root_resolves_toolchain_and_havoc_assets()
         service.inner.toolchain.nasm_version,
         ToolchainVersion { major: 2, minor: 16, patch: 1, raw: "2.16.01".to_owned() }
     );
-    assert_eq!(service.inner.source_root, temp.path().join("agent/demon"));
+    assert_eq!(service.inner.archon_source_root, temp.path().join("agent/archon"));
     assert_eq!(
         service.inner.shellcode_x64_template,
         temp.path().join("payloads/templates/Shellcode.x64.bin")

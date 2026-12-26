@@ -2,7 +2,7 @@
 //!
 //! Resolves MinGW-w64 (GCC) and NASM executables from the PATH or
 //! well-known install locations and verifies that their versions meet
-//! the minimum requirements for Demon payload compilation.
+//! the minimum requirements for Archon payload compilation.
 
 use std::path::{Path, PathBuf};
 

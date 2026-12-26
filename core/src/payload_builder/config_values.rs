@@ -1,10 +1,10 @@
-//! JSON config parsing helpers and Demon value-encoding utilities.
+//! JSON config parsing helpers and agent value-encoding utilities.
 //!
 //! These are pure functions that extract typed values from `serde_json::Map`
-//! entries and map Demon-specific configuration strings to their integer
+//! entries and map agent-specific configuration strings to their integer
 //! protocol equivalents.  The buffer helpers (`add_u32`, `add_bytes`, …)
 //! serialise values into the little-endian, length-prefixed wire format
-//! expected by the Demon agent.
+//! expected by the Archon agent.
 
 use red_cell_common::HttpListenerProxyConfig;
 use serde_json::{Map, Value};
@@ -64,7 +64,7 @@ pub(super) fn required_u32(
 }
 
 // ---------------------------------------------------------------------------
-// Demon config value mappers
+// Agent config value mappers
 // ---------------------------------------------------------------------------
 
 pub(super) fn injection_mode(

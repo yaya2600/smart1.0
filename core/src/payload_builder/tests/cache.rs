@@ -56,7 +56,6 @@ async fn cache_accessor_observes_external_mutations() {
                 raw: "0.0.0".to_owned(),
             },
         },
-        PathBuf::from("/nonexistent/src"),
         PathBuf::from("/nonexistent/archon"),
         PathBuf::from("/nonexistent/sc64"),
         PathBuf::from("/nonexistent/sc86"),

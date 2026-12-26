@@ -26,8 +26,8 @@ fn setup_build_fixture(
 > {
     let bin_dir = temp.path().join("bin");
     let cache_dir = temp.path().join("payload-cache");
-    let source_root = temp.path().join("agent/demon");
-    let shellcode_root = temp.path().join("agent/demon/payloads");
+    let source_root = temp.path().join("agent/archon");
+    let shellcode_root = temp.path().join("agent/archon/payloads");
     std::fs::create_dir_all(&bin_dir)?;
     std::fs::create_dir_all(source_root.join("src/core"))?;
     std::fs::create_dir_all(source_root.join("src/crypt"))?;
@@ -64,7 +64,6 @@ fn setup_build_fixture(
             nasm_version: unknown_version,
         },
         source_root,
-        temp.path().join("agent/archon"),
         shellcode_root.join("Shellcode.x64.bin"),
         shellcode_root.join("Shellcode.x86.bin"),
         shellcode_root.join("DllLdr.x64.bin"),
@@ -93,7 +92,7 @@ fn setup_build_fixture(
     );
 
     let request = BuildPayloadRequestInfo {
-        agent_type: "Demon".to_owned(),
+        agent_type: "Archon".to_owned(),
         listener: "http".to_owned(),
         arch: "x64".to_owned(),
         format: "Windows Exe".to_owned(),

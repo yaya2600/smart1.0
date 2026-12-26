@@ -1,7 +1,7 @@
 use super::*;
 
 /// `disabled_for_tests` uses empty `DemonConfig` defaults, so the merge step does
-/// not fill `Sleep` / `Jitter`.  Phantom and Specter builds run `demon_config_for_rust_agent_build`
+/// not fill `Sleep` / `Jitter`.  Phantom and Specter builds run `rust_agent_build_config`
 /// before the source-tree check; the request must include these keys or the build
 /// fails with `InvalidRequest` first.
 const MIN_RUST_AGENT_BUILD_CONFIG: &str = r#"{"Sleep":"5","Jitter":"0"}"#;

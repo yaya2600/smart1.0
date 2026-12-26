@@ -1,4 +1,4 @@
-//! PE binary patching helpers for Demon payloads.
+//! PE binary patching helpers for Archon payloads.
 //!
 //! Applies Havoc-compatible transformations to a freshly-compiled PE image:
 //!   - MZ magic byte overrides

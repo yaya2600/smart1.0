@@ -240,7 +240,7 @@ fn extract_gcc_flag(message: &str) -> (String, Option<String>) {
     (trimmed.to_owned(), None)
 }
 
-/// Collect all `.c` source files from the standard Demon agent directories.
+/// Collect all `.c` source files from the standard Archon agent directories.
 pub(super) fn c_sources(source_root: &Path) -> Result<Vec<PathBuf>, PayloadBuildError> {
     let mut sources = Vec::new();
     for dir in ["src/core", "src/crypt", "src/inject", "src/asm"] {
@@ -256,7 +256,7 @@ pub(super) fn c_sources(source_root: &Path) -> Result<Vec<PathBuf>, PayloadBuild
     Ok(sources)
 }
 
-/// Collect architecture-specific `.asm` source files from the Demon agent tree.
+/// Collect architecture-specific `.asm` source files from the Archon agent tree.
 pub(super) fn asm_sources(
     source_root: &Path,
     architecture: Architecture,

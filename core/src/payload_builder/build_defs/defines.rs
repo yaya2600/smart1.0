@@ -2,7 +2,7 @@ use super::super::PayloadBuildError;
 use super::define_utils::{format_config_bytes, validate_define};
 use red_cell_common::ListenerConfig;
 
-/// Build the `-D` defines injected into the Demon agent compiler invocation.
+/// Build the `-D` defines injected into the Archon agent compiler invocation.
 ///
 /// The returned defines include the serialised config bytes, the transport
 /// identifier, and — optionally — a `SHELLCODE` flag.
