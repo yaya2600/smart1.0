@@ -132,7 +132,7 @@ impl Handler for AcceptAnyServerKey {
         // Display 自带 SHA256: 前缀；自检一次，上游改格式时日志语义不会静默漂移。
         debug_assert!(fingerprint.starts_with(FINGERPRINT_LOG_PREFIX));
         info!(
-            target: crate::remote::REMOTE_LOG_TARGET,
+            target: crate::REMOTE_LOG_TARGET,
             fingerprint = %fingerprint,
             "SSH 服务器主机指纹（不做 known_hosts 校验，仅留痕）"
         );
@@ -156,7 +156,7 @@ impl SshClient {
         let started = Instant::now();
         let logged_command = truncate_command_for_log(command);
         info!(
-            target: crate::remote::REMOTE_LOG_TARGET,
+            target: crate::REMOTE_LOG_TARGET,
             host, port, username, auth = auth.kind(), command = %logged_command,
             "SSH exec 开始"
         );
@@ -171,7 +171,7 @@ impl SshClient {
             Ok(Ok(session)) => session,
             Ok(Err(error)) => return Err(error),
             Err(_) => {
-                warn!(target: crate::remote::REMOTE_LOG_TARGET, host, port, "SSH 建连或认证超时");
+                warn!(target: crate::REMOTE_LOG_TARGET, host, port, "SSH 建连或认证超时");
                 // 被取消的 future 会把已建好的 Handle 一起 drop，TCP 随之关闭。
                 return Err(SshError::new(SSH_TIMEOUT, "建连或认证超时"));
             }
@@ -183,7 +183,7 @@ impl SshClient {
         {
             Ok(result) => result,
             Err(_) => {
-                warn!(target: crate::remote::REMOTE_LOG_TARGET, "SSH 命令执行超时");
+                warn!(target: crate::REMOTE_LOG_TARGET, "SSH 命令执行超时");
                 Err(SshError::new(SSH_TIMEOUT, "命令执行超时"))
             }
         };
@@ -194,13 +194,13 @@ impl SshClient {
             .disconnect(Disconnect::ByApplication, DISCONNECT_DESCRIPTION, DISCONNECT_LANGUAGE_TAG)
             .await
         {
-            warn!(target: crate::remote::REMOTE_LOG_TARGET, error = %error, "SSH 主动断开失败，忽略");
+            warn!(target: crate::REMOTE_LOG_TARGET, error = %error, "SSH 主动断开失败，忽略");
         }
 
         let collected = collected?;
         let duration_ms = elapsed_millis(started.elapsed());
         info!(
-            target: crate::remote::REMOTE_LOG_TARGET,
+            target: crate::REMOTE_LOG_TARGET,
             exit_status = %describe_exit_status(collected.exit_status),
             succeeded = exit_status_succeeded(collected.exit_status),
             stdout_bytes = collected.stdout_bytes,
@@ -255,7 +255,7 @@ impl SshClient {
                 format!("用户 {username} 认证被服务器拒绝"),
             ));
         }
-        info!(target: crate::remote::REMOTE_LOG_TARGET, username, auth = auth.kind(), "SSH 认证成功");
+        info!(target: crate::REMOTE_LOG_TARGET, username, auth = auth.kind(), "SSH 认证成功");
         Ok(session)
     }
 

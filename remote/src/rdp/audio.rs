@@ -29,7 +29,7 @@ use ironrdp_svc::{CompressionCondition, SvcClientProcessor, SvcMessage, SvcProce
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
-use crate::remote::REMOTE_LOG_TARGET;
+use crate::REMOTE_LOG_TARGET;
 
 /// 静态 `rdpsnd` 通道包装器：补齐与 Windows mstsc / FreeRDP 一致的通道选项并记录首包到达。
 ///

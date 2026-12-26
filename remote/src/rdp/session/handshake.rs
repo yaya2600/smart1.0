@@ -34,7 +34,7 @@ use super::super::error::{
 use super::super::frame::{MAX_DESKTOP_EDGE, MIN_DESKTOP_EDGE};
 use super::super::rdpdr::RdpdrCompanionChannel;
 use super::{AsyncReadWrite, SessionFramed, SessionReader, WRITE_TIMEOUT, wait_for_close};
-use crate::remote::REMOTE_LOG_TARGET;
+use crate::REMOTE_LOG_TARGET;
 
 /// 本地 socket 是否启用 Nagle 关闭：RDP 是交互流量，小包延迟优先。
 const TCP_NO_DELAY: bool = true;

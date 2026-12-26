@@ -36,7 +36,7 @@ use super::{
     LoopControl, PendingResize, SessionCommand, SessionRuntime, SessionWriter, WRITE_TIMEOUT,
     wait_for_close,
 };
-use crate::remote::REMOTE_LOG_TARGET;
+use crate::REMOTE_LOG_TARGET;
 
 /// 等待重发缩放请求的轮询节拍。
 const RESIZE_RETRY_TICK: Duration = Duration::from_millis(500);

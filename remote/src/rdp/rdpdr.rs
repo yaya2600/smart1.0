@@ -18,7 +18,7 @@ use ironrdp_pdu::gcc::{ChannelName, ChannelOptions};
 use ironrdp_svc::{CompressionCondition, SvcClientProcessor, SvcMessage, SvcProcessor};
 use tracing::{debug, info};
 
-use crate::remote::REMOTE_LOG_TARGET;
+use crate::REMOTE_LOG_TARGET;
 
 /// `[MS-RDPEFS]` 2.2.1.1 核心组件标识 `RDPDR_CTYP_CORE`（ASCII `"rD"`）。
 const COMPONENT_CORE: u16 = 0x4472;

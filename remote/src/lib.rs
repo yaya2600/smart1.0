@@ -3,6 +3,9 @@
 //! 传输实现分住两处：[`ssh`] / [`ssh_pty`] 走 russh，[`rdp`] 走 ironrdp；
 //! 本模块只放公共类型、日志 target 与子模块出口，不碰 Tauri、不碰数据库。
 
+// 测试允许 unwrap 断言；生产代码仍由 workspace lint 禁止。
+#![cfg_attr(test, allow(clippy::unwrap_used))]
+
 /// 远程会话统一 tracing target。
 ///
 /// 单独开 `RUST_LOG=smartlink_remote=debug` 就只看 SSH/RDP 链路，

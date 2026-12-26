@@ -17,7 +17,7 @@ use ironrdp_cliprdr::pdu::{
 };
 use tracing::{debug, info, warn};
 
-use crate::remote::REMOTE_LOG_TARGET;
+use crate::REMOTE_LOG_TARGET;
 
 /// Unix 纪元（1970-01-01）相对 Windows FILETIME 纪元（1601-01-01）的秒偏移。
 const WINDOWS_EPOCH_OFFSET_SECS: u64 = 11_644_473_600;

@@ -2,7 +2,7 @@
 //!
 //! 为什么不复用 `ai::perception`：分层铁律要求 L3（远程业务）不能向上依赖 L4（AI 编排）。
 //! 这里只做最小必要的事——按 RGBA 四字节逐像素比对，返回矩形内变化像素的占比。
-//! 判定阈值由调用方（[`crate::remote::rdp_registry`]）决定，本模块只给原始比例。
+//! 判定阈值由调用方（[`crate::rdp_registry`]）决定，本模块只给原始比例。
 
 use super::frame::{BYTES_PER_PIXEL, RdpFrame};
 

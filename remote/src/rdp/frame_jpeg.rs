@@ -6,8 +6,8 @@
 //!
 //! 纯 CPU、无 IO：调用方应放进阻塞线程池，避免一帧 720p 的编码卡住 IPC 运行时。
 
-use crate::image_encode;
-use crate::remote::rdp::frame::{BYTES_PER_PIXEL, RdpFrame};
+use crate::rdp::frame::{BYTES_PER_PIXEL, RdpFrame};
+use smartlink_image::image_encode;
 
 /// 把一帧 RGBA 快照编成 JPEG 字节，写进调用方给的缓冲。
 ///
@@ -59,7 +59,7 @@ pub fn encode_frame_jpeg(frame: &RdpFrame, quality: u8) -> Result<Vec<u8>, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image_encode::DEFAULT_JPEG_QUALITY;
+    use smartlink_image::image_encode::DEFAULT_JPEG_QUALITY;
 
     #[test]
     fn encode_frame_jpeg_produces_jpeg_magic() {

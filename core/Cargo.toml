@@ -25,6 +25,8 @@ smartlink-payload = { path = "../payload-builder" }
 smartlink-events = { path = "../events" }
 # 唯一持久化层（SQLite + WAL + 迁移）。
 smartlink-database = { path = "../database" }
+# 远程会话底座（SSH / SFTP / RDP、目标簿与凭据保险箱）。
+smartlink-remote = { path = "../remote" }
 # AI provider 的流式 HTTP 客户端；rustls+ring 静态 TLS，不引入 OpenSSL。
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 # 消费 reqwest 的字节流（StreamExt::next）。

@@ -6,7 +6,7 @@
 
 use sqlx::{FromRow, SqlitePool};
 
-use crate::database::TeamserverError;
+use smartlink_database::TeamserverError;
 
 use super::session::RemoteProtocol;
 

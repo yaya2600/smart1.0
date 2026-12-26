@@ -14,7 +14,7 @@ use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::database::{DbMasterKey, SettingsRepository, TeamserverError};
+use smartlink_database::{DbMasterKey, SettingsRepository, TeamserverError};
 
 /// 兜底密钥在 `ts_settings` 里的键名。
 ///
@@ -178,7 +178,7 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::Database;
+    use smartlink_database::Database;
 
     #[tokio::test]
     async fn put_get_delete_roundtrip() {

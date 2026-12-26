@@ -14,7 +14,7 @@ use ironrdp_session::ActiveStage;
 
 use super::super::clipboard::{ClipboardBackend, TEXT_FORMATS};
 use super::PendingResize;
-use crate::remote::REMOTE_LOG_TARGET;
+use crate::REMOTE_LOG_TARGET;
 
 /// 缩放请求在服务端能力包到达后允许重发的最短间隔。
 ///

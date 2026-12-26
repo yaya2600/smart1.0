@@ -25,7 +25,7 @@ pub use smartlink_payload as payload_builder;
 pub mod payload_ecdh;
 pub mod platform;
 pub mod preflight;
-pub mod remote;
+pub use smartlink_remote as remote;
 pub mod screen_udp;
 pub mod screen_udp_kcp_dispatch;
 mod screen_udp_kcp_lane;

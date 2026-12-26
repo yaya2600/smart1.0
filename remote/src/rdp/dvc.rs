@@ -17,7 +17,7 @@ use ironrdp_pdu::PduResult;
 use ironrdp_rdpsnd::client::{RdpsndDvc, RdpsndDvcState};
 use tracing::info;
 
-use crate::remote::REMOTE_LOG_TARGET;
+use crate::REMOTE_LOG_TARGET;
 
 /// 音频 DVC 通道包装器：在服务端打开通道与收到首包时打 INFO 证据日志。
 #[derive(Debug)]

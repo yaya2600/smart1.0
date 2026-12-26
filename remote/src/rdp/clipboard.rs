@@ -36,7 +36,7 @@ use super::clipboard_files::{
     DownloadStep, LocalClipFile, RemoteFileDownload, build_local_file_entries,
     cleanup_stale_staging_dirs, serve_file_contents_request,
 };
-use crate::remote::REMOTE_LOG_TARGET;
+use crate::REMOTE_LOG_TARGET;
 
 /// 远端 `FormatDataRequest` 待发应答队列上限：防止异常远端洪水请求耗尽内存。
 const MAX_PENDING_CLIPBOARD_RESPONSES: usize = 16;

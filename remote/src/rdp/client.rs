@@ -33,8 +33,8 @@ use super::error::{RDP_CLOSED, RDP_CONNECT_FAILED, RDP_INPUT_FAILED, RdpError};
 use super::frame::{FrameUpdate, clamp_desktop_size};
 use super::pointer::RdpPointer;
 use super::session::{self, FRAME_CHANNEL_CAPACITY, SessionCommand, SessionRuntime};
-use crate::remote::REMOTE_LOG_TARGET;
-use crate::remote::input::{RdpInputEncoder, RdpInputEvent};
+use crate::REMOTE_LOG_TARGET;
+use crate::input::{RdpInputEncoder, RdpInputEvent};
 
 /// 命令通道容量（条）。
 ///

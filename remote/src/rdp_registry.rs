@@ -20,17 +20,17 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 
-use crate::remote::REMOTE_LOG_TARGET;
-use crate::remote::input::RdpInputEvent;
-use crate::remote::rdp::error::{RDP_CLOSED, RDP_IO_ERROR, RDP_PROTOCOL_ERROR, RdpError};
-use crate::remote::rdp::frame::{BYTES_PER_PIXEL, DirtyArea, FrameUpdate, RectFormat, RectPayload};
-use crate::remote::rdp::{RdpConnectOptions, RdpConnection, RdpFrame, RdpPointer};
+use crate::REMOTE_LOG_TARGET;
+use crate::input::RdpInputEvent;
+use crate::rdp::error::{RDP_CLOSED, RDP_IO_ERROR, RDP_PROTOCOL_ERROR, RdpError};
+use crate::rdp::frame::{BYTES_PER_PIXEL, DirtyArea, FrameUpdate, RectFormat, RectPayload};
+use crate::rdp::{RdpConnectOptions, RdpConnection, RdpFrame, RdpPointer};
 
 /// 命令层按全路径 `remote::rdp_registry::encode_frame_jpeg` 引用；
 /// 实现搬到 `rdp::frame_jpeg` 后保持这条路径不变。
-pub use crate::remote::rdp::frame_jpeg::encode_frame_jpeg;
+pub use crate::rdp::frame_jpeg::encode_frame_jpeg;
 /// 复用输出缓冲的版本：高频取帧路径用它，省掉每帧一次输出缓冲扩容。
-pub use crate::remote::rdp::frame_jpeg::encode_frame_jpeg_into;
+pub use crate::rdp::frame_jpeg::encode_frame_jpeg_into;
 
 /// 单次等帧的超时：既决定空闲时的 CPU 占用，也决定首帧最多晚多久被取到。
 ///
@@ -488,7 +488,7 @@ impl RdpRegistry {
                 // 远端换分辨率：整屏重排，逐像素比较没有意义，直接算可见变化。
                 (1.0_f32, true)
             } else {
-                match crate::remote::rdp::diff::changed_ratio(&baseline, &latest, rect) {
+                match crate::rdp::diff::changed_ratio(&baseline, &latest, rect) {
                     Ok(ratio) => (ratio, ratio >= CHANGED_RATIO_THRESHOLD),
                     Err(error) => {
                         // 帧缓冲区损坏时不能当成「没变化」，否则 AI 会一直空等；
@@ -1008,7 +1008,7 @@ impl RdpRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::rdp::frame::BYTES_PER_PIXEL;
+    use crate::rdp::frame::BYTES_PER_PIXEL;
 
     #[test]
     fn frame_returns_each_sequence_once() {

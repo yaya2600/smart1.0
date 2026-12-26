@@ -95,7 +95,7 @@ impl Handler for FingerprintHandler {
     ) -> Result<bool, Self::Error> {
         let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
         *lock(&self.seen) = Some(fingerprint.clone());
-        info!(target: crate::remote::REMOTE_LOG_TARGET, fingerprint = %fingerprint, "SFTP 建连：SSH 主机指纹（不做 known_hosts 校验，仅留痕）");
+        info!(target: crate::REMOTE_LOG_TARGET, fingerprint = %fingerprint, "SFTP 建连：SSH 主机指纹（不做 known_hosts 校验，仅留痕）");
         Ok(true)
     }
 }
@@ -149,7 +149,7 @@ impl SftpManager {
         username: String,
         auth: SshAuth,
     ) {
-        info!(target: crate::remote::REMOTE_LOG_TARGET, session = session.get(), host = %host, port, username = %username, auth = auth_kind(&auth), "SFTP 已登记连接参数");
+        info!(target: crate::REMOTE_LOG_TARGET, session = session.get(), host = %host, port, username = %username, auth = auth_kind(&auth), "SFTP 已登记连接参数");
         lock(&self.pending)
             .insert(session.get(), Arc::new(ConnSpec { host, port, username, auth }));
     }
@@ -169,11 +169,11 @@ impl SftpManager {
             lock(&self.pending).get(&session.get()).cloned().ok_or(SftpError::NotOpen(session))?;
         let (conn, fingerprint) = Self::dial(&spec).await?;
         if lock(&self.conns).insert(session.get(), Arc::new(conn)).is_some() {
-            warn!(target: crate::remote::REMOTE_LOG_TARGET, session = session.get(), "SFTP 该会话已有连接，旧连接被丢弃");
+            warn!(target: crate::REMOTE_LOG_TARGET, session = session.get(), "SFTP 该会话已有连接，旧连接被丢弃");
         }
         // 建连成功后再消费 pending，令其中 Zeroizing 凭据随 Arc 释放立即清零。
         lock(&self.pending).remove(&session.get());
-        info!(target: crate::remote::REMOTE_LOG_TARGET, session = session.get(), host = %spec.host, port = spec.port, username = %spec.username, auth = auth_kind(&spec.auth), fingerprint = %fingerprint.as_deref().unwrap_or(FINGERPRINT_MISSING), "SFTP 会话已建立");
+        info!(target: crate::REMOTE_LOG_TARGET, session = session.get(), host = %spec.host, port = spec.port, username = %spec.username, auth = auth_kind(&spec.auth), fingerprint = %fingerprint.as_deref().unwrap_or(FINGERPRINT_MISSING), "SFTP 会话已建立");
         Ok(())
     }
 
@@ -186,7 +186,7 @@ impl SftpManager {
             Ok(_) => Ok("/".to_owned()),
             Err(error) => {
                 debug!(
-                    target: crate::remote::REMOTE_LOG_TARGET,
+                    target: crate::REMOTE_LOG_TARGET,
                     session = session.get(),
                     %error,
                     "SFTP canonicalize(\".\") 失败，回落根目录 /"
@@ -369,13 +369,13 @@ impl SftpManager {
         let tag = session.get();
         match tokio_timeout(SHUTDOWN_TIMEOUT, conn.session.close()).await {
             Ok(Ok(())) => {
-                info!(target: crate::remote::REMOTE_LOG_TARGET, session = tag, "SFTP 会话已关闭")
+                info!(target: crate::REMOTE_LOG_TARGET, session = tag, "SFTP 会话已关闭")
             }
             Ok(Err(error)) => {
-                warn!(target: crate::remote::REMOTE_LOG_TARGET, session = tag, error = %error, "SFTP close 失败，忽略")
+                warn!(target: crate::REMOTE_LOG_TARGET, session = tag, error = %error, "SFTP close 失败，忽略")
             }
             Err(_) => {
-                warn!(target: crate::remote::REMOTE_LOG_TARGET, session = tag, "SFTP close 超时，忽略")
+                warn!(target: crate::REMOTE_LOG_TARGET, session = tag, "SFTP close 超时，忽略")
             }
         }
         let disconnect = conn.handle.disconnect(
@@ -385,13 +385,13 @@ impl SftpManager {
         );
         match tokio_timeout(SHUTDOWN_TIMEOUT, disconnect).await {
             Ok(Ok(())) => {
-                info!(target: crate::remote::REMOTE_LOG_TARGET, session = tag, "SFTP SSH 连接已断开")
+                info!(target: crate::REMOTE_LOG_TARGET, session = tag, "SFTP SSH 连接已断开")
             }
             Ok(Err(error)) => {
-                warn!(target: crate::remote::REMOTE_LOG_TARGET, session = tag, error = %error, "SFTP 断开失败，忽略")
+                warn!(target: crate::REMOTE_LOG_TARGET, session = tag, error = %error, "SFTP 断开失败，忽略")
             }
             Err(_) => {
-                warn!(target: crate::remote::REMOTE_LOG_TARGET, session = tag, "SFTP 断开超时，忽略")
+                warn!(target: crate::REMOTE_LOG_TARGET, session = tag, "SFTP 断开超时，忽略")
             }
         }
     }
@@ -572,7 +572,7 @@ pub(crate) fn ignore_sync_unsupported(
         Ok(()) => Ok(()),
         Err(SftpError::Unsupported(reason)) => {
             debug!(
-                target: crate::remote::REMOTE_LOG_TARGET,
+                target: crate::REMOTE_LOG_TARGET,
                 session = session.get(),
                 %path,
                 %reason,
