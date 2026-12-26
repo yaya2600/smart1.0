@@ -336,10 +336,6 @@ pub fn run() {
             commands::loot_ops::loot_save_many_to_download,
             commands::loot_ops::loot_query_ordered,
             // 3d-3e-1：知识库改走 AiRuntime 直调（列表 / 蒸馏 / 入库 / 删除）。
-            commands::knowledge::knowledge_list,
-            commands::knowledge::knowledge_distill,
-            commands::knowledge::knowledge_save,
-            commands::knowledge::knowledge_delete,
             // B9 / C1–C3：技能读写四命令（设置页「技能工具」）。
             commands::skills::skill_list,
             commands::skills::skill_read,
@@ -371,15 +367,6 @@ pub fn run() {
             // 4a：AI 供应商与密钥改由设置页写入本地 SQLite（明文）。
             commands::ai_settings::ai_settings_get,
             commands::ai_settings::ai_settings_set,
-            // 3b-6：SOCKS5 中继（直调 SocketRelayManager）与反向端口转发（CommandID 2540）。
-            commands::sockets::socks_list,
-            commands::sockets::socks_add,
-            commands::sockets::socks_kill,
-            commands::sockets::socks_clear,
-            commands::sockets::rportfwd_list,
-            commands::sockets::rportfwd_add,
-            commands::sockets::rportfwd_remove,
-            commands::sockets::rportfwd_clear,
             // 3b-7：运行日志页只读 exe 同级 logs/，按字节偏移增量读取。
             commands::logs::logs_list,
             commands::logs::logs_tail,

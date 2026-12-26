@@ -15,7 +15,6 @@ pub mod ai_budget;
 pub mod ai_providers;
 pub mod ai_settings;
 pub mod files;
-pub mod knowledge;
 pub mod listeners;
 pub mod logs;
 pub mod loot;
@@ -31,7 +30,6 @@ pub mod remote_sftp;
 pub mod screen;
 pub mod server;
 pub mod skills;
-pub mod sockets;
 pub mod system_clipboard;
 
 use std::sync::Arc;
