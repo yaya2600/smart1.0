@@ -34,9 +34,6 @@ const ARG_EVENTS: &str = "events";
 
 use crate::remote::input::RdpInputEvent;
 
-/// 会话命令名：打开 RDP 会话。
-const COMMAND_RDP_OPEN: &str = "remote.rdp_open";
-
 /// 桌面尺寸下界：0 让远端建不出桌面。
 const MIN_DIMENSION: u64 = 1;
 /// 桌面尺寸上界：与 GUI 命令层、派发层共用 4096 单边上限。
@@ -54,16 +51,16 @@ const DEFAULT_HEIGHT: u64 = 720;
 pub async fn run_open(core: &dyn CoreDispatch, args: &Value) -> Result<ToolOutcome, ToolError> {
     let reader = Args::new(args);
     let target_id = optional_target_id(args)?;
-    let host = reader.optional_str(ARG_HOST)?;
+    let host = reader.optional_str(ARG_HOST)?.map(str::to_owned);
     let port = reader.optional_u64(ARG_PORT, MIN_PORT, MAX_PORT)?;
-    let username = reader.optional_str(ARG_USERNAME)?;
-    let domain = reader.optional_str(ARG_DOMAIN)?;
+    let username = reader.optional_str(ARG_USERNAME)?.map(str::to_owned);
+    let domain = reader.optional_str(ARG_DOMAIN)?.map(str::to_owned);
     let width =
         reader.optional_u64(ARG_WIDTH, MIN_DIMENSION, MAX_DIMENSION)?.unwrap_or(DEFAULT_WIDTH);
     let height =
         reader.optional_u64(ARG_HEIGHT, MIN_DIMENSION, MAX_DIMENSION)?.unwrap_or(DEFAULT_HEIGHT);
     let password = optional_raw_string(args, ARG_PASSWORD)?;
-    let credential_ref = reader.optional_str(ARG_CREDENTIAL_REF)?;
+    let credential_ref = reader.optional_str(ARG_CREDENTIAL_REF)?.map(str::to_owned);
 
     // 与 `remote_ssh_open` 同一套口径：缺参时一次把两种合法形态讲清，
     // 模型下一轮就能改对，而不是逐个字段试错。
@@ -88,35 +85,36 @@ pub async fn run_open(core: &dyn CoreDispatch, args: &Value) -> Result<ToolOutco
         }
     }
 
-    let mut params = serde_json::Map::new();
-    if let Some(id) = target_id {
-        params.insert(ARG_TARGET_ID.to_owned(), json!(id));
-    }
-    if let Some(host) = host {
-        params.insert(ARG_HOST.to_owned(), json!(host));
-    }
-    if let Some(port) = port {
-        params.insert(ARG_PORT.to_owned(), json!(port));
-    }
-    if let Some(username) = username {
-        params.insert(ARG_USERNAME.to_owned(), json!(username));
-    }
-    if let Some(domain) = domain {
-        params.insert(ARG_DOMAIN.to_owned(), json!(domain));
-    }
-    params.insert(ARG_WIDTH.to_owned(), json!(width));
-    params.insert(ARG_HEIGHT.to_owned(), json!(height));
-    if let Some(secret) = password {
-        params.insert(ARG_PASSWORD.to_owned(), json!(secret));
-    }
-    if let Some(reference) = credential_ref {
-        params.insert(ARG_CREDENTIAL_REF.to_owned(), json!(reference));
-    }
+    let target_id_i64 = match target_id {
+        Some(value) => Some(
+            i64::try_from(value)
+                .map_err(|_| ToolError::invalid(format!("参数 `{ARG_TARGET_ID}` 超出范围")))?,
+        ),
+        None => None,
+    };
+    let port_u16 = match port {
+        Some(value) => Some(
+            u16::try_from(value)
+                .map_err(|_| ToolError::invalid(format!("参数 `{ARG_PORT}` 超出范围")))?,
+        ),
+        None => None,
+    };
+    let width_u16 = u16::try_from(width)
+        .map_err(|_| ToolError::invalid(format!("参数 `{ARG_WIDTH}` 超出范围")))?;
+    let height_u16 = u16::try_from(height)
+        .map_err(|_| ToolError::invalid(format!("参数 `{ARG_HEIGHT}` 超出范围")))?;
 
     let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_RDP_OPEN.to_owned(),
-            params: Value::Object(params),
+        .dispatch(CoreCommand::RemoteRdpOpen {
+            target_id: target_id_i64,
+            host,
+            port: port_u16,
+            username,
+            domain,
+            width: width_u16,
+            height: height_u16,
+            password,
+            credential_ref,
         })
         .await?;
 
@@ -295,11 +293,10 @@ mod tests {
         assert_eq!(outcome.structured["sessionId"], 9);
         assert_eq!(outcome.structured["source"], "target");
         match core.take_seen().as_slice() {
-            [CoreCommand::SessionCommand { command, params }] => {
-                assert_eq!(command, COMMAND_RDP_OPEN);
-                assert_eq!(params["targetId"], 4);
-                assert_eq!(params["width"], 1280);
-                assert_eq!(params["height"], 720);
+            [CoreCommand::RemoteRdpOpen { target_id, width, height, .. }] => {
+                assert_eq!(*target_id, Some(4));
+                assert_eq!(u64::from(*width), 1280);
+                assert_eq!(u64::from(*height), 720);
             }
             other => panic!("命令不符：{other:?}"),
         }
@@ -319,11 +316,11 @@ mod tests {
 
         assert_eq!(outcome.structured["source"], "adhoc");
         match core.take_seen().as_slice() {
-            [CoreCommand::SessionCommand { params, .. }] => {
-                assert_eq!(params["host"], "10.0.0.5");
-                assert_eq!(params["username"], "Administrator");
+            [CoreCommand::RemoteRdpOpen { host, username, password, .. }] => {
+                assert_eq!(host.as_deref(), Some("10.0.0.5"));
+                assert_eq!(username.as_deref(), Some("Administrator"));
                 // 口令不 trim：首尾空格可能是语义的一部分。
-                assert_eq!(params["password"], "p a s s");
+                assert_eq!(password.as_deref(), Some("p a s s"));
             }
             other => panic!("命令不符：{other:?}"),
         }

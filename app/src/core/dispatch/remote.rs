@@ -1,5 +1,5 @@
-//! 远程目标（SSH / RDP）会话命令：Tauri 命令层与 AI 工具层都只组包，统一走
-//! `CoreCommand::SessionCommand` 落到本文件，规则只有一份。
+//! 远程目标（SSH / RDP）会话命令：AI 工具层走强类型 `CoreCommand` 直接落到本文件，
+//! Tauri 命令层与通用 `api` 工具仍走 `CoreCommand::SessionCommand`，业务规则只有一份。
 //! 覆盖：list_targets / ssh_exec / session_list / rdp_open|frame|input / target_upsert /
 //! target_delete / ssh_open|read|write|resize|close / session_close /
 //! sftp_list|read|write|mkdir|remove|rename（委托 `remote_sftp.rs`）。
@@ -215,42 +215,75 @@ pub(super) fn db_error(action: &str, error: impl std::fmt::Display) -> ToolError
     ToolError::api(DB_ERROR_CODE, format!("{action}失败：{error}"))
 }
 
+/// 强类型保存远程目标的入参（`CoreCommand::RemoteTargetUpsert` 与 JSON 入口共用）。
+pub(super) struct TargetUpsertArgs {
+    /// 更新时的目标主键；新增时为 `None`。
+    pub id: Option<i64>,
+    /// 协议原文（`ssh` / `rdp`）。
+    pub protocol: String,
+    /// 目标主机。
+    pub host: String,
+    /// 目标端口。
+    pub port: u16,
+    /// 登录用户名。
+    pub username: String,
+    /// 显示标题；`None` 或空白时回落为 `username@host`。
+    pub title: Option<String>,
+    /// 明文口令；给了就先转存保险箱。
+    pub password: Option<String>,
+    /// 凭据保险箱引用。
+    pub credential_ref: Option<String>,
+}
+
 /// 把明文口令写进保险箱并返回引用；没给 `password` 时直接用调用方的 `credentialRef`，口令不写日志。
-pub(super) async fn resolve_credential_ref(
+async fn resolve_credential_ref(
     core: &Core,
-    params: &Value,
+    password: Option<&str>,
+    credential_ref: Option<&str>,
 ) -> Result<Option<String>, ToolError> {
-    if let Some(secret) = opt_str(params, "password")? {
+    if let Some(secret) = password {
         let reference =
             core.remote_vault.put(secret).await.map_err(|error| db_error("保存远程凭据", error))?;
         return Ok(Some(reference));
     }
-    Ok(opt_str(params, "credentialRef")?.map(str::to_owned))
+    Ok(credential_ref.map(str::to_owned))
 }
 
-/// 新增或更新一个远程目标，回包必带 `id`（新建用 `create` 的返回值）。
-async fn target_upsert(core: &Core, params: &Value) -> Result<Value, ToolError> {
+/// 保存远程目标（强类型直调）；JSON 入口只做参数解析后落到这里。
+pub(super) async fn target_upsert_typed(
+    core: &Core,
+    args: TargetUpsertArgs,
+) -> Result<Value, ToolError> {
     tracing::info!(target: REMOTE_LOG_TARGET, command = "remote.target_upsert", "处理远程目标保存命令");
-    let existing_id = opt_i64(params, "id", MIN_TARGET_ID)?;
-    let protocol = parse_protocol(req_str(params, "protocol")?)
+    if let Some(id) = args.id
+        && id < MIN_TARGET_ID
+    {
+        return Err(ToolError::invalid(format!("参数 `id` 必须 ≥ {MIN_TARGET_ID}")));
+    }
+    let protocol = parse_protocol(&args.protocol)
         .map_err(|error| ToolError::invalid(format!("参数 `protocol` 非法：{error}")))?;
-    let host = req_str(params, "host")?.to_owned();
-    let port = req_u16(params, "port", MIN_PORT, MAX_PORT)?;
-    let username = req_str(params, "username")?.to_owned();
+    if !(MIN_PORT..=MAX_PORT).contains(&args.port) {
+        return Err(ToolError::invalid(format!("参数 `port` 必须在 {MIN_PORT}..={MAX_PORT} 之间")));
+    }
+    let host = args.host;
+    let port = args.port;
+    let username = args.username;
     // 标题留空时回落到 `username@host`，列表里至少不是一片空白。
-    let title = match opt_str(params, "title")?.map(str::trim) {
+    let title = match args.title.as_deref().map(str::trim) {
         Some(raw) if !raw.is_empty() => raw.to_owned(),
         _ => format!("{username}@{host}"),
     };
     // 先判存在：`RemoteTargets::update` 对缺行只回 Internal，NOT_FOUND 语义在这里补。
-    let existing = match existing_id {
+    let existing = match args.id {
         Some(id) => {
             let row = core.remote_targets.get(id).await.map_err(|e| db_error("读取远程目标", e))?;
             Some(row.ok_or_else(|| ToolError::not_found(format!("远程目标 {id} 不存在")))?)
         }
         None => None,
     };
-    let reference = resolve_credential_ref(core, params).await?;
+    let reference =
+        resolve_credential_ref(core, args.password.as_deref(), args.credential_ref.as_deref())
+            .await?;
     let has_credential = reference.is_some()
         || existing.as_ref().is_some_and(|target| target.credential_ref.is_some());
     let draft = RemoteTargetDraft {
@@ -286,6 +319,21 @@ async fn target_upsert(core: &Core, params: &Value) -> Result<Value, ToolError> 
         "id": saved_id, "protocol": protocol_as_str(protocol), "host": host,
         "port": port, "username": username, "title": title, "hasCredential": has_credential,
     }))
+}
+
+/// 新增或更新一个远程目标，回包必带 `id`（新建用 `create` 的返回值）。
+async fn target_upsert(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let args = TargetUpsertArgs {
+        id: opt_i64(params, "id", MIN_TARGET_ID)?,
+        protocol: req_str(params, "protocol")?.to_owned(),
+        host: req_str(params, "host")?.to_owned(),
+        port: req_u16(params, "port", MIN_PORT, MAX_PORT)?,
+        username: req_str(params, "username")?.to_owned(),
+        title: opt_str(params, "title")?.map(str::to_owned),
+        password: opt_str(params, "password")?.map(str::to_owned),
+        credential_ref: opt_str(params, "credentialRef")?.map(str::to_owned),
+    };
+    target_upsert_typed(core, args).await
 }
 
 /// 删除远程目标；缺行先判成 NOT_FOUND，删除本身按幂等处理。
@@ -343,17 +391,86 @@ struct SshOpenRequest {
     credential_ref: Option<String>,
 }
 
+/// 强类型 SSH 会话打开入参（`CoreCommand::RemoteSshOpen` 与 JSON 入口共用）。
+pub(super) struct SshOpenArgs {
+    /// 已保存目标主键；`None` 表示内联连接。
+    pub target_id: Option<i64>,
+    /// 内联连接的主机；给了 `target_id` 时忽略。
+    pub host: Option<String>,
+    /// 内联连接的端口；`None` 时回落 22。
+    pub port: Option<u16>,
+    /// 内联连接的登录用户名；给了 `target_id` 时忽略。
+    pub username: Option<String>,
+    /// PTY 列数。
+    pub cols: u16,
+    /// PTY 行数。
+    pub rows: u16,
+    /// 内联明文口令；优先于保险箱引用。
+    pub password: Option<String>,
+    /// 凭据保险箱引用。
+    pub credential_ref: Option<String>,
+}
+
+/// 强类型打开 SSH PTY 会话；规则与 JSON 入口共用 [`ssh_open_request`]。
+pub(super) async fn ssh_open_typed(core: &Core, args: SshOpenArgs) -> Result<Value, ToolError> {
+    tracing::info!(target: REMOTE_LOG_TARGET, command = "remote.ssh_open", "处理 SSH 会话打开命令");
+    if let Some(id) = args.target_id
+        && id < MIN_TARGET_ID
+    {
+        return Err(ToolError::invalid(format!("参数 `targetId` 必须 ≥ {MIN_TARGET_ID}")));
+    }
+    if !(MIN_PTY_COLS..=MAX_PTY_COLS).contains(&args.cols) {
+        return Err(ToolError::invalid(format!(
+            "参数 `cols` 必须在 {MIN_PTY_COLS}..={MAX_PTY_COLS} 之间"
+        )));
+    }
+    if !(MIN_PTY_ROWS..=MAX_PTY_ROWS).contains(&args.rows) {
+        return Err(ToolError::invalid(format!(
+            "参数 `rows` 必须在 {MIN_PTY_ROWS}..={MAX_PTY_ROWS} 之间"
+        )));
+    }
+    let target = match args.target_id {
+        Some(id) => SshTarget::Saved(id),
+        None => {
+            let host = args
+                .host
+                .ok_or_else(|| ToolError::invalid("缺少 `targetId`，也没有内联的 `host`"))?;
+            let username =
+                args.username.ok_or_else(|| ToolError::invalid("内联连接必须提供 `username`"))?;
+            let port = args.port.unwrap_or(DEFAULT_SSH_PORT);
+            if !(MIN_PORT..=MAX_PORT).contains(&port) {
+                return Err(ToolError::invalid(format!(
+                    "参数 `port` 必须在 {MIN_PORT}..={MAX_PORT} 之间"
+                )));
+            }
+            SshTarget::Inline { host, username, port }
+        }
+    };
+    let view = ssh_open_request(
+        core,
+        SshOpenRequest {
+            target,
+            cols: args.cols,
+            rows: args.rows,
+            password: args.password,
+            credential_ref: args.credential_ref,
+        },
+    )
+    .await?;
+    open_view_json(&view)
+}
+
 /// 打开一条交互式 SSH PTY 会话，回包必带数字 `sessionId`。
 async fn ssh_open(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    tracing::info!(target: REMOTE_LOG_TARGET, command = "remote.ssh_open", "处理 SSH 会话打开命令");
     let target_id = opt_i64(params, "targetId", MIN_TARGET_ID)?;
     let cols = opt_u16(params, "cols", MIN_PTY_COLS, MAX_PTY_COLS)?.unwrap_or(DEFAULT_PTY_COLS);
     let rows = opt_u16(params, "rows", MIN_PTY_ROWS, MAX_PTY_ROWS)?.unwrap_or(DEFAULT_PTY_ROWS);
     let password = opt_str(params, "password")?.map(str::to_owned);
     let credential_ref = opt_str(params, "credentialRef")?.map(str::to_owned);
 
-    let target = match target_id {
-        Some(id) => SshTarget::Saved(id),
+    // 有 targetId 时不解析内联字段，保持旧行为：内联字段只作兜底。
+    let (host, username, port) = match target_id {
+        Some(_) => (None, None, None),
         None => {
             let host = opt_str(params, "host")?
                 .map(str::to_owned)
@@ -361,14 +478,15 @@ async fn ssh_open(core: &Core, params: &Value) -> Result<Value, ToolError> {
             let username = opt_str(params, "username")?
                 .map(str::to_owned)
                 .ok_or_else(|| ToolError::invalid("内联连接必须提供 `username`"))?;
-            let port = opt_u16(params, "port", MIN_PORT, MAX_PORT)?.unwrap_or(DEFAULT_SSH_PORT);
-            SshTarget::Inline { host, username, port }
+            let port = opt_u16(params, "port", MIN_PORT, MAX_PORT)?;
+            (Some(host), Some(username), port)
         }
     };
-    let view =
-        ssh_open_request(core, SshOpenRequest { target, cols, rows, password, credential_ref })
-            .await?;
-    open_view_json(&view)
+    ssh_open_typed(
+        core,
+        SshOpenArgs { target_id, host, port, username, cols, rows, password, credential_ref },
+    )
+    .await
 }
 
 /// 强类型按已保存目标打开 SSH PTY 会话；规则与 JSON 入口共用 [`ssh_open_request`]。

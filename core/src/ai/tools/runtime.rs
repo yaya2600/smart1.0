@@ -188,6 +188,65 @@ pub enum CoreCommand {
         /// 远程目标主键。
         target_id: i64,
     },
+    /// 新增或更新一个远程目标（强类型）。
+    RemoteTargetUpsert {
+        /// 更新时的目标主键；新增时为 `None`。
+        id: Option<i64>,
+        /// 协议取值：`ssh` 或 `rdp`。
+        protocol: String,
+        /// 目标主机（域名或 IP 原文）。
+        host: String,
+        /// 目标端口（1..=65535）。
+        port: u16,
+        /// 登录用户名。
+        username: String,
+        /// 显示标题；`None` 或空白时由派发层回落为 `username@host`。
+        title: Option<String>,
+        /// 明文口令；只向下传给派发层，不落日志。
+        password: Option<String>,
+        /// 凭据保险箱引用；与 `password` 二选一，同时给出时口令优先。
+        credential_ref: Option<String>,
+    },
+    /// 打开一条交互式 SSH PTY 会话（强类型）。
+    RemoteSshOpen {
+        /// 已保存目标主键；`None` 表示内联连接。
+        target_id: Option<i64>,
+        /// 内联连接的主机；给了 `target_id` 时忽略。
+        host: Option<String>,
+        /// 内联连接的端口；`None` 时回落 22。
+        port: Option<u16>,
+        /// 内联连接的登录用户名；给了 `target_id` 时忽略。
+        username: Option<String>,
+        /// PTY 终端列数。
+        cols: u16,
+        /// PTY 终端行数。
+        rows: u16,
+        /// 内联明文口令；优先于保险箱引用。
+        password: Option<String>,
+        /// 凭据保险箱引用；与 `password` 二选一。
+        credential_ref: Option<String>,
+    },
+    /// 打开一条 RDP 图形桌面会话（强类型）。
+    RemoteRdpOpen {
+        /// 已保存目标主键；`None` 表示内联连接。
+        target_id: Option<i64>,
+        /// 内联连接的主机；给了 `target_id` 时忽略。
+        host: Option<String>,
+        /// 内联连接的端口；`None` 时回落 3389。
+        port: Option<u16>,
+        /// 内联连接的登录用户名；给了 `target_id` 时忽略。
+        username: Option<String>,
+        /// Windows 登录域；本机账号为 `None`。
+        domain: Option<String>,
+        /// 桌面宽度（像素）。
+        width: u16,
+        /// 桌面高度（像素）。
+        height: u16,
+        /// 内联明文口令；优先于保险箱引用。
+        password: Option<String>,
+        /// 凭据保险箱引用；与 `password` 二选一。
+        credential_ref: Option<String>,
+    },
     /// 按绝对游标读取 SSH PTY 输出增量（强类型）。
     RemoteSshRead {
         /// 目标远程会话号。

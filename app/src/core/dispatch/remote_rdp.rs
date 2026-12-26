@@ -78,13 +78,84 @@ struct RdpOpenRequest {
     credential_ref: Option<String>,
 }
 
+/// 强类型 RDP 会话打开入参（`CoreCommand::RemoteRdpOpen` 与 JSON 入口共用）。
+pub(super) struct RdpOpenArgs {
+    /// 已保存目标主键；`None` 表示内联连接。
+    pub target_id: Option<i64>,
+    /// 内联连接的主机；给了 `target_id` 时忽略。
+    pub host: Option<String>,
+    /// 内联连接的端口；`None` 时回落 3389。
+    pub port: Option<u16>,
+    /// 内联连接的登录用户名；给了 `target_id` 时忽略。
+    pub username: Option<String>,
+    /// Windows 登录域；本机账号为 `None`。
+    pub domain: Option<String>,
+    /// 桌面宽度（像素）。
+    pub width: u16,
+    /// 桌面高度（像素）。
+    pub height: u16,
+    /// 内联明文口令；优先于保险箱引用。
+    pub password: Option<String>,
+    /// 凭据保险箱引用。
+    pub credential_ref: Option<String>,
+}
+
+/// 强类型打开 RDP 会话；规则与 JSON 入口共用 [`rdp_open_request`]。
+pub(super) async fn rdp_open_typed(core: &Core, args: RdpOpenArgs) -> Result<Value, ToolError> {
+    tracing::info!(target: REMOTE_LOG_TARGET, command = "remote.rdp_open", "处理 RDP 会话打开命令");
+    if let Some(id) = args.target_id
+        && id < MIN_TARGET_ID
+    {
+        return Err(ToolError::invalid(format!("参数 `targetId` 必须 ≥ {MIN_TARGET_ID}")));
+    }
+    if !(MIN_DIMENSION..=MAX_DIMENSION).contains(&args.width) {
+        return Err(ToolError::invalid(format!(
+            "参数 `width` 必须在 {MIN_DIMENSION}..={MAX_DIMENSION} 之间"
+        )));
+    }
+    if !(MIN_DIMENSION..=MAX_DIMENSION).contains(&args.height) {
+        return Err(ToolError::invalid(format!(
+            "参数 `height` 必须在 {MIN_DIMENSION}..={MAX_DIMENSION} 之间"
+        )));
+    }
+    let target = match args.target_id {
+        Some(id) => RdpTarget::Saved(id),
+        None => {
+            let host = args
+                .host
+                .ok_or_else(|| ToolError::invalid("缺少 `targetId`，也没有内联的 `host`"))?;
+            let username =
+                args.username.ok_or_else(|| ToolError::invalid("内联连接必须提供 `username`"))?;
+            let port = args.port.unwrap_or(DEFAULT_RDP_PORT);
+            if !(MIN_PORT..=MAX_PORT).contains(&port) {
+                return Err(ToolError::invalid(format!(
+                    "参数 `port` 必须在 {MIN_PORT}..={MAX_PORT} 之间"
+                )));
+            }
+            RdpTarget::Inline { host, username, port }
+        }
+    };
+    let view = rdp_open_request(
+        core,
+        RdpOpenRequest {
+            target,
+            width: args.width,
+            height: args.height,
+            domain: args.domain,
+            password: args.password,
+            credential_ref: args.credential_ref,
+        },
+    )
+    .await?;
+    open_view_json(&view)
+}
+
 /// 打开一条 RDP 会话，回包必带数字 `sessionId`。
 ///
 /// 支持两种入参形态：已保存目标的 `targetId`（别名 `id`），或内联
 /// `host` / `port` / `username` / 口令。口令优先级与 SSH 一致：
 /// 内联 `password` > 内联 `credentialRef` > 目标自带的引用。
 pub(super) async fn rdp_open(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    tracing::info!(target: REMOTE_LOG_TARGET, command = "remote.rdp_open", "处理 RDP 会话打开命令");
     // 工具层参数名是 targetId；GUI 端历史参数名是 id，两处取到同一个值。
     let target_id = match opt_i64(params, "targetId", MIN_TARGET_ID)? {
         Some(id) => Some(id),
@@ -97,8 +168,9 @@ pub(super) async fn rdp_open(core: &Core, params: &Value) -> Result<Value, ToolE
     let password = opt_str(params, "password")?.map(str::to_owned);
     let credential_ref = opt_str(params, "credentialRef")?.map(str::to_owned);
 
-    let target = match target_id {
-        Some(id) => RdpTarget::Saved(id),
+    // 有 targetId 时不解析内联字段，保持旧行为：内联字段只作兜底。
+    let (host, username, port) = match target_id {
+        Some(_) => (None, None, None),
         None => {
             let host = opt_str(params, "host")?
                 .map(str::to_owned)
@@ -106,16 +178,25 @@ pub(super) async fn rdp_open(core: &Core, params: &Value) -> Result<Value, ToolE
             let username = opt_str(params, "username")?
                 .map(str::to_owned)
                 .ok_or_else(|| ToolError::invalid("内联连接必须提供 `username`"))?;
-            let port = opt_u16(params, "port", MIN_PORT, MAX_PORT)?.unwrap_or(DEFAULT_RDP_PORT);
-            RdpTarget::Inline { host, username, port }
+            let port = opt_u16(params, "port", MIN_PORT, MAX_PORT)?;
+            (Some(host), Some(username), port)
         }
     };
-    let view = rdp_open_request(
+    rdp_open_typed(
         core,
-        RdpOpenRequest { target, width, height, domain, password, credential_ref },
+        RdpOpenArgs {
+            target_id,
+            host,
+            port,
+            username,
+            domain,
+            width,
+            height,
+            password,
+            credential_ref,
+        },
     )
-    .await?;
-    open_view_json(&view)
+    .await
 }
 
 /// 强类型按已保存目标打开 RDP 会话；规则与 JSON 入口共用 [`rdp_open_request`]。

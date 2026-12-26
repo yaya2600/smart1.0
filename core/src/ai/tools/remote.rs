@@ -109,11 +109,6 @@ const PROTOCOL_SSH: &str = "ssh";
 /// 协议取值：RDP。
 const PROTOCOL_RDP: &str = "rdp";
 
-/// 会话命令名：新增或更新远程目标。
-const COMMAND_TARGET_UPSERT: &str = "remote.target_upsert";
-/// 会话命令名：开启 SSH 交互式 PTY 会话。
-const COMMAND_SSH_OPEN: &str = "remote.ssh_open";
-
 /// 返回字段名：会话所属协议（`ssh` / `rdp`）。
 const FIELD_PROTOCOL: &str = "protocol";
 /// 返回字段名：远程会话号。
@@ -339,34 +334,33 @@ pub async fn run_target_upsert(
             "参数 `{ARG_PROTOCOL}` 只接受 `{PROTOCOL_SSH}` 或 `{PROTOCOL_RDP}`，收到 `{protocol}`"
         )));
     }
-    let host = reader.required_str(ARG_HOST)?;
-    let username = reader.required_str(ARG_USERNAME)?;
+    let host = reader.required_str(ARG_HOST)?.to_owned();
+    let username = reader.required_str(ARG_USERNAME)?.to_owned();
     let default_port = if protocol == PROTOCOL_SSH { DEFAULT_SSH_PORT } else { DEFAULT_RDP_PORT };
     let port = reader.optional_u64(ARG_PORT, MIN_PORT, MAX_PORT)?.unwrap_or(default_port);
-    let title = reader.optional_str(ARG_TITLE)?.unwrap_or_default();
+    let port_u16 = u16::try_from(port)
+        .map_err(|_| ToolError::invalid(format!("参数 `{ARG_PORT}` 超出范围")))?;
+    let id_i64 = match id {
+        Some(value) => Some(
+            i64::try_from(value)
+                .map_err(|_| ToolError::invalid(format!("参数 `{ARG_ID}` 超出范围")))?,
+        ),
+        None => None,
+    };
+    let title = reader.optional_str(ARG_TITLE)?.map(str::to_owned);
     let password = optional_raw_string(args, ARG_PASSWORD)?;
-    let credential_ref = reader.optional_str(ARG_CREDENTIAL_REF)?;
-
-    let mut params = serde_json::Map::new();
-    if let Some(id) = id {
-        params.insert(ARG_ID.to_owned(), json!(id));
-    }
-    params.insert(ARG_PROTOCOL.to_owned(), json!(protocol));
-    params.insert(ARG_HOST.to_owned(), json!(host));
-    params.insert(ARG_PORT.to_owned(), json!(port));
-    params.insert(ARG_USERNAME.to_owned(), json!(username));
-    params.insert(ARG_TITLE.to_owned(), json!(title));
-    if let Some(secret) = password {
-        params.insert(ARG_PASSWORD.to_owned(), json!(secret));
-    }
-    if let Some(reference) = credential_ref {
-        params.insert(ARG_CREDENTIAL_REF.to_owned(), json!(reference));
-    }
+    let credential_ref = reader.optional_str(ARG_CREDENTIAL_REF)?.map(str::to_owned);
 
     let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_TARGET_UPSERT.to_owned(),
-            params: Value::Object(params),
+        .dispatch(CoreCommand::RemoteTargetUpsert {
+            id: id_i64,
+            protocol: protocol.clone(),
+            host,
+            port: port_u16,
+            username,
+            title,
+            password,
+            credential_ref,
         })
         .await?;
 
@@ -427,15 +421,15 @@ pub async fn run_ssh_open(core: &dyn CoreDispatch, args: &Value) -> Result<ToolO
     let reader = Args::new(args);
     // 主键接受 `targetId` 或兼容别名 `id`；两种历史写法都要能开会话。
     let target_id = optional_target_id(args)?;
-    let host = reader.optional_str(ARG_HOST)?;
+    let host = reader.optional_str(ARG_HOST)?.map(str::to_owned);
     let port = reader.optional_u64(ARG_PORT, MIN_PORT, MAX_PORT)?;
-    let username = reader.optional_str(ARG_USERNAME)?;
+    let username = reader.optional_str(ARG_USERNAME)?.map(str::to_owned);
     let cols =
         reader.optional_u64(ARG_COLS, MIN_PTY_COLS, MAX_PTY_COLS)?.unwrap_or(DEFAULT_PTY_COLS);
     let rows =
         reader.optional_u64(ARG_ROWS, MIN_PTY_ROWS, MAX_PTY_ROWS)?.unwrap_or(DEFAULT_PTY_ROWS);
     let password = optional_raw_string(args, ARG_PASSWORD)?;
-    let credential_ref = reader.optional_str(ARG_CREDENTIAL_REF)?;
+    let credential_ref = reader.optional_str(ARG_CREDENTIAL_REF)?.map(str::to_owned);
 
     // targetId 与内联连接二选一；都缺时把两种合法形态连同示例一起给出，
     // 让模型下一轮就能改对，而不是反复猜字段名。
@@ -460,32 +454,35 @@ pub async fn run_ssh_open(core: &dyn CoreDispatch, args: &Value) -> Result<ToolO
         }
     }
 
-    let mut params = serde_json::Map::new();
-    if let Some(id) = target_id {
-        params.insert(ARG_TARGET_ID.to_owned(), json!(id));
-    }
-    if let Some(host) = host {
-        params.insert(ARG_HOST.to_owned(), json!(host));
-    }
-    if let Some(port) = port {
-        params.insert(ARG_PORT.to_owned(), json!(port));
-    }
-    if let Some(username) = username {
-        params.insert(ARG_USERNAME.to_owned(), json!(username));
-    }
-    params.insert(ARG_COLS.to_owned(), json!(cols));
-    params.insert(ARG_ROWS.to_owned(), json!(rows));
-    if let Some(secret) = password {
-        params.insert(ARG_PASSWORD.to_owned(), json!(secret));
-    }
-    if let Some(reference) = credential_ref {
-        params.insert(ARG_CREDENTIAL_REF.to_owned(), json!(reference));
-    }
+    let target_id_i64 = match target_id {
+        Some(value) => Some(
+            i64::try_from(value)
+                .map_err(|_| ToolError::invalid(format!("参数 `{ARG_TARGET_ID}` 超出范围")))?,
+        ),
+        None => None,
+    };
+    let port_u16 = match port {
+        Some(value) => Some(
+            u16::try_from(value)
+                .map_err(|_| ToolError::invalid(format!("参数 `{ARG_PORT}` 超出范围")))?,
+        ),
+        None => None,
+    };
+    let cols_u16 = u16::try_from(cols)
+        .map_err(|_| ToolError::invalid(format!("参数 `{ARG_COLS}` 超出范围")))?;
+    let rows_u16 = u16::try_from(rows)
+        .map_err(|_| ToolError::invalid(format!("参数 `{ARG_ROWS}` 超出范围")))?;
 
     let data = core
-        .dispatch(CoreCommand::SessionCommand {
-            command: COMMAND_SSH_OPEN.to_owned(),
-            params: Value::Object(params),
+        .dispatch(CoreCommand::RemoteSshOpen {
+            target_id: target_id_i64,
+            host,
+            port: port_u16,
+            username,
+            cols: cols_u16,
+            rows: rows_u16,
+            password,
+            credential_ref,
         })
         .await?;
 
@@ -881,14 +878,13 @@ mod tests {
         assert_eq!(outcome.structured["source"], SOURCE_TARGET);
         let seen = core.take_seen();
         match &seen[0] {
-            CoreCommand::SessionCommand { command, params } => {
-                assert_eq!(command, COMMAND_TARGET_UPSERT);
-                assert_eq!(params["protocol"], PROTOCOL_SSH);
-                assert_eq!(params["port"], DEFAULT_SSH_PORT);
+            CoreCommand::RemoteTargetUpsert { protocol, port, password, .. } => {
+                assert_eq!(protocol, PROTOCOL_SSH);
+                assert_eq!(u64::from(*port), DEFAULT_SSH_PORT);
                 // 口令没给就不该凭空下发。
-                assert!(params.get(ARG_PASSWORD).is_none());
+                assert!(password.is_none());
             }
-            other => panic!("期望 SessionCommand，收到 {other:?}"),
+            other => panic!("期望 RemoteTargetUpsert，收到 {other:?}"),
         }
 
         let core = ScriptedCore::new(Ok(json!({})));
@@ -899,10 +895,10 @@ mod tests {
         .await
         .expect("保存成功");
         match &core.take_seen()[0] {
-            CoreCommand::SessionCommand { params, .. } => {
-                assert_eq!(params["port"], DEFAULT_RDP_PORT);
+            CoreCommand::RemoteTargetUpsert { port, .. } => {
+                assert_eq!(u64::from(*port), DEFAULT_RDP_PORT);
             }
-            other => panic!("期望 SessionCommand，收到 {other:?}"),
+            other => panic!("期望 RemoteTargetUpsert，收到 {other:?}"),
         }
 
         let core = ScriptedCore::new(Ok(json!({})));
@@ -951,15 +947,14 @@ mod tests {
             .expect("打开成功");
         assert_eq!(outcome.structured["source"], SOURCE_TARGET);
         match &core.take_seen()[0] {
-            CoreCommand::SessionCommand { command, params } => {
-                assert_eq!(command, COMMAND_SSH_OPEN);
-                assert_eq!(params["targetId"], 7);
-                assert_eq!(params["cols"], DEFAULT_PTY_COLS);
-                assert_eq!(params["rows"], DEFAULT_PTY_ROWS);
+            CoreCommand::RemoteSshOpen { target_id, cols, rows, password, .. } => {
+                assert_eq!(*target_id, Some(7));
+                assert_eq!(u64::from(*cols), DEFAULT_PTY_COLS);
+                assert_eq!(u64::from(*rows), DEFAULT_PTY_ROWS);
                 // 口令保留首尾空白：改动它会让登录失败。
-                assert_eq!(params["password"], " s3cret ");
+                assert_eq!(password.as_deref(), Some(" s3cret "));
             }
-            other => panic!("期望 SessionCommand，收到 {other:?}"),
+            other => panic!("期望 RemoteSshOpen，收到 {other:?}"),
         }
     }
 

@@ -173,6 +173,83 @@ impl CoreDispatch for Core {
                 CoreCommand::RemoteTargetDelete { target_id } => {
                     remote::target_delete_typed(self, target_id).await
                 }
+                CoreCommand::RemoteTargetUpsert {
+                    id,
+                    protocol,
+                    host,
+                    port,
+                    username,
+                    title,
+                    password,
+                    credential_ref,
+                } => {
+                    remote::target_upsert_typed(
+                        self,
+                        remote::TargetUpsertArgs {
+                            id,
+                            protocol,
+                            host,
+                            port,
+                            username,
+                            title,
+                            password,
+                            credential_ref,
+                        },
+                    )
+                    .await
+                }
+                CoreCommand::RemoteSshOpen {
+                    target_id,
+                    host,
+                    port,
+                    username,
+                    cols,
+                    rows,
+                    password,
+                    credential_ref,
+                } => {
+                    remote::ssh_open_typed(
+                        self,
+                        remote::SshOpenArgs {
+                            target_id,
+                            host,
+                            port,
+                            username,
+                            cols,
+                            rows,
+                            password,
+                            credential_ref,
+                        },
+                    )
+                    .await
+                }
+                CoreCommand::RemoteRdpOpen {
+                    target_id,
+                    host,
+                    port,
+                    username,
+                    domain,
+                    width,
+                    height,
+                    password,
+                    credential_ref,
+                } => {
+                    remote_rdp::rdp_open_typed(
+                        self,
+                        remote_rdp::RdpOpenArgs {
+                            target_id,
+                            host,
+                            port,
+                            username,
+                            domain,
+                            width,
+                            height,
+                            password,
+                            credential_ref,
+                        },
+                    )
+                    .await
+                }
                 CoreCommand::RemoteSshRead { session_id, cursor, max_bytes } => {
                     remote::ssh_read_typed(self, session_id, cursor, max_bytes).await
                 }
@@ -482,5 +559,61 @@ mod tests {
             .await
             .expect_err("未打开 SFTP 时必须进入业务层报错");
         assert_eq!(error.code, "SFTP_NOT_OPEN");
+    }
+
+    /// 远程目标保存 / SSH / RDP 打开的强类型命令必须落到对应业务入口，
+    /// 且参数校验文案与 JSON 入口保持一致。
+    #[tokio::test]
+    async fn dispatch_remote_typed_commands_route_and_validate() {
+        let core = Core::new_for_test().await;
+
+        let error = core
+            .dispatch(CoreCommand::RemoteTargetUpsert {
+                id: Some(0),
+                protocol: "ssh".to_owned(),
+                host: "10.0.0.5".to_owned(),
+                port: 22,
+                username: "root".to_owned(),
+                title: None,
+                password: None,
+                credential_ref: None,
+            })
+            .await
+            .expect_err("id=0 必须被拒绝");
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert_eq!(error.message, "参数 `id` 必须 ≥ 1");
+
+        let error = core
+            .dispatch(CoreCommand::RemoteSshOpen {
+                target_id: None,
+                host: None,
+                port: None,
+                username: None,
+                cols: 120,
+                rows: 32,
+                password: None,
+                credential_ref: None,
+            })
+            .await
+            .expect_err("缺目标必须被拒绝");
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert_eq!(error.message, "缺少 `targetId`，也没有内联的 `host`");
+
+        let error = core
+            .dispatch(CoreCommand::RemoteRdpOpen {
+                target_id: None,
+                host: None,
+                port: None,
+                username: None,
+                domain: None,
+                width: 0,
+                height: 720,
+                password: None,
+                credential_ref: None,
+            })
+            .await
+            .expect_err("width=0 必须被拒绝");
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert_eq!(error.message, "参数 `width` 必须在 1..=4096 之间");
     }
 }
