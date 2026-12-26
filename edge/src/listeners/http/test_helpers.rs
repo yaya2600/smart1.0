@@ -31,7 +31,7 @@ fn put_utf16_be(buf: &mut Vec<u8>, s: &str) {
 /// Callers supply the fields that differ between test scenarios; all other
 /// fields use the fixed values shared by both the handler and ecdh_dispatch
 /// test suites.
-pub(super) fn build_ecdh_metadata(
+pub(crate) fn build_ecdh_metadata(
     agent_id: u32,
     hostname: &str,
     ip: &str,

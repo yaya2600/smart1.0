@@ -13,8 +13,7 @@ use crate::listeners::ListenerManagerError;
 use smartlink_core::MAX_AGENT_MESSAGE_LEN;
 
 use super::HttpListenerState;
-use super::body::{collect_body_with_magic_precheck_and_lease, is_valid_archon_callback_request};
-use super::dispatch::{DemonHttpDisposition, process_demon_transport};
+use super::body::{collect_body_with_magic_precheck_and_lease, is_valid_agent_request};
 use super::ecdh_dispatch::{EcdhOutcome, process_ecdh_packet};
 use super::proxy::extract_external_ip;
 
@@ -62,7 +61,7 @@ pub(super) async fn http_listener_handler(
     // 把代理判超时并删除会话行，导致本包到分类阶段无法解密。
     let _transfer_lease = collected.transfer_lease;
 
-    if !is_valid_archon_callback_request(&body) {
+    if !is_valid_agent_request(&body) {
         return state.fake_404_response();
     }
 
@@ -70,7 +69,7 @@ pub(super) async fn http_listener_handler(
         return state.fake_404_response();
     };
 
-    // 统一先走 ECDH（Archon / Phantom / Specter 认证加密通道），未命中再落入 Archon 随机魔数路径。
+    // 所有 agent 流量统一走 Native Wire v3 / ECDH 认证加密通道；未命中直接伪 404。
     match process_ecdh_packet(
         &state.config.name,
         state.listener_keypair.as_ref(),
@@ -89,48 +88,16 @@ pub(super) async fn http_listener_handler(
                 .registry
                 .record_packet_ring_exchange(agent_id, body.as_ref(), &ecdh_resp.payload, None)
                 .await;
-            return if ecdh_resp.payload.is_empty() {
+            if ecdh_resp.payload.is_empty() {
                 state.callback_empty_response()
             } else {
                 state.callback_bytes_response(&ecdh_resp.payload)
-            };
-        }
-        Ok(EcdhOutcome::NotEcdh) => {
-            // 非 ECDH 载荷：继续交给 Archon 随机魔数解析路径。
-        }
-        Ok(EcdhOutcome::HandledReject) => {
-            // 已确认为 ECDH 注册但被重放或数据库错误拒绝：直接返回伪 404。
-            return state.fake_404_response();
-        }
-        Err(error) => {
-            warn!(listener = %state.config.name, %error, "ECDH packet processing failed");
-            return state.fake_404_response();
-        }
-    }
-
-    match process_demon_transport(
-        &state.config.name,
-        &state.registry,
-        &state.parser,
-        &state.events,
-        &state.dispatcher,
-        &body,
-        external_ip.to_string(),
-    )
-    .await
-    {
-        Ok(response) if response.http_disposition == DemonHttpDisposition::Fake404 => {
-            state.fake_404_response()
-        }
-        Ok(response) => {
-            if response.payload.is_empty() {
-                state.callback_empty_response()
-            } else {
-                state.callback_bytes_response(&response.payload)
             }
         }
+        // 非 Native/ECDH 流量或重放/未知会话一律伪装 404，不再回落到 legacy Demon/Archon 解析。
+        Ok(EcdhOutcome::NotEcdh | EcdhOutcome::HandledReject) => state.fake_404_response(),
         Err(error) => {
-            warn!(listener = %state.config.name, %error, "failed to process demon callback");
+            warn!(listener = %state.config.name, %error, "ECDH packet processing failed");
             state.fake_404_response()
         }
     }

@@ -1,7 +1,6 @@
 //! HTTP/HTTPS agent listener runtime.
 
 mod body;
-mod dispatch;
 mod ecdh_dispatch;
 mod handler;
 mod proxy;
@@ -17,7 +16,7 @@ pub(crate) use handler::is_past_kill_date;
 #[cfg(test)]
 pub(crate) use proxy::{TrustedProxyPeer, extract_external_ip, parse_trusted_proxy_peer};
 #[cfg(test)]
-mod test_helpers;
+pub(crate) mod test_helpers;
 
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -47,7 +46,6 @@ use red_cell_common::crypto::ecdh::ListenerKeypair;
 use smartlink_core::AgentRegistry;
 use smartlink_core::Database;
 use smartlink_core::DemonInitSecretConfig;
-use smartlink_core::DemonPacketParser;
 use smartlink_core::ShutdownController;
 use smartlink_core::SocketRelayManager;
 use smartlink_core::dispatch::CommandDispatcher;
@@ -67,7 +65,6 @@ pub(super) struct HttpListenerState {
     pub(super) trusted_proxy_peers: Vec<proxy::TrustedProxyPeer>,
     pub(super) registry: AgentRegistry,
     pub(super) database: Database,
-    pub(super) parser: DemonPacketParser,
     pub(super) events: EventBus,
     pub(super) dispatcher: CommandDispatcher,
     pub(super) method: Method,
@@ -126,11 +123,6 @@ impl HttpListenerState {
             trusted_proxy_peers,
             registry: registry.clone(),
             database: database.clone(),
-            parser: DemonPacketParser::with_init_secret_config(
-                registry.clone(),
-                init_secret_config.clone(),
-            )
-            .with_legacy_mode(false),
             dispatcher: CommandDispatcher::with_builtin_handlers_and_downloads(
                 registry.clone(),
                 events.clone(),

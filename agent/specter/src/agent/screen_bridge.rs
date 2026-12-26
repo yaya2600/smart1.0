@@ -28,18 +28,6 @@ use tracing::{info, warn};
 
 use super::SpecterAgent;
 
-/// 推流使用的回调通道。
-///
-/// legacy 与 ECDH 会话的发送函数不同，但 2590 帧格式完全一致；
-/// 用枚举把差异收在发送点，避免两套推流代码漂移。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ScreenTransport {
-    /// 旧版 Demon AES-CTR 回调（`send_callback_raw`）。
-    Legacy,
-    /// ECDH 会话包（`ecdh_send_raw_callback`）。
-    Ecdh,
-}
-
 /// 2590 载荷首字节：启动推流。
 const SCREEN_ACTION_START: u8 = 1;
 
@@ -1248,11 +1236,7 @@ impl SpecterAgent {
     /// `acquire_wait_ms` 是本次抓帧的阻塞上限，由主循环按目标帧率算好传入：
     /// 同一轮 `sleep_with_stream` 内所有帧复用同一个值，避免每帧读环境变量。
     /// 没有新画面时 `pump()` 返回空列表，这是正常情况，不计失败。
-    pub(super) async fn pump_and_send_screen(
-        &mut self,
-        transport: ScreenTransport,
-        acquire_wait_ms: u32,
-    ) -> bool {
+    pub(super) async fn pump_and_send_screen(&mut self, acquire_wait_ms: u32) -> bool {
         // UDP 通道必须每一拍无条件推进：即使这一拍采集失败，NACK、保活包与
         // 对端的关键帧请求也要按时处理，否则对端会误判链路已断。
         let (keyframe_requested, send_failures) = match self.screen_udp.as_mut() {
@@ -1326,7 +1310,7 @@ impl SpecterAgent {
                 true
             } else {
                 match frame.encode() {
-                    Ok(payload) => self.send_screen_payload(transport, &payload).await,
+                    Ok(payload) => self.send_screen_payload(&payload).await,
                     Err(error) => {
                         // 编码失败只丢这一帧：帧序号继续走，接收端按序号差值补关键帧。
                         warn!(frame_seq = frame.frame_seq, %error, "屏幕帧编码失败，丢弃该帧");
@@ -1348,21 +1332,14 @@ impl SpecterAgent {
         emitted_any
     }
 
-    /// 按会话类型发送一帧；返回是否成功。
+    /// 通过 ECDH Native v3 回调发送一帧；返回是否成功。
     ///
     /// 只服务 TCP 回调通道：UDP 加速通道在 [`Self::pump_and_send_screen`]
     /// 里直接把裸载荷交给 `screen_udp`，不会走到这里。
-    async fn send_screen_payload(&mut self, transport: ScreenTransport, payload: &[u8]) -> bool {
+    async fn send_screen_payload(&mut self, payload: &[u8]) -> bool {
         let command_id = u32::from(DemonCommand::CommandScreenStream);
         let request_id = self.screen_request_id;
-        let result = match transport {
-            ScreenTransport::Legacy => {
-                self.send_callback_raw(command_id, request_id, payload).await.map(|_| ())
-            }
-            ScreenTransport::Ecdh => {
-                self.ecdh_send_raw_callback(command_id, request_id, payload).await
-            }
-        };
+        let result = self.ecdh_send_raw_callback(command_id, request_id, payload).await;
 
         match result {
             Ok(()) => true,
@@ -1389,7 +1366,7 @@ impl SpecterAgent {
     /// 节拍模型与 rustdesk 一致：先推进一拍（采集会阻塞到新帧或帧间隔
     /// 超时），再把「本拍耗时」补足到一个帧间隔。处理已经超时就立刻进入
     /// 下一拍，不做任何固定睡眠，避免把编码延迟串行叠加到每一帧。
-    pub(super) async fn sleep_with_stream(&mut self, delay_ms: u64, transport: ScreenTransport) {
+    pub(super) async fn sleep_with_stream(&mut self, delay_ms: u64) {
         self.reap_dead_screen_worker();
         if self.screen_worker.is_some() {
             // 独立推流线程运行期间严禁 Cronos 混淆睡眠（XOR `.rdata` 会打崩后台 DXGI/MF 线程），
@@ -1420,7 +1397,7 @@ impl SpecterAgent {
                 break;
             }
 
-            let emitted_any = self.pump_and_send_screen(transport, acquire_wait_ms).await;
+            let emitted_any = self.pump_and_send_screen(acquire_wait_ms).await;
 
             if self.screen_stream.is_none() {
                 // 推流已因故障或停止命令关闭；剩余睡眠仍要补满，维持心跳节拍。
@@ -1476,17 +1453,12 @@ impl SpecterAgent {
     }
 
     /// 非 Windows 构建退化为普通混淆睡眠。
-    pub(super) async fn sleep_with_stream(&mut self, delay_ms: u64, _transport: ScreenTransport) {
+    pub(super) async fn sleep_with_stream(&mut self, delay_ms: u64) {
         crate::sleep_obf::obfuscated_sleep(delay_ms, self.config.sleep_technique).await;
     }
 
     /// 非 Windows 构建没有推流管道，空实现。
-    pub(super) async fn pump_and_send_screen(
-        &mut self,
-        _transport: ScreenTransport,
-        _acquire_wait_ms: u32,
-    ) {
-    }
+    pub(super) async fn pump_and_send_screen(&mut self, _acquire_wait_ms: u32) {}
 }
 
 #[cfg(test)]

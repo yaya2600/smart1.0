@@ -2,7 +2,6 @@ use super::super::MAX_AGENT_MESSAGE_LEN;
 use super::*;
 use axum::http::StatusCode;
 use red_cell_common::HttpListenerResponseConfig;
-use red_cell_common::crypto::decrypt_agent_data;
 
 #[tokio::test]
 async fn http_listener_returns_fake_404_for_non_matching_requests()
@@ -11,7 +10,7 @@ async fn http_listener_returns_fake_404_for_non_matching_requests()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry, events, sockets);
+    let manager = ListenerManager::new(database.clone(), registry, events, sockets);
     let port = available_port()?;
     let agent_id = 0x1234_5678;
     let config = ListenerConfig::from(HttpListenerConfig {
@@ -57,19 +56,25 @@ async fn http_listener_returns_fake_404_for_non_matching_requests()
     );
     assert_eq!(invalid.text().await?, "decoy");
 
+    let keypair = database.ecdh().get_keypair("edge-http").await?.expect("listener ECDH keypair");
+    let (registration, session_key) = ecdh_registration_body(&keypair, agent_id);
     let valid = client
         .post(format!("http://127.0.0.1:{port}/submit"))
         .header("User-Agent", "Agent-UA")
         .header("X-Auth", "123")
-        .body(valid_demon_request_body(agent_id))
+        .body(registration)
         .send()
         .await?;
-    assert_eq!(valid.status(), StatusCode::NOT_FOUND);
+    assert_eq!(valid.status(), StatusCode::OK);
     assert_eq!(
         valid.headers().get("server").and_then(|value| value.to_str().ok()),
         Some("ExampleFront")
     );
-    assert_eq!(valid.text().await?, "decoy");
+    let (_, parsed_agent_id) = red_cell_common::crypto::ecdh::parse_registration_response(
+        &session_key,
+        &valid.bytes().await?,
+    )?;
+    assert_eq!(parsed_agent_id, agent_id);
 
     manager.stop("edge-http").await?;
     Ok(())
@@ -152,11 +157,9 @@ async fn https_listener_generates_tls_and_accepts_requests()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry, events, sockets);
+    let manager = ListenerManager::new(database.clone(), registry, events, sockets);
     let port = available_port()?;
     let agent_id = 1;
-    let key = test_key(0x41);
-    let iv = test_iv(0x24);
     let config = ListenerConfig::from(HttpListenerConfig {
         name: "edge-https".to_owned(),
         kill_date: None,
@@ -191,18 +194,20 @@ async fn https_listener_generates_tls_and_accepts_requests()
     wait_for_listener(port, true).await?;
 
     let client = Client::builder().danger_accept_invalid_certs(true).build()?;
-    let response = client
-        .post(format!("https://127.0.0.1:{port}/"))
-        .body(valid_demon_init_body(agent_id, key, iv))
-        .send()
-        .await?;
+    let keypair = database.ecdh().get_keypair("edge-https").await?.expect("listener ECDH keypair");
+    let (registration, session_key) = ecdh_registration_body(&keypair, agent_id);
+    let response =
+        client.post(format!("https://127.0.0.1:{port}/")).body(registration).send().await?;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.headers().get("server").and_then(|value| value.to_str().ok()),
         Some("TLSFront")
     );
-    let decrypted = decrypt_agent_data(&key, &iv, &response.bytes().await?)?;
-    assert_eq!(decrypted.as_slice(), &agent_id.to_le_bytes());
+    let (_, parsed_agent_id) = red_cell_common::crypto::ecdh::parse_registration_response(
+        &session_key,
+        &response.bytes().await?,
+    )?;
+    assert_eq!(parsed_agent_id, agent_id);
 
     manager.stop("edge-https").await?;
     Ok(())

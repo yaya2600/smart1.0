@@ -1,9 +1,6 @@
 mod http_body_precheck;
-mod http_callbacks;
 mod http_proxy_headers;
-mod http_registration;
 mod http_request_matching;
-mod http_response_headers;
 mod http_tls;
 mod lifecycle;
 mod lifecycle_http;
@@ -38,6 +35,24 @@ fn test_key(seed: u8) -> [u8; AGENT_KEY_LENGTH] {
 /// Generate a non-degenerate test IV from a seed byte.
 fn test_iv(seed: u8) -> [u8; AGENT_IV_LENGTH] {
     core::array::from_fn(|i| seed.wrapping_add(i as u8))
+}
+
+/// Build a valid ECDH registration packet and return its derived session key.
+fn ecdh_registration_body(
+    keypair: &red_cell_common::crypto::ecdh::ListenerKeypair,
+    agent_id: u32,
+) -> (Vec<u8>, [u8; 32]) {
+    let metadata = crate::listeners::http::test_helpers::build_ecdh_metadata(
+        agent_id,
+        "wkstn-01",
+        "10.0.0.25",
+        1337,
+        1338,
+        1,
+        0b11,
+    );
+    red_cell_common::crypto::ecdh::build_registration_packet(&keypair.public_bytes, &metadata)
+        .expect("build registration packet")
 }
 
 fn http_listener(name: &str, port: u16) -> ListenerConfig {

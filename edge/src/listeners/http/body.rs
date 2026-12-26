@@ -3,26 +3,17 @@
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use red_cell_common::demon::{ArchonHeader, DEMON_MAGIC_VALUE, DemonHeader};
-use red_cell_common::wire::{
-    NATIVE_MIN_FRAME_LEN, NATIVE_WIRE_VERSION, NativeCommand, NativeHeader,
-};
+use red_cell_common::wire::{NATIVE_MIN_FRAME_LEN, NATIVE_WIRE_VERSION, NativeCommand};
 use tokio::time::{Instant, timeout};
 use tracing::debug;
 
 use smartlink_core::database::EcdhRepository;
 
-pub(crate) const MINIMUM_DEMON_CALLBACK_BYTES: usize = DemonHeader::SERIALIZED_LEN + 8;
+/// 最小合法 agent 请求体长度（Native Wire v3 空载荷帧 32 字节）。
+pub(crate) const MINIMUM_AGENT_REQUEST_BYTES: usize = NATIVE_MIN_FRAME_LEN;
 
-/// Minimum bytes buffered before the non-legacy shape precheck fires.
-///
-/// Equals the full Archon header length (size | agent_id | magic = 12 bytes).
-/// For **`legacy_mode = false`**, once these bytes are available the declared
-/// Archon frame length (`4 + size` with `size` from the first four bytes) is
-/// used as a streaming cap whenever it is at least this many bytes, so garbage
-/// that claims a short frame cannot drive buffering up to the global agent
-/// message cap (`smartlink_core::MAX_AGENT_MESSAGE_LEN`).
-pub(crate) const NONLEGACY_PRECHECK_HEADER_LEN: usize = ArchonHeader::SERIALIZED_LEN; // 12
+/// 请求体预检读取的前缀长度：够解析 Native Wire v3 的 version/flags/cmd/agent_id。
+pub(crate) const NONLEGACY_PRECHECK_HEADER_LEN: usize = 12;
 
 /// Pre-auth buffer ceiling for unauthenticated non-legacy (ECDH-shaped) traffic.
 ///
@@ -86,36 +77,6 @@ pub(crate) fn body_read_timeout(max_len: usize) -> Duration {
     Duration::from_secs(clamped)
 }
 
-/// Buffers an HTTP request body while performing an early pre-screen on the
-/// Demon transport magic value.
-///
-/// The `legacy_mode` flag controls how the magic check is applied:
-///
-/// - **`legacy_mode = true`** (Demon listeners): bytes 4–7 of the Demon wire
-///   format carry the fixed magic `0xDEADBEEF`.  The body is accepted only if
-///   those bytes match; anything else is rejected immediately after the first
-///   8 bytes have been buffered, limiting per-connection allocation to a single
-///   network chunk (~16 KiB).
-///
-/// - **`legacy_mode = false`** (new-protocol listeners): bytes 4–7 are the
-///   Archon `agent_id` (not fixed) and bytes 8–11 are the per-build magic, so
-///   there is no fixed prefix to compare against like legacy Demon.  After
-///   [`NONLEGACY_PRECHECK_HEADER_LEN`] bytes, the Archon `size` field is
-///   interpreted as an **exclusive** total byte count (`4 + size`, matching
-///   [`ArchonEnvelope::from_bytes`]): further buffering is capped to that value
-///   (and never beyond `max_len`).  If `4 + size` is below 12, or **strictly
-///   exceeds** `max_len`, the prefix is ECDH-shaped (random key/id material)
-///   and buffering is limited to [`MAX_NONLEGACY_PREAUTH_BODY_LEN`] — unless
-///   `ecdh_db` is provided and the first 16 bytes match a known session
-///   `connection_id`, in which case `max_len` is used (allowing large
-///   screenshot/file-transfer callbacks from authenticated sessions).
-///
-/// The `ecdh_db` parameter, when `Some`, is used to perform a lightweight
-/// session-existence check on the connection_id extracted from the first 16
-/// bytes.  Pass `None` for legacy callers or when no DB is available.
-///
-/// Returns `None` if the body exceeds `max_len`, contains a read error, or
-/// fails the appropriate magic check.
 /// 读取完成的请求体与可选的大包传输租约。
 pub(crate) struct CollectedBody {
     /// 完整请求体。
@@ -243,61 +204,38 @@ async fn collect_body_with_limits(
             let hdr_tail = hdr.get_mut(buf.len()..precheck_threshold)?;
             hdr_tail.copy_from_slice(data.get(..from_data)?);
 
-            let declared = u32::from_be_bytes(hdr[0..4].try_into().ok()?);
-            let archon_claim = 4usize.checked_add(declared as usize)?;
             let native_agent = native_session_agent_id(&hdr);
-            effective_max = if native_agent.is_some()
-                || archon_claim < NONLEGACY_PRECHECK_HEADER_LEN
-                || archon_claim > max_len
-            {
-                // ECDH-shaped traffic: first 4 bytes are random key/id
-                // material, not an Archon declared-length.  For known
-                // sessions (connection_id in DB) allow up to max_len so
-                // large screenshots/file-transfers pass through.  For
-                // unauthenticated traffic, cap at the pre-auth DoS limit.
-                if let Some(db) = ecdh_db {
-                    // Native Wire v3 会话帧头前 8 字节已包含 version/flags/cmd/agent_id，
-                    // 先按 agent_id 查会话；查不到（例如注册包或旧流量）走 4 MiB 上限。
-                    if let Some(agent_id) = native_agent {
-                        let mut known_agent_id = None;
-                        let mut authenticated = false;
-                        match timeout(
-                            ECDH_SESSION_LOOKUP_TIMEOUT,
-                            db.lookup_session_by_agent(agent_id),
-                        )
-                        .await
-                        {
-                            Ok(Ok(Some((_connection_id, _session_key)))) => {
-                                known_agent_id = Some(agent_id);
-                                authenticated = true;
-                            }
-                            Ok(Ok(None)) => {}
-                            Ok(Err(error)) => {
-                                debug!(%error, "Native session lookup failed during body precheck");
-                            }
-                            Err(_) => {
-                                debug!(
-                                    timeout = ?ECDH_SESSION_LOOKUP_TIMEOUT,
-                                    "Native session lookup timed out during body precheck"
-                                );
-                            }
-                        }
-                        if authenticated {
-                            if let (Some(registry), Some(agent_id)) = (registry, known_agent_id) {
-                                transfer_lease = Some(registry.begin_transfer(agent_id));
-                            }
-                            max_len
-                        } else {
-                            MAX_NONLEGACY_PREAUTH_BODY_LEN.min(max_len)
-                        }
-                    } else {
-                        MAX_NONLEGACY_PREAUTH_BODY_LEN.min(max_len)
+            effective_max = if let (Some(db), Some(agent_id)) = (ecdh_db, native_agent) {
+                let mut known_agent_id = None;
+                let mut authenticated = false;
+                match timeout(ECDH_SESSION_LOOKUP_TIMEOUT, db.lookup_session_by_agent(agent_id))
+                    .await
+                {
+                    Ok(Ok(Some((_connection_id, _session_key)))) => {
+                        known_agent_id = Some(agent_id);
+                        authenticated = true;
                     }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(error)) => {
+                        debug!(%error, "Native session lookup failed during body precheck");
+                    }
+                    Err(_) => {
+                        debug!(
+                            timeout = ?ECDH_SESSION_LOOKUP_TIMEOUT,
+                            "Native session lookup timed out during body precheck"
+                        );
+                    }
+                }
+                if authenticated {
+                    if let (Some(registry), Some(agent_id)) = (registry, known_agent_id) {
+                        transfer_lease = Some(registry.begin_transfer(agent_id));
+                    }
+                    max_len
                 } else {
                     MAX_NONLEGACY_PREAUTH_BODY_LEN.min(max_len)
                 }
             } else {
-                archon_claim
+                MAX_NONLEGACY_PREAUTH_BODY_LEN.min(max_len)
             };
 
             if next_len > effective_max || next_len > max_len {
@@ -333,21 +271,12 @@ fn native_session_agent_id(header: &[u8; NONLEGACY_PRECHECK_HEADER_LEN]) -> Opti
     Some(u32::from_le_bytes([header[4], header[5], header[6], header[7]]))
 }
 
-/// Validate an agent callback body.
+/// Validate an agent request body.
 ///
-/// Native Wire v3 帧按最小帧长放行；过渡期仍保留旧 Archon 信封的最小长度与
-/// DEADBEEF 指纹拒绝（legacy 清理切片会整体删除该分支）。
-pub(crate) fn is_valid_archon_callback_request(body: &[u8]) -> bool {
-    if body.len() >= NATIVE_MIN_FRAME_LEN
-        && body[0] == NATIVE_WIRE_VERSION
-        && NativeHeader::parse(&body[..16]).is_ok()
-    {
-        return true;
-    }
-    if body.len() < MINIMUM_DEMON_CALLBACK_BYTES {
-        return false;
-    }
-    body[8..12] != DEMON_MAGIC_VALUE.to_be_bytes()
+/// Native Wire v3 帧最小 32 字节（16 字节头 + 16 字节标签）；ECDH 注册包更大。
+/// 具体认证/解析由 `process_ecdh_packet` 完成，这里只做长度过滤。
+pub(crate) fn is_valid_agent_request(body: &[u8]) -> bool {
+    body.len() >= MINIMUM_AGENT_REQUEST_BYTES
 }
 
 #[cfg(test)]
@@ -458,23 +387,6 @@ mod tests {
         let result =
             collect_body_with_magic_precheck(body, NONLEGACY_PRECHECK_HEADER_LEN, None).await;
         assert!(result.is_none(), "body exceeding max_len must be rejected");
-    }
-
-    /// Regression: declared Archon frame length smaller than streamed bytes must be rejected.
-    #[tokio::test]
-    async fn nonlegacy_rejects_oversize_stream_against_archon_declared_total() {
-        use axum::body::Body;
-        use futures_util::stream;
-
-        let mut hdr = vec![0u8; 12];
-        hdr[0..4].copy_from_slice(&96u32.to_be_bytes());
-        let stream = stream::iter([
-            Ok::<Bytes, std::convert::Infallible>(Bytes::from(hdr)),
-            Ok::<Bytes, std::convert::Infallible>(Bytes::from(vec![0xABu8; 500])),
-        ]);
-        let result =
-            collect_body_with_magic_precheck(Body::from_stream(stream), usize::MAX, None).await;
-        assert!(result.is_none());
     }
 
     /// Unauthenticated ECDH-shaped bodies exceeding MAX_NONLEGACY_PREAUTH_BODY_LEN are capped.
