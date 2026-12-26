@@ -17,8 +17,8 @@ use red_cell_common::app_event::{AppEvent, EventMeta, EventPayload};
 use red_cell_common::demon::{COMMAND_PROC_CREATE_ID, DemonCommand};
 use red_cell_common::operator::{AgentTaskInfo, FlatInfo};
 use serde::Serialize;
-use serde_json::{Map, Value};
-use smartlink_core::ai::tools::runtime::AgentKillMode;
+use serde_json::Value;
+use smartlink_core::ai::tools::runtime::{AgentKillMode, parse_agent_task_info};
 use smartlink_core::ai::types::ToolError;
 use smartlink_core::{
     AgentResponseRecord, execute_agent_task, handle_agent_remove, next_task_id, now_rfc3339,
@@ -86,29 +86,11 @@ const RESPONSES_READ_FAILED: &str = "AGENT_RESPONSES_READ_FAILED";
 
 /// 序列化注册表快照失败时返回给 AI 工具的错误码。
 const SERIALIZE_FAILED: &str = "SERIALIZE_FAILED";
-/// 命令参数里的 agent 标识键名。
-///
-/// `agent.output` / `agent.packet_ring` 等读命令沿用旧 REST 的 `id` 查询
-/// 参数名，前端与工具调用方不用改字段。
-const AGENT_ID_PARAM: &str = "id";
-
-/// `agent.output` 的增量游标参数名。
-///
-/// 语义是「只取 id 大于该值的应答」，缺省 0 表示从最早一条开始。
-const OUTPUT_SINCE_FIELD: &str = "since";
-
-/// `agent.packet_ring` 的帧数参数名。
-const PACKET_RING_N_FIELD: &str = "n";
 
 /// 应答 `extra` 里记录进程退出码的键名。
 ///
 /// Demon 侧原样大写写入，读取时不做大小写归一，避免掩盖协议偏差。
 const EXIT_CODE_FIELD: &str = "ExitCode";
-
-/// 命令在当前形态下没有后端实现时使用的错误码。
-///
-/// 与 `listeners` 已废除命令保持同一个码值，前端只需判一次。
-const NOT_SUPPORTED_CODE: &str = "NOT_SUPPORTED";
 
 /// UDP/KCP 直传输入命令成功时回显的任务号占位。
 const UDP_KCP_INPUT_TASK_ID: &str = "udp-kcp";
@@ -1014,286 +996,58 @@ pub(super) async fn kill(
     serialize_result(&result)
 }
 
-/// `agent.exec` 的命令行参数名。
-const EXEC_COMMAND_PARAM: &str = "command";
-
-/// `agent.exec` 的命令 ID 参数名；缺省时由 [`Core::agent_exec`] 回落到 `CommandProc/create`。
-const EXEC_COMMAND_ID_PARAM: &str = "command_id";
-
-/// `agent.exec` 的同步等待开关参数名；缺省 false，只入队不等待。
-const EXEC_WAIT_PARAM: &str = "wait";
-
-/// `agent.exec` 的等待超时参数名，单位秒；缺省 0 由 [`Core::agent_exec`] 回落默认值。
-const EXEC_TIMEOUT_PARAM: &str = "timeout_secs";
-
-/// `agent.task_status` 的任务号参数名。
-const TASK_ID_PARAM: &str = "task_id";
-
-/// `agent.kill` 的终止模式参数名。
-const KILL_MODE_PARAM: &str = "mode";
-
-/// `agent.kill` 的布尔快捷参数名；仅在 `mode` 缺省或空串时生效。
-const KILL_FORCE_PARAM: &str = "force";
-
-/// 终止模式字符串：只下发终止命令，等 agent 自己退出。
-const KILL_MODE_GRACEFUL: &str = "graceful";
-
-/// 终止模式字符串：下发终止命令后立即删除服务端记录。
-const KILL_MODE_FORCE: &str = "force";
-
-/// 终止模式字符串：不下发命令，只删服务端记录。
-const KILL_MODE_DEREGISTER: &str = "deregister";
-
-/// 会话命令入口：agent 执行、详情、任务状态、列表、注销、输出、封包环，
-/// 以及已废除的分组命令。
-///
-/// `dispatch/mod.rs` 的 `session()` 按业务域串行调用各模块的 `handle()`；
-/// 返回 `None` 表示命令不属于本域，交回上一层继续匹配。
-/// 这里的命令名与 `core/src/ai/tools/api.rs` 的 `ALLOWED_COMMANDS` 一一对应：
-/// 白名单承诺可调的命令必须在分发层有实现，否则模型会反复重试到预算耗尽。
-pub(super) async fn handle(
-    core: &Core,
-    command: &str,
-    params: &Value,
-) -> Option<Result<Value, ToolError>> {
-    let out = match command {
-        "agent.list" => list(core).await,
-        "agent.show" => show_by_param(core, params).await,
-        "agent.exec" => exec_by_param(core, params).await,
-        "agent.task_status" => task_status_by_param(core, params).await,
-        "agent.kill" => kill_by_param(core, params).await,
-        "agent.task" => task(core, params).await,
-        "agent.output" => output(core, params).await,
-        "agent.packet_ring" => packet_ring(core, params).await,
-        // 分组 / 访问控制在 v2 已整体废除；旧调用仍可能带这两个命令名，
-        // 这里显式报错，避免落到 `NOT_IMPLEMENTED` 让人以为只是没搬完。
-        "agent.groups" | "agent.set_groups" => removed_groups(command, params),
-        _ => return None,
-    };
-    Some(out)
-}
-
-/// `agent.show` 的参数包装：把 `id` 归一成 8 位十六进制后交给 [`show`]。
-async fn show_by_param(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    show(core, &demon_id_hex(param_agent_id(params)?)).await
-}
-
-/// `agent.exec` 的参数包装。
-///
-/// 参数形状：`{id, command, command_id?, wait?, timeout_secs?}`。
-/// `wait` 缺省 false（只入队）；`timeout_secs` 缺省 0，由 [`Core::agent_exec`]
-/// 回落到默认 30 秒并按 [1, 300] 秒夹紧。
-async fn exec_by_param(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let agent_hex = demon_id_hex(param_agent_id(params)?);
-    let command = param_required_str(params, EXEC_COMMAND_PARAM)?;
-    let command_id = param_opt_str(params, EXEC_COMMAND_ID_PARAM);
-    let wait = param_opt_bool(params, EXEC_WAIT_PARAM).unwrap_or(false);
-    let timeout_secs = param_opt_u64(params, EXEC_TIMEOUT_PARAM).unwrap_or(0);
-    exec(core, &agent_hex, command, command_id, wait, timeout_secs).await
-}
-
-/// `agent.task_status` 的参数包装：`{id, task_id}`。
-async fn task_status_by_param(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let agent_hex = demon_id_hex(param_agent_id(params)?);
-    let task_id = param_required_str(params, TASK_ID_PARAM)?;
-    task_status(core, &agent_hex, task_id).await
-}
-
-/// `agent.kill` 的参数包装：`{id, mode?, force?}`。
-async fn kill_by_param(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let agent_hex = demon_id_hex(param_agent_id(params)?);
-    let mode = parse_kill_mode(
-        param_opt_str(params, KILL_MODE_PARAM),
-        param_opt_bool(params, KILL_FORCE_PARAM),
-    )?;
-    kill(core, &agent_hex, mode).await
-}
-
 /// 解析终止模式，语义与 Tauri 薄壳 `parse_kill_mode` 保持一致。
 ///
-/// 显式 `mode` 优先且大小写不敏感；空串 / 缺省时看 `force`；两者都没有
-/// 按 graceful 处理。未知取值直接报参数错误，避免静默降级成更危险的动作。
+/// 具体规则收口在 [`AgentKillMode::parse`]，避免工具层与派发层出现两份口径。
+#[cfg(test)]
 fn parse_kill_mode(mode: Option<&str>, force: Option<bool>) -> Result<AgentKillMode, ToolError> {
-    let Some(mode) = mode.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(if force.unwrap_or(false) {
-            AgentKillMode::Force
-        } else {
-            AgentKillMode::Graceful
-        });
-    };
-    match mode.to_ascii_lowercase().as_str() {
-        KILL_MODE_GRACEFUL => Ok(AgentKillMode::Graceful),
-        KILL_MODE_FORCE => Ok(AgentKillMode::Force),
-        KILL_MODE_DEREGISTER => Ok(AgentKillMode::Deregister),
-        _ => Err(ToolError::invalid(format!(
-            "agent.kill 不认识的 mode：{mode}（可用 graceful / force / deregister）"
-        ))),
-    }
+    AgentKillMode::parse(mode, force)
 }
-
-/// 读取必填字符串参数；缺省或类型不符时给出带参数名的错误。
-fn param_required_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
-    params
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::invalid(format!("缺少字符串参数 `{key}`")))
-}
-
-/// 读取可选字符串参数；缺省或类型不符时视为未提供。
-fn param_opt_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
-    params.get(key).and_then(Value::as_str)
-}
-
-/// 读取可选布尔参数（JSON 布尔与 `"true"` / `"false"` 字符串都接受）。
-fn param_opt_bool(params: &Value, key: &str) -> Option<bool> {
-    let value = params.get(key)?;
-    if let Some(flag) = value.as_bool() {
-        return Some(flag);
-    }
-    value.as_str().and_then(|text| match text.trim().to_ascii_lowercase().as_str() {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    })
-}
-
-/// `agent.task` 的参数包装键。
-///
-/// 推荐直接传任务体；历史上也有调用方多包一层 `{"task": {...}}`，
-/// 解析时两种形态都接受，避免同一语义出现两套命令名。
-const TASK_INFO_FIELD: &str = "task";
 
 /// 任务体扩展字段里结构化参数键，与旧前端 `Args` 字段保持一致。
 const TASK_ARGS_KEY: &str = "Args";
 
-/// 任务体里参与归一化的四个标量字段名。
-///
-/// 与 `AgentTaskInfo` 的 serde 重命名保持一致；集中成常量，避免
-/// 「先补默认值再反序列化」这一段里散落字符串字面量。
-const TASK_ID_KEY: &str = "TaskID";
-const COMMAND_LINE_KEY: &str = "CommandLine";
-const DEMON_ID_KEY: &str = "DemonID";
-const COMMAND_ID_KEY: &str = "CommandID";
-
 /// 解析 `agent.task` 的任务体。
 ///
-/// 前端固定把四个标量写成字符串，但脚本化调用常用 JSON 数字；这里先把
-/// 标量归一成字符串、补齐 `TaskID` / `CommandLine` 的缺省值，最后才反序
-/// 列化。这样缺 `DemonID` / `CommandID` 时会得到指名道姓的错误，而不是
-/// serde 的 `missing field` 内部报错。空 `TaskID` 由服务端补号（与旧
-/// REST 的 `next_task_id()` 行为一致）。
+/// 标量归一化与必填校验收口在 [`parse_agent_task_info`]；空 `TaskID`
+/// 在这里按旧行为补成服务端任务号（与 `next_task_id()` 一致）。
 fn parse_task_info(params: &Value) -> Result<AgentTaskInfo, ToolError> {
-    let body = params.get(TASK_INFO_FIELD).filter(|value| value.is_object()).unwrap_or(params);
-    let source =
-        body.as_object().ok_or_else(|| ToolError::invalid("agent.task 参数必须是 JSON 对象"))?;
-
-    let mut normalized = source.clone();
-    // 两个可缺省字段：`TaskID` 由服务端补号，`CommandLine` 允许为空串。
-    normalize_task_scalar(&mut normalized, TASK_ID_KEY, "");
-    normalize_task_scalar(&mut normalized, COMMAND_LINE_KEY, "");
-    // 两个必填字段：先归一成字符串，再按空白校验。
-    normalize_task_scalar(&mut normalized, DEMON_ID_KEY, "");
-    normalize_task_scalar(&mut normalized, COMMAND_ID_KEY, "");
-
-    let demon_id = normalized.get(DEMON_ID_KEY).and_then(Value::as_str).unwrap_or_default();
-    if demon_id.trim().is_empty() {
-        return Err(ToolError::invalid("agent.task 缺少 DemonID"));
-    }
-    let command_id = normalized.get(COMMAND_ID_KEY).and_then(Value::as_str).unwrap_or_default();
-    if command_id.trim().is_empty() {
-        return Err(ToolError::invalid("agent.task 缺少 CommandID"));
-    }
-
-    let mut info: AgentTaskInfo = serde_json::from_value(Value::Object(normalized))
-        .map_err(|error| ToolError::invalid(format!("agent.task 参数不合法：{error}")))?;
+    let mut info = parse_agent_task_info(params)?;
     if info.task_id.trim().is_empty() {
         info.task_id = next_task_id();
     }
-
     Ok(info)
 }
 
-/// 把任务体里的单个标量字段归一成字符串。
-///
-/// - 字符串：原样保留；
-/// - JSON 数字 / 布尔：转成对应文本（脚本调用常把 `CommandID` 写成 `15`）；
-/// - 缺失 / null：填入 `default`；
-/// - 对象 / 数组：原样留下，交给 serde 报类型错误，避免静默吞掉坏参数。
-fn normalize_task_scalar(object: &mut Map<String, Value>, key: &str, default: &str) {
-    match object.get(key) {
-        Some(Value::String(_)) => {}
-        Some(Value::Number(number)) => {
-            object.insert(key.to_owned(), Value::String(number.to_string()));
-        }
-        Some(Value::Bool(flag)) => {
-            object.insert(key.to_owned(), Value::String(flag.to_string()));
-        }
-        Some(Value::Null) | None => {
-            object.insert(key.to_owned(), Value::String(default.to_owned()));
-        }
-        Some(_) => {}
+/// 强类型入口：把完整任务体入队；空任务号由这里补号。
+pub(super) async fn task_typed(core: &Core, mut info: AgentTaskInfo) -> Result<Value, ToolError> {
+    if info.task_id.trim().is_empty() {
+        info.task_id = next_task_id();
     }
-}
-
-/// 会话命令 `agent.task`：把前端构造的完整任务体直接入队。
-async fn task(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let info = Core::parse_agent_task_info(params)?;
     let result = core.agent_task(info).await?;
     serialize_result(&result)
 }
 
-/// 读取 agent 的 `id` 参数并解析成注册表键。
-///
-/// 工具层已经把数字形式的 agent id 归一成 8 位大写十六进制字符串；
-/// 这里只接受字符串，避免同一条命令出现两套解析分支。
-fn param_agent_id(params: &Value) -> Result<u32, ToolError> {
-    let raw = params
-        .get(AGENT_ID_PARAM)
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::invalid(format!("缺少字符串参数 `{AGENT_ID_PARAM}`")))?;
-    parse_agent_or_invalid(raw)
-}
-
-/// 读取可选整数参数（JSON 数字与数字字符串两种形态都接受）。
-///
-/// 旧前端把 `since` 当字符串传过；统一吃下，避免同一语义因序列化差异被拒。
-fn param_opt_i64(params: &Value, key: &str) -> Option<i64> {
-    let value = params.get(key)?;
-    value.as_i64().or_else(|| value.as_str().and_then(|text| text.trim().parse::<i64>().ok()))
-}
-
-/// 读取可选无符号整数参数（JSON 数字与数字字符串两种形态都接受）。
-fn param_opt_u64(params: &Value, key: &str) -> Option<u64> {
-    let value = params.get(key)?;
-    value.as_u64().or_else(|| value.as_str().and_then(|text| text.trim().parse::<u64>().ok()))
-}
-
-/// 读取某台 agent 已落库的回连输出，形状对齐旧 `GET /agents/{id}/output`。
-async fn output(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let agent_hex = demon_id_hex(param_agent_id(params)?);
-    let since = param_opt_i64(params, OUTPUT_SINCE_FIELD);
+/// 强类型入口：读取某台 agent 已落库的回连输出。
+pub(super) async fn output_typed(
+    core: &Core,
+    agent_id: &str,
+    since: Option<i64>,
+) -> Result<Value, ToolError> {
+    let agent_hex = demon_id_hex(parse_agent_or_invalid(agent_id)?);
     let page = core.agent_output(&agent_hex, since).await?;
     serialize_result(&page)
 }
 
-/// 读取某台 agent 最近的收发原始帧，供排障与协议比对。
-async fn packet_ring(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let agent_hex = demon_id_hex(param_agent_id(params)?);
-    let n = param_opt_u64(params, PACKET_RING_N_FIELD);
+/// 强类型入口：读取某台 agent 最近的收发原始帧。
+pub(super) async fn packet_ring_typed(
+    core: &Core,
+    agent_id: &str,
+    n: Option<u64>,
+) -> Result<Value, ToolError> {
+    let agent_hex = demon_id_hex(parse_agent_or_invalid(agent_id)?);
     let ring = core.agent_packet_ring(&agent_hex, n).await?;
     serialize_result(&ring)
-}
-
-/// 分组命令：v2 单机单用户没有 operator / RBAC，分组与访问控制一并废除。
-///
-/// 保持旧实现的失败顺序：先校验 `id`，再报「已废除」，避免把参数错误
-/// 掩盖成功能问题。
-fn removed_groups(command: &str, params: &Value) -> Result<Value, ToolError> {
-    let agent_hex = demon_id_hex(param_agent_id(params)?);
-    Err(ToolError::api(
-        NOT_SUPPORTED_CODE,
-        format!("{command} 在 v2 已废除（agent {agent_hex}）：单机单用户没有分组 / RBAC"),
-    ))
 }
 #[cfg(test)]
 mod tests {

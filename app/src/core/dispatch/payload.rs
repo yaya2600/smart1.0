@@ -274,6 +274,10 @@ fn sanitize_filename(raw: &str) -> String {
 }
 
 /// 命令分发入口；命令名不匹配时返回 `None`，交由上层继续匹配。
+///
+/// 强类型 `CoreCommand` 已直连各 `*_typed` 入口，这里保留为旧 JSON 参数
+/// 形状的兼容层（测试仍直接调用）。
+#[allow(dead_code)]
 pub(super) async fn handle(
     core: &Core,
     command: &str,
@@ -316,6 +320,29 @@ async fn list(core: &Core) -> Result<Value, ToolError> {
     to_json_value(&items)
 }
 
+/// 强类型入口：列出构建完成的载荷摘要。
+pub(super) async fn list_typed(core: &Core) -> Result<Value, ToolError> {
+    list(core).await
+}
+
+/// 强类型入口：查询当前主机的构建能力。
+pub(super) fn capabilities_typed(core: &Core) -> Result<Value, ToolError> {
+    to_json_value(&core.payload_capabilities())
+}
+
+/// 强类型入口：提交载荷构建任务。
+pub(super) async fn build_typed(
+    core: &Core,
+    listener: &str,
+    arch: &str,
+    format: &str,
+    agent: Option<&str>,
+    sleep: Option<u64>,
+) -> Result<Value, ToolError> {
+    let accepted = core.payload_build(listener, arch, format, agent, sleep).await?;
+    to_json_value(&accepted)
+}
+
 /// 提交构建任务：解析参数后调用强类型服务。
 async fn build(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let listener = param_str(params, "listener")?;
@@ -323,8 +350,7 @@ async fn build(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let format = param_str(params, "format")?;
     let agent = param_opt_str(params, "agent");
     let sleep = params.get("sleep").and_then(Value::as_u64);
-    let accepted = core.payload_build(listener, arch, format, agent, sleep).await?;
-    to_json_value(&accepted)
+    build_typed(core, listener, arch, format, agent, sleep).await
 }
 
 /// 载荷构建事件发送方标签，供事件流与前端识别。
@@ -498,11 +524,27 @@ async fn remove_artifact_file_if_unshared(
     }
 }
 
+/// 强类型入口：查询构建任务状态。
+pub(super) async fn job_typed(core: &Core, job_id: &str) -> Result<Value, ToolError> {
+    let status = core.payload_job(job_id).await?;
+    to_json_value(&status)
+}
+
 /// 查询构建任务状态：解析参数后调用强类型服务。
 async fn job(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let job_id = param_str(params, "job_id")?;
-    let status = core.payload_job(job_id).await?;
-    to_json_value(&status)
+    job_typed(core, job_id).await
+}
+
+/// 强类型入口：导入外部构建机产出的 Phantom ELF。
+pub(super) async fn import_typed(
+    core: &Core,
+    listener: &str,
+    artifact_base64: &str,
+    name: Option<&str>,
+) -> Result<Value, ToolError> {
+    let summary = core.payload_import(listener, artifact_base64, name).await?;
+    to_json_value(&summary)
 }
 
 /// 导入外部构建机产出的 Phantom ELF：解析参数后调用强类型服务。
@@ -510,8 +552,7 @@ async fn import(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let listener = param_str(params, "listener")?;
     let artifact_base64 = param_str(params, "artifact_base64")?;
     let name = param_opt_str(params, "name");
-    let summary = core.payload_import(listener, artifact_base64, name).await?;
-    to_json_value(&summary)
+    import_typed(core, listener, artifact_base64, name).await
 }
 
 /// 读取已构建产物的原始字节（优先读磁盘并校验 SHA-256，旧库内联 BLOB 自动回退）。
@@ -585,31 +626,51 @@ pub(crate) async fn read_payload_bytes(core: &Core, id: &str) -> Result<Vec<u8>,
     }
 }
 
+/// 强类型入口：下载产物，按旧会话协议回 base64 信封。
+pub(super) async fn download_typed(core: &Core, id: &str) -> Result<Value, ToolError> {
+    let envelope = core.payload_download(id).await?;
+    to_json_value(&envelope)
+}
+
 /// 下载产物：解析参数后调用强类型服务，按旧会话协议回 base64 信封。
 async fn download(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let id = param_str(params, "id")?;
-    let envelope = core.payload_download(id).await?;
-    to_json_value(&envelope)
+    download_typed(core, id).await
+}
+
+/// 强类型入口：删除构建记录与产物。
+pub(super) async fn delete_typed(core: &Core, id: &str) -> Result<Value, ToolError> {
+    let deleted = core.payload_delete(id).await?;
+    to_json_value(&deleted)
 }
 
 /// 删除构建记录与产物：解析参数后调用强类型服务。
 async fn delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let id = param_str(params, "id")?;
-    let deleted = core.payload_delete(id).await?;
-    to_json_value(&deleted)
+    delete_typed(core, id).await
+}
+
+/// 强类型入口：导出 Phantom 的 Linux 构建脚本。
+pub(super) async fn build_script_typed(core: &Core, listener: &str) -> Result<Value, ToolError> {
+    let script = core.payload_build_script(listener).await?;
+    to_json_value(&script)
 }
 
 /// 导出 Phantom 的 Linux 构建脚本：解析参数后调用强类型服务。
 async fn build_script(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let listener = param_str(params, "listener")?;
-    let script = core.payload_build_script(listener).await?;
-    to_json_value(&script)
+    build_script_typed(core, listener).await
+}
+
+/// 强类型入口：清空构建缓存目录。
+pub(super) async fn flush_cache_typed(core: &Core) -> Result<Value, ToolError> {
+    let result = core.payload_cache_flush().await?;
+    to_json_value(&result)
 }
 
 /// 清空构建缓存目录：调用强类型服务并序列化回执。
 async fn flush_cache(core: &Core) -> Result<Value, ToolError> {
-    let result = core.payload_cache_flush().await?;
-    to_json_value(&result)
+    flush_cache_typed(core).await
 }
 
 /// payload 域强类型服务：`Core` 直接暴露真实 Rust 类型，供 master 的 Tauri

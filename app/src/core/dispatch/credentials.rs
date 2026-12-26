@@ -9,7 +9,10 @@
 //! 在线，但不参与任何回连与心跳。
 
 use red_cell_common::{AgentEncryptionInfo, AgentRecord};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
+use smartlink_core::ai::tools::runtime::CredentialCreateParams;
+#[cfg(test)]
+use smartlink_core::ai::tools::runtime::parse_credential_create_params;
 use smartlink_core::ai::types::ToolError;
 use smartlink_core::database::{Database, LootRecord};
 use zeroize::Zeroizing;
@@ -44,20 +47,27 @@ const IMPORT_AES_IV_LEN: usize = 16;
 /// 顺序即写入顺序；已存在的同名键不会被覆盖（保留调用方原值）。
 const OPTIONAL_METADATA_FIELDS: [&str; 5] = ["host", "protocol", "port", "domain", "secret_kind"];
 
-/// `credential.create` 的分发实现。
-///
-/// 参数与旧 REST 请求体同形：`name`、`content` 必填，其余可选。
-/// 返回体只保留旧响应的 JSON body，`201 CREATED` 状态码在单进程里没有意义。
-pub(super) async fn create(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    ingest(&core.db, params).await
+/// 强类型入口：按已校验的创建参数回灌凭据。
+pub(super) async fn create_typed(
+    core: &Core,
+    params: &CredentialCreateParams,
+) -> Result<Value, ToolError> {
+    ingest_typed(&core.db, params).await
 }
 
 /// 真正的落库路径。
 ///
 /// 与 [`create`] 拆开是为了让集成测试直接对着内存数据库跑，不必构造整个
 /// [`Core`]（Core 会拉起监听器、健康监控与上传泵）。
+#[cfg(test)]
 async fn ingest(db: &Database, params: &Value) -> Result<Value, ToolError> {
-    let record = build_import_credential(params)?;
+    let parsed = parse_credential_create_params(params)?;
+    ingest_typed(db, &parsed).await
+}
+
+/// 强类型落库路径：拼装记录、补合成 agent、写入 loot。
+async fn ingest_typed(db: &Database, params: &CredentialCreateParams) -> Result<Value, ToolError> {
+    let record = build_record(params);
     ensure_import_agent(db).await?;
 
     // 走统一的写入入口：采集内容一律落盘，库里只留路径；写盘失败时
@@ -77,25 +87,15 @@ async fn ingest(db: &Database, params: &Value) -> Result<Value, ToolError> {
 /// 把工具参数翻译成待写入的 loot 记录。
 ///
 /// 只做校验与字段拼装，不碰数据库；单测可以直接断言输出结构。
+#[cfg(test)]
 fn build_import_credential(params: &Value) -> Result<LootRecord, ToolError> {
-    let name = params
-        .get("name")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::invalid("缺少字符串参数 `name`"))?
-        .trim();
-    if name.is_empty() {
-        return Err(ToolError::invalid("参数 `name` 不能为空"));
-    }
+    let parsed = parse_credential_create_params(params)?;
+    Ok(build_record(&parsed))
+}
 
-    let content = params
-        .get("content")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::invalid("缺少字符串参数 `content`"))?;
-    if content.is_empty() {
-        return Err(ToolError::invalid("参数 `content` 不能为空"));
-    }
-
-    let mut metadata = build_metadata(params)?;
+/// 由强类型参数拼装待写入的 loot 记录。
+fn build_record(params: &CredentialCreateParams) -> LootRecord {
+    let mut metadata = params.metadata.clone();
 
     // 操作员与工具名由服务端决定，调用方同名键会被覆盖，避免伪造归属。
     metadata.insert("operator".to_owned(), Value::String(LOCAL_ACTOR.to_owned()));
@@ -103,10 +103,10 @@ fn build_import_credential(params: &Value) -> Result<LootRecord, ToolError> {
 
     // 旧 REST 收了 `kind` 却没有落库；这里补写进 metadata，
     // 信息不丢，同时记录本身的 kind 仍固定为 credential。
-    if let Some(kind) = optional_string(params, "kind") {
-        metadata.entry("credential_kind".to_owned()).or_insert(Value::String(kind));
+    if let Some(kind) = &params.kind {
+        metadata.entry("credential_kind".to_owned()).or_insert(Value::String(kind.clone()));
     }
-    if let Some(port) = optional_port(params)? {
+    if let Some(port) = params.port {
         metadata.entry("port".to_owned()).or_insert(Value::Number(u64::from(port).into()));
     }
     for key in OPTIONAL_METADATA_FIELDS {
@@ -114,65 +114,30 @@ fn build_import_credential(params: &Value) -> Result<LootRecord, ToolError> {
         if key == "port" {
             continue;
         }
-        if let Some(value) = optional_string(params, key) {
-            metadata.entry(key.to_owned()).or_insert(Value::String(value));
+        let value = match key {
+            "host" => params.host.as_ref(),
+            "protocol" => params.protocol.as_ref(),
+            "domain" => params.domain.as_ref(),
+            "secret_kind" => params.secret_kind.as_ref(),
+            _ => None,
+        };
+        if let Some(value) = value {
+            metadata.entry(key.to_owned()).or_insert(Value::String(value.clone()));
         }
     }
 
-    Ok(LootRecord {
+    LootRecord {
         id: None,
         agent_id: IMPORT_AGENT_ID,
         kind: CREDENTIAL_KIND.to_owned(),
-        name: name.to_owned(),
+        name: params.name.clone(),
         file_path: None,
         // 与旧实现同口径：超出 i64 的极端长度夹到上限，不阻断写入。
-        size_bytes: Some(i64::try_from(content.len()).unwrap_or(i64::MAX)),
+        size_bytes: Some(i64::try_from(params.content.len()).unwrap_or(i64::MAX)),
         captured_at: smartlink_core::now_rfc3339(),
-        data: Some(content.as_bytes().to_vec()),
+        data: Some(params.content.as_bytes().to_vec()),
         metadata: Some(Value::Object(metadata)),
         storage_path: None,
-    })
-}
-
-/// 取调用方提供的 metadata 对象；缺省为空对象。
-///
-/// 旧实现遇到非对象会静默丢弃归属字段，导致记录没有 operator；这里改成
-/// 明确报错，让调用方立刻发现参数形状不对。
-fn build_metadata(params: &Value) -> Result<Map<String, Value>, ToolError> {
-    match params.get("metadata") {
-        None | Some(Value::Null) => Ok(Map::new()),
-        Some(Value::Object(object)) => Ok(object.clone()),
-        Some(_) => Err(ToolError::invalid("参数 `metadata` 必须是 JSON 对象")),
-    }
-}
-
-/// 读取可选字符串参数：缺省、空串或纯空白都视为未提供。
-fn optional_string(params: &Value, key: &str) -> Option<String> {
-    params
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-}
-
-/// 读取可选端口号，同时接受 JSON 数字与数字字符串。
-///
-/// 端口是 TCP/UDP 的 16 位字段，超出范围直接报错，不做截断。
-fn optional_port(params: &Value) -> Result<Option<u16>, ToolError> {
-    let Some(value) = params.get("port") else {
-        return Ok(None);
-    };
-    if value.is_null() {
-        return Ok(None);
-    }
-    let parsed =
-        value.as_u64().or_else(|| value.as_str().and_then(|text| text.trim().parse::<u64>().ok()));
-    match parsed {
-        Some(number) => u16::try_from(number).map(Some).map_err(|_| {
-            ToolError::invalid(format!("参数 `port` 超出端口范围（0-65535）：{number}"))
-        }),
-        None => Err(ToolError::invalid("参数 `port` 必须是整数")),
     }
 }
 

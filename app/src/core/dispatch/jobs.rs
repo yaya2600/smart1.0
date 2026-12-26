@@ -6,25 +6,13 @@
 
 use serde_json::{Value, json};
 use smartlink_core::agents::QueuedJob;
+use smartlink_core::ai::tools::runtime::JobListParams;
 use smartlink_core::ai::types::ToolError;
 
 use super::{Core, DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT};
 
-/// `job.list` / `job.show` 的分发入口；命令名不匹配时返回 `None`。
-pub(super) async fn handle(
-    core: &Core,
-    command: &str,
-    params: &Value,
-) -> Option<Result<Value, ToolError>> {
-    let out = match command {
-        "job.list" => list(core, params).await,
-        "job.show" => show(core, params).await,
-        _ => return None,
-    };
-    Some(out)
-}
-
 /// 读取可选字符串参数；缺省或类型不符时视为「不过滤」。
+#[cfg(test)]
 fn param_opt_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
     params.get(key).and_then(Value::as_str)
 }
@@ -33,6 +21,7 @@ fn param_opt_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
 ///
 /// 旧前端有时把 `command_id` 当字符串传，这里统一吃下，避免同一语义
 /// 因序列化差异被拒。
+#[cfg(test)]
 fn param_opt_u32(params: &Value, key: &str) -> Option<u32> {
     let value = params.get(key)?;
     if let Some(number) = value.as_u64() {
@@ -106,20 +95,18 @@ fn summarize(queued_job: &QueuedJob) -> Value {
     })
 }
 
-/// 列出所有 agent 的待执行队列，支持过滤与分页。
-async fn list(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let agent_filter = normalize_agent_filter(param_opt_str(params, "agent_id"))?;
-    let request_filter = normalize_request_filter(param_opt_str(params, "request_id"))?;
-    let operator_filter = param_opt_str(params, "operator");
-    let command_filter = param_opt_str(params, "command");
-    let task_filter = param_opt_str(params, "task_id");
-    let command_id_filter = param_opt_u32(params, "command_id");
+/// 强类型入口：列出所有 agent 的待执行队列，支持过滤与分页。
+pub(super) async fn list_typed(core: &Core, params: &JobListParams) -> Result<Value, ToolError> {
+    let agent_filter = normalize_agent_filter(params.agent_id.as_deref())?;
+    let request_filter = normalize_request_filter(params.request_id.as_deref())?;
+    let operator_filter = params.operator.as_deref();
+    let command_filter = params.command.as_deref();
+    let task_filter = params.task_id.as_deref();
+    let command_id_filter = params.command_id;
 
     // limit 未给时取默认值；给了也夹到上限，防止一次拉爆内存。
-    let limit = param_opt_u32(params, "limit")
-        .unwrap_or(DEFAULT_PAGE_LIMIT)
-        .clamp(1, MAX_PAGE_LIMIT) as usize;
-    let offset = param_opt_u32(params, "offset").unwrap_or(0) as usize;
+    let limit = params.limit.unwrap_or(DEFAULT_PAGE_LIMIT).clamp(1, MAX_PAGE_LIMIT) as usize;
+    let offset = params.offset.unwrap_or(0) as usize;
 
     let items: Vec<Value> = core
         .agents
@@ -156,16 +143,15 @@ async fn list(core: &Core, params: &Value) -> Result<Value, ToolError> {
     }))
 }
 
-/// 查询单个排队任务；不存在时返回 `not_found` 而不是空对象。
-async fn show(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let agent_raw = param_opt_str(params, "agent_id")
-        .ok_or_else(|| ToolError::invalid("缺少字符串参数 `agent_id`"))?;
-    let request_raw = param_opt_str(params, "request_id")
-        .ok_or_else(|| ToolError::invalid("缺少字符串参数 `request_id`"))?;
-
+/// 强类型入口：查询单个排队任务；不存在时返回 `not_found`。
+pub(super) async fn show_typed(
+    core: &Core,
+    agent_id: &str,
+    request_id: &str,
+) -> Result<Value, ToolError> {
     let agent =
-        normalize_agent_filter(Some(agent_raw))?.expect("显式传入的 agent_id 归一化后必定有值");
-    let request = normalize_request_filter(Some(request_raw))?
+        normalize_agent_filter(Some(agent_id))?.expect("显式传入的 agent_id 归一化后必定有值");
+    let request = normalize_request_filter(Some(request_id))?
         .expect("显式传入的 request_id 归一化后必定有值");
 
     core.agents

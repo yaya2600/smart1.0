@@ -100,6 +100,9 @@ pub struct ServerPathsView {
 /// 会话命令入口：命中返回 `Some`，未命中返回 `None` 交给下一个业务域。
 ///
 /// 三个命令都是只读快照，不需要 `&mut`，也不产生后台任务。
+/// 强类型 `CoreCommand` 已直连 [`status_typed`] / [`paths_typed`] /
+/// [`server_logs_typed`]，这里保留为旧 JSON 参数形状的兼容层。
+#[allow(dead_code)]
 pub(super) async fn handle(
     core: &Core,
     command: &str,
@@ -111,6 +114,21 @@ pub(super) async fn handle(
         "debug.server_logs" => Some(server_logs(core, params)),
         _ => None,
     }
+}
+
+/// 强类型入口：采集进程运行状态。
+pub(super) async fn status_typed(core: &Core) -> Result<Value, ToolError> {
+    status(core).await
+}
+
+/// 强类型入口：采集进程路径与存储快照。
+pub(super) fn paths_typed(core: &Core) -> Result<Value, ToolError> {
+    paths(core)
+}
+
+/// 强类型入口：读取服务端日志环尾部；`lines` 为 `None` 时使用默认行数。
+pub(super) fn server_logs_typed(core: &Core, lines: Option<u64>) -> Result<Value, ToolError> {
+    render_server_logs(core, normalize_log_lines(lines))
 }
 
 /// 汇总进程运行状态：Tauri 命令与 `status` 会话命令共用的强类型入口。
@@ -233,14 +251,22 @@ fn database_file_size(path: &str) -> Option<u64> {
 fn parse_log_lines(params: &Value) -> Result<usize, ToolError> {
     match params.get("lines") {
         // 缺省与显式 null 都走默认值，避免前端传空对象时被当成 0 行。
-        None | Some(Value::Null) => Ok(DEFAULT_LOG_LINES),
+        None | Some(Value::Null) => Ok(normalize_log_lines(None)),
         Some(Value::Number(number)) => {
             let raw = number.as_u64().ok_or_else(|| ToolError::invalid("lines 必须是非负整数"))?;
-            // 上限夹紧到 MAX_LOG_LINES：一次拉一万行已经够排障，
-            // 再多只会把 UI 卡住。
-            Ok((raw as usize).clamp(1, MAX_LOG_LINES))
+            Ok(normalize_log_lines(Some(raw)))
         }
         Some(_) => Err(ToolError::invalid("lines 必须是非负整数")),
+    }
+}
+
+/// 把原始行数归一成 `[1, MAX_LOG_LINES]`；`None` 回落默认值。
+fn normalize_log_lines(raw: Option<u64>) -> usize {
+    match raw {
+        None => DEFAULT_LOG_LINES,
+        // 上限夹紧到 MAX_LOG_LINES：一次拉一万行已经够排障，
+        // 再多只会把 UI 卡住。
+        Some(raw) => usize::try_from(raw).unwrap_or(usize::MAX).clamp(1, MAX_LOG_LINES),
     }
 }
 
@@ -250,7 +276,11 @@ fn parse_log_lines(params: &Value) -> Result<usize, ToolError> {
 /// 前端日志面板从下往上滚，正序更符合阅读习惯。
 fn server_logs(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let limit = parse_log_lines(params)?;
+    render_server_logs(core, limit)
+}
 
+/// 按已归一化的行数渲染服务端日志尾部。
+fn render_server_logs(core: &Core, limit: usize) -> Result<Value, ToolError> {
     let entries: Vec<Value> = core
         .bus
         .recent_teamserver_logs()

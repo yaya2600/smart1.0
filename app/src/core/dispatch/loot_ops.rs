@@ -15,6 +15,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use serde_json::Value;
+use smartlink_core::ai::tools::runtime::LootQueryParams;
 use smartlink_core::ai::types::ToolError;
 use smartlink_core::database::loot_ops::query_ordered;
 use smartlink_core::database::{LootFilter, LootOrder};
@@ -78,23 +79,16 @@ pub struct LootSaveManyResult {
     pub failed: Vec<LootFailedEntry>,
 }
 
-/// `loot.delete` / `loot.query` 的分发入口；命令名不匹配时返回 `None`。
-pub(super) async fn handle(
-    core: &Core,
-    command: &str,
-    params: &Value,
-) -> Option<Result<Value, ToolError>> {
-    let out = match command {
-        "loot.delete" => delete(core, params).await,
-        "loot.query" => query(core, params).await,
-        _ => return None,
-    };
-    Some(out)
+/// 解析排序参数；缺省走主键倒序，无法识别时报参数错误。
+#[cfg(test)]
+fn resolve_order(params: &Value) -> Result<LootOrder, ToolError> {
+    let raw = params.get("order").and_then(Value::as_str);
+    resolve_order_token(raw)
 }
 
-/// 解析排序参数；缺省走主键倒序，无法识别时报参数错误。
-fn resolve_order(params: &Value) -> Result<LootOrder, ToolError> {
-    let raw = params.get("order").and_then(Value::as_str).unwrap_or(DEFAULT_ORDER_TOKEN);
+/// 把排序 token 原文解析成强类型枚举；`None` 回落默认主键倒序。
+fn resolve_order_token(raw: Option<&str>) -> Result<LootOrder, ToolError> {
+    let raw = raw.unwrap_or(DEFAULT_ORDER_TOKEN);
     LootOrder::parse(raw).ok_or_else(|| {
         // 回显原始输入便于定位，但不能把它拼进 SQL：排序片段只来自常量表。
         ToolError::invalid(format!("`order` 只接受 {ORDER_TOKENS_HINT}，收到 `{raw}`"))
@@ -135,25 +129,18 @@ async fn remove_storage_file(core: &Core, storage_path: Option<&str>) {
     }
 }
 
-/// 删除一条抓取记录（JSON 入口：解析 id 后调用强类型服务）。
-async fn delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let id = loot::parse_loot_id(params)?;
+/// 强类型入口：删除一条抓取记录。
+pub(super) async fn delete_typed(core: &Core, id: i64) -> Result<Value, ToolError> {
     let result = core.loot_delete(id).await?;
     loot::to_json_value(&result)
 }
 
-/// 按指定排序口径分页查询抓取结果（JSON 入口：解析参数后调用强类型服务）。
-async fn query(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let order = resolve_order(params)?;
-    let filter = loot::build_loot_filter(params)?;
-    let page = core
-        .loot_query_ordered(
-            &filter,
-            order,
-            loot::param_opt_u32(params, "limit"),
-            loot::param_opt_u32(params, "offset"),
-        )
-        .await?;
+/// 强类型入口：按排序口径分页查询抓取结果。
+pub(super) async fn query_typed(core: &Core, params: &LootQueryParams) -> Result<Value, ToolError> {
+    let order = resolve_order_token(params.order.as_deref())?;
+    let filter = loot::build_loot_filter(&params.filter)?;
+    let page =
+        core.loot_query_ordered(&filter, order, params.filter.limit, params.filter.offset).await?;
     loot::to_json_value(&page)
 }
 

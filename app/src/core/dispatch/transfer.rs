@@ -5,12 +5,11 @@
 //! 再把任务号回给上层 AI 工具轮询。job 的字节格式全部由
 //! `smartlink_core::agent_tasks` 负责，本文件只做参数拼装。
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use red_cell_common::app_event::{AppEvent, EventMeta, EventPayload};
 use red_cell_common::demon::DemonCommand;
 use red_cell_common::operator::AgentTaskInfo;
 use serde_json::{Value, json};
+use smartlink_core::ai::tools::runtime::TransferListParams;
 use smartlink_core::ai::types::ToolError;
 use smartlink_core::database::{TransferFilter, TransferRecord, TransferStatus};
 use smartlink_core::{execute_agent_task, next_task_id, now_rfc3339, parse_agent_id};
@@ -166,70 +165,14 @@ pub(super) async fn agent_download(
     Ok(json!({ "task_id": task_id }))
 }
 
-/// `agent.upload` / `agent.download` 的 agent ID 参数名。
-///
-/// 与 `agents.rs` 和 AI 工具白名单统一用 `id`；工具层已把它归一成
-/// 8 位大写十六进制字符串，这里只按字符串读取。
-const AGENT_ID_PARAM: &str = "id";
-
-/// `agent.upload` 的远端路径参数名。
-const REMOTE_PATH_PARAM: &str = "remote_path";
-
-/// `agent.upload` 的正文参数名；内容是标准 base64，两层编码由本模块拼装。
-const CONTENT_BASE64_PARAM: &str = "content_base64";
-
-/// 会话命令入口：上传、下载、传输历史列表、清空、删除。
-///
-/// `agent.upload` / `agent.download` 与 `core/src/ai/tools/api.rs` 的
-/// `ALLOWED_COMMANDS` 对应：工具白名单承诺可调，分发层就必须有实现。
-pub(super) async fn handle(
-    core: &Core,
-    command: &str,
-    params: &Value,
-) -> Option<Result<Value, ToolError>> {
-    let out = match command {
-        "agent.upload" => upload_by_param(core, params).await,
-        "agent.download" => download_by_param(core, params).await,
-        "transfer.list" => list(core, params).await,
-        "transfer.clear" => clear(core).await,
-        "transfer.delete" => delete(core, params).await,
-        _ => return None,
-    };
-    Some(out)
-}
-
-/// `agent.upload` 的参数包装：`{id, remote_path, content_base64}`，一次解码后直走原始字节上传。
-async fn upload_by_param(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let agent_id = param_required_str(params, AGENT_ID_PARAM)?;
-    let remote_path = param_required_str(params, REMOTE_PATH_PARAM)?;
-    let content_base64 = param_required_str(params, CONTENT_BASE64_PARAM)?;
-    let bytes = BASE64
-        .decode(content_base64.as_bytes())
-        .map_err(|error| ToolError::invalid(format!("content_base64 不是合法 base64：{error}")))?;
-    upload_bytes(core, agent_id, remote_path, &bytes).await
-}
-
-/// `agent.download` 的参数包装：`{id, remote_path}`。
-async fn download_by_param(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let agent_id = param_required_str(params, AGENT_ID_PARAM)?;
-    let remote_path = param_required_str(params, REMOTE_PATH_PARAM)?;
-    agent_download(core, agent_id, remote_path).await
-}
-
-/// 读取必填字符串参数；缺省或类型不符时给出带参数名的错误。
-fn param_required_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
-    params
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::invalid(format!("缺少字符串参数 `{key}`")))
-}
-
 /// 读取可选字符串参数；缺省或类型不符时视为「不过滤」。
+#[cfg(test)]
 fn param_opt_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
     params.get(key).and_then(Value::as_str)
 }
 
 /// 读取可选整数参数（同时接受 JSON 数字与数字字符串）。
+#[cfg(test)]
 fn param_opt_u32(params: &Value, key: &str) -> Option<u32> {
     let value = params.get(key)?;
     if let Some(number) = value.as_u64() {
@@ -292,12 +235,14 @@ fn normalize_status_filter(raw: Option<&str>) -> Result<Option<String>, ToolErro
         .transpose()
 }
 
-/// 按旧 `TransferQuery` 的口径分页列出传输历史。
-///
-/// `total` 用不带分页的同一组过滤条件单独计数，前端据此算总页数；
-/// 分页下推给 SQL，不把整表拉到内存再切片。
-async fn list(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let agent_id = param_opt_str(params, "agent_id")
+/// 强类型入口：按过滤与分页条件列出传输历史。
+pub(super) async fn list_typed(
+    core: &Core,
+    params: &TransferListParams,
+) -> Result<Value, ToolError> {
+    let agent_id = params
+        .agent_id
+        .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|raw| {
@@ -307,14 +252,13 @@ async fn list(core: &Core, params: &Value) -> Result<Value, ToolError> {
         .transpose()?;
 
     // 方向只认两个数据库值；拼错时明确报参数错误，而不是静默返回空列表。
-    let direction = normalize_direction_filter(param_opt_str(params, "direction"))?;
+    let direction = normalize_direction_filter(params.direction.as_deref())?;
 
     // 状态取值与 `TransferStatus::as_str()` 对齐，避免两处各写一份字符串。
-    let status = normalize_status_filter(param_opt_str(params, "status"))?;
+    let status = normalize_status_filter(params.status.as_deref())?;
 
-    let limit =
-        param_opt_u32(params, "limit").unwrap_or(DEFAULT_PAGE_LIMIT).clamp(1, MAX_PAGE_LIMIT);
-    let offset = param_opt_u32(params, "offset").unwrap_or(0);
+    let limit = params.limit.unwrap_or(DEFAULT_PAGE_LIMIT).clamp(1, MAX_PAGE_LIMIT);
+    let offset = params.offset.unwrap_or(0);
 
     // 先构造不带分页的过滤条件，计数与分页查询共用，避免两处条件漂移。
     let base = TransferFilter { agent_id, direction, status, limit: None, offset: None };
@@ -353,8 +297,8 @@ fn summarize(record: TransferRecord) -> Value {
     })
 }
 
-/// 清空全部传输历史，返回删除条数。
-async fn clear(core: &Core) -> Result<Value, ToolError> {
+/// 强类型入口：清空全部传输历史，返回删除条数。
+pub(super) async fn clear_typed(core: &Core) -> Result<Value, ToolError> {
     let deleted = core.db.transfers().clear().await.map_err(|error| {
         ToolError::api(TRANSFER_CLEAR_FAILED, format!("清空传输历史失败：{error}"))
     })?;
@@ -362,12 +306,8 @@ async fn clear(core: &Core) -> Result<Value, ToolError> {
     Ok(json!({ "deleted": deleted }))
 }
 
-/// 删除单条传输历史。
-///
-/// 旧 REST 成功时返回 204 无正文；单进程通道统一返回 JSON，
-/// 让 AI 工具不必为一条命令单独处理「空 body」分支。
-async fn delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let id = parse_transfer_id(params)?;
+/// 强类型入口：删除单条传输历史。
+pub(super) async fn delete_typed(core: &Core, id: i64) -> Result<Value, ToolError> {
     let repo = core.db.transfers();
     if repo
         .get(id)
@@ -392,6 +332,7 @@ async fn delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
 }
 
 /// 解析 `transfer.delete` 的 `id`：数字与数字字符串都接受。
+#[cfg(test)]
 fn parse_transfer_id(params: &Value) -> Result<i64, ToolError> {
     let value = params.get("id").ok_or_else(|| ToolError::invalid("缺少参数 `id`"))?;
     if let Some(number) = value.as_i64() {

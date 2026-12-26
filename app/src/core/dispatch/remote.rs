@@ -1,5 +1,5 @@
 //! 远程目标（SSH / RDP）会话命令：AI 工具层走强类型 `CoreCommand` 直接落到本文件，
-//! Tauri 命令层与通用 `api` 工具仍走 `CoreCommand::SessionCommand`，业务规则只有一份。
+//! Tauri 命令层同样直调强类型方法；`handle()` 保留为旧 JSON 参数形状的兼容层。
 //! 覆盖：list_targets / ssh_exec / session_list / rdp_open|frame|input / target_upsert /
 //! target_delete / ssh_open|read|write|resize|close / session_close /
 //! sftp_list|read|write|mkdir|remove|rename（委托 `remote_sftp.rs`）。
@@ -75,6 +75,9 @@ pub(super) fn open_view_json(view: &RemoteOpenView) -> Result<Value, ToolError> 
 
 /// `remote.*` 会话命令的统一入口；`None` 表示命令名不归这里，交回上层继续匹配。
 /// `Some(Err(..))` 表示命令命中但执行失败（参数错误也算失败）。
+/// 强类型 `CoreCommand` 已直连各 `*_typed` 入口，这里保留为旧 JSON 参数
+/// 形状的兼容层。
+#[allow(dead_code)]
 pub(super) async fn handle(
     core: &Core,
     command: &str,

@@ -6,9 +6,8 @@
 //! 不必为同一份数据记两套字段。
 //!
 //! 强类型 Service 以 `impl Core` 方法形式提供（`listener_*_typed`），Tauri
-//! 命令层直接调用；`control()` 服务 `CoreCommand::ListenerControl`，`handle()`
-//! 服务 `CoreCommand::SessionCommand` 里的 `listener.*` 分支，二者只做参数解析
-//! 与结果序列化，复用同一批强类型方法，业务规则不再有第二份。
+//! 命令层直接调用；`*_typed` 小函数服务 `CoreCommand::Listener*` 强类型变体，
+//! 二者都只做参数解析与结果序列化，复用同一批强类型方法，业务规则不再有第二份。
 //!
 //! 命令与后端方法的对应关系（全部集中在 `ListenerManager`）：
 //! `list` → `list()`、`show` → `summary()`、`create` → `create()`、
@@ -21,7 +20,7 @@ use red_cell_common::ListenerConfig;
 use red_cell_common::app_event::AppEvent;
 use serde::Serialize;
 use serde_json::{Value, json};
-use smartlink_core::ai::tools::runtime::ListenerAction;
+use smartlink_core::ai::tools::runtime::{ListenerAction, normalize_listener_name};
 use smartlink_core::ai::types::ToolError;
 use smartlink_core::now_rfc3339;
 use smartlink_edge::listeners::{
@@ -318,9 +317,9 @@ impl Core {
 
 /// `listener.*` 会话命令的统一分发入口；命令名不匹配时返回 `None`。
 ///
-/// `Some(Err(..))` 表示命令命中但执行失败（参数错误也算失败），调用方只需
-/// 区分「没这条命令」与「命令失败」两种状态，不用再猜第三态。参数解析成强类型
-/// 后调用 `impl Core` 上的强类型方法并序列化，业务逻辑不在此重复。
+/// 强类型 `CoreCommand` 已直连各 `*_typed` 入口，这里保留为旧 JSON 参数
+/// 形状的兼容层。`Some(Err(..))` 表示命令命中但执行失败（参数错误也算失败）。
+#[allow(dead_code)]
 pub(super) async fn handle(
     core: &Core,
     command: &str,
@@ -370,11 +369,7 @@ fn param_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
 /// 后者来自 Tauri 命令或 `CoreCommand::ListenerControl` 的参数，所有入口都必须
 /// 拒绝空名，否则仓储层会出现无法定位的 listener 记录。
 fn normalize_name(raw: &str) -> Result<&str, ToolError> {
-    let name = raw.trim();
-    if name.is_empty() {
-        return Err(ToolError::invalid("listener 名称不能为空"));
-    }
-    Ok(name)
+    normalize_listener_name(raw)
 }
 
 /// 读取必填的 `name` 参数，并做 trim 与空串校验。
@@ -440,11 +435,22 @@ async fn list_json(core: &Core) -> Result<Value, ToolError> {
     Ok(Value::Array(out))
 }
 
+/// 强类型入口：列出全部 listener。
+pub(super) async fn list_typed(core: &Core) -> Result<Value, ToolError> {
+    list_json(core).await
+}
+
+/// 强类型入口：查询单个 listener 摘要。
+pub(super) async fn show_typed(core: &Core, raw_name: &str) -> Result<Value, ToolError> {
+    let name = normalize_name(raw_name)?;
+    let view = core.listener_show_typed(name).await?;
+    serialize(&view, "listener 摘要")
+}
+
 /// 查询单个 listener 摘要；名字不存在时由仓储层给出 `ListenerNotFound`。
 async fn show_json(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let name = param_name(params)?;
-    let view = core.listener_show_typed(name).await?;
-    serialize(&view, "listener 摘要")
+    show_typed(core, name).await
 }
 
 /// 导出指定 HTTPS 监听器的 PEM 证书全文与建议文件名。
@@ -472,6 +478,11 @@ fn broadcast_listener(core: &Core, event: AppEvent) {
 async fn create_json(core: &Core, params: &Value) -> Result<Value, ToolError> {
     // 协议标签由 `ListenerConfig` 的 serde 属性决定，这里不做二次解释。
     let config = parse_config(params.clone())?;
+    create_typed(core, config).await
+}
+
+/// 强类型入口：创建 listener，返回新摘要。
+pub(super) async fn create_typed(core: &Core, config: ListenerConfig) -> Result<Value, ToolError> {
     let summary = core.listener_create_typed(config).await?;
     serialize(&summary, "listener 摘要")
 }
@@ -489,27 +500,53 @@ async fn start_stop(
     control(core, name, action).await
 }
 
+/// 强类型入口：整体替换 listener 配置。
+pub(super) async fn update_typed(
+    core: &Core,
+    raw_name: &str,
+    config: ListenerConfig,
+) -> Result<Value, ToolError> {
+    let name = normalize_name(raw_name)?;
+    let summary = core.listener_update_typed(name, config).await?;
+    serialize(&summary, "listener 摘要")
+}
+
 /// 整体替换 listener 配置，并在配置真的变化时把旧的 payload 构建记录标成过期。
 async fn update_json(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let name = param_name(params)?;
     let config = config_from_params(params)?;
-    let summary = core.listener_update_typed(name, config).await?;
-    serialize(&summary, "listener 摘要")
+    update_typed(core, name, config).await
+}
+
+/// 强类型入口：删除 listener。
+pub(super) async fn delete_typed(core: &Core, raw_name: &str) -> Result<Value, ToolError> {
+    let name = normalize_name(raw_name)?;
+    let deleted = core.listener_delete_typed(name).await?;
+    // 旧 REST 返回 204 无正文；这里回显被删对象，便于前端直接更新本地列表。
+    Ok(json!({ "name": name, "deleted": deleted }))
 }
 
 /// 删除 listener；运行中的会先被停止（由 `ListenerManager` 内部处理）。
 async fn delete_json(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let name = param_name(params)?;
-    let deleted = core.listener_delete_typed(name).await?;
-    // 旧 REST 返回 204 无正文；这里回显被删对象，便于前端直接更新本地列表。
-    Ok(json!({ "name": name, "deleted": deleted }))
+    delete_typed(core, name).await
+}
+
+/// 强类型入口：按已解析动作启停 listener。
+pub(super) async fn mark_typed(
+    core: &Core,
+    raw_name: &str,
+    action: ListenerAction,
+) -> Result<Value, ToolError> {
+    let name = normalize_name(raw_name)?;
+    control(core, name, action).await
 }
 
 /// `listener.mark` 的别名层：`start|online` 走启动，`stop|offline` 走停止。
 async fn mark(core: &Core, params: &Value) -> Result<Value, ToolError> {
     // 先取名字再解析 mark：两个必填参数都缺时先报 `name`，与旧会话层一致。
     let name = param_name(params)?;
-    control(core, name, parse_mark(param_str(params, "mark")?)?).await
+    mark_typed(core, name, parse_mark(param_str(params, "mark")?)?).await
 }
 
 /// 把 `mark` 的四个别名解析成启停动作。
@@ -544,6 +581,18 @@ fn removed_access(command: &str, params: &Value) -> Result<Value, ToolError> {
     ))
 }
 
+/// 强类型入口：热加载运行中 HTTPS listener 的证书。
+pub(super) async fn reload_tls_typed(
+    core: &Core,
+    raw_name: &str,
+    cert_pem: &str,
+    key_pem: &str,
+) -> Result<Value, ToolError> {
+    let name = normalize_name(raw_name)?;
+    let reloaded = core.listener_reload_tls_typed(name, cert_pem, key_pem).await?;
+    Ok(json!({ "name": name, "reloaded": reloaded }))
+}
+
 /// 热加载运行中 HTTPS listener 的证书；旧 REST 走 `POST /listeners/{name}/tls-cert`。
 ///
 /// `ListenerManager` 要求证书链与私钥同时给出，这里把两个 PEM 原样传下去，
@@ -552,9 +601,7 @@ async fn reload_tls_json(core: &Core, params: &Value) -> Result<Value, ToolError
     let name = param_name(params)?;
     let cert_pem = param_str(params, "cert_pem")?;
     let key_pem = param_str(params, "key_pem")?;
-
-    let reloaded = core.listener_reload_tls_typed(name, cert_pem, key_pem).await?;
-    Ok(json!({ "name": name, "reloaded": reloaded }))
+    reload_tls_typed(core, name, cert_pem, key_pem).await
 }
 
 /// 启动或停止指定 listener，返回操作后的持久化摘要。

@@ -14,6 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::Serialize;
 use serde_json::{Value, json};
+use smartlink_core::ai::tools::runtime::{CredentialListParams, LootFilterParams};
 use smartlink_core::ai::types::ToolError;
 use smartlink_core::database::{LootFilter, LootRecord};
 
@@ -168,32 +169,8 @@ struct LootBytesEnvelope {
     data: String,
 }
 
-/// `loot.list` / `loot.show` / `loot.download` 的分发入口。
-///
-/// 命令名不匹配时返回 `None`，交给分发层下一个业务域。只负责参数解析与结果序列化，
-/// 真正的业务读写全部委托给 `Core` 的强类型方法。
-pub(super) async fn handle(
-    core: &Core,
-    command: &str,
-    params: &Value,
-) -> Option<Result<Value, ToolError>> {
-    let out = match command {
-        "loot.list" => list(core, params).await,
-        // 旧会话层把 show 与 download 都映射到同一个 `GET /loot/{id}`，
-        // 且强制走 base64 信封。这里保持同一行为，不引入第二种形状。
-        "loot.show" | "loot.download" => read(core, params).await,
-        // 凭据是 `kind = "credential"` 的 loot 子集；单进程下不再单开一张表，
-        // 只在查询侧固定 kind，写入路径仍走 loot 落库。
-        "credential.list" => list_credentials(core, params).await,
-        "credential.show" => show_credential(core, params).await,
-        // 外部工具回灌：写入前先补一条合成 agent，再落 loot。
-        "credential.create" => super::credentials::create(core, params).await,
-        _ => return None,
-    };
-    Some(out)
-}
-
 /// 读取可选字符串参数；缺省或类型不符时视为「不过滤」。
+#[cfg(test)]
 fn param_opt_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
     params.get(key).and_then(Value::as_str)
 }
@@ -202,6 +179,7 @@ fn param_opt_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
 ///
 /// 旧前端把 `limit` / `offset` 当字符串传过，这里统一吃下，避免同一语义
 /// 因序列化差异被拒。
+#[cfg(test)]
 pub(super) fn param_opt_u32(params: &Value, key: &str) -> Option<u32> {
     let value = params.get(key)?;
     if let Some(number) = value.as_u64() {
@@ -239,23 +217,23 @@ fn normalize_timestamp_filter(value: Option<&str>) -> Option<String> {
     value.map(str::trim).filter(|value| !value.is_empty()).map(ToOwned::to_owned)
 }
 
-/// 把工具参数折成 [`LootFilter`]。
+/// 把强类型过滤参数折成 [`LootFilter`]。
 ///
 /// `loot.list` 与 `loot.query` 共用同一套字段语义：文本字段一律子串包含，
 /// `agent_id` 走十六进制解析，时间字段按 UTC 字符串比较。
-pub(super) fn build_loot_filter(params: &Value) -> Result<LootFilter, ToolError> {
-    let agent_filter = param_opt_str(params, "agent_id").map(parse_agent_filter).transpose()?;
+pub(super) fn build_loot_filter(params: &LootFilterParams) -> Result<LootFilter, ToolError> {
+    let agent_filter = params.agent_id.as_deref().map(parse_agent_filter).transpose()?;
 
     // 旧 REST 的每个文本过滤都是「子串包含」而非精确匹配，保持原样。
     Ok(LootFilter {
-        kind_contains: param_opt_str(params, "kind").map(ToOwned::to_owned),
+        kind_contains: params.kind.clone(),
         agent_id: agent_filter,
-        name_contains: param_opt_str(params, "name").map(ToOwned::to_owned),
-        file_path_contains: param_opt_str(params, "file_path").map(ToOwned::to_owned),
-        operator_contains: param_opt_str(params, "operator").map(ToOwned::to_owned),
-        command_contains: param_opt_str(params, "command").map(ToOwned::to_owned),
-        since: normalize_timestamp_filter(param_opt_str(params, "since")),
-        until: normalize_timestamp_filter(param_opt_str(params, "until")),
+        name_contains: params.name.clone(),
+        file_path_contains: params.file_path.clone(),
+        operator_contains: params.operator.clone(),
+        command_contains: params.command.clone(),
+        since: normalize_timestamp_filter(params.since.as_deref()),
+        until: normalize_timestamp_filter(params.until.as_deref()),
         ..LootFilter::default()
     })
 }
@@ -273,34 +251,17 @@ pub(super) fn to_json_value<T: Serialize>(value: &T) -> Result<Value, ToolError>
         .map_err(|error| ToolError::api("SERIALIZE_ERROR", format!("序列化结果失败：{error}")))
 }
 
-/// 按旧 `LootQuery` 的口径分页列出 loot：解析参数后调用强类型服务。
-async fn list(core: &Core, params: &Value) -> Result<Value, ToolError> {
+/// 强类型入口：按过滤与分页条件列出 loot。
+pub(super) async fn list_typed(core: &Core, params: &LootFilterParams) -> Result<Value, ToolError> {
     let filter = build_loot_filter(params)?;
-    let page = core
-        .loot_list(&filter, param_opt_u32(params, "limit"), param_opt_u32(params, "offset"))
-        .await?;
+    let page = core.loot_list(&filter, params.limit, params.offset).await?;
     to_json_value(&page)
 }
 
-/// 读取单条 loot 的原始字节，按旧会话协议回 base64 信封。
-async fn read(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    // id 在旧协议里是字符串；直接调用方可能给 JSON 数字，两种都吃。
-    let id = parse_read_id(params)?;
-
+/// 强类型入口：读取单条 loot 的原始字节，按旧会话协议回 base64 信封。
+pub(super) async fn read_typed(core: &Core, id: i64) -> Result<Value, ToolError> {
     let bytes = core.loot_get_bytes(id).await?;
     to_json_value(&LootBytesEnvelope { encoding: "base64", data: BASE64.encode(bytes) })
-}
-
-/// 解析 `loot.show` / `loot.download` 的 `id`：缺键报统一文案，数字与数字字符串都接受。
-fn parse_read_id(params: &Value) -> Result<i64, ToolError> {
-    params
-        .get("id")
-        .and_then(|value| {
-            value
-                .as_i64()
-                .or_else(|| value.as_str().and_then(|text| text.trim().parse::<i64>().ok()))
-        })
-        .ok_or_else(|| ToolError::invalid("缺少整数参数 `id`"))
 }
 
 /// 把单条 loot 记录压成 AI 可读摘要。
@@ -553,37 +514,38 @@ pub(super) async fn list_for_tool(
     }))
 }
 
-/// 按旧 `CredentialQuery` 的口径分页列出凭据。
-async fn list_credentials(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let agent_filter = param_opt_str(params, "agent_id").map(parse_agent_filter).transpose()?;
+/// 强类型入口：按过滤与分页条件列出凭据。
+pub(super) async fn list_credentials_typed(
+    core: &Core,
+    params: &CredentialListParams,
+) -> Result<Value, ToolError> {
+    let agent_filter = params.agent_id.as_deref().map(parse_agent_filter).transpose()?;
 
     // 凭据视图固定 kind，其余过滤维度与 loot 列表同口径。
     let filter = LootFilter {
         kind_exact: Some(CREDENTIAL_KIND.to_owned()),
         agent_id: agent_filter,
-        name_contains: param_opt_str(params, "name").map(ToOwned::to_owned),
-        operator_contains: param_opt_str(params, "operator").map(ToOwned::to_owned),
-        command_contains: param_opt_str(params, "command").map(ToOwned::to_owned),
-        pattern_contains: param_opt_str(params, "pattern").map(ToOwned::to_owned),
-        since: normalize_timestamp_filter(param_opt_str(params, "since")),
-        until: normalize_timestamp_filter(param_opt_str(params, "until")),
+        name_contains: params.name.clone(),
+        operator_contains: params.operator.clone(),
+        command_contains: params.command.clone(),
+        pattern_contains: params.pattern.clone(),
+        since: normalize_timestamp_filter(params.since.as_deref()),
+        until: normalize_timestamp_filter(params.until.as_deref()),
         ..LootFilter::default()
     };
 
-    let page = core
-        .credential_list(&filter, param_opt_u32(params, "limit"), param_opt_u32(params, "offset"))
-        .await?;
+    let page = core.credential_list(&filter, params.limit, params.offset).await?;
     to_json_value(&page)
 }
 
-/// 读取单条凭据详情。
-async fn show_credential(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let id = parse_loot_id(params)?;
+/// 强类型入口：读取单条凭据详情。
+pub(super) async fn credential_show_typed(core: &Core, id: i64) -> Result<Value, ToolError> {
     let summary = core.credential_show(id).await?;
     to_json_value(&summary)
 }
 
 /// 解析 `credential.show` 的 `id`：数字与数字字符串都接受。
+#[cfg(test)]
 pub(super) fn parse_loot_id(params: &Value) -> Result<i64, ToolError> {
     let value = params.get("id").ok_or_else(|| ToolError::invalid("缺少参数 `id`"))?;
     value

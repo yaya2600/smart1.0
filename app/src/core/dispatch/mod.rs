@@ -265,9 +265,83 @@ impl CoreDispatch for Core {
                 CoreCommand::RemoteSessionClose { session_id } => {
                     remote::session_close_typed(self, session_id).await
                 }
-                CoreCommand::SessionCommand { command, params } => {
-                    session(self, &command, &params).await
+                CoreCommand::ServerStatus => misc::status_typed(self).await,
+                CoreCommand::ServerPaths => misc::paths_typed(self),
+                CoreCommand::ServerLogs { lines } => misc::server_logs_typed(self, lines),
+                CoreCommand::AgentOutput { agent_id, since } => {
+                    agents::output_typed(self, &agent_id, since).await
                 }
+                CoreCommand::AgentTask { info } => agents::task_typed(self, info).await,
+                CoreCommand::AgentPacketRing { agent_id, n } => {
+                    agents::packet_ring_typed(self, &agent_id, n).await
+                }
+                CoreCommand::AgentUploadInit { agent_id, remote_path, size_bytes, local_path } => {
+                    uploads::init_typed(self, &agent_id, &remote_path, size_bytes, &local_path)
+                        .await
+                }
+                CoreCommand::AgentUploadChunk { agent_id, upload_id, offset, data_base64 } => {
+                    uploads::chunk_typed(self, &agent_id, &upload_id, offset, &data_base64).await
+                }
+                CoreCommand::AgentUploadCommit { agent_id, upload_id } => {
+                    uploads::commit_typed(self, &agent_id, &upload_id).await
+                }
+                CoreCommand::AgentUploadStatus { agent_id, upload_id } => {
+                    uploads::status_typed(self, &agent_id, &upload_id).await
+                }
+                CoreCommand::AgentUploadCancel { agent_id, upload_id } => {
+                    uploads::cancel_typed(self, &agent_id, &upload_id).await
+                }
+                CoreCommand::ListenerList => listeners::list_typed(self).await,
+                CoreCommand::ListenerShow { name } => listeners::show_typed(self, &name).await,
+                CoreCommand::ListenerCreate { config } => {
+                    listeners::create_typed(self, config).await
+                }
+                CoreCommand::ListenerUpdate { name, config } => {
+                    listeners::update_typed(self, &name, config).await
+                }
+                CoreCommand::ListenerDelete { name } => listeners::delete_typed(self, &name).await,
+                CoreCommand::ListenerMark { name, action } => {
+                    listeners::mark_typed(self, &name, action).await
+                }
+                CoreCommand::ListenerReloadTls { name, cert_pem, key_pem } => {
+                    listeners::reload_tls_typed(self, &name, &cert_pem, &key_pem).await
+                }
+                CoreCommand::PayloadList => payload::list_typed(self).await,
+                CoreCommand::PayloadBuild { listener, arch, format, agent, sleep } => {
+                    payload::build_typed(self, &listener, &arch, &format, agent.as_deref(), sleep)
+                        .await
+                }
+                CoreCommand::PayloadJob { job_id } => payload::job_typed(self, &job_id).await,
+                CoreCommand::PayloadDownload { id } => payload::download_typed(self, &id).await,
+                CoreCommand::PayloadCapabilities => payload::capabilities_typed(self),
+                CoreCommand::PayloadImport { listener, artifact_base64, name } => {
+                    payload::import_typed(self, &listener, &artifact_base64, name.as_deref()).await
+                }
+                CoreCommand::PayloadBuildScript { listener } => {
+                    payload::build_script_typed(self, &listener).await
+                }
+                CoreCommand::PayloadDelete { id } => payload::delete_typed(self, &id).await,
+                CoreCommand::PayloadCacheFlush => payload::flush_cache_typed(self).await,
+                CoreCommand::LootListFiltered { params } => loot::list_typed(self, &params).await,
+                CoreCommand::LootQuery { params } => loot_ops::query_typed(self, &params).await,
+                CoreCommand::LootShow { id } | CoreCommand::LootDownload { id } => {
+                    loot::read_typed(self, id).await
+                }
+                CoreCommand::LootDelete { id } => loot_ops::delete_typed(self, id).await,
+                CoreCommand::CredentialList { params } => {
+                    loot::list_credentials_typed(self, &params).await
+                }
+                CoreCommand::CredentialCreate { params } => {
+                    credentials::create_typed(self, &params).await
+                }
+                CoreCommand::CredentialShow { id } => loot::credential_show_typed(self, id).await,
+                CoreCommand::JobList { params } => jobs::list_typed(self, &params).await,
+                CoreCommand::JobShow { agent_id, request_id } => {
+                    jobs::show_typed(self, &agent_id, &request_id).await
+                }
+                CoreCommand::TransferList { params } => transfer::list_typed(self, &params).await,
+                CoreCommand::TransferClear => transfer::clear_typed(self).await,
+                CoreCommand::TransferDelete { id } => transfer::delete_typed(self, id).await,
             }
         })
     }
@@ -299,47 +373,6 @@ impl CoreDispatch for Core {
                 .ok_or_else(|| ToolError::api("LOOT_EMPTY", format!("loot {id} 没有可读取的内容")))
         })
     }
-}
-
-/// 通用会话命令通道。
-///
-/// 命令名与参数已经过工具层白名单过滤，这里只负责按名字落到具体业务函数。
-/// 尚未迁入的命令统一返回 `NOT_IMPLEMENTED`，禁止使用 `todo!()` 让进程 panic。
-async fn session(core: &Core, command: &str, params: &Value) -> Result<Value, ToolError> {
-    // 按业务域串行匹配：命中即返回；全部未命中说明该命令还没迁进来。
-    // 顺序固定为 agent → job → 杂项 → loot → listener → 传输 → payload → 上传 → 远程：
-    // 前面的域命令名更常用，先命中能少走几次字符串比较。
-    if let Some(result) = agents::handle(core, command, params).await {
-        return result;
-    }
-    if let Some(result) = jobs::handle(core, command, params).await {
-        return result;
-    }
-    if let Some(result) = misc::handle(core, command, params).await {
-        return result;
-    }
-    if let Some(result) = loot::handle(core, command, params).await {
-        return result;
-    }
-    if let Some(result) = loot_ops::handle(core, command, params).await {
-        return result;
-    }
-    if let Some(result) = listeners::handle(core, command, params).await {
-        return result;
-    }
-    if let Some(result) = transfer::handle(core, command, params).await {
-        return result;
-    }
-    if let Some(result) = payload::handle(core, command, params).await {
-        return result;
-    }
-    if let Some(result) = uploads::handle(core, command, params).await {
-        return result;
-    }
-    if let Some(result) = remote::handle(core, command, params).await {
-        return result;
-    }
-    Err(ToolError::api("NOT_IMPLEMENTED", format!("会话命令 `{command}` 尚未迁入单进程分发层")))
 }
 
 #[cfg(test)]
@@ -411,14 +444,14 @@ mod tests {
         }
     }
 
-    // 以下用例走 `Core::new_for_test()` 的内存装配，验证 `session()` 的
-    // 命中分支确实落到了各业务域，而不是全部掉进 `NOT_IMPLEMENTED`。
+    // 以下用例走 `Core::new_for_test()` 的内存装配，验证强类型 `CoreCommand`
+    // 命中分支确实落到了各业务域，而不是只停留在参数解析。
 
     /// `status` 在空运行时给出全零快照，数据库探测必须通过。
     #[tokio::test]
-    async fn session_status_reports_empty_runtime() {
+    async fn dispatch_status_reports_empty_runtime() {
         let core = Core::new_for_test().await;
-        let value = session(&core, "status", &json!({})).await.expect("status 必须成功");
+        let value = core.dispatch(CoreCommand::ServerStatus).await.expect("status 必须成功");
 
         assert_eq!(value["status"], "ok");
         assert_eq!(value["active_operators"], 0);
@@ -438,9 +471,9 @@ mod tests {
     /// 测试装配用的是内存库，磁盘上没有对应文件，所以字节数必须是 `null`
     /// 而不是 0：前端据此显示占位符，避免把「未知」当成「空库」。
     #[tokio::test]
-    async fn session_paths_returns_fixture_and_null_size() {
+    async fn dispatch_paths_returns_fixture_and_null_size() {
         let core = Core::new_for_test().await;
-        let value = session(&core, "paths", &json!({})).await.expect("paths 必须成功");
+        let value = core.dispatch(CoreCommand::ServerPaths).await.expect("paths 必须成功");
 
         assert_eq!(value["data_dir"], "data");
         assert_eq!(value["database_path"], "data/test.sqlite");
@@ -455,61 +488,56 @@ mod tests {
             value["logs_dir"]
         );
     }
-    /// 空事件总线上的日志环返回空数组；非法 `lines` 必须报参数错误。
+
+    /// 空事件总线上的日志环返回空数组；超限行数在派发层夹紧。
     #[tokio::test]
-    async fn session_server_logs_handles_empty_ring_and_bad_lines() {
+    async fn dispatch_server_logs_handles_empty_ring_and_clamps_lines() {
         let core = Core::new_for_test().await;
-        let value =
-            session(&core, "debug.server_logs", &json!({})).await.expect("空日志环也必须成功");
+        let value = core
+            .dispatch(CoreCommand::ServerLogs { lines: None })
+            .await
+            .expect("空日志环也必须成功");
 
         assert_eq!(value["logs"], json!([]));
         assert_eq!(value["count"], 0);
 
-        let error = session(&core, "debug.server_logs", &json!({ "lines": -1 }))
+        let clamped = core
+            .dispatch(CoreCommand::ServerLogs { lines: Some(MAX_LOG_LINES as u64 + 1) })
             .await
-            .expect_err("负数行数必须被拒绝");
-        assert_eq!(error.code, "INVALID_ARGS");
-        assert!(error.message.contains("lines"), "错误说明必须点名字段：{}", error.message);
+            .expect("超限行数应被夹紧而不是报错");
+        assert_eq!(clamped["logs"], json!([]));
+        assert_eq!(clamped["count"], 0);
     }
 
     /// 分页列表在空库上返回统一信封：默认 limit=50、offset=0、items 为空。
     #[tokio::test]
-    async fn session_paged_lists_return_empty_envelope() {
+    async fn dispatch_paged_lists_return_empty_envelope() {
+        use smartlink_core::ai::tools::runtime::{JobListParams, LootFilterParams};
+
         let core = Core::new_for_test().await;
+        let commands = [
+            ("job.list", CoreCommand::JobList { params: JobListParams::default() }),
+            ("loot.list", CoreCommand::LootListFiltered { params: LootFilterParams::default() }),
+        ];
 
-        for command in ["job.list", "loot.list"] {
-            let value = session(&core, command, &json!({}))
+        for (label, command) in commands {
+            let value = core
+                .dispatch(command)
                 .await
-                .unwrap_or_else(|error| panic!("{command} 必须成功：{error:?}"));
+                .unwrap_or_else(|error| panic!("{label} 必须成功：{error:?}"));
 
-            assert_eq!(value["total"], 0, "{command} 空库总数必须为 0");
-            assert_eq!(value["limit"], DEFAULT_PAGE_LIMIT, "{command} 应使用默认分页大小");
-            assert_eq!(value["offset"], 0, "{command} 默认偏移必须为 0");
-            assert_eq!(value["items"], json!([]), "{command} 空库条目必须为空数组");
+            assert_eq!(value["total"], 0, "{label} 空库总数必须为 0");
+            assert_eq!(value["limit"], DEFAULT_PAGE_LIMIT, "{label} 应使用默认分页大小");
+            assert_eq!(value["offset"], 0, "{label} 默认偏移必须为 0");
+            assert_eq!(value["items"], json!([]), "{label} 空库条目必须为空数组");
         }
     }
 
-    /// 未知命令必须给出可诊断的 `NOT_IMPLEMENTED`，而不是 panic 或空成功。
+    /// `agent.list` 必须落到 agents 域，空运行时返回裸数组。
     #[tokio::test]
-    async fn session_unknown_command_reports_not_implemented() {
+    async fn dispatch_agent_list_reaches_agents_domain() {
         let core = Core::new_for_test().await;
-        let command = "definitely.not.a.command";
-        let error = session(&core, command, &json!({})).await.expect_err("未知命令必须返回错误");
-
-        assert_eq!(error.code, "NOT_IMPLEMENTED");
-        assert!(error.message.contains(command), "错误说明必须带命令名：{}", error.message);
-    }
-
-    /// `agent.list` 是白名单命令，必须落到 agents 域。
-    ///
-    /// 修这个用例之前它回 `NOT_IMPLEMENTED`，模型会反复重试直到
-    /// 累计预算打满，也就是旧 run 报 `budget_exhausted` 的真实原因。
-    #[tokio::test]
-    async fn session_agent_list_reaches_agents_domain() {
-        let core = Core::new_for_test().await;
-        let value = session(&core, "agent.list", &json!({}))
-            .await
-            .expect("agent.list 必须成功而不是 NOT_IMPLEMENTED");
+        let value = core.dispatch(CoreCommand::AgentList).await.expect("agent.list 必须成功");
 
         assert!(value.is_array(), "agent.list 必须返回裸数组，实际：{value}");
         assert_eq!(value.as_array().map(Vec::len), Some(0), "空运行时没有在线 agent");
@@ -517,45 +545,41 @@ mod tests {
 
     /// `agent.show` 对不存在的 agent 报 `NOT_FOUND`，说明真的进了业务层。
     #[tokio::test]
-    async fn session_agent_show_reports_not_found() {
+    async fn dispatch_agent_show_reports_not_found() {
         let core = Core::new_for_test().await;
-        let error = session(&core, "agent.show", &json!({ "id": "00000001" }))
+        let error = core
+            .dispatch(CoreCommand::AgentShow { agent_id: "00000001".to_owned() })
             .await
             .expect_err("不存在的 agent 必须报错");
 
         assert_eq!(error.code, "NOT_FOUND");
     }
 
-    /// `agent.exec` 缺 `command` 时报参数错误，而不是未实现。
+    /// `agent.exec` 的命令为空时报参数错误，而不是未实现。
     #[tokio::test]
-    async fn session_agent_exec_requires_command() {
+    async fn dispatch_agent_exec_requires_command() {
         let core = Core::new_for_test().await;
-        let error = session(&core, "agent.exec", &json!({ "id": "00000001" }))
+        let error = core
+            .dispatch(CoreCommand::AgentExec {
+                agent_id: "00000001".to_owned(),
+                command: String::new(),
+                command_id: None,
+                wait: false,
+                timeout_secs: 0,
+            })
             .await
-            .expect_err("缺 command 必须报错");
+            .expect_err("空 command 必须报错");
 
         assert_eq!(error.code, "INVALID_ARGS");
         assert!(error.message.contains("command"), "错误说明必须点名字段：{}", error.message);
     }
 
-    /// `agent.download` 缺 `remote_path` 时报参数错误，而不是未实现。
+    /// SFTP 强类型命令必须真的落到 `SftpManager`：没建连时返回业务错误码。
     #[tokio::test]
-    async fn session_agent_download_requires_remote_path() {
+    async fn dispatch_remote_sftp_list_reaches_sftp_layer() {
         let core = Core::new_for_test().await;
-        let error = session(&core, "agent.download", &json!({ "id": "00000001" }))
-            .await
-            .expect_err("缺 remote_path 必须报错");
-
-        assert_eq!(error.code, "INVALID_ARGS");
-        assert!(error.message.contains("remote_path"), "错误说明必须点名字段：{}", error.message);
-    }
-
-    /// SFTP 命令必须真的落到 `SftpManager`：没建连时返回业务错误码，
-    /// 而不是 `NOT_IMPLEMENTED`（证明六条分支已挂进派发链）。
-    #[tokio::test]
-    async fn session_remote_sftp_list_reaches_sftp_layer() {
-        let core = Core::new_for_test().await;
-        let error = session(&core, "remote.sftp_list", &json!({ "sessionId": 1, "path": "/tmp" }))
+        let error = core
+            .dispatch(CoreCommand::RemoteSftpList { session_id: 1, path: "/tmp".to_owned() })
             .await
             .expect_err("未打开 SFTP 时必须进入业务层报错");
         assert_eq!(error.code, "SFTP_NOT_OPEN");

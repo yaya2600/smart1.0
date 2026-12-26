@@ -16,24 +16,8 @@ use tracing::info;
 
 use super::{Core, LOCAL_ACTOR};
 
-/// 命令分发入口；命令名不匹配时返回 `None`，交由上层继续匹配。
-pub(super) async fn handle(
-    core: &Core,
-    command: &str,
-    params: &Value,
-) -> Option<Result<Value, ToolError>> {
-    let result = match command {
-        "agent.upload_init" => init(core, params).await,
-        "agent.upload_chunk" => chunk(core, params).await,
-        "agent.upload_commit" => commit(core, params).await,
-        "agent.upload_status" => status(core, params).await,
-        "agent.upload_cancel" => cancel(core, params).await,
-        _ => return None,
-    };
-    Some(result)
-}
-
 /// 读取必填字符串参数；缺失时给出统一的参数错误。
+#[cfg(test)]
 fn param_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
     params
         .get(key)
@@ -42,6 +26,7 @@ fn param_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
 }
 
 /// 读取必填无符号整数参数。
+#[cfg(test)]
 fn param_u64(params: &Value, key: &str) -> Result<u64, ToolError> {
     params
         .get(key)
@@ -50,15 +35,22 @@ fn param_u64(params: &Value, key: &str) -> Result<u64, ToolError> {
 }
 
 /// 读取可选字符串参数；缺省或非字符串时返回 `None`。
+#[cfg(test)]
 fn param_opt_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
     params.get(key).and_then(Value::as_str)
 }
 
-/// 解析路径里的 agent id；上传命令沿用旧 REST 的路径参数名 `id`。
-fn agent_id_param(params: &Value) -> Result<u32, ToolError> {
-    let raw = param_str(params, "id")?;
+/// 把字符串形式的 agent id 解析成注册表键；错误文案带上原始输入。
+fn parse_upload_agent_id(raw: &str) -> Result<u32, ToolError> {
     parse_agent_id(raw)
         .map_err(|error| ToolError::invalid(format!("agent id `{raw}` 无效：{error}")))
+}
+
+/// 解析路径里的 agent id；上传命令沿用旧 REST 的路径参数名 `id`。
+#[cfg(test)]
+fn agent_id_param(params: &Value) -> Result<u32, ToolError> {
+    let raw = param_str(params, "id")?;
+    parse_upload_agent_id(raw)
 }
 
 /// 把上传会话错误映射为稳定的工具错误码。
@@ -93,15 +85,20 @@ fn map_upload_error(error: UploadSessionError) -> ToolError {
     }
 }
 
-/// 新建上传会话，并先落一条 pending 传输历史供界面展示。
-async fn init(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let agent_id = agent_id_param(params)?;
-    let remote_path = param_str(params, "remote_path")?.trim().to_owned();
+/// 强类型入口：新建上传会话并先落一条 pending 传输历史。
+pub(super) async fn init_typed(
+    core: &Core,
+    agent_id: &str,
+    remote_path: &str,
+    size_bytes: u64,
+    local_path: &str,
+) -> Result<Value, ToolError> {
+    let agent_id = parse_upload_agent_id(agent_id)?;
+    let remote_path = remote_path.trim().to_owned();
     if remote_path.is_empty() {
         return Err(ToolError::invalid("remote_path 不能为空"));
     }
-    let size_bytes = param_u64(params, "size_bytes")?;
-    let local_path = param_opt_str(params, "local_path").unwrap_or_default().to_owned();
+    let local_path = local_path.to_owned();
 
     let view = core
         .uploads
@@ -145,25 +142,28 @@ async fn init(core: &Core, params: &Value) -> Result<Value, ToolError> {
     }))
 }
 
-/// 写入一个分块；偏移必须与已接收长度连续。
-async fn chunk(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let agent_id = agent_id_param(params)?;
-    let upload_id = param_str(params, "upload_id")?.to_owned();
-    let offset = param_u64(params, "offset")?;
-    let encoded = param_str(params, "data")?;
+/// 强类型入口：写入一个分块；偏移必须与已接收长度连续。
+pub(super) async fn chunk_typed(
+    core: &Core,
+    agent_id: &str,
+    upload_id: &str,
+    offset: u64,
+    data_base64: &str,
+) -> Result<Value, ToolError> {
+    let agent_id = parse_upload_agent_id(agent_id)?;
 
     // 会话归属先校验，避免拿到别人的 upload_id 继续写入。
-    let snapshot = core.uploads.snapshot(&upload_id).await.map_err(map_upload_error)?;
+    let snapshot = core.uploads.snapshot(upload_id).await.map_err(map_upload_error)?;
     if snapshot.agent_id != agent_id {
         return Err(ToolError::not_found("上传会话不存在或已过期"));
     }
 
     let data = BASE64
-        .decode(encoded.as_bytes())
+        .decode(data_base64.as_bytes())
         .map_err(|error| ToolError::invalid(format!("`data` 不是合法 base64：{error}")))?;
     let view = core
         .uploads
-        .append_chunk(&upload_id, LOCAL_ACTOR, offset, &data)
+        .append_chunk(upload_id, LOCAL_ACTOR, offset, &data)
         .await
         .map_err(map_upload_error)?;
 
@@ -175,21 +175,24 @@ async fn chunk(core: &Core, params: &Value) -> Result<Value, ToolError> {
     }))
 }
 
-/// 收齐后提交：绑定 task id、更新历史状态并启动后台入队泵。
-async fn commit(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let agent_id = agent_id_param(params)?;
-    let upload_id = param_str(params, "upload_id")?.to_owned();
+/// 强类型入口：收齐后提交上传会话。
+pub(super) async fn commit_typed(
+    core: &Core,
+    agent_id: &str,
+    upload_id: &str,
+) -> Result<Value, ToolError> {
+    let agent_id = parse_upload_agent_id(agent_id)?;
 
     let view =
-        core.uploads.prepare_commit(&upload_id, LOCAL_ACTOR).await.map_err(map_upload_error)?;
+        core.uploads.prepare_commit(upload_id, LOCAL_ACTOR).await.map_err(map_upload_error)?;
     if view.agent_id != format!("{agent_id:08X}") {
         return Err(ToolError::not_found("上传会话不存在或已过期"));
     }
 
     let task_id = next_task_id();
-    let snapshot = core.uploads.snapshot(&upload_id).await.map_err(map_upload_error)?;
+    let snapshot = core.uploads.snapshot(upload_id).await.map_err(map_upload_error)?;
     core.uploads
-        .attach_task(&upload_id, &task_id, snapshot.transfer_id)
+        .attach_task(upload_id, &task_id, snapshot.transfer_id)
         .await
         .map_err(map_upload_error)?;
     if let Some(transfer_id) = snapshot.transfer_id {
@@ -207,7 +210,7 @@ async fn commit(core: &Core, params: &Value) -> Result<Value, ToolError> {
             database: core.db.clone(),
             sessions: core.uploads.clone(),
         },
-        upload_id.clone(),
+        upload_id.to_owned(),
     );
 
     info!(upload_id = %upload_id, task_id = %task_id, "上传会话已提交入队");
@@ -219,17 +222,20 @@ async fn commit(core: &Core, params: &Value) -> Result<Value, ToolError> {
     }))
 }
 
-/// 查询会话状态；running 时用传输历史终态回填，避免界面永远停在 running。
-async fn status(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let agent_id = agent_id_param(params)?;
-    let upload_id = param_str(params, "upload_id")?.to_owned();
+/// 强类型入口：查询会话状态；running 时用传输历史终态回填。
+pub(super) async fn status_typed(
+    core: &Core,
+    agent_id: &str,
+    upload_id: &str,
+) -> Result<Value, ToolError> {
+    let agent_id = parse_upload_agent_id(agent_id)?;
 
-    let snapshot = core.uploads.snapshot(&upload_id).await.map_err(map_upload_error)?;
+    let snapshot = core.uploads.snapshot(upload_id).await.map_err(map_upload_error)?;
     if snapshot.agent_id != agent_id {
         return Err(ToolError::api("FORBIDDEN", "上传会话属于其他操作员"));
     }
 
-    let mut view = core.uploads.view(&upload_id).await.map_err(map_upload_error)?;
+    let mut view = core.uploads.view(upload_id).await.map_err(map_upload_error)?;
     // 会话仍在 running 时，按 task_id 回查传输表，确认后台任务是否已经落定。
     if view.state == "running"
         && let Some(task_id) = view.task_id.as_deref().filter(|id| !id.is_empty())
@@ -242,12 +248,12 @@ async fn status(core: &Core, params: &Value) -> Result<Value, ToolError> {
     {
         match record.status.as_str() {
             "success" => {
-                core.uploads.mark_completed(&upload_id).await;
+                core.uploads.mark_completed(upload_id).await;
                 view.state = "completed".to_owned();
             }
             "failed" => {
                 let reason = record.error.as_deref().unwrap_or("上传失败");
-                core.uploads.mark_failed(&upload_id, reason).await;
+                core.uploads.mark_failed(upload_id, reason).await;
                 view.state = "failed".to_owned();
                 view.error = record.error;
             }
@@ -269,16 +275,19 @@ async fn status(core: &Core, params: &Value) -> Result<Value, ToolError> {
     }))
 }
 
-/// 取消上传：删除会话与临时文件，并把传输历史标记为 cancelled。
-async fn cancel(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let agent_id = agent_id_param(params)?;
-    let upload_id = param_str(params, "upload_id")?.to_owned();
+/// 强类型入口：取消上传。
+pub(super) async fn cancel_typed(
+    core: &Core,
+    agent_id: &str,
+    upload_id: &str,
+) -> Result<Value, ToolError> {
+    let agent_id = parse_upload_agent_id(agent_id)?;
 
-    let snapshot = core.uploads.snapshot(&upload_id).await.map_err(map_upload_error)?;
+    let snapshot = core.uploads.snapshot(upload_id).await.map_err(map_upload_error)?;
     if snapshot.agent_id != agent_id {
         return Err(ToolError::not_found("上传会话不存在或已过期"));
     }
-    core.uploads.cancel(&upload_id, LOCAL_ACTOR).await.map_err(map_upload_error)?;
+    core.uploads.cancel(upload_id, LOCAL_ACTOR).await.map_err(map_upload_error)?;
     if let Some(transfer_id) = snapshot.transfer_id {
         let finished_at = now_rfc3339();
         core.db

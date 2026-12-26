@@ -17,7 +17,9 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use serde_json::Value;
+use red_cell_common::ListenerConfig;
+use red_cell_common::operator::AgentTaskInfo;
+use serde_json::{Map, Value};
 
 use super::super::types::ToolError;
 use smartlink_remote::input::RdpInputEvent;
@@ -282,20 +284,228 @@ pub enum CoreCommand {
         /// 目标远程会话号。
         session_id: u64,
     },
-    /// 通用会话命令：命令名 + 已归一化的 JSON 参数。
-    ///
-    /// 白名单近 50 条（监听器、载荷、loot、凭据、任务等低频动作），逐条建
-    /// 强类型变体既写不完，也没有编译期收益——字段终归来自模型给的 JSON。
-    /// 因此只留这一条受控通道：命令名先由工具层白名单过滤，核心侧按命令名
-    /// match 到对应业务函数。
-    ///
-    /// 参数里可能含浮点数，故 `CoreCommand` 不再派发 `Eq`；比较语义只需要
-    /// `PartialEq`，测试与工具层均未把它当映射键使用。
-    SessionCommand {
-        /// 会话命令名，例如 `listener.create`。
-        command: String,
-        /// 命令参数对象；无参命令为空对象。
-        params: Value,
+    /// 读取进程运行状态快照（旧 `GET /api/v1/health`）。
+    ServerStatus,
+    /// 读取进程路径与存储快照。
+    ServerPaths,
+    /// 读取服务端日志环的尾部。
+    ServerLogs {
+        /// 请求的日志行数；`None` 表示使用默认值，派发层按上限夹紧。
+        lines: Option<u64>,
+    },
+    /// 读取某台 agent 已落库的回连输出。
+    AgentOutput {
+        /// 8 位大写十六进制 agent ID。
+        agent_id: String,
+        /// 增量游标：只返回主键大于该值的应答；`None` 表示从头读取。
+        since: Option<i64>,
+    },
+    /// 把完整任务体直接入队（结构化命令的通用通道）。
+    AgentTask {
+        /// 已完成标量归一化的任务体；空 `task_id` 由派发层补号。
+        info: AgentTaskInfo,
+    },
+    /// 读取某台 agent 最近的收发原始帧。
+    AgentPacketRing {
+        /// 8 位大写十六进制 agent ID。
+        agent_id: String,
+        /// 每方向帧数；`None` 表示使用默认值，派发层按上限夹紧。
+        n: Option<u64>,
+    },
+    /// 新建流式上传会话。
+    AgentUploadInit {
+        /// 8 位大写十六进制 agent ID。
+        agent_id: String,
+        /// agent 侧目标路径（已去首尾空白且非空）。
+        remote_path: String,
+        /// 声明上传的总字节数。
+        size_bytes: u64,
+        /// 本机源文件路径；未知时为空串。
+        local_path: String,
+    },
+    /// 写入一个上传分块。
+    AgentUploadChunk {
+        /// 8 位大写十六进制 agent ID。
+        agent_id: String,
+        /// 上传会话 ID。
+        upload_id: String,
+        /// 该分块相对文件开头的字节偏移。
+        offset: u64,
+        /// 分块正文的标准 base64 文本（派发层在会话归属校验后解码）。
+        data_base64: String,
+    },
+    /// 提交一个已收齐的上传会话。
+    AgentUploadCommit {
+        /// 8 位大写十六进制 agent ID。
+        agent_id: String,
+        /// 上传会话 ID。
+        upload_id: String,
+    },
+    /// 查询上传会话状态。
+    AgentUploadStatus {
+        /// 8 位大写十六进制 agent ID。
+        agent_id: String,
+        /// 上传会话 ID。
+        upload_id: String,
+    },
+    /// 取消上传会话。
+    AgentUploadCancel {
+        /// 8 位大写十六进制 agent ID。
+        agent_id: String,
+        /// 上传会话 ID。
+        upload_id: String,
+    },
+    /// 列出全部 listener 摘要（含 HTTPS 实时证书信息）。
+    ListenerList,
+    /// 查询单个 listener 摘要。
+    ListenerShow {
+        /// 已归一化的 listener 名称。
+        name: String,
+    },
+    /// 创建 listener（自动补齐 HTTPS 自签证书并广播事件）。
+    ListenerCreate {
+        /// 完整的强类型 listener 配置。
+        config: ListenerConfig,
+    },
+    /// 整体替换 listener 配置。
+    ListenerUpdate {
+        /// 已归一化的 listener 名称（必须与配置内名称一致）。
+        name: String,
+        /// 新的完整 listener 配置。
+        config: ListenerConfig,
+    },
+    /// 删除 listener。
+    ListenerDelete {
+        /// 已归一化的 listener 名称。
+        name: String,
+    },
+    /// `listener.mark`：用 start/online/stop/offline 别名启停 listener。
+    ListenerMark {
+        /// 已归一化的 listener 名称。
+        name: String,
+        /// 解析后的启停动作。
+        action: ListenerAction,
+    },
+    /// 热加载运行中 HTTPS listener 的证书链与私钥。
+    ListenerReloadTls {
+        /// 已归一化的 listener 名称。
+        name: String,
+        /// PEM 证书链正文。
+        cert_pem: String,
+        /// PEM 私钥正文。
+        key_pem: String,
+    },
+    /// 列出构建完成的载荷摘要。
+    PayloadList,
+    /// 提交载荷构建任务。
+    PayloadBuild {
+        /// 绑定的 listener 名称。
+        listener: String,
+        /// 目标架构（`x64` / `x86`）。
+        arch: String,
+        /// 输出格式短名（`exe` / `dll` / `bin` / `staged` / `raw`）。
+        format: String,
+        /// agent 类型（`archon` / `phantom` / `specter`）；`None` 用默认值。
+        agent: Option<String>,
+        /// 构建时写入 config 的 sleep 秒数；`None` 使用 profile 默认值。
+        sleep: Option<u64>,
+    },
+    /// 查询载荷构建任务状态。
+    PayloadJob {
+        /// 构建任务 ID。
+        job_id: String,
+    },
+    /// 下载已构建载荷（返回 base64 信封）。
+    PayloadDownload {
+        /// 载荷构建记录 ID。
+        id: String,
+    },
+    /// 查询当前主机的载荷构建能力。
+    PayloadCapabilities,
+    /// 导入外部构建机产出的 Phantom ELF。
+    PayloadImport {
+        /// 绑定的 listener 名称。
+        listener: String,
+        /// 产物 ELF 内容的标准 base64 文本。
+        artifact_base64: String,
+        /// 期望的产物文件名；`None` 使用默认名。
+        name: Option<String>,
+    },
+    /// 导出 Phantom 的 Linux 构建脚本。
+    PayloadBuildScript {
+        /// 绑定的 listener 名称。
+        listener: String,
+    },
+    /// 删除载荷构建记录与产物。
+    PayloadDelete {
+        /// 载荷构建记录 ID。
+        id: String,
+    },
+    /// 清空载荷构建缓存。
+    PayloadCacheFlush,
+    /// 按过滤条件分页列出抓取结果（`loot.list`）。
+    LootListFiltered {
+        /// 过滤与分页参数。
+        params: LootFilterParams,
+    },
+    /// 按指定排序口径分页查询抓取结果（`loot.query`）。
+    LootQuery {
+        /// 排序 + 过滤 + 分页参数。
+        params: LootQueryParams,
+    },
+    /// 读取单条抓取结果的 base64 信封。
+    LootShow {
+        /// 抓取记录主键。
+        id: i64,
+    },
+    /// 下载单条抓取结果的 base64 信封（与 `loot.show` 同形状）。
+    LootDownload {
+        /// 抓取记录主键。
+        id: i64,
+    },
+    /// 删除单条抓取记录并清理其落盘产物。
+    LootDelete {
+        /// 抓取记录主键。
+        id: i64,
+    },
+    /// 按过滤条件分页列出凭据（`kind = credential`）。
+    CredentialList {
+        /// 过滤与分页参数。
+        params: CredentialListParams,
+    },
+    /// 回灌一条外部验证过的凭据。
+    CredentialCreate {
+        /// 已完成校验的凭据创建参数。
+        params: CredentialCreateParams,
+    },
+    /// 读取单条凭据详情。
+    CredentialShow {
+        /// 凭据（loot）记录主键。
+        id: i64,
+    },
+    /// 列出所有 agent 的待执行队列，支持过滤与分页。
+    JobList {
+        /// 过滤与分页参数。
+        params: JobListParams,
+    },
+    /// 查询单个排队任务。
+    JobShow {
+        /// 8 位大写十六进制 agent ID。
+        agent_id: String,
+        /// 十六进制 request ID 文本。
+        request_id: String,
+    },
+    /// 分页列出文件传输历史。
+    TransferList {
+        /// 过滤与分页参数。
+        params: TransferListParams,
+    },
+    /// 清空全部文件传输历史。
+    TransferClear,
+    /// 删除单条文件传输历史。
+    TransferDelete {
+        /// 传输记录主键。
+        id: i64,
     },
     /// 列出本地 skills。
     SkillList,
@@ -342,7 +552,275 @@ pub enum CoreCommand {
     },
 }
 
-/// 监听器动作。
+/// `loot.list` 与 `loot.query` 共用的过滤与分页参数。
+///
+/// 字符串过滤字段保留调用方原文，由派发层按历史口径做十六进制解析与时间归一；
+/// 分页字段已从 JSON 数字或数字字符串转成明确整数。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LootFilterParams {
+    /// `kind` 子串过滤；`None` 表示不过滤。
+    pub kind: Option<String>,
+    /// agent ID 过滤原文（十六进制，可带 `0x` 前缀）；`None` 表示不过滤。
+    pub agent_id: Option<String>,
+    /// `name` 子串过滤；`None` 表示不过滤。
+    pub name: Option<String>,
+    /// `file_path` 子串过滤；`None` 表示不过滤。
+    pub file_path: Option<String>,
+    /// `operator` 子串过滤；`None` 表示不过滤。
+    pub operator: Option<String>,
+    /// `command` 子串过滤；`None` 表示不过滤。
+    pub command: Option<String>,
+    /// 捕获时间下界（UTC RFC 3339 文本）；`None` 表示不过滤。
+    pub since: Option<String>,
+    /// 捕获时间上界（UTC RFC 3339 文本）；`None` 表示不过滤。
+    pub until: Option<String>,
+    /// 单页条数上限；`None` 使用默认值，派发层夹紧到允许区间。
+    pub limit: Option<u32>,
+    /// 本页跳过的条数；`None` 等价于 0。
+    pub offset: Option<u32>,
+}
+
+/// `loot.query` 的排序 + 过滤 + 分页参数。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LootQueryParams {
+    /// 与 `loot.list` 同口径的过滤与分页条件。
+    pub filter: LootFilterParams,
+    /// 排序 token 原文；`None` 表示默认 `id_desc`。
+    pub order: Option<String>,
+}
+
+/// `credential.list` 的过滤与分页参数。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CredentialListParams {
+    /// agent ID 过滤原文（十六进制）；`None` 表示不过滤。
+    pub agent_id: Option<String>,
+    /// `name` 子串过滤；`None` 表示不过滤。
+    pub name: Option<String>,
+    /// `operator` 子串过滤；`None` 表示不过滤。
+    pub operator: Option<String>,
+    /// `command` 子串过滤；`None` 表示不过滤。
+    pub command: Option<String>,
+    /// `pattern` 子串过滤；`None` 表示不过滤。
+    pub pattern: Option<String>,
+    /// 捕获时间下界（UTC RFC 3339 文本）；`None` 表示不过滤。
+    pub since: Option<String>,
+    /// 捕获时间上界（UTC RFC 3339 文本）；`None` 表示不过滤。
+    pub until: Option<String>,
+    /// 单页条数上限；`None` 使用默认值。
+    pub limit: Option<u32>,
+    /// 本页跳过的条数；`None` 等价于 0。
+    pub offset: Option<u32>,
+}
+
+/// `credential.create` 的强类型创建参数。
+///
+/// 名称与内容已完成非空校验并裁剪首尾空白；`metadata` 是调用方自定义的
+/// 扩展键值表（服务端会覆盖归属字段），不是业务参数的兜底容器。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CredentialCreateParams {
+    /// 凭据展示名（已 trim 且非空）。
+    pub name: String,
+    /// 凭据正文原文（非空）。
+    pub content: String,
+    /// 调用方提供的自定义 metadata 对象。
+    pub metadata: Map<String, Value>,
+    /// 调用方声明的凭据种类；写入 metadata 的 `credential_kind`。
+    pub kind: Option<String>,
+    /// 目标端口；写入 metadata 的 `port`。
+    pub port: Option<u16>,
+    /// 目标主机；写入 metadata 的 `host`。
+    pub host: Option<String>,
+    /// 协议名；写入 metadata 的 `protocol`。
+    pub protocol: Option<String>,
+    /// 登录域；写入 metadata 的 `domain`。
+    pub domain: Option<String>,
+    /// 凭据秘密种类；写入 metadata 的 `secret_kind`。
+    pub secret_kind: Option<String>,
+}
+
+/// `job.list` 的过滤与分页参数。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct JobListParams {
+    /// agent ID 过滤原文（十六进制，可带 `0x` 前缀）。
+    pub agent_id: Option<String>,
+    /// request ID 过滤原文（十六进制）。
+    pub request_id: Option<String>,
+    /// operator 子串过滤；`None` 表示不过滤。
+    pub operator: Option<String>,
+    /// command_line 子串过滤；`None` 表示不过滤。
+    pub command: Option<String>,
+    /// task_id 子串过滤；`None` 表示不过滤。
+    pub task_id: Option<String>,
+    /// 精确匹配的命令号过滤。
+    pub command_id: Option<u32>,
+    /// 单页条数上限；`None` 使用默认值。
+    pub limit: Option<u32>,
+    /// 本页跳过的条数；`None` 等价于 0。
+    pub offset: Option<u32>,
+}
+
+/// `transfer.list` 的过滤与分页参数。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TransferListParams {
+    /// agent ID 过滤原文（十六进制）；`None` 表示不过滤。
+    pub agent_id: Option<String>,
+    /// 传输方向过滤原文（`upload` / `download`）；派发层校验取值。
+    pub direction: Option<String>,
+    /// 传输状态过滤原文；派发层按 `TransferStatus` 取值校验。
+    pub status: Option<String>,
+    /// 单页条数上限；`None` 使用默认值。
+    pub limit: Option<u32>,
+    /// 本页跳过的条数；`None` 等价于 0。
+    pub offset: Option<u32>,
+}
+
+/// 归一化 listener 名称：去首尾空白，空串直接报参数错误。
+///
+/// 工具层解析与派发层强类型方法共用这一口径，所有入口都拒空名。
+pub fn normalize_listener_name(raw: &str) -> Result<&str, ToolError> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(ToolError::invalid("listener 名称不能为空"));
+    }
+    Ok(name)
+}
+
+/// 解析 `agent.task` 的任务体为强类型 [`AgentTaskInfo`]。
+///
+/// 接受平铺任务体与历史包裹形态 `{"task": {...}}`；数字 / 布尔标量归一成
+/// 字符串，缺省 `TaskID` / `CommandLine` 补空串，缺 `DemonID` / `CommandID`
+/// 直接报参数错误。空 `TaskID` 由派发层在入队前补号（工具 crate 不依赖核心时钟）。
+pub fn parse_agent_task_info(params: &Value) -> Result<AgentTaskInfo, ToolError> {
+    let body = params.get(TASK_INFO_FIELD).filter(|value| value.is_object()).unwrap_or(params);
+    let source =
+        body.as_object().ok_or_else(|| ToolError::invalid("agent.task 参数必须是 JSON 对象"))?;
+
+    let mut normalized = source.clone();
+    // 两个可缺省字段：`TaskID` 由派发层补号，`CommandLine` 允许为空串。
+    normalize_task_scalar(&mut normalized, TASK_ID_KEY, "");
+    normalize_task_scalar(&mut normalized, COMMAND_LINE_KEY, "");
+    // 两个必填字段：先归一成字符串，再按空白校验。
+    normalize_task_scalar(&mut normalized, DEMON_ID_KEY, "");
+    normalize_task_scalar(&mut normalized, COMMAND_ID_KEY, "");
+
+    let demon_id = normalized.get(DEMON_ID_KEY).and_then(Value::as_str).unwrap_or_default();
+    if demon_id.trim().is_empty() {
+        return Err(ToolError::invalid("agent.task 缺少 DemonID"));
+    }
+    let command_id = normalized.get(COMMAND_ID_KEY).and_then(Value::as_str).unwrap_or_default();
+    if command_id.trim().is_empty() {
+        return Err(ToolError::invalid("agent.task 缺少 CommandID"));
+    }
+
+    serde_json::from_value(Value::Object(normalized))
+        .map_err(|error| ToolError::invalid(format!("agent.task 参数不合法：{error}")))
+}
+
+/// 把任务体里的单个标量字段归一成字符串。
+///
+/// - 字符串：原样保留；
+/// - JSON 数字 / 布尔：转成对应文本（脚本调用常把 `CommandID` 写成 `15`）；
+/// - 缺失 / null：填入 `default`；
+/// - 对象 / 数组：原样留下，交给 serde 报类型错误，避免静默吞掉坏参数。
+fn normalize_task_scalar(object: &mut Map<String, Value>, key: &str, default: &str) {
+    match object.get(key) {
+        Some(Value::String(_)) => {}
+        Some(Value::Number(number)) => {
+            object.insert(key.to_owned(), Value::String(number.to_string()));
+        }
+        Some(Value::Bool(flag)) => {
+            object.insert(key.to_owned(), Value::String(flag.to_string()));
+        }
+        Some(Value::Null) | None => {
+            object.insert(key.to_owned(), Value::String(default.to_owned()));
+        }
+        Some(_) => {}
+    }
+}
+
+/// 解析 `credential.create` 的参数并完成全部字段校验。
+pub fn parse_credential_create_params(params: &Value) -> Result<CredentialCreateParams, ToolError> {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ToolError::invalid("缺少字符串参数 `name`"))?
+        .trim();
+    if name.is_empty() {
+        return Err(ToolError::invalid("参数 `name` 不能为空"));
+    }
+
+    let content = params
+        .get("content")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ToolError::invalid("缺少字符串参数 `content`"))?;
+    if content.is_empty() {
+        return Err(ToolError::invalid("参数 `content` 不能为空"));
+    }
+
+    let metadata = parse_credential_metadata(params)?;
+    // 校验顺序与旧实现一致：kind 不报错，port 在可选字符串字段之前解析。
+    let kind = credential_optional_string(params, "kind");
+    let port = parse_credential_port(params)?;
+    Ok(CredentialCreateParams {
+        name: name.to_owned(),
+        content: content.to_owned(),
+        metadata,
+        kind,
+        port,
+        host: credential_optional_string(params, "host"),
+        protocol: credential_optional_string(params, "protocol"),
+        domain: credential_optional_string(params, "domain"),
+        secret_kind: credential_optional_string(params, "secret_kind"),
+    })
+}
+
+/// 读取 `credential.create` 的 `metadata` 对象；缺省为空对象，类型不符报错。
+fn parse_credential_metadata(params: &Value) -> Result<Map<String, Value>, ToolError> {
+    match params.get("metadata") {
+        None | Some(Value::Null) => Ok(Map::new()),
+        Some(Value::Object(object)) => Ok(object.clone()),
+        Some(_) => Err(ToolError::invalid("参数 `metadata` 必须是 JSON 对象")),
+    }
+}
+
+/// 读取可选字符串：缺省、空串或纯空白都视为未提供。
+fn credential_optional_string(params: &Value, key: &str) -> Option<String> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+/// 解析可选端口号，同时接受 JSON 数字与数字字符串；越界直接报错。
+fn parse_credential_port(params: &Value) -> Result<Option<u16>, ToolError> {
+    let Some(value) = params.get("port") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let parsed =
+        value.as_u64().or_else(|| value.as_str().and_then(|text| text.trim().parse::<u64>().ok()));
+    match parsed {
+        Some(number) => u16::try_from(number).map(Some).map_err(|_| {
+            ToolError::invalid(format!("参数 `port` 超出端口范围（0-65535）：{number}"))
+        }),
+        None => Err(ToolError::invalid("参数 `port` 必须是整数")),
+    }
+}
+
+/// `agent.task` 参数包装键：历史调用方会多包一层 `{"task": {...}}`。
+const TASK_INFO_FIELD: &str = "task";
+
+/// 任务体里参与归一化的四个标量字段名，与 `AgentTaskInfo` 的 serde 重命名一致。
+const TASK_ID_KEY: &str = "TaskID";
+const COMMAND_LINE_KEY: &str = "CommandLine";
+const DEMON_ID_KEY: &str = "DemonID";
+const COMMAND_ID_KEY: &str = "CommandID";
+
+/// listener 动作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListenerAction {
     /// 启动：绑定端口并开始接收回连。
@@ -359,7 +837,33 @@ impl ListenerAction {
             Self::Stop => "stop",
         }
     }
+
+    /// 把 `listener.mark` 的四个别名解析成启停动作。
+    ///
+    /// 不区分大小写并容忍首尾空白；`online` / `offline` 是旧前端对
+    /// `start` / `stop` 的叫法。非法值直接报参数错误。
+    pub fn parse_mark(raw: &str) -> Result<Self, ToolError> {
+        let mark = raw.trim();
+        if mark.eq_ignore_ascii_case(MARK_START) || mark.eq_ignore_ascii_case(MARK_ONLINE) {
+            Ok(Self::Start)
+        } else if mark.eq_ignore_ascii_case(MARK_STOP) || mark.eq_ignore_ascii_case(MARK_OFFLINE) {
+            Ok(Self::Stop)
+        } else {
+            Err(ToolError::invalid(format!(
+                "不支持的 mark `{mark}`；只能是 start/online/stop/offline"
+            )))
+        }
+    }
 }
+
+/// `listener.mark` 别名：上线 / 启动。
+const MARK_START: &str = "start";
+/// `listener.mark` 别名：上线 / 启动。
+const MARK_ONLINE: &str = "online";
+/// `listener.mark` 别名：下线 / 停止。
+const MARK_STOP: &str = "stop";
+/// `listener.mark` 别名：下线 / 停止。
+const MARK_OFFLINE: &str = "offline";
 
 /// agent 注销模式，对应旧 `DELETE /agents/{id}` 的三种 query 形态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -381,7 +885,30 @@ impl AgentKillMode {
             Self::Deregister => "deregister",
         }
     }
+
+    /// 解析终止模式：显式 `mode` 优先且大小写不敏感；空串 / 缺省时看
+    /// `force`；两者都没有按 graceful 处理。未知取值直接报参数错误。
+    pub fn parse(mode: Option<&str>, force: Option<bool>) -> Result<Self, ToolError> {
+        let Some(mode) = mode.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Ok(if force.unwrap_or(false) { Self::Force } else { Self::Graceful });
+        };
+        match mode.to_ascii_lowercase().as_str() {
+            KILL_MODE_GRACEFUL => Ok(Self::Graceful),
+            KILL_MODE_FORCE => Ok(Self::Force),
+            KILL_MODE_DEREGISTER => Ok(Self::Deregister),
+            _ => Err(ToolError::invalid(format!(
+                "agent.kill 不认识的 mode：{mode}（可用 graceful / force / deregister）"
+            ))),
+        }
+    }
 }
+
+/// 终止模式字符串：只下发终止命令，等 agent 自己退出。
+const KILL_MODE_GRACEFUL: &str = "graceful";
+/// 终止模式字符串：下发终止命令后立即删除服务端记录。
+const KILL_MODE_FORCE: &str = "force";
+/// 终止模式字符串：不下发命令，只删服务端记录。
+const KILL_MODE_DEREGISTER: &str = "deregister";
 
 /// 核心命令通道。
 ///
@@ -593,5 +1120,88 @@ mod tests {
 
         assert_eq!(reply, json!({ "ok": true }));
         assert_eq!(bytes, b"raw");
+    }
+    /// `listener.mark` 别名与 `agent.kill` 模式解析：别名/大小写/空白都按旧口径。
+    #[test]
+    fn mark_and_kill_mode_parsers_keep_legacy_semantics() {
+        for raw in ["start", " Online ", "ONLINE"] {
+            assert_eq!(ListenerAction::parse_mark(raw).unwrap(), ListenerAction::Start, "{raw:?}");
+        }
+        for raw in ["stop", " OFFLINE ", "Stop"] {
+            assert_eq!(ListenerAction::parse_mark(raw).unwrap(), ListenerAction::Stop, "{raw:?}");
+        }
+        let error = ListenerAction::parse_mark(" pause ").unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert!(error.message.contains("`pause`"));
+
+        assert_eq!(
+            AgentKillMode::parse(Some(" FORCE "), Some(false)).unwrap(),
+            AgentKillMode::Force
+        );
+        assert_eq!(AgentKillMode::parse(None, Some(true)).unwrap(), AgentKillMode::Force);
+        assert_eq!(AgentKillMode::parse(Some(""), Some(false)).unwrap(), AgentKillMode::Graceful);
+        assert_eq!(AgentKillMode::parse(None, None).unwrap(), AgentKillMode::Graceful);
+        let error = AgentKillMode::parse(Some("nuke"), None).unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert!(error.message.contains("nuke"));
+    }
+
+    /// listener 名称归一化共享同一口径：trim 后拒绝空名。
+    #[test]
+    fn listener_name_rules_normalize_and_reject_blank() {
+        assert_eq!(normalize_listener_name("  alpha  ").unwrap(), "alpha");
+        let error = normalize_listener_name(" \t ").unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert_eq!(error.message, "listener 名称不能为空");
+    }
+
+    /// `agent.task` 强类型解析：标量归一与必填字段校验保持旧文案。
+    #[test]
+    fn agent_task_info_parser_normalizes_scalars() {
+        let info = parse_agent_task_info(&json!({
+            "task": { "DemonID": 42, "CommandID": 4112 }
+        }))
+        .unwrap();
+        assert_eq!(info.demon_id, "42");
+        assert_eq!(info.command_id, "4112");
+        assert_eq!(info.task_id, "");
+
+        let error = parse_agent_task_info(&json!({ "CommandID": "15" })).unwrap_err();
+        assert!(error.message.contains("DemonID"), "{}", error.message);
+        let error = parse_agent_task_info(&json!({ "DemonID": "0000002A" })).unwrap_err();
+        assert!(error.message.contains("CommandID"), "{}", error.message);
+    }
+
+    /// `credential.create` 参数校验顺序与错误文案保持旧口径。
+    #[test]
+    fn credential_create_parser_validates_and_trims() {
+        let params = json!({
+            "name": "  CORP\\jdoe ",
+            "content": "secret",
+            "metadata": { "custom": 1 },
+            "port": "445"
+        });
+        let parsed = parse_credential_create_params(&params).unwrap();
+        assert_eq!(parsed.name, "CORP\\jdoe");
+        assert_eq!(parsed.content, "secret");
+        assert_eq!(parsed.port, Some(445));
+        assert_eq!(parsed.metadata["custom"], json!(1));
+
+        let error =
+            parse_credential_create_params(&json!({ "name": " ", "content": "x" })).unwrap_err();
+        assert_eq!(error.message, "参数 `name` 不能为空");
+        let error =
+            parse_credential_create_params(&json!({ "name": "n", "content": "" })).unwrap_err();
+        assert_eq!(error.message, "参数 `content` 不能为空");
+        let error = parse_credential_create_params(&json!({
+            "name": "n", "content": "x", "metadata": []
+        }))
+        .unwrap_err();
+        assert_eq!(error.message, "参数 `metadata` 必须是 JSON 对象");
+        let error = parse_credential_create_params(&json!({
+            "name": "n", "content": "x", "port": 70000
+        }))
+        .unwrap_err();
+        assert!(error.message.contains("port"), "{}", error.message);
     }
 }
