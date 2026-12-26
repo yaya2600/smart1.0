@@ -140,16 +140,6 @@ export function IconRefresh(props: IconProps) {
   );
 }
 
-/** 星芒：提炼对话要点（AI 面板紧凑工具条）。 */
-export function IconSparkle(props: IconProps) {
-  return (
-    <LineIcon strokeWidth={1.8} {...props}>
-      <path d="M12 3l-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3z" />
-      <path d="M19 3v3M17.5 4.5h3" />
-    </LineIcon>
-  );
-}
-
 /** 加号：新建会话 / 新建条目。 */
 export function IconPlus(props: IconProps) {
   return (
@@ -218,18 +208,6 @@ export function IconVolumeMuted(props: IconProps) {
 
 /* ── 侧边导航 ─────────────────────────────────────────────────── */
 
-/** 会话总览（四宫格）。 */
-export function IconGrid(props: IconProps) {
-  return (
-    <LineIcon {...props}>
-      <rect x="3.5" y="3.5" width="7" height="7" rx="1.6" />
-      <rect x="13.5" y="3.5" width="7" height="7" rx="1.6" />
-      <rect x="3.5" y="13.5" width="7" height="7" rx="1.6" />
-      <rect x="13.5" y="13.5" width="7" height="7" rx="1.6" />
-    </LineIcon>
-  );
-}
-
 /** 监听管理（同心波纹）。 */
 export function IconRadar(props: IconProps) {
   return (
@@ -290,17 +268,6 @@ export function IconGraph(props: IconProps) {
   );
 }
 
-/** 操作人员（双人头）。 */
-export function IconUsers(props: IconProps) {
-  return (
-    <LineIcon {...props}>
-      <circle cx="9" cy="8" r="3" />
-      <path d="M3.5 19c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6" />
-      <path d="M15.5 8.2a3 3 0 0 1 0 5.6M17 14.8c1.9.4 3.1 1.8 3.5 4.2" />
-    </LineIcon>
-  );
-}
-
 /** 审计日志（文件）。 */
 export function IconFile(props: IconProps) {
   return (
@@ -337,18 +304,6 @@ export function IconInfo(props: IconProps) {
     <LineIcon {...props}>
       <circle cx="12" cy="12" r="8.5" />
       <path d="M12 11v5M12 8h.01" />
-    </LineIcon>
-  );
-}
-
-/** 收起导航：左右双箭头（chev-left / chev-right 两个 path 独立控制显隐）。 */
-export function IconChevrons(props: IconProps) {
-  return (
-    <LineIcon {...props}>
-      <path className="chev-left" d="M13.5 8L9.5 12l4 4" />
-      <path className="chev-left" d="M18 8l-4 4 4 4" />
-      <path className="chev-right" d="M10.5 8l4 4-4 4" />
-      <path className="chev-right" d="M15.5 8l4 4-4 4" />
     </LineIcon>
   );
 }
@@ -473,22 +428,3 @@ export function IconWarning(props: IconProps) {
   );
 }
 
-/** 开机自启（电源符号）。 */
-export function IconPower(props: IconProps) {
-  return (
-    <LineIcon strokeWidth={1.8} {...props}>
-      <path d="M12 3v8" />
-      <path d="M6.2 6.2a8 8 0 1 0 11.6 0" />
-    </LineIcon>
-  );
-}
-
-/** 退出（门 + 箭头）。 */
-export function IconExit(props: IconProps) {
-  return (
-    <LineIcon strokeWidth={1.7} {...props}>
-      <path d="M14.5 8V6.5A1.5 1.5 0 0 0 13 5H5.5A1.5 1.5 0 0 0 4 6.5v11A1.5 1.5 0 0 0 5.5 19H13a1.5 1.5 0 0 0 1.5-1.5V16" />
-      <path d="M9 12h11M17 8.5l3.5 3.5-3.5 3.5" />
-    </LineIcon>
-  );
-}
