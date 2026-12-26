@@ -57,15 +57,16 @@ fn generate_self_signed_tls_identity_supports_ipv6_sans() {
 }
 
 #[test]
-fn generate_self_signed_tls_identity_supports_rsa() {
+fn generate_self_signed_tls_identity_supports_ed25519() {
     let subject_alt_names = vec!["127.0.0.1".to_owned()];
-    let identity = generate_self_signed_tls_identity(&subject_alt_names, TlsKeyAlgorithm::Rsa2048)
-        .expect("RSA identity generation should succeed");
+    let identity = generate_self_signed_tls_identity(&subject_alt_names, TlsKeyAlgorithm::Ed25519)
+        .expect("Ed25519 identity generation should succeed");
 
     assert!(identity.private_key_pem().starts_with(b"-----BEGIN PRIVATE KEY-----"));
-    assert_eq!(public_key_algorithm_oid(&identity), "1.2.840.113549.1.1.1");
+    assert_eq!(public_key_algorithm_oid(&identity), "1.3.101.112");
 
-    let _ = identity.server_config().expect("generated RSA identity should build a rustls config");
+    let _ =
+        identity.server_config().expect("generated Ed25519 identity should build a rustls config");
 }
 
 #[test]
@@ -172,7 +173,7 @@ fn load_tls_identity_from_files_rejects_missing_key_when_cert_exists() {
 fn resolve_tls_identity_uses_profile_cert_paths_when_present() {
     let temp_dir = TempDir::new().expect("temporary directory should be created");
     let identity =
-        generate_self_signed_tls_identity(&["listener.local".to_owned()], TlsKeyAlgorithm::Rsa2048)
+        generate_self_signed_tls_identity(&["listener.local".to_owned()], TlsKeyAlgorithm::Ed25519)
             .expect("identity generation should succeed");
     let cert_path = temp_dir.path().join("listener.crt");
     let key_path = temp_dir.path().join("listener.key");
@@ -255,7 +256,7 @@ fn install_default_crypto_provider_is_idempotent_on_repeated_calls() {
     install_default_crypto_provider();
 
     let identity =
-        generate_self_signed_tls_identity(&["localhost".to_owned()], TlsKeyAlgorithm::Rsa2048)
+        generate_self_signed_tls_identity(&["localhost".to_owned()], TlsKeyAlgorithm::Ed25519)
             .expect("identity generation should succeed after repeated provider installation");
 
     assert!(identity.server_config().is_ok());
@@ -419,18 +420,18 @@ fn mismatched_cert_and_key_fails_tls_acceptor() {
 }
 
 #[test]
-fn mismatched_rsa_cert_and_ecdsa_key_fails_server_config() {
-    let rsa_identity =
-        generate_self_signed_tls_identity(&["rsa.local".to_owned()], TlsKeyAlgorithm::Rsa2048)
-            .expect("RSA identity generation should succeed");
+fn mismatched_ed25519_cert_and_ecdsa_key_fails_server_config() {
+    let ed25519_identity =
+        generate_self_signed_tls_identity(&["ed25519.local".to_owned()], TlsKeyAlgorithm::Ed25519)
+            .expect("Ed25519 identity generation should succeed");
 
     let ecdsa_identity =
         generate_self_signed_tls_identity(&["ecdsa.local".to_owned()], TlsKeyAlgorithm::EcdsaP256)
             .expect("ECDSA identity generation should succeed");
 
-    // Cross-algorithm mismatch: RSA cert with ECDSA key.
+    // Cross-algorithm mismatch: Ed25519 cert with ECDSA key.
     let mismatched =
-        load_tls_identity(rsa_identity.certificate_pem(), ecdsa_identity.private_key_pem())
+        load_tls_identity(ed25519_identity.certificate_pem(), ecdsa_identity.private_key_pem())
             .expect("PEM parsing should succeed even with cross-algorithm material");
 
     let error = mismatched

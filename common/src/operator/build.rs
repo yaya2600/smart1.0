@@ -1,7 +1,6 @@
 //! Payload-build request, response, and diagnostic structs for the operator protocol.
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 /// Build payload request payload.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,7 +57,7 @@ pub struct BuildPayloadMessageInfo {
 ///
 /// Used to return machine-readable build errors to the operator client so they
 /// can be displayed with file/line source context.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompilerDiagnostic {
     /// Source file name as reported by the compiler.
     pub filename: String,

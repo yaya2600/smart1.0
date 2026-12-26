@@ -3,13 +3,12 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 use zeroize::Zeroizing;
 
 use crate::domain::serde_helpers::{deserialize_optional_u16_from_any, deserialize_u16_from_any};
 
 /// TLS certificate and key file paths for an HTTP listener.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListenerTlsConfig {
     /// PEM certificate path.
     pub cert: String,
@@ -18,7 +17,7 @@ pub struct ListenerTlsConfig {
 }
 
 /// Static response headers returned by an HTTP listener.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpListenerResponseConfig {
     /// Headers added to every listener response.
     pub headers: Vec<String>,
@@ -32,7 +31,7 @@ pub struct HttpListenerResponseConfig {
 /// The proxy password is wrapped in [`Zeroizing`] so that heap memory is
 /// overwritten with zeros when the value is dropped, and the custom [`Debug`]
 /// implementation redacts it from log output.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpListenerProxyConfig {
     /// Whether the proxy is enabled.
     #[serde(default)]
@@ -50,7 +49,6 @@ pub struct HttpListenerProxyConfig {
     pub username: Option<String>,
     /// Optional proxy password (zeroized on drop).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<String>)]
     pub password: Option<Zeroizing<String>>,
 }
 
@@ -68,7 +66,7 @@ impl fmt::Debug for HttpListenerProxyConfig {
 }
 
 /// Shared HTTP listener configuration.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpListenerConfig {
     /// Listener display name.
     pub name: String,

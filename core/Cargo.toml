@@ -34,8 +34,8 @@ encoding_rs = "0.8"
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
 # payload 缓存指纹 / manifest 摘要（SHA-256）。
 sha2 = "0.10"
-# 唯一持久化层：SQLite + WAL + 迁移。
-sqlx = { version = "0.8.6", features = ["sqlite", "runtime-tokio-rustls", "macros", "migrate"] }
+# 唯一持久化层：SQLite + WAL + 迁移（本地文件库无需 TLS，不拉 rustls/aws-lc-rs）。
+sqlx = { version = "0.8.6", features = ["sqlite", "runtime-tokio", "macros", "migrate"] }
 # payload 构建在临时目录里落盘源码树与产物，构建结束自动清理。
 tempfile = "3.20"
 thiserror = "2.0"
@@ -50,12 +50,12 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json",
 uuid = { version = "1.18", features = ["v4"] }
 # 远程会话底座（工位 D-1 / M0）。feature 锁死理由：
 # - russh 必须关 default：默认开 aws-lc-rs + rsa，而 rsa 会拉 pkcs1 0.8.0-rc.4，
-#   与工作区已锁的 picky 7.0.0-rc.26 冲突无解；这里只要 ring（TLS/AES 后端）与 flate2（SSH 压缩）。
+#   与工作区已锁的 picky 7.0.0-rc.26 冲突无解；这里只要 ring（TLS/AES 后端），关闭冗余 flate2 压缩。
 # - ironrdp-tls 选 rustls-ring：只启用 rustls 的 ring 后端，不额外拉 aws-lc 的构建依赖；
-#   rustls 的进程级 provider 由 red_cell_common::tls::install_default_crypto_provider() 统一安装（aws_lc_rs），
+#   rustls 的进程级 provider 由 red_cell_common::tls::install_default_crypto_provider() 统一安装（ring），
 #   本 crate 不再直接依赖 rustls。
 # - 不引 ironrdp-client：它锁 ^0.10 旧版，会把整条依赖图拽回旧版本。
-russh = { version = "0.65.4", default-features = false, features = ["ring", "flate2"] }
+russh = { version = "0.65.4", default-features = false, features = ["ring"] }
 # SFTP v3 客户端（目录列表 / 分块读写 / mkdir / remove / rename）：运行期只要 AsyncRead+AsyncWrite，不与 russh 版本绑定。
 russh-sftp = "4.0.0"
 ironrdp-tokio = "0.12"

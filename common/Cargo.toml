@@ -26,42 +26,37 @@ thiserror = "2.0"
 tracing = "0.1"
 
 # ── 仅服务端需要（agent 用 default-features = false 关闭）──────────────────
-# 读取 .yaotl / HCL profile。
+# 读取 .yaotl / HCL profile（仅测试夹具使用）。
 hcl = { package = "hcl-rs", version = "0.19.4", optional = true }
-# 签发/解析监听器证书。aws_lc_rs 会把 aws-lc 整套密码学库链进来
-# （约 0.9 MB 代码 + 0.6 MB 常量表），agent 完全用不到。
-rcgen = { version = "0.14.7", default-features = false, features = ["pem", "crypto", "aws_lc_rs"], optional = true }
+# 签发/解析监听器证书；全仓统一使用 ring 后端，避免重复引入 aws-lc-rs（约 1.5 MB）。
+rcgen = { version = "0.14.7", default-features = false, features = ["pem", "crypto", "ring"], optional = true }
 rustls-pemfile = { version = "2.2", optional = true }
 serde_json = { version = "1.0", optional = true }
 time = { version = "0.3", features = ["formatting", "parsing"], optional = true }
-tokio-rustls = { version = "0.26.4", optional = true }
-utoipa = { version = "5.4", optional = true }
+tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring", "logging", "tls12"], optional = true }
 x509-parser = { version = "0.18", optional = true }
 
 [features]
 # 默认开全部服务端能力；agent 用 default-features = false 只取协议层。
 default = ["server"]
-# teamserver / master 需要的完整能力集合。
-server = ["config", "tls", "domain", "operator", "corpus", "payload-manifest"]
-# 配置结构（Schema 派生）。v2 不再解析 .yaotl，HCL 仅测试夹具使用。
-config = ["schema"]
+# 主控服务端需要的能力集合（测试语料 corpus 不编入生产产物）。
+server = ["config", "tls", "domain", "operator", "payload-manifest"]
+# 配置结构。v2 不再解析 .yaotl，HCL 仅测试夹具使用。
+config = []
 # 证书生成与 TLS 配置；tls 模块引用 config::HttpListenerCertConfig，故依赖 config。
 tls = ["dep:rcgen", "dep:rustls-pemfile", "dep:tokio-rustls", "dep:x509-parser", "dep:time", "config"]
 # 领域模型（listener / agent 记录）。
-domain = ["dep:serde_json", "schema"]
-# operator WebSocket 协议消息。
+domain = ["dep:serde_json"]
+# operator 协议消息（待 Phase 3 收口为内部 AppEvent）。
 operator = ["domain"]
-# 测试语料。
-corpus = ["dep:serde_json", "schema"]
+# 测试语料（仅 test-utils / 单测开启，不进生产）。
+corpus = ["dep:serde_json"]
 # 载荷清单解析。
 payload-manifest = ["dep:serde_json"]
-# utoipa OpenAPI schema 派生。
-schema = ["dep:utoipa"]
-# 仅测试：保留 HCL 解析以便复用历史夹具，生产构建不编译 hcl。
 
 ## Expose test-only helpers such as `build_registration_packet_from_parts`.
 ## Enable this only in dev-dependencies or test builds — never in production.
-test-utils = ["dep:hcl"]
+test-utils = ["dep:hcl", "corpus"]
 
 [dev-dependencies]
 hex = "0.4"

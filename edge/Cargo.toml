@@ -15,25 +15,24 @@ workspace = true
 red-cell-common = { path = "../common" }
 # 业务核心（数据库、agent 注册表、命令派发）。本 crate 允许依赖 core，反向禁止。
 smartlink-core = { path = "../core" }
-axum = { version = "0.8.8", features = ["ws"] }
-axum-server = { version = "0.8.0", features = ["tls-rustls"] }
+axum = { version = "0.8.8", default-features = false, features = ["http1", "json", "matched-path", "original-uri", "query", "tokio"] }
+axum-server = { version = "0.8.0", features = ["tls-rustls-no-provider"] }
 base64 = "0.22"
 futures-util = "0.3"
 http-body-util = "0.1"
-rustls = { version = "0.23", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tempfile = "3.20"
 thiserror = "2.0"
 time = { version = "0.3", features = ["formatting", "macros"] }
 tokio = { version = "1.45", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
-utoipa = { version = "5.4", features = ["axum_extras"] }
 zeroize = "1"
 
 [dev-dependencies]
 futures-util = "0.3"
-# 仅测试用：HTTP/ECDH 用例要发真实请求并直连 sqlite 核对落盘结果，不进发布产物。
+# 仅测试用：HTTP/ECDH 用例要发真实请求、建临时证书目录并直连 sqlite，不进发布产物。
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
-sqlx = { version = "0.8.6", features = ["sqlite", "runtime-tokio-rustls", "macros", "migrate"] }
+sqlx = { version = "0.8.6", features = ["sqlite", "runtime-tokio", "macros", "migrate"] }
+tempfile = "3.20"
 red-cell-common = { path = "../common", features = ["test-utils"] }

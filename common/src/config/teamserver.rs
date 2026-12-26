@@ -1,7 +1,6 @@
 //! Teamserver bind settings, operators, logging, database, and build tooling.
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 use super::listeners::HttpListenerCertConfig;
 
@@ -216,7 +215,7 @@ pub struct BuildConfig {
 }
 
 /// Role assigned to an operator account.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 pub enum OperatorRole {
     /// Full teamserver access.
     #[default]

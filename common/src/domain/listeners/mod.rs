@@ -11,10 +11,9 @@ pub use kill_date::{parse_kill_date_to_epoch, validate_kill_date};
 pub use protocol::ListenerProtocol;
 
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
 
 /// Shared listener configuration enum.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "protocol", content = "config", rename_all = "snake_case")]
 pub enum ListenerConfig {
     /// HTTP or HTTPS listener settings.

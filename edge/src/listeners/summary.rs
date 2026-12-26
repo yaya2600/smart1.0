@@ -181,7 +181,7 @@ impl ListenerSummary {
 }
 
 /// Request body used by REST listener mark operations.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListenerMarkRequest {
     /// Requested mark value such as `start` or `stop`.
     pub mark: String,

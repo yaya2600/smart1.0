@@ -6,7 +6,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::de;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use utoipa::ToSchema;
 use zeroize::Zeroizing;
 
 use crate::error::CommonError;
@@ -22,7 +21,7 @@ use super::serde_helpers::{
 /// guarantee that the heap memory is overwritten with zeros when the value is
 /// dropped.  Serialisation encodes them as standard base64 strings to keep
 /// wire and database formats unchanged.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentEncryptionInfo {
     /// AES-256 key (raw bytes, zeroized on drop).
     #[serde(
@@ -30,7 +29,6 @@ pub struct AgentEncryptionInfo {
         serialize_with = "serialize_zeroizing_bytes_as_base64",
         deserialize_with = "deserialize_base64_to_zeroizing_bytes"
     )]
-    #[schema(value_type = String)]
     pub aes_key: Zeroizing<Vec<u8>>,
     /// AES-CTR counter block / IV (raw bytes, zeroized on drop).
     #[serde(
@@ -38,7 +36,6 @@ pub struct AgentEncryptionInfo {
         serialize_with = "serialize_zeroizing_bytes_as_base64",
         deserialize_with = "deserialize_base64_to_zeroizing_bytes"
     )]
-    #[schema(value_type = String)]
     pub aes_iv: Zeroizing<Vec<u8>>,
     /// Whether the agent requested monotonic-CTR mode (`INIT_EXT_MONOTONIC_CTR`).
     ///
@@ -76,7 +73,7 @@ fn deserialize_base64_to_zeroizing_bytes<'de, D: Deserializer<'de>>(
 }
 
 /// Shared persisted agent/session metadata.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentRecord {
     /// Numeric agent identifier.
     #[serde(rename = "AgentID", alias = "NameID", deserialize_with = "deserialize_agent_id")]

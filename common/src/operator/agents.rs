@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use utoipa::ToSchema;
 
 /// Maximum byte length of an operator-authored agent note.
 ///
@@ -100,7 +99,7 @@ pub struct AgentInfo {
 }
 
 /// Agent task request payload.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentTaskInfo {
     #[serde(rename = "TaskID")]
     pub task_id: String,

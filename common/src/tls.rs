@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_RSA_SHA256};
+use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_ED25519};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
@@ -39,8 +39,8 @@ use crate::config::HttpListenerCertConfig;
 pub enum TlsKeyAlgorithm {
     /// Generate a P-256 ECDSA key pair and certificate.
     EcdsaP256,
-    /// Generate a 2048-bit RSA key pair and certificate.
-    Rsa2048,
+    /// Generate an Ed25519 key pair and certificate.
+    Ed25519,
 }
 
 /// Parsed TLS identity material backed by PEM and rustls-compatible DER types.
@@ -68,7 +68,7 @@ impl TlsIdentity {
     /// Build a rustls server configuration for Axum or raw Tokio listeners.
     pub fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError> {
         let config = ServerConfig::builder_with_provider(
-            tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
+            tokio_rustls::rustls::crypto::ring::default_provider().into(),
         )
         .with_safe_default_protocol_versions()
         .map_err(TlsError::Rustls)?
@@ -279,7 +279,7 @@ pub fn install_default_crypto_provider() {
     static PROVIDER: OnceLock<()> = OnceLock::new();
 
     if PROVIDER.set(()).is_ok() {
-        let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
     }
 }
 
@@ -307,7 +307,7 @@ pub fn generate_self_signed_tls_identity(
 
     let signing_key = match algorithm {
         TlsKeyAlgorithm::EcdsaP256 => KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?,
-        TlsKeyAlgorithm::Rsa2048 => KeyPair::generate_for(&PKCS_RSA_SHA256)?,
+        TlsKeyAlgorithm::Ed25519 => KeyPair::generate_for(&PKCS_ED25519)?,
     };
 
     let certificate = params.self_signed(&signing_key)?;
