@@ -93,6 +93,13 @@ impl SpecterAgent {
 
     /// Main callback loop (Native Wire v3 + ECDH).
     pub(super) async fn run_ecdh_loop(&mut self) -> Result<(), SpecterError> {
+        // 注册后按需常驻一条实时 UDP/KCP 通道：即使未开屏幕，core 也能用它
+        // 发送 ControlWake（首帧唤醒）与实时输入/剪贴板消息。
+        #[cfg(windows)]
+        if self.screen_udp.is_none() && self.screen_worker.is_none() {
+            let _ = self.ensure_realtime_transport();
+        }
+
         // 连续发送/解析失败计数：达到阈值即判定服务端已丢弃本会话（典型场景是
         // master 重启后 `ts_ecdh_sessions` 被重建），清空本地会话并重新注册。
         let mut failure_streak: u32 = 0;

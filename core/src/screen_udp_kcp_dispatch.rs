@@ -59,6 +59,9 @@ pub const KCP_CHAN_RTT_PROBE: u32 = 2605;
 /// 通道号：2610 剪切板请求（下行）与响应（上行），实时走 UDP/KCP 替代 HTTP 轮询。
 pub const KCP_CHAN_CLIPBOARD: u32 = 2610;
 
+/// 通道号：2606 控制唤醒（仅下行），通知正在睡眠的 agent 立刻拉取 HTTP 任务。
+pub const KCP_CHAN_CONTROL_WAKE: u32 = 2606;
+
 /// 按 v2 通道头格式封装一条下行 KCP 消息：`[chan | V2_FLAG LE][request_id LE][payload]`。
 pub(crate) fn encode_kcp_v2_channel_message(
     channel: u32,
@@ -112,6 +115,7 @@ fn is_known_channel(channel: u32) -> bool {
             | KCP_CHAN_SCREEN_INPUT
             | KCP_CHAN_RTT_PROBE
             | KCP_CHAN_CLIPBOARD
+            | KCP_CHAN_CONTROL_WAKE
     )
 }
 
@@ -217,6 +221,10 @@ pub(crate) async fn dispatch_kcp_message(
                     handle_screen_input_callback(agent_id, request_id, payload),
                 )
                 .await
+        }
+        KCP_CHAN_CONTROL_WAKE => {
+            // 仅用于下行唤醒；上行收到同样消息直接忽略。
+            return;
         }
         KCP_CHAN_RTT_PROBE => {
             // 上行若带 `[monitor_count, active_monitor]`（≥2 字节），刷新目标显示器拓扑供前端多屏切换。

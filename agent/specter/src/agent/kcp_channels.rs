@@ -29,6 +29,9 @@ pub(crate) const KCP_CHAN_SCREEN_INPUT: u32 = 2600;
 /// 静默 RTT 探针通道（core 侧 `KCP_CHAN_RTT_PROBE`），仅用于维持 KCP 往返时延采样。
 pub(crate) const KCP_CHAN_RTT_PROBE: u32 = 2605;
 
+/// 控制唤醒通道（core 侧 `KCP_CHAN_CONTROL_WAKE`）：收到后立刻结束睡眠拉取 HTTP 任务。
+pub(crate) const KCP_CHAN_CONTROL_WAKE: u32 = 2606;
+
 /// 剪切板请求/回执通道（core 侧 `KCP_CHAN_CLIPBOARD`）。
 pub(crate) const KCP_CHAN_CLIPBOARD: u32 = 2610;
 

@@ -28,6 +28,10 @@ use tracing::{info, warn};
 
 use super::SpecterAgent;
 
+/// 空闲时 KCP 通道的睡眠轮询间隔（毫秒）：无在途数据时降低唤醒频率，
+/// 同时保证 ControlWake 在首帧预算（<500ms）内被处理。
+const KCP_IDLE_POLL_MS: u64 = 50;
+
 /// 2590 载荷首字节：启动推流。
 const SCREEN_ACTION_START: u8 = 1;
 
@@ -1427,13 +1431,21 @@ impl SpecterAgent {
                     if now >= deadline {
                         break;
                     }
+                    let mut in_flight = false;
                     if let Some(udp) = self.screen_udp.as_mut() {
                         udp.pump();
+                        if udp.take_wake_request() {
+                            return;
+                        }
+                        in_flight = udp.kcp_in_flight();
                     }
                     let remaining = deadline.saturating_duration_since(Instant::now());
-                    let slice = remaining.min(Duration::from_millis(u64::from(
-                        red_cell_common::transport::kcp::KCP_TICK_INTERVAL_MS,
-                    )));
+                    let poll_ms = if in_flight {
+                        u64::from(red_cell_common::transport::kcp::KCP_TICK_INTERVAL_MS)
+                    } else {
+                        KCP_IDLE_POLL_MS
+                    };
+                    let slice = remaining.min(Duration::from_millis(poll_ms));
                     if !slice.is_zero() {
                         tokio::time::sleep(slice).await;
                     }

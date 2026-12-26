@@ -415,6 +415,17 @@ async fn enqueue_raw_command_via_http(
         .await
         .map_err(|error| ToolError::api(AGENT_TASK_FAILED, error.to_string()))?;
 
+    // 屏幕流启动/停止任务已入 HTTP 队列；若 agent 的独立 UDP/KCP 通道在线，
+    // 立刻发一条 ControlWake 让它跳出睡眠并拉取任务，首帧不再等完整 HTTP 休眠。
+    if command_id == u32::from(DemonCommand::CommandScreenStream) {
+        let _ = core.screen.try_enqueue_kcp_downlink(
+            parsed_agent_id,
+            smartlink_core::screen_udp_kcp_dispatch::KCP_CHAN_CONTROL_WAKE,
+            0,
+            Vec::new(),
+        );
+    }
+
     let info = AgentTaskInfo {
         task_id: task_id.clone(),
         command_line: display_line,

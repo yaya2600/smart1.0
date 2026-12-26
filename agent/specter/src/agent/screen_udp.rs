@@ -102,6 +102,8 @@ pub(super) struct ScreenUdpTransport {
     /// 必须是 `Option`：若用 0 兜底，`is_dead_link` 会在首拍就把一个刚建好的
     /// 会话判死（它的存活判断基于「距离上次活动多少毫秒」）。
     last_kcp_tick_ms: Option<u32>,
+    /// 收到 2606 ControlWake：让主循环提前结束睡眠去拉 HTTP 任务。
+    wake_requested: bool,
 }
 
 impl std::fmt::Debug for ScreenUdpTransport {
@@ -228,6 +230,7 @@ impl ScreenUdpTransport {
             kcp,
             kcp_outbox: Vec::new(),
             last_kcp_tick_ms: None,
+            wake_requested: false,
         };
 
         // 建链即发一次保活：屏幕帧可能几秒后才到（等关键帧、用户静止），
@@ -366,6 +369,12 @@ impl ScreenUdpTransport {
                         self.flush_kcp_outbox();
                         let mut kcp_replies: Vec<(u32, u32, Vec<u8>)> = Vec::new();
                         for msg in inbound_messages {
+                            if let Some((channel, _, _)) = parse_kcp_downlink_message(&msg)
+                                && channel == super::kcp_channels::KCP_CHAN_CONTROL_WAKE
+                            {
+                                self.wake_requested = true;
+                                continue;
+                            }
                             if let Some(reply) = handle_kcp_downlink_message(&msg) {
                                 kcp_replies.push(reply);
                             }
@@ -420,6 +429,22 @@ impl ScreenUdpTransport {
                 }
             }
         }
+    }
+
+    /// 是否存在尚未确认的 KCP 发送数据（用于决定睡眠轮询频率）。
+    pub(super) fn kcp_in_flight(&self) -> bool {
+        if !self.kcp_outbox.is_empty() {
+            return true;
+        }
+        self.kcp
+            .as_ref()
+            .and_then(|slot| slot.lock().ok())
+            .is_some_and(|session| session.sender.in_flight() > 0)
+    }
+
+    /// 取走并清除 ControlWake 标记。
+    pub(super) fn take_wake_request(&mut self) -> bool {
+        std::mem::take(&mut self.wake_requested)
     }
 
     /// 取 KCP 会话句柄，供 BOF 线程直接收发。
@@ -607,7 +632,8 @@ pub(super) fn parse_screen_endpoint(payload: &[u8]) -> Option<(Option<String>, u
 ///
 /// 线格式与上行一致：`[chan | V2_FLAG LE u32][request_id LE u32][payload]`（兼容 v1 无 request_id）。
 /// 若消息需要即时回包（例如 2610 剪切板回执），返回 `Some((channel, request_id, payload))`。
-fn handle_kcp_downlink_message(message: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+/// 拆出 KCP 下行消息的 `(通道号, request_id, 正文)`。
+fn parse_kcp_downlink_message(message: &[u8]) -> Option<(u32, u32, &[u8])> {
     const CHAN_HEAD_LEN: usize = 4;
     const V2_HEAD_LEN: usize = 8;
     if message.len() < CHAN_HEAD_LEN {
@@ -616,15 +642,19 @@ fn handle_kcp_downlink_message(message: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let word = u32::from_le_bytes([message[0], message[1], message[2], message[3]]);
     let is_v2 = word & super::kcp_channels::KCP_CHANNEL_V2_FLAG != 0;
     let channel = if is_v2 { word & !super::kcp_channels::KCP_CHANNEL_V2_FLAG } else { word };
-    let (request_id, body) = if is_v2 {
+    if is_v2 {
         if message.len() < V2_HEAD_LEN {
             return None;
         }
         let req_id = u32::from_le_bytes([message[4], message[5], message[6], message[7]]);
-        (req_id, &message[V2_HEAD_LEN..])
+        Some((channel, req_id, &message[V2_HEAD_LEN..]))
     } else {
-        (0, &message[CHAN_HEAD_LEN..])
-    };
+        Some((channel, 0, &message[CHAN_HEAD_LEN..]))
+    }
+}
+
+fn handle_kcp_downlink_message(message: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let (channel, request_id, body) = parse_kcp_downlink_message(message)?;
 
     match channel {
         super::kcp_channels::KCP_CHAN_SCREEN_INPUT => {
@@ -639,6 +669,7 @@ fn handle_kcp_downlink_message(message: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             // 仅触发 KCP 层 ACK 采样 RTT，无需额外业务处理。
             None
         }
+        super::kcp_channels::KCP_CHAN_CONTROL_WAKE => None,
         other => {
             debug!(channel = other, bytes = body.len(), "忽略未订阅的 KCP 下行通道消息");
             None
@@ -819,5 +850,19 @@ mod tests {
         let v6: SocketAddr = "[::1]:2601".parse().unwrap();
         assert_eq!(screen_udp_bind_addr_for_peer(v4), "0.0.0.0:0");
         assert_eq!(screen_udp_bind_addr_for_peer(v6), "[::]:0");
+    }
+
+    #[test]
+    fn control_wake_downlink_is_parsed_and_consumed_without_reply() {
+        let word = super::super::kcp_channels::KCP_CHAN_CONTROL_WAKE
+            | super::super::kcp_channels::KCP_CHANNEL_V2_FLAG;
+        let mut message = word.to_le_bytes().to_vec();
+        message.extend_from_slice(&0u32.to_le_bytes());
+        let (channel, request_id, body) =
+            parse_kcp_downlink_message(&message).expect("ControlWake 应可解析");
+        assert_eq!(channel, super::super::kcp_channels::KCP_CHAN_CONTROL_WAKE);
+        assert_eq!(request_id, 0);
+        assert!(body.is_empty());
+        assert!(handle_kcp_downlink_message(&message).is_none(), "控制唤醒无需回执");
     }
 }
