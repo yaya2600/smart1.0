@@ -136,6 +136,9 @@ pub(super) struct PortFwdEntry {
 pub(super) struct AgentSocketState {
     pub(super) servers: BTreeMap<u16, SocksServerHandle>,
     pub(super) clients: HashMap<u32, PendingClient>,
+    /// 已连接客户端读循环的任务句柄：按 socket ID 登记，客户端关闭或被清理时中止，
+    /// 避免对端不发 EOF 时读任务永久挂起。
+    pub(super) client_readers: HashMap<u32, tokio::task::AbortHandle>,
     /// Active reverse port forwards, keyed by socket ID.
     pub(super) port_fwds: BTreeMap<u32, PortFwdEntry>,
 }

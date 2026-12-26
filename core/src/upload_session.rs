@@ -248,6 +248,9 @@ pub struct UploadSessionSnapshot {
 #[derive(Debug, Clone, Default)]
 pub struct UploadSessionStore {
     sessions: Arc<Mutex<HashMap<String, UploadSession>>>,
+    /// 运行中的入队泵任务句柄（按 upload_id 登记），取消 / 过期清理时主动中止。
+    /// 用同步锁即可覆盖「登记/查询句柄」这一小段临界区，不跨 await 持有。
+    pumps: Arc<std::sync::Mutex<HashMap<String, tokio::task::AbortHandle>>>,
 }
 
 impl UploadSessionStore {
@@ -438,11 +441,29 @@ impl UploadSessionStore {
     }
 
     /// 判断是否已请求取消。
+    ///
+    /// 会话被 `cancel` 或过期清理移除后同样视为已取消：后台泵必须停止，
+    /// 不能因为表里查不到会话就继续入队。
     pub async fn is_cancelled(&self, upload_id: &str) -> bool {
         let sessions = self.sessions.lock().await;
-        sessions
-            .get(upload_id)
-            .is_some_and(|session| session.state == UploadSessionState::Cancelled)
+        sessions.get(upload_id).is_none_or(|session| session.state == UploadSessionState::Cancelled)
+    }
+
+    /// 登记一个运行中的入队泵；同一 upload 重复登记时中止旧泵，避免双写队列。
+    fn register_pump(&self, upload_id: String, abort: tokio::task::AbortHandle) {
+        let mut pumps = self.pumps.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(previous) = pumps.insert(upload_id, abort) {
+            previous.abort();
+        }
+    }
+
+    /// 中止指定 upload 的入队泵（不存在或已结束则忽略）。
+    fn abort_pump(&self, upload_id: &str) {
+        let handle =
+            self.pumps.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(upload_id);
+        if let Some(handle) = handle {
+            handle.abort();
+        }
     }
 
     /// 标记完成，并删除临时文件。
@@ -484,6 +505,8 @@ impl UploadSessionStore {
             let session = sessions.remove(upload_id).ok_or(UploadSessionError::NotFound)?;
             session.temp_path
         };
+        // 先中止后台泵再删临时文件，避免泵在删除后继续读取或入队。
+        self.abort_pump(upload_id);
         if let Err(error) = tokio::fs::remove_file(&removed).await {
             warn!(path = %removed.display(), %error, "删除取消上传的临时文件失败");
         }
@@ -516,6 +539,7 @@ impl UploadSessionStore {
         };
         for (id, path) in expired {
             info!(upload_id = %id, path = %path.display(), "清理过期的上传会话");
+            self.abort_pump(&id);
             if let Err(error) = tokio::fs::remove_file(&path).await {
                 warn!(path = %path.display(), %error, "删除过期上传临时文件失败");
             }
@@ -542,7 +566,9 @@ pub struct UploadPumpContext {
 /// 泵不持有 HTTP 请求，也不收集整份文件；它逐块读临时文件、逐块入队，
 /// 队列水位过高时休眠等待，因此内存占用与文件大小无关。
 pub fn spawn_upload_pump(ctx: UploadPumpContext, upload_id: String) {
-    tokio::spawn(async move {
+    let sessions = ctx.sessions.clone();
+    let pump_key = upload_id.clone();
+    let join = tokio::spawn(async move {
         if let Err(error) = run_upload_pump(&ctx, &upload_id).await {
             tracing::error!(upload_id = %upload_id, %error, "上传入队泵失败");
             ctx.sessions.mark_failed(&upload_id, &error).await;
@@ -567,6 +593,8 @@ pub fn spawn_upload_pump(ctx: UploadPumpContext, upload_id: String) {
             }
         }
     });
+    // 登记任务句柄，取消 / 过期清理 / store 停机时可主动中止并释放任务。
+    sessions.register_pump(pump_key, join.abort_handle());
 }
 
 /// 泵主体：按块入队，最后追加收尾任务。
@@ -822,6 +850,25 @@ mod tests {
         store.cancel(&upload_id, OPERATOR).await.expect("取消应成功");
         assert!(!temp_path.exists(), "取消后必须删除临时文件");
         assert!(matches!(store.view(&upload_id).await, Err(UploadSessionError::NotFound)));
+        assert!(store.is_cancelled(&upload_id).await, "取消并移除会话后泵必须看到取消状态");
+    }
+
+    #[tokio::test]
+    async fn cancel_aborts_registered_upload_pump() {
+        let store = UploadSessionStore::new();
+        let (upload_id, _temp_path) = create_session(&store, 4).await;
+        let pump = tokio::spawn(std::future::pending::<()>());
+        store.register_pump(upload_id.clone(), pump.abort_handle());
+
+        store.cancel(&upload_id, OPERATOR).await.expect("取消应成功");
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !pump.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("取消上传必须中止后台入队泵任务");
     }
 
     #[tokio::test]

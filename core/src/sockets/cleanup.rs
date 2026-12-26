@@ -77,4 +77,9 @@ pub(super) async fn close_agent_state(agent_state: AgentSocketState) {
         let mut writer = client.writer.lock().await;
         let _ = writer.shutdown().await;
     }
+
+    // 读任务与写半边解耦：对端可能永远不发 EOF，清理时必须显式中止。
+    for reader in agent_state.client_readers.into_values() {
+        reader.abort();
+    }
 }

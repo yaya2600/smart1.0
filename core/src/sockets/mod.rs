@@ -160,15 +160,25 @@ impl SocketRelayManager {
             }
 
             let task = tokio::spawn(async move {
+                // 每个已接受的连接都是该 listener 的子任务：用 JoinSet 结构化管理，
+                // listener 停机时统一中止，避免半握手连接的任务继续游离运行。
+                let mut client_tasks = tokio::task::JoinSet::new();
                 loop {
                     tokio::select! {
                         _ = &mut shutdown_rx => break,
+                        Some(joined) = client_tasks.join_next(), if !client_tasks.is_empty() => {
+                            if let Err(error) = joined
+                                && !error.is_cancelled()
+                            {
+                                warn!(agent_id = format_args!("{agent_id:08X}"), port, %error, "SOCKS5 client task failed");
+                            }
+                        }
                         accept = listener.accept() => {
                             let Ok((stream, peer_addr)) = accept else {
                                 break;
                             };
                             let manager = manager.clone();
-                            tokio::spawn(async move {
+                            client_tasks.spawn(async move {
                                 if let Err(error) = manager.handle_socks_client(agent_id, port, stream).await {
                                     warn!(agent_id = format_args!("{agent_id:08X}"), port, peer = %peer_addr, %error, "SOCKS5 client session failed");
                                 }
@@ -176,6 +186,10 @@ impl SocketRelayManager {
                         }
                     }
                 }
+                // 停机 / 出错退出：中止仍在握手或注册中的子任务并等待它们结束，
+                // 保证连接与 socket 随 listener shutdown 一并释放。
+                client_tasks.abort_all();
+                while client_tasks.join_next().await.is_some() {}
             });
 
             agent_state.servers.insert(

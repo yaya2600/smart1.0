@@ -414,6 +414,7 @@ mod tests {
     use std::collections::HashMap;
     use std::io;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use super::ingest::{
@@ -451,6 +452,30 @@ mod tests {
         fn session_key(&self, agent_id: u32) -> impl Future<Output = Option<Vec<u8>>> + Send {
             let key = self.0.get(&agent_id).cloned();
             async move { key }
+        }
+    }
+
+    /// 永不返回的密钥源：future 被取消丢弃时把 `cancelled` 置 true，用来验证停机退出。
+    struct HangingKeys {
+        cancelled: Arc<AtomicBool>,
+    }
+
+    impl ScreenSessionKeySource for HangingKeys {
+        fn session_key(&self, _agent_id: u32) -> impl Future<Output = Option<Vec<u8>>> + Send {
+            struct CancelFlag(Arc<AtomicBool>);
+            impl Drop for CancelFlag {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::SeqCst);
+                }
+            }
+            // 在构造 future 时即持有 Drop 守卫：即使 future 从未被 poll 就被丢弃，
+            // 也能观测到任务已退出（select 分支就绪时可能跳过后续 future 的 poll）。
+            let flag = CancelFlag(Arc::clone(&self.cancelled));
+            async move {
+                let _flag = flag;
+                std::future::pending::<()>().await;
+                None
+            }
         }
     }
 
@@ -1017,6 +1042,37 @@ mod tests {
             ),
             "已建通道的 agent 必须继续走同步路径"
         );
+    }
+
+    /// 主循环退出、结果 channel 接收端关闭后，挂起的后台密钥查询任务必须及时退出。
+    #[tokio::test]
+    async fn deferred_key_lookup_exits_when_result_receiver_closes() {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let keys = Arc::new(HangingKeys { cancelled: Arc::clone(&cancelled) });
+        let entries = HashMap::new();
+        let mut pending_lookups = HashMap::new();
+        let (key_ready_tx, key_ready_rx) = mpsc::channel(4);
+        let datagrams = p_frame_datagrams(AGENT_ID, &test_payload(64), T0_US);
+
+        assert!(defer_unknown_agent_datagram(
+            &entries,
+            &mut pending_lookups,
+            &keys,
+            &key_ready_tx,
+            &datagrams[0],
+            peer(),
+            T0_US,
+        ));
+
+        // 模拟屏幕 UDP 主循环停机退出：接收端释放，后台任务不得继续挂起。
+        drop(key_ready_rx);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !cancelled.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("结果通道关闭后后台密钥查询任务必须及时退出");
     }
 
     /// conv 不匹配的段不会让会话回 ACK。

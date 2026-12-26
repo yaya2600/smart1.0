@@ -122,7 +122,13 @@ pub(super) fn defer_unknown_agent_datagram<S: ScreenSessionKeySource + 'static>(
     let keys = Arc::clone(keys);
     // 后台任务只查密钥、不碰主循环状态；结果经 channel 交回主循环处理。
     tokio::spawn(async move {
-        let key = keys.session_key(agent_id).await;
+        // 主循环退出 / 停机后结果接收端被释放，`closed()` 立即就绪并取消密钥查询，
+        // 避免数据库查询挂起时任务无限游离。
+        let key = tokio::select! {
+            biased;
+            () = sender.closed() => return,
+            key = keys.session_key(agent_id) => key,
+        };
         let _ = sender.send((agent_id, key)).await;
     });
     pending_lookups.insert(

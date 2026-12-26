@@ -43,6 +43,9 @@ impl ShutdownController {
     pub async fn notified(&self) {
         let notified = self.inner.notify.notified();
         tokio::pin!(notified);
+        // 先登记等待者再检查标志：若 initiate() 恰好在「检查标志」与「首次 poll」
+        // 之间完成，notify_waiters 会漏掉尚未登记的 future，导致永久等待。
+        notified.as_mut().enable();
 
         if self.is_shutting_down() {
             return;
@@ -89,6 +92,8 @@ impl ShutdownController {
         loop {
             let notified = self.inner.drain_notify.notified();
             tokio::pin!(notified);
+            // 同 notified()：先 enable 再检查计数，关闭 drain 通知不会丢失。
+            notified.as_mut().enable();
 
             if self.inner.active_callbacks.load(Ordering::SeqCst) == 0 {
                 return true;

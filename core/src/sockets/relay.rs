@@ -96,7 +96,7 @@ impl SocketRelayManager {
         mut reader: tokio::net::tcp::OwnedReadHalf,
     ) {
         let manager = self.clone();
-        tokio::spawn(async move {
+        let join = tokio::spawn(async move {
             let mut buf = vec![0_u8; 4096];
             loop {
                 match reader.read(&mut buf).await {
@@ -134,6 +134,18 @@ impl SocketRelayManager {
                 }
             }
         });
+        let abort = join.abort_handle();
+        // 登记到客户端状态，close_client / remove_agent / prune 时主动中止，
+        // 避免对端不发 EOF 时读任务一直持有 socket 游离。
+        let mut state = self.state.write().await;
+        if let Some(agent_state) = state.get_mut(&agent_id)
+            && agent_state.clients.contains_key(&socket_id)
+        {
+            agent_state.client_readers.insert(socket_id, abort);
+        } else {
+            // 任务可能在登记前就已 EOF 并移除了客户端，此时直接中止收尾。
+            abort.abort();
+        }
     }
 
     pub(super) async fn enqueue_connect_job(
@@ -207,10 +219,13 @@ impl SocketRelayManager {
         let Some(agent_state) = state.get_mut(&agent_id) else {
             return Err(SocketRelayError::ClientNotFound { agent_id, socket_id });
         };
-        agent_state
-            .clients
-            .remove(&socket_id)
-            .ok_or(SocketRelayError::ClientNotFound { agent_id, socket_id })
+        let reader = agent_state.client_readers.remove(&socket_id);
+        let client = agent_state.clients.remove(&socket_id);
+        drop(state);
+        if let Some(reader) = reader {
+            reader.abort();
+        }
+        client.ok_or(SocketRelayError::ClientNotFound { agent_id, socket_id })
     }
 
     pub(super) async fn close_clients_for_port(

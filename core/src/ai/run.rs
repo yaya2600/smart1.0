@@ -42,7 +42,7 @@ pub use self::types::{
 };
 use self::types::{EVENT_CHANNEL_CAPACITY, MAX_RETAINED_RUNS};
 use crate::TeamserverError;
-use crate::ai::agent_loop::{LoopConfig, LoopOutcome, run_loop};
+use crate::ai::agent_loop::{LoopConfig, LoopError, LoopOutcome, run_loop};
 use crate::ai::chat_store::ChatSessionStore;
 use crate::ai::context_bridge;
 use crate::ai::knowledge::{
@@ -62,6 +62,42 @@ use crate::ai::stop_reason::StopReason;
 use crate::ai::time;
 use crate::ai::tools::runtime::CoreDispatch;
 use crate::ai::types::ChatMessage;
+use crate::shutdown::ShutdownController;
+
+/// 后台任务追踪器：登记 `drive`、自动蒸馏与启动扫描等长生命周期任务的
+/// `JoinHandle`，运行时释放时统一中止，避免任务游离到进程结束。
+#[derive(Clone, Default)]
+struct BackgroundTasks {
+    /// 已登记的任务句柄；尽量在当前任务的 `spawn` 处顺带清理已结束条目。
+    handles: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+impl BackgroundTasks {
+    /// 在当前 Tokio 运行时上启动任务并登记句柄；无运行时（同步测试）时静默跳过。
+    fn spawn<F>(&self, future: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let handle = runtime.spawn(future);
+        let mut handles = self.handles.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        handles.retain(|handle| !handle.is_finished());
+        handles.push(handle);
+    }
+
+    /// 中止全部已登记的任务。
+    fn shutdown(&self) {
+        let handles = {
+            let mut handles = self.handles.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *handles)
+        };
+        for handle in handles {
+            handle.abort();
+        }
+    }
+}
 
 /// 一个已加载的供应商条目。
 ///
@@ -122,6 +158,18 @@ pub struct AiRuntime {
     skill_registry: SkillRegistry,
     /// 周期性事件裁剪任务的停止哨兵；运行时释放时自动终止后台清理任务。
     _prune_stop_tx: Option<watch::Sender<bool>>,
+    /// 运行时级停机通知：释放时广播，drive 与自动蒸馏据此提前收尾。
+    shutdown: ShutdownController,
+    /// 运行时启动的后台任务追踪器，释放在即统一中止。
+    tasks: BackgroundTasks,
+}
+
+impl Drop for AiRuntime {
+    fn drop(&mut self) {
+        // 先广播停机让正在收尾的 drive 走取消路径，再中止仍未结束的后台任务。
+        self.shutdown.initiate();
+        self.tasks.shutdown();
+    }
 }
 
 impl std::fmt::Debug for AiRuntime {
@@ -154,6 +202,8 @@ impl AiRuntime {
             run_store: None,
             skill_registry: SkillRegistry::empty(),
             _prune_stop_tx: None,
+            shutdown: ShutdownController::new(),
+            tasks: BackgroundTasks::default(),
         }
     }
 
@@ -171,44 +221,42 @@ impl AiRuntime {
         let run_store = RunStore::new(database.pool().clone());
         // 启动扫描：进程重启前还在跑的 run 一律降级为 suspended。
         // 这里不重放任何工具调用，恢复动作留给 `.20` 的显式流程。
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let store = run_store.clone();
-            handle.spawn(async move {
-                match store.suspend_interrupted(time::now_ms()).await {
-                    Ok(0) => {}
-                    Ok(count) => {
-                        info!(count, "启动扫描：未结束的 AI run 已标记为 suspended");
-                    }
-                    Err(error) => warn!(%error, "启动扫描未结束 AI run 失败"),
+        let store = run_store.clone();
+        self.tasks.spawn(async move {
+            match store.suspend_interrupted(time::now_ms()).await {
+                Ok(0) => {}
+                Ok(count) => {
+                    info!(count, "启动扫描：未结束的 AI run 已标记为 suspended");
                 }
-                // 未回填的工具调用意味着“可能已执行”：一律标 unknown，
-                // 由操作员复核后决定重试或放弃，服务端绝不自动重放。
-                // 记忆按过期时间清理；失败只告警，不影响启动。
-                match memory_store.purge_expired().await {
-                    Ok(0) => {}
-                    Ok(count) => info!(count, "启动扫描：过期 AI 记忆已清理"),
-                    Err(error) => warn!(%error, "启动扫描清理过期 AI 记忆失败"),
-                } // 旧知识表一次性迁进记忆 global 作用域；幂等，重复启动不会重复写。
-                match memory_store.import_legacy_knowledge().await {
-                    Ok(0) => {}
-                    Ok(count) => info!(count, "旧知识表已迁入记忆 global 作用域"),
-                    Err(error) => warn!(%error, "旧知识表迁移失败，跳过"),
+                Err(error) => warn!(%error, "启动扫描未结束 AI run 失败"),
+            }
+            // 未回填的工具调用意味着“可能已执行”：一律标 unknown，
+            // 由操作员复核后决定重试或放弃，服务端绝不自动重放。
+            // 记忆按过期时间清理；失败只告警，不影响启动。
+            match memory_store.purge_expired().await {
+                Ok(0) => {}
+                Ok(count) => info!(count, "启动扫描：过期 AI 记忆已清理"),
+                Err(error) => warn!(%error, "启动扫描清理过期 AI 记忆失败"),
+            } // 旧知识表一次性迁进记忆 global 作用域；幂等，重复启动不会重复写。
+            match memory_store.import_legacy_knowledge().await {
+                Ok(0) => {}
+                Ok(count) => info!(count, "旧知识表已迁入记忆 global 作用域"),
+                Err(error) => warn!(%error, "旧知识表迁移失败，跳过"),
+            }
+            match store.mark_interrupted_tool_calls_unknown().await {
+                Ok(0) => {}
+                Ok(count) => {
+                    info!(count, "启动扫描：未回填的 AI 工具调用已标记为 unknown");
                 }
-                match store.mark_interrupted_tool_calls_unknown().await {
-                    Ok(0) => {}
-                    Ok(count) => {
-                        info!(count, "启动扫描：未回填的 AI 工具调用已标记为 unknown");
-                    }
-                    Err(error) => warn!(%error, "启动扫描未回填工具调用失败"),
-                }
-                // 事件表按保留天数 + 单 run 上限裁剪；失败只影响表大小。
-                match store.prune_events(time::now_ms()).await {
-                    Ok(0) => {}
-                    Ok(count) => info!(count, "启动扫描：过期 AI run 事件已清理"),
-                    Err(error) => warn!(%error, "启动扫描清理 AI run 事件失败"),
-                }
-            });
-        }
+                Err(error) => warn!(%error, "启动扫描未回填工具调用失败"),
+            }
+            // 事件表按保留天数 + 单 run 上限裁剪；失败只影响表大小。
+            match store.prune_events(time::now_ms()).await {
+                Ok(0) => {}
+                Ok(count) => info!(count, "启动扫描：过期 AI run 事件已清理"),
+                Err(error) => warn!(%error, "启动扫描清理 AI run 事件失败"),
+            }
+        });
         self._prune_stop_tx = spawn_periodic_event_pruner(run_store.clone());
         self.run_store = Some(run_store);
         self
@@ -399,6 +447,8 @@ impl AiRuntime {
             run_store: None,
             skill_registry: SkillRegistry::load_default(),
             _prune_stop_tx: None,
+            shutdown: ShutdownController::new(),
+            tasks: BackgroundTasks::default(),
         })
     }
 
@@ -932,7 +982,10 @@ impl AiRuntime {
         let attached_context = options.attached_context;
         let skill_registry = self.skill_registry.clone();
         let session_for_task = session_id.clone();
-        tokio::spawn(async move {
+        let shutdown = self.shutdown.clone();
+        let tasks = self.tasks.clone();
+        // 通过任务追踪器启动：run 任务句柄登记在运行时上，运行时释放时统一中止。
+        self.tasks.spawn(async move {
             drive(
                 provider_client,
                 provider_name,
@@ -954,6 +1007,8 @@ impl AiRuntime {
                 memory_store,
                 skill_registry,
                 attached_context,
+                shutdown,
+                tasks,
             )
             .await;
         });
@@ -1280,6 +1335,8 @@ async fn drive(
     memory_store: Option<MemoryStore>,
     skill_registry: SkillRegistry,
     attached_context: Vec<AttachedContext>,
+    shutdown: ShutdownController,
+    tasks: BackgroundTasks,
 ) {
     let operator = {
         let state = handle.state.lock().await;
@@ -1348,22 +1405,29 @@ async fn drive(
         tool_scope,
     };
     let timeout = Duration::from_secs(config.run_timeout_sec);
-    let outcome = tokio::time::timeout(
-        timeout,
-        run_loop(
-            &provider,
-            &model,
-            core.as_ref(),
-            &system,
-            &mut messages,
-            &loop_config,
-            instruction_requires_tool(&instruction),
-            forced_plan.as_deref(),
-            &handle,
-            &operator,
-        ),
-    )
-    .await;
+    let outcome = tokio::select! {
+        biased;
+        // 运行时停机：主动取消当前 run，丢弃模型/工具 future 并走统一的终态收尾。
+        () = shutdown.notified() => {
+            handle.cancel();
+            Ok(Err(LoopError::Cancelled))
+        }
+        outcome = tokio::time::timeout(
+            timeout,
+            run_loop(
+                &provider,
+                &model,
+                core.as_ref(),
+                &system,
+                &mut messages,
+                &loop_config,
+                instruction_requires_tool(&instruction),
+                forced_plan.as_deref(),
+                &handle,
+                &operator,
+            ),
+        ) => outcome,
+    };
 
     // run_loop 现在借用消息表：失败或超时也能保留已经产生的部分对话。
     let (status, output, error, stop_reason, usage) = match outcome {
@@ -1462,11 +1526,16 @@ async fn drive(
         let model = model.clone();
         let operator = operator.clone();
         let run_id = run_id.clone();
-        tokio::spawn(async move {
-            distill_round_in_background(
-                provider, model, id, operator, run_id, store, transcript, mode,
-            )
-            .await;
+        let distill_shutdown = shutdown.clone();
+        // 纳入运行时任务追踪：运行时释放时中止，且停机通知后不再等待上游返回。
+        tasks.spawn(async move {
+            tokio::select! {
+                biased;
+                () = distill_shutdown.notified() => {}
+                () = distill_round_in_background(
+                    provider, model, id, operator, run_id, store, transcript, mode,
+                ) => {}
+            }
         });
     }
 

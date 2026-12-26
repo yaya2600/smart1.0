@@ -9,6 +9,41 @@ use super::*;
 use crate::ai::types::{ChatRole, MessageBlock};
 use crate::database::Database;
 
+/// 运行时释放时，登记在任务追踪器里的后台任务必须被中止，不得继续游离。
+#[tokio::test]
+async fn background_task_tracker_aborts_pending_tasks_on_shutdown() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    struct FlagOnDrop(Arc<AtomicBool>);
+    impl Drop for FlagOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let tracker = BackgroundTasks::default();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&dropped);
+    // 守卫在构造 future 时即捕获，任务尚未被 poll 就被 abort 时也能观测到释放。
+    let guard = FlagOnDrop(flag);
+    tracker.spawn(async move {
+        let _guard = guard;
+        std::future::pending::<()>().await;
+    });
+
+    tracker.shutdown();
+
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !dropped.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("任务追踪器停机时必须中止已登记的后台任务");
+}
+
 /// 取消必须唤醒正在等待的调用方，且「先查标志、再挂起等待」的窗口不能丢通知。
 #[tokio::test]
 async fn cancel_wakes_waiter_without_losing_notification() {
