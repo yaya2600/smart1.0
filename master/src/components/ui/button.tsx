@@ -31,7 +31,7 @@ export const buttonVariants = cva(
         ghost: "border-line bg-transparent text-text-2 hover:bg-surface-2 hover:text-text",
         /** 破坏性操作：红底白字（旧 btn-danger） */
         danger:
-          "border-danger bg-danger text-white hover:border-[var(--red-strong)] hover:bg-[var(--red-strong)]",
+          "border-danger bg-danger text-[var(--danger-foreground)] hover:border-[var(--red-strong)] hover:bg-[var(--red-strong)]",
         /** 破坏性弱化：白底红字（旧 btn-danger-soft） */
         "danger-soft":
           "border-[var(--danger-ring-3)] bg-surface text-[var(--red-strong)] hover:border-[var(--red-strong)] hover:bg-[var(--danger-tint)]",

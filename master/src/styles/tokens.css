@@ -27,7 +27,7 @@
   --color-text-2: var(--text-2);
   --color-text-3: var(--text-3);
   --color-primary: var(--accent);
-  --color-primary-foreground: #ffffff;
+  --color-primary-foreground: var(--primary-foreground);
   --color-accent-strong: var(--accent-strong);
   --color-accent-soft: var(--accent-soft);
   --color-accent-line: var(--accent-line);
@@ -111,6 +111,10 @@
   /* ===== 语义扩展色板（2026-11-28 全界面 token 化） =====
      组件层不再写裸 hex：同一含义只在这里改一次。 */
   --on-accent: #ffffff; /* 强调色/深色块上的文字 */
+  --primary-foreground: #ffffff; /* 品牌蓝实底上的文字（主题切换时反相） */
+  --danger-foreground: #ffffff; /* 危险红实底上的文字（主题切换时反相） */
+  --screen-stage: var(--navy); /* 屏幕流舞台底色，深色主题下仍保持低亮度 */
+  --on-stage: #ffffff; /* 深色舞台上的提示文字 */
   --surface-warm: #fffdfd; /* 面板顶部渐变高光 */
   --titlebar-close: #d83b3b; /* 标题栏关闭键悬停底 */
   --icon-quiet: #4a5768; /* 标题栏静默图标（与窗口三键同灰阶） */
@@ -198,4 +202,156 @@
   --track-off: #cfd9e6; /* 开关关闭态轨道 */
   --scrim-dialog: rgba(13, 27, 47, 0.42); /* 弹窗遮罩 */
   --scrim-chat: rgba(13, 27, 47, 0.32); /* AI 会话内浮层遮罩 */
+
+  /* ===== 历史组件仍在引用的旧 token 别名 =====
+     这些名字在早期页面里散落使用，统一映射到当前语义色，避免回落成浏览器默认色。 */
+  --bg: var(--canvas);
+  --border: var(--line);
+  --surface-subtle: var(--surface-2);
+  --text-muted: var(--text-3);
+  --warn: var(--amber);
+  --danger: var(--red);
+  --danger-soft: var(--red-soft);
+  --danger-strong: var(--red-strong);
+  --danger-line: var(--red-line);
+}
+
+/* ============================================================
+ * 深色主题：由 <html data-theme="dark"> 触发，只覆盖语义色板。
+ * 组件层全部消费上面的 token，因此换肤不需要改组件；
+ * 强调/危险实底在深色下变亮，配套前景反相为深色以保证对比度。
+ * ============================================================ */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* 表面与描边 */
+  --canvas: #0b111c;
+  --surface: #111927;
+  --surface-2: #172233;
+  --surface-3: #1f2d43;
+  --line: #24324a;
+  --line-strong: #31435f;
+  --control-line: #6b82a3;
+
+  /* 文本与导航图标 */
+  --text: #e6edf7;
+  --text-2: #b6c4d8;
+  --text-3: #90a1b9;
+  --text-4: #788aa3;
+  --nav-icon: #8b9db6;
+  --nav-icon-hover: #d5dfee;
+  --icon-quiet: #8b9db6;
+  --separator-weak: #3b4c66;
+  --table-th: #a7b7cd;
+
+  /* 品牌强调色 */
+  --accent: #4f9bf0;
+  --accent-strong: #7ab8ff;
+  --accent-soft: #15263f;
+  --accent-line: #2a4c7a;
+  --navy: #e6edf7;
+  --tint-win: #6ab0ff;
+  --primary-foreground: #06101f;
+  --blue-text: #8dc1ff;
+  --blue-soft: #15263f;
+  --blue-soft-2: #1b3254;
+  --blue-line: #2b4d7d;
+  --switch-on-soft: #14243c;
+  --pick-tint: #142740;
+  --pick-tint-2: #19304f;
+  --violet-soft: #251b3a;
+  --violet-line: #44326a;
+
+  /* 状态色：绿 / 琥珀 / 红 */
+  --green: #4ecb9a;
+  --green-soft: #122c26;
+  --green-soft-2: #102822;
+  --green-bg-2: #0e201c;
+  --green-line-2: #245345;
+  --green-line-3: #2d6654;
+  --green-toast: #6fd8a8;
+  --amber: #f0b35a;
+  --amber-soft: #33270f;
+  --amber-soft-2: #33270f;
+  --amber-soft-3: #2a2212;
+  --amber-bg-2: #2b2210;
+  --amber-bg-3: #211b10;
+  --amber-line-2: #57431c;
+  --amber-line-3: #4d3c1a;
+  --amber-line-4: #5a471d;
+  --amber-text-2: #f2c578;
+  --amber-text-3: #eec37b;
+  --amber-text-4: #f0b35a;
+  --amber-text-5: #f5a623;
+  --amber-text-6: #e8c47a;
+  --amber-icon-2: #eab45f;
+  --amber-toast: #f0c36a;
+  --red: #f26d6d;
+  --red-strong: #ff9a9a;
+  --red-soft: #351c20;
+  --red-soft-2: #2a1418;
+  --red-soft-3: #33191d;
+  --red-soft-4: #2c1519;
+  --red-soft-5: #32191c;
+  --red-line: #5c2d33;
+  --red-line-2: #5f2e33;
+  --red-line-3: #6b3237;
+  --red-line-4: #7d3b41;
+  --red-line-5: #663136;
+  --red-ink: #ff8e8e;
+  --red-on-dark: #ffb4b4;
+  --danger-foreground: #1f0707;
+  --titlebar-close: #e35858;
+
+  /* 协议 / Agent / 终端与 Toast */
+  --agent-demon: #7eb2ef;
+  --agent-archon: #e0b86a;
+  --agent-specter: #c79bf0;
+  --proto-ssh: #5fcf9f;
+  --proto-rdp: #c98fe0;
+  --toast-bg: #0a0f18;
+  --toast-text: #f6faff;
+  --toast-error: #ff8f8f;
+  --surface-warm: #131c2b;
+  --toolbar-bg: #101a2a;
+  --row-line: #1c2a3f;
+  --line-hover-strong: #425a7c;
+  --hover-tint: #162235;
+  --slate-bg: #1b283d;
+  --slate-text: #b4c2d7;
+  --slate-line: #2d3f5a;
+  --legend-offline-text: #8b9db6;
+  --dot-offline: #6b7d96;
+  --screen-stage: #04070d;
+  --on-stage: #e6edf7;
+
+  /* 阴影与透明层 */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.03);
+  --shadow-brand: 0 2px 6px rgba(79, 155, 240, 0.32);
+  --shadow-2: 0 12px 32px rgba(0, 0, 0, 0.5);
+  --shadow-pop: 0 18px 48px rgba(0, 0, 0, 0.65);
+  --accent-tint: rgba(79, 155, 240, 0.14);
+  --accent-tint-2: rgba(79, 155, 240, 0.2);
+  --accent-tint-3: rgba(79, 155, 240, 0.26);
+  --accent-ring: rgba(79, 155, 240, 0.32);
+  --accent-ring-2: rgba(79, 155, 240, 0.38);
+  --seg-shadow: rgba(0, 0, 0, 0.35);
+  --seg-ring: rgba(255, 255, 255, 0.04);
+  --scrim: rgba(3, 7, 14, 0.78);
+  --scrim-strong: rgba(3, 7, 14, 0.5);
+  --scrim-nav: rgba(0, 0, 0, 0.25);
+  --heartbeat-ring: rgba(78, 203, 154, 0.14);
+  --amber-ring: rgba(240, 179, 90, 0.14);
+  --danger-ring: rgba(242, 109, 109, 0.16);
+  --danger-ring-2: rgba(242, 109, 109, 0.38);
+  --danger-ring-3: rgba(242, 109, 109, 0.42);
+  --danger-tint: rgba(242, 109, 109, 0.1);
+  --focus-ring: rgba(255, 255, 255, 0.16);
+  --overlay-white: rgba(17, 25, 39, 0.78);
+  --drawer-scrim: rgba(3, 7, 14, 0.45);
+  --drawer-shadow: rgba(0, 0, 0, 0.5);
+  --knob-shadow: rgba(0, 0, 0, 0.45);
+  --track-off: #34445e;
+  --scrim-dialog: rgba(2, 6, 12, 0.65);
+  --scrim-chat: rgba(2, 6, 12, 0.55);
 }

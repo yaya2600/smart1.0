@@ -141,7 +141,7 @@
   border: 1px solid var(--accent);
   border-radius: var(--r-sm);
   background: var(--accent);
-  color: var(--on-accent);
+  color: var(--primary-foreground);
   font-size: 12px;
   font-weight: 600;
   transition: background var(--dur-1) var(--ease);

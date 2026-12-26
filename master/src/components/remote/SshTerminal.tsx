@@ -12,6 +12,7 @@ import { Input } from "../ui/input";
 import { useToast } from "../ui/toast";
 import { CMD } from "../../lib/commands";
 import { remoteApi, type RemoteSessionState } from "../../lib/remoteApi";
+import { THEME_CHANGE_EVENT } from "../../lib/theme";
 import {
   buildReconnectCarryover,
   sshReconnectKey,
@@ -187,6 +188,18 @@ export function SshTerminal({
       fitAndReportRef.current?.();
     }
   }, [fontSize]);
+
+  // 主题切换时重新从容器 token 读取 xterm 配色，避免终端停留在旧肤色。
+  useEffect(() => {
+    const syncTheme = () => {
+      const host = hostRef.current;
+      const term = termRef.current;
+      if (!host || !term) return;
+      term.options.theme = readTheme(getComputedStyle(host));
+    };
+    window.addEventListener(THEME_CHANGE_EVENT, syncTheme);
+    return () => window.removeEventListener(THEME_CHANGE_EVENT, syncTheme);
+  }, []);
 
   // 搜索栏打开时自动聚焦输入框并选中旧关键词。
   useEffect(() => {

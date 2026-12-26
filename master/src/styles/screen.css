@@ -55,7 +55,7 @@
   display: grid;
   place-items: center;
   overflow: hidden;
-  background: var(--navy);
+  background: var(--screen-stage);
 }
 
 /* 画布：按容器等比缩放。canvas 是替换元素，max-width/max-height 配合
@@ -66,7 +66,7 @@
   max-height: 100%;
   width: auto;
   height: auto;
-  background: var(--navy);
+  background: var(--screen-stage);
 }
 /* 2600 控制态：准星光标 + 绿色描边，提示「此画面接受键鼠」 */
 .screen-canvas.is-controlling {
@@ -91,7 +91,7 @@
   width: auto;
   height: auto;
   object-fit: contain;
-  background: var(--navy);
+  background: var(--screen-stage);
 }
 /* 截图来源角标：标明这是 2510 单帧，不是实时流 */
 .screen-snapshot-meta {
@@ -125,7 +125,7 @@
   top: 50%;
   transform: translate(-50%, -50%);
   font-size: 12.5px;
-  color: var(--surface);
+  color: var(--on-stage);
   opacity: 0.82;
   letter-spacing: 0.02em;
 }

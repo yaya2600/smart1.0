@@ -127,7 +127,7 @@
   border: 1px solid var(--accent);
   border-radius: 999px;
   background: var(--accent);
-  color: var(--on-accent);
+  color: var(--primary-foreground);
   font-size: 12px;
   font-weight: 600;
   box-shadow: var(--shadow-2);
@@ -321,7 +321,7 @@
   border: 1px solid var(--accent);
   border-radius: 999px;
   background: var(--accent);
-  color: var(--on-accent);
+  color: var(--primary-foreground);
   font-size: 12px;
   font-weight: 600;
   box-shadow: var(--shadow-2);

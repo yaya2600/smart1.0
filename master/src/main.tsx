@@ -6,7 +6,12 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { ToastProvider } from "./components/ui/toast";
+import { applyTheme, installThemeSync, loadTheme } from "./lib/theme";
 import "./index.css";
+
+// 首屏渲染前套上已保存主题，避免先闪一帧浅色；随后监听系统深浅色变化（仅 system 模式生效）。
+applyTheme(loadTheme());
+installThemeSync();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

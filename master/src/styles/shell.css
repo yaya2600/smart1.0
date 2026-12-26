@@ -282,7 +282,7 @@ svg {
 }
 .win-btn.close:hover {
   background: var(--titlebar-close);
-  color: var(--on-accent);
+  color: var(--danger-foreground);
 }
 .nav-toggle {
   display: none;
@@ -449,7 +449,7 @@ svg {
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: var(--on-accent);
+  color: var(--primary-foreground);
   box-shadow: 0 1px 2px var(--accent-ring);
 }
 .btn-primary:hover {
@@ -478,7 +478,7 @@ svg {
 .btn-danger {
   background: var(--red);
   border-color: var(--red);
-  color: var(--on-accent);
+  color: var(--danger-foreground);
 }
 .btn-danger:hover {
   background: var(--red-strong);

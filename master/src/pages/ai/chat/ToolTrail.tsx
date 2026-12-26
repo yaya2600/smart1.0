@@ -115,7 +115,7 @@ export function ToolTrail(props: ToolTrailProps) {
                 {jumpTarget ? (
                   <button
                     type="button"
-                    className="shrink-0 rounded-sm border border-accent-line bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent-strong hover:bg-accent hover:text-white"
+                    className="shrink-0 rounded-sm border border-accent-line bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent-strong hover:bg-accent hover:text-primary-foreground"
                     onClick={(event) => {
                       event.preventDefault();
                       event.stopPropagation();

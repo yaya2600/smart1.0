@@ -1,12 +1,13 @@
 // 界面设置页签：只放真正落到 localStorage、下次启动会生效的项。
 //
-// 数据只走 lib/panel.ts 的常量与 load/save：面板宽度、活动条高度、全屏态。
-// 这里不提供主题切换、日志级别、屏幕流端口一类“看起来能调、实际要改配置
-// 文件才生效”的开关，避免设置页变成第二个配置文件。
+// 数据只走 lib/panel.ts 与 lib/theme.ts 的常量与 load/save：面板宽度、活动条高度、
+// 全屏态与外观主题。这里不提供日志级别、屏幕流端口一类“看起来能调、实际要改
+// 配置文件才生效”的开关，避免设置页变成第二个配置文件。
 import { useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
+import { RadioGroup, RadioGroupItem } from "../../components/ui/radio-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { useToast } from "../../components/ui/toast";
 import {
@@ -19,6 +20,21 @@ import {
   saveAiPanelState,
   type AiPanelState,
 } from "../../lib/panel";
+import {
+  applyTheme,
+  isThemePreference,
+  loadTheme,
+  saveTheme,
+  type ThemePreference,
+} from "../../lib/theme";
+import { cn } from "../../lib/utils";
+
+/** 外观主题三档选项：值与 lib/theme 的三档偏好一一对应。 */
+const THEME_OPTIONS: readonly { value: ThemePreference; label: string; hint: string }[] = [
+  { value: "light", label: "浅色", hint: "明亮背景，适合日间使用" },
+  { value: "dark", label: "深色", hint: "深色背景，适合暗光环境" },
+  { value: "system", label: "跟随系统", hint: "随系统深浅色自动切换" },
+];
 
 /** 活动条两档高度的展示文案。 */
 function activityHeightLabel(height: number): string {
@@ -35,6 +51,16 @@ export function InterfaceTab() {
   const [panel, setPanel] = useState<AiPanelState>(loadAiPanelState);
   // 宽度输入框的文本态：允许用户先删空再输入，失焦时回落到已保存的宽度。
   const [widthText, setWidthText] = useState(String(panel.width));
+  // 外观主题偏好：默认跟随系统；手动切换立即落盘并应用。
+  const [theme, setTheme] = useState<ThemePreference>(loadTheme);
+
+  /** 切换外观主题：持久化并立刻写 dataset，系统跟随由 installThemeSync 负责。 */
+  const handleTheme = (value: string) => {
+    if (!isThemePreference(value)) return;
+    const saved = saveTheme(value);
+    applyTheme(saved);
+    setTheme(saved);
+  };
 
   /** 宽度提交：非整数或越界交给 panel.ts 夹取，这里只拦明显非法值。 */
   const commitWidth = (raw: string) => {
@@ -80,6 +106,36 @@ export function InterfaceTab() {
       </div>
 
       <div className="settings-pane-body">
+        <section className="system-group" aria-label="外观主题">
+          <h3 className="system-heading">外观主题</h3>
+          <div className="field" style={{ maxWidth: 360 }}>
+            <span className="field-label">主题模式</span>
+            <RadioGroup value={theme} onValueChange={handleTheme} aria-label="外观主题" className="grid gap-2">
+              {THEME_OPTIONS.map((option) => {
+                const active = option.value === theme;
+                return (
+                  <label
+                    key={option.value}
+                    className={cn(
+                      "flex cursor-pointer items-start gap-2.5 rounded-sm border px-3 py-2 transition-colors",
+                      active
+                        ? "border-primary bg-accent-soft text-accent-strong"
+                        : "border-line bg-surface-2 text-text-2 hover:bg-surface-3",
+                    )}
+                  >
+                    <RadioGroupItem value={option.value} className="mt-0.5" />
+                    <span className="flex min-w-0 flex-col gap-0.5">
+                      <span className="text-[12px] font-semibold">{option.label}</span>
+                      <span className="text-[11px] text-text-3">{option.hint}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </RadioGroup>
+            <p className="form-hint">切换立即生效并保存在本机；选「跟随系统」时，系统深浅色变化会自动同步。</p>
+          </div>
+        </section>
+
         <section className="system-group" aria-label="右侧 AI 面板">
           <h3 className="system-heading">右侧 AI 面板</h3>
 
@@ -151,14 +207,14 @@ export function InterfaceTab() {
         <section className="system-group" aria-label="不提供的设置">
           <h3 className="system-heading">不在这里提供</h3>
           <p className="system-note">
-            主题切换、日志级别、屏幕流端口、审计开关都需要改启动配置或重启进程才生效，
+            日志级别、屏幕流端口、审计开关都需要改启动配置或重启进程才生效，
             因此不放设置页；本页只列真正落到本地、下次启动自动恢复的项。
           </p>
         </section>
       </div>
 
       <footer className="panel-foot">
-        <span>面板布局保存在本机 localStorage · 只影响当前用户的界面</span>
+        <span>面板布局与外观主题保存在本机 localStorage · 只影响当前用户的界面</span>
       </footer>
     </>
   );
