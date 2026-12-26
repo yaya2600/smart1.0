@@ -22,19 +22,26 @@ pub(crate) fn domain_name() -> String {
         .unwrap_or_else(|| String::from("WORKGROUP"))
 }
 
-/// Determine the primary non-loopback IPv4 address by connecting a UDP socket.
-///
-/// Connecting a UDP socket does not send any data — it only causes the kernel
-/// to select the appropriate source address for the given destination.  We use
-/// a well-known public address (`8.8.8.8:80`) solely to trigger route lookup.
-pub(crate) fn local_ip() -> String {
-    std::net::UdpSocket::bind("0.0.0.0:0")
+/// 用一条不会真正发包的 UDP connect 触发内核路由选择，返回本端源地址。
+fn probe_local_ip(bind: &str, destination: &str) -> Option<String> {
+    std::net::UdpSocket::bind(bind)
         .and_then(|sock| {
-            sock.connect("8.8.8.8:80")?;
+            sock.connect(destination)?;
             sock.local_addr()
         })
+        .ok()
         .map(|addr| addr.ip().to_string())
-        .unwrap_or_else(|_| String::from("127.0.0.1"))
+        .filter(|ip| !ip.is_empty() && ip != "0.0.0.0" && ip != "::")
+}
+
+/// Determine the primary non-loopback address by connecting a UDP socket.
+///
+/// IPv4 优先，失败或纯 IPv6 主机时回退 IPv6，保证 IPv6-only Linux 节点也能
+/// 上报真实内网地址而不是 `127.0.0.1`。
+pub(crate) fn local_ip() -> String {
+    probe_local_ip("0.0.0.0:0", "8.8.8.8:80")
+        .or_else(|| probe_local_ip("[::]:0", "[2001:4860:4860::8888]:80"))
+        .unwrap_or_else(|| String::from("127.0.0.1"))
 }
 
 /// Return the TID of the calling thread by reading `Pid:` from `/proc/self/status`.
@@ -234,6 +241,13 @@ mod tests {
         let ip = local_ip();
         assert!(!ip.is_empty());
         assert_ne!(ip, "0.0.0.0");
+        assert_ne!(ip, "::");
+    }
+
+    #[test]
+    fn probe_local_ip_returns_none_for_unroutable_family() {
+        // 绑定与目标地址族不一致时必须返回 None，而不是 panic 或空串。
+        assert!(probe_local_ip("0.0.0.0:0", "[::1]:80").is_none());
     }
 
     #[test]

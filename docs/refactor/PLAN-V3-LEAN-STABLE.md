@@ -24,7 +24,10 @@
 > - ✅ Phase 4 切片 3：新增 `common::wire` Native Wire v3 帧（16 字节小端头作 AAD + AES-256-GCM），ECDH 控制通道切到 Native v3，seq 移入认证头，edge 按 agent_id 查会话；Specter/Phantom/Archon 三端同步新帧
 > - ✅ Phase 4 切片 4：edge HTTP 只保留 ECDH/Native v3 路径并删除 legacy 回落与旧测试；Specter 删除 `legacy_loop.rs`、DEMON_INIT/CTR 与旧协议构建，强制 ECDH（Socket/Pivot 处理补回 ECDH 循环）
 > - ✅ Phase 4 切片 5：Phantom 删除 legacy transport/protocol 与 CTR，强制 ECDH Native v3；`core/src/demon` 解析器收敛为 SMB pivot 专用经典信封路径，删除 `legacy_mode`/Archon 双轨、死 ACK 构建器与 `ArchonHeader/ArchonEnvelope`
-> - ⏳ 剩余：Phase 4（SMB pivot 子代理仍用经典 Demon 信封，后续迁移 Native v3 后即可删除 `core/src/demon` 解析器；Archon C legacy 宏/CTR 清理；KCP 与屏幕解耦；Phantom IPv6 元数据/屏幕流）、Phase 5（CSS 收口、真机跑满 30 分钟长跑 + 10 分钟 M1 验收归档、release 重编）
+> - ✅ Phase 4 切片 6：KCP Native v3 帧加入明文 `agent_id`（AAD 认证），core 支持无屏幕首包时按 `agent_id` 冷启动 KCP 条目；Specter 按需建独立 UDP/KCP 通道
+> - ✅ Phase 4 切片 7：新增 KCP 下行通道 2606 `ControlWake`，core 在屏幕流任务入队后唤醒睡眠中的 agent；Specter 收到后立刻拉取 HTTP 任务，首帧不再干等完整休眠
+> - ✅ Phase 4 切片 8：Phantom `local_ip()` 增加 IPv6 回退，IPv6-only Linux 节点不再上报 `127.0.0.1`
+> - ⏳ 剩余：Phase 4（SMB pivot 子代理仍用经典 Demon 信封，后续迁移 Native v3 后即可删除 `core/src/demon` 解析器；Archon C legacy 宏/CTR 清理；Phantom `2590` 屏幕流与 KCP）、Phase 5（CSS 收口、真机跑满 30 分钟长跑 + 10 分钟 M1 验收归档、release 重编）
 
 ---
 
