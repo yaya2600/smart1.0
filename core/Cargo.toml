@@ -13,8 +13,6 @@ workspace = true
 [dependencies]
 # 领域模型与协议（Demon/Archon/Phantom/Specter 共用）。
 red-cell-common = { path = "../common" }
-# AI 纯逻辑层（provider / prompt / 解析）。
-ai-core = { path = "../ai-core" }
 # 滚动文件日志与 tracing 初始化。
 smartlink-logging = { path = "../logging" }
 # 公共图像编解码原语。
@@ -31,10 +29,6 @@ smartlink-remote = { path = "../remote" }
 smartlink-shutdown = { path = "../shutdown" }
 # 内置 AI 运行时（provider、run 状态机、会话与工具执行层）。
 smartlink-ai = { path = "../ai" }
-# AI provider 的流式 HTTP 客户端；rustls+ring 静态 TLS，不引入 OpenSSL。
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
-# 消费 reqwest 的字节流（StreamExt::next）。
-futures-util = "0.3"
 base64 = "0.22"
 zeroize = "1"
 # Demon 解析器做密钥/序号一致性比较时必须常数时间，禁止短路比较。
@@ -43,14 +37,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # Windows OEM 代码页输出转 UTF-8：Demon/Specter 按原始字节回传进程输出，中文 Windows 上是 GBK。
 encoding_rs = "0.8"
-# 读屏工具解码 PNG/BMP 并编码 JPEG。
-image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
-# payload 缓存指纹 / manifest 摘要（SHA-256）。
-sha2 = "0.10"
 # 唯一持久化层：SQLite + WAL + 迁移（本地文件库无需 TLS，不拉 rustls/aws-lc-rs）。
 sqlx = { version = "0.8.6", features = ["sqlite", "runtime-tokio", "macros", "migrate"] }
-# payload 构建在临时目录里落盘源码树与产物，构建结束自动清理。
-tempfile = "3.20"
 thiserror = "2.0"
 time = { version = "0.3", features = ["formatting", "macros", "local-offset"] }
 # io-util：payload 构建要按行读子进程 stdout/stderr。

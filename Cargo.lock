@@ -6255,17 +6255,12 @@ dependencies = [
 name = "smartlink-core"
 version = "0.1.0"
 dependencies = [
- "ai-core",
  "anyhow",
  "base64 0.22.1",
  "encoding_rs",
- "futures-util",
- "image",
  "red-cell-common",
- "reqwest 0.12.28",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "smartlink-ai",
  "smartlink-database",
  "smartlink-events",
@@ -6278,7 +6273,6 @@ dependencies = [
  "sqlx",
  "subtle",
  "temp-env",
- "tempfile",
  "thiserror 2.0.21",
  "time",
  "tokio",
