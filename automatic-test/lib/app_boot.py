@@ -599,6 +599,7 @@ def seed_listener_row(
     uris=(),
     headers=(),
     port_conn: int | None = None,
+    host_bind: str = "0.0.0.0",
 ) -> None:
     """预写一条 status='created' 的 HTTP listener，供启动时自动拉起。
 
@@ -606,11 +607,15 @@ def seed_listener_row(
     必须写 {"protocol":"http","config":{...}}；只写内层字段会反序列化失败。
     空 uris = 全放行（edge/src/listeners/http/handler.rs:152），空 headers =
     不要求额外请求头。status 写 'created' 才会被 start_created_listeners 捡走。
+
+    ``host_bind`` 默认 ``0.0.0.0`` 保持原有 IPv4 行为；纯 IPv6 场景可传
+    ``"::"``（通配）或 ``"[::]"``（Rust 侧 ``format_host_port`` 同样接受），
+    原样写进 config JSON。
     """
     inner = {
         "name": name,
         "hosts": [callback_host],
-        "host_bind": "0.0.0.0",
+        "host_bind": host_bind,
         "host_rotation": "round-robin",
         "port_bind": int(bind_port),
         "port_conn": int(port_conn if port_conn is not None else bind_port),

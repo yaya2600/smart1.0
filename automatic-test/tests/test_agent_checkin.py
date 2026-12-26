@@ -73,6 +73,20 @@ class CommandTests(unittest.TestCase):
             build_callback_url("127.0.0.1", 19200), "http://127.0.0.1:19200"
         )
 
+    def test_callback_url_ipv6_literals_are_bracketed_once(self):
+        # 裸 IPv6 字面量自动补方括号；已带方括号的不重复包。
+        self.assertEqual(build_callback_url("::1", 19200), "http://[::1]:19200")
+        self.assertEqual(
+            build_callback_url("fe80::1", 443), "http://[fe80::1]:443"
+        )
+        self.assertEqual(
+            build_callback_url("[::1]", 19200), "http://[::1]:19200"
+        )
+        # IPv4 与主机名行为保持不变。
+        self.assertEqual(
+            build_callback_url("example.com", 8080), "http://example.com:8080"
+        )
+
     def test_command_flags_and_defaults(self):
         exe = Path("specter.exe")
         self.assertEqual(

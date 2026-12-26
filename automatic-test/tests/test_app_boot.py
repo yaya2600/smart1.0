@@ -8,8 +8,11 @@ lib/app_boot.py 的单元测试。
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -33,6 +36,7 @@ from lib.app_boot import (
     parse_profile_logging,
     port_in_use,
     read_webview_url,
+    seed_listener_row,
     stop_process,
     wait_for_log_line,
     wait_for_port_or_exit,
@@ -298,6 +302,48 @@ class TestWebviewUrlProbe(unittest.TestCase):
         self.assertTrue(is_release_build("target/release/SmartLink.exe"))
         self.assertFalse(is_release_build("target/debug/SmartLink.exe"))
         self.assertTrue(is_release_build("TARGET/RELEASE/SmartLink.exe"))
+
+
+class TestSeedListenerRow(unittest.TestCase):
+    """seed_listener_row 写出的 listener config：host_bind 默认值与 IPv6 透传。"""
+
+    def _seed(self, **overrides):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "smartlink.sqlite"
+            with contextlib.closing(sqlite3.connect(db)) as conn:
+                conn.execute(
+                    "CREATE TABLE ts_listeners ("
+                    "name TEXT PRIMARY KEY, protocol TEXT, config TEXT, "
+                    "status TEXT, last_error TEXT)"
+                )
+                conn.commit()
+            seed_listener_row(
+                db,
+                name="default",
+                bind_port=19200,
+                callback_host="::1",
+                **overrides,
+            )
+            with contextlib.closing(sqlite3.connect(db)) as conn:
+                row = conn.execute(
+                    "SELECT protocol, config, status FROM ts_listeners WHERE name='default'"
+                ).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row[0], "http")
+            self.assertEqual(row[2], "created")
+            return json.loads(row[1])
+
+    def test_default_host_bind_is_ipv4_wildcard(self):
+        payload = self._seed()
+        self.assertEqual(payload["protocol"], "http")
+        self.assertEqual(payload["config"]["host_bind"], "0.0.0.0")
+
+    def test_accepts_ipv6_host_bind_forms(self):
+        for host_bind in ("::", "[::]"):
+            with self.subTest(host_bind=host_bind):
+                payload = self._seed(host_bind=host_bind)
+                self.assertEqual(payload["config"]["host_bind"], host_bind)
+                self.assertEqual(payload["config"]["hosts"], ["::1"])
 
 
 if __name__ == "__main__":

@@ -102,5 +102,77 @@ class TestUdpRelayImpairment(unittest.TestCase):
             UdpRelay(loss_rate=1.5)
 
 
+def _ipv6_loopback_available() -> bool:
+    """探测本机 ::1 是否可绑定；系统禁用 IPv6 时返回 False。"""
+    try:
+        probe = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+    except OSError:
+        return False
+    try:
+        probe.bind(("::1", 0))
+    except OSError:
+        return False
+    finally:
+        probe.close()
+    return True
+
+
+def _ipv6_udp_socket(timeout: float = 1.0) -> socket.socket:
+    """建一个绑定 IPv6 回环随机口的 UDP socket。"""
+    sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+    sock.bind(("::1", 0))
+    sock.settimeout(timeout)
+    return sock
+
+
+@unittest.skipUnless(_ipv6_loopback_available(), "本机未启用 IPv6 回环")
+class TestUdpRelayIpv6(unittest.TestCase):
+    """UdpRelay 传入 host='::1' 时走 AF_INET6 双向转发与正常关闭。"""
+
+    def setUp(self) -> None:
+        self.sink = _ipv6_udp_socket()
+        self.agent = _ipv6_udp_socket()
+        self.relay: UdpRelay | None = None
+
+    def tearDown(self) -> None:
+        if self.relay is not None:
+            self.relay.close()
+        self.sink.close()
+        self.agent.close()
+
+    def test_forwards_both_directions_and_closes(self) -> None:
+        relay = UdpRelay(
+            listen_port=0,
+            target_port=int(self.sink.getsockname()[1]),
+            host="::1",
+        )
+        self.relay = relay
+        relay.start()
+        relay_addr = ("::1", relay.local_port)
+
+        self.agent.sendto(b"ping6", relay_addr)
+        data, _ = self.sink.recvfrom(4096)
+        self.assertEqual(data, b"ping6")
+        self.assertEqual(_wait_counter(relay, "forwarded_from_agent", 1), 1)
+        agent_addr = relay.agent_addr
+        self.assertIsNotNone(agent_addr)
+        self.assertEqual(agent_addr[0], "::1")
+
+        self.sink.sendto(b"pong6", relay_addr)
+        reply, _ = self.agent.recvfrom(4096)
+        self.assertEqual(reply, b"pong6")
+        self.assertEqual(_wait_counter(relay, "forwarded_to_agent", 1), 1)
+
+        relay.close()
+        self.relay = None
+        # close 可重复调用，socket 确实已关闭。
+        relay.close()
+        self.assertEqual(relay._sock.fileno(), -1)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
 if __name__ == "__main__":
     unittest.main()

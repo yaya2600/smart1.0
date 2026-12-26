@@ -74,12 +74,17 @@ class UdpRelay:
         jitter_ms: float = 0.0,
         loss_rate: float = 0.0,
         seed: int | None = None,
+        host: str = "127.0.0.1",
     ):
         # 先校验参数再建 socket，非法构造不能泄漏已绑定的端口。
         _validate_impairment(delay_ms, jitter_ms, loss_rate)
-        self._target = ("127.0.0.1", target_port)
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._sock.bind(("127.0.0.1", listen_port))
+        # 去掉调用方可能带的方括号：[::1] 与 ::1 都按裸地址交给 socket。
+        bare_host = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+        # 含冒号即 IPv6 字面量；IPv4 与主机名继续走 AF_INET，默认行为不变。
+        family = socket.AF_INET6 if ":" in bare_host else socket.AF_INET
+        self._target = (bare_host, target_port)
+        self._sock = socket.socket(family, socket.SOCK_DGRAM)
+        self._sock.bind((bare_host, listen_port))
         self._sock.setblocking(False)
         self._paused = threading.Event()
         self._stop = threading.Event()
@@ -191,6 +196,9 @@ class UdpRelay:
             return wait
 
     def _handle_datagram(self, data: bytes, addr: tuple[str, int]) -> None:
+        # IPv6 的 recvfrom 返回 4 元组 (host, port, flowinfo, scopeid)；
+        # 统一裁成 (host, port)，才能与 2 元组目标地址比较并原样发回。
+        addr = (addr[0], addr[1])
         with self._lock:
             if addr == self._target:
                 dest = self._agent_addr

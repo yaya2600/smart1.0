@@ -66,7 +66,14 @@ def resolve_specter_exe(repo_root) -> Path | None:
 
 
 def build_callback_url(host: str, port: int) -> str:
-    """拼 Specter 的 ``--callback-url``：HTTP + 主机 + 端口，不带路径。"""
+    """拼 Specter 的 ``--callback-url``：HTTP + 主机 + 端口，不带路径。
+
+    IPv6 字面量按 RFC 3986 必须带方括号（如 ``http://[::1]:19200``）；
+    调用方传裸 ``::1`` 时自动补，已带方括号则不重复包。IPv4 与主机名
+    不含冒号，原样输出。
+    """
+    if ":" in host and not (host.startswith("[") and host.endswith("]")):
+        host = f"[{host}]"
     return f"http://{host}:{port}"
 
 
