@@ -159,6 +159,7 @@ pub(super) fn establish_entry(
             idr_backoff_until_us: 0,
             session_key,
             last_rtt_probe_us: 0,
+            screen_lane_seen: true,
             kcp: None,
             kcp_outbox: Vec::new(),
         },
@@ -222,6 +223,10 @@ pub(super) async fn handle_datagram<S: ScreenSessionKeySource>(
         // 公网环境下源端口可能变化（NAT 重绑定），以最新地址为准。
         entry.peer = peer;
         entry.last_seen_us = now_us;
+        if !entry.screen_lane_seen {
+            entry.screen_lane_seen = true;
+            info!(%agent_id, %peer, "screen udp channel established");
+        }
         let actions = entry.channel.on_datagram(datagram, now_us);
         for action in actions {
             handle_action(entry, action, hub, now_us);
@@ -302,6 +307,7 @@ async fn handle_kcp_datagram<S: ScreenSessionKeySource>(
                 idr_backoff_until_us: 0,
                 session_key,
                 last_rtt_probe_us: 0,
+                screen_lane_seen: false,
                 kcp: None,
                 kcp_outbox: Vec::new(),
             },

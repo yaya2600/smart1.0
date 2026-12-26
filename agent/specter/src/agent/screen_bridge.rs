@@ -959,11 +959,15 @@ impl SpecterAgent {
         if self.screen_udp.is_some() {
             return true;
         }
-        let Some(udp) = self.try_open_screen_udp(&[]) else {
+        let Some(udp) = self.try_open_realtime_udp() else {
             return false;
         };
         info!("独立实时 UDP/KCP 通道已按需建立（未开启屏幕推流）");
         self.screen_udp = Some(udp);
+        if let Some(udp) = self.screen_udp.as_mut() {
+            // 发一条 KCP announce 让 core 立刻登记 peer，后续可下发 ControlWake。
+            let _ = udp.send_kcp_channel(super::kcp_channels::KCP_CHAN_RTT_PROBE, 0, &[0u8]);
+        }
         true
     }
 
@@ -1165,8 +1169,12 @@ impl SpecterAgent {
             .as_ref()
             .filter(|udp| requested_port == 0 || udp.peer_port() == requested_port)
             .is_some();
-        let opened_udp =
-            if reusable { self.screen_udp.take() } else { self.try_open_screen_udp(payload) };
+        let opened_udp = if reusable {
+            self.screen_udp.take()
+        } else {
+            let existing_kcp = self.screen_udp.take().and_then(|udp| udp.kcp_handle());
+            self.try_open_screen_udp(payload, existing_kcp)
+        };
         if let Some(udp) = opened_udp {
             match spawn_screen_worker(request_id, fps, max_height, monitor_index, udp) {
                 Ok(worker) => {
@@ -1204,7 +1212,7 @@ impl SpecterAgent {
                 // 只在真正开始推流后提升定时器精度，空闲轮询保持系统默认。
                 enable_high_resolution_timer();
                 // 再次尝试打开内联 UDP（若上面只是 spawn 失败仍可走 UDP）。
-                self.screen_udp = self.try_open_screen_udp(payload);
+                self.screen_udp = self.try_open_screen_udp(payload, None);
             }
             Err(error) => {
                 warn!(request_id, %error, "屏幕流启动失败（采集器/编码器不可用）");
@@ -1221,7 +1229,11 @@ impl SpecterAgent {
     /// 载荷格式见 `docs/SCREEN-STREAM-PROTOCOL.md` §10：动作字节之后是
     /// 端口（大端 2 字节）与可选主机名。解析失败按「没给端点」处理，
     /// 让配置值与回调 URL 主机名接管。
-    fn try_open_screen_udp(&self, payload: &[u8]) -> Option<super::screen_udp::ScreenUdpTransport> {
+    fn try_open_screen_udp(
+        &self,
+        payload: &[u8],
+        existing_kcp: Option<Arc<Mutex<KcpSession>>>,
+    ) -> Option<super::screen_udp::ScreenUdpTransport> {
         let session_key = match self.ecdh_session.as_ref() {
             Some(session) => session.session_key,
             None => {
@@ -1237,6 +1249,21 @@ impl SpecterAgent {
             &session_key,
             &self.config,
             endpoint,
+            true,
+            existing_kcp,
+        )
+    }
+
+    /// 建立不提前发屏幕保活的独立实时 UDP/KCP 通道。
+    fn try_open_realtime_udp(&self) -> Option<super::screen_udp::ScreenUdpTransport> {
+        let session_key = self.ecdh_session.as_ref()?.session_key;
+        super::screen_udp::ScreenUdpTransport::try_open(
+            self.agent_id,
+            &session_key,
+            &self.config,
+            (None, 0),
+            false,
+            None,
         )
     }
 

@@ -137,6 +137,8 @@ impl ScreenUdpTransport {
         session_key: &[u8; 32],
         config: &SpecterConfig,
         endpoint: (Option<String>, u16),
+        announce_screen: bool,
+        existing_kcp: Option<Arc<Mutex<KcpSession>>>,
     ) -> Option<Self> {
         // 第一步：定主机名。载荷里的值即使只有空白也当没给。
         let (payload_host, payload_port) = endpoint;
@@ -216,10 +218,13 @@ impl ScreenUdpTransport {
             }
         };
 
-        info!(peer = %peer, %host, port, "屏幕 UDP 传输已就绪");
+        info!(peer = %peer, %host, port, announce_screen, "屏幕 UDP 传输已就绪");
         // KCP 的连接号由会话密钥派生：两侧拿同一把 key 就得到同一个 conv，
-        // 不额外协商，也不会因为 agent 重启而串会话。
-        let kcp = Some(Arc::new(Mutex::new(KcpSession::from_session_id(agent_id, session_key))));
+        // 不额外协商，也不会因为 agent 重启而串会话。切换端点时复用旧会话，
+        // 避免 seq 从 0 重来被对端判成重复段。
+        let kcp = Some(existing_kcp.unwrap_or_else(|| {
+            Arc::new(Mutex::new(KcpSession::from_session_id(agent_id, session_key)))
+        }));
         let mut transport = Self {
             socket,
             peer,
@@ -233,13 +238,13 @@ impl ScreenUdpTransport {
             wake_requested: false,
         };
 
-        // 建链即发一次保活：屏幕帧可能几秒后才到（等关键帧、用户静止），
-        // 对端若在这段时间里按「无流量」判链路，回包会打到已失效的状态上。
-        // 主动打一拍能让双方的心跳计时从同一刻起步。
-        if let Err(error) = transport.channel.send_keepalive_now(transport.clock.now_us()) {
-            warn!(%error, "屏幕 UDP 建链保活入队失败");
+        // 真实推流才立即发屏幕保活；独立 KCP 通道先静默，由 KCP announce 注册 peer。
+        if announce_screen {
+            if let Err(error) = transport.channel.send_keepalive_now(transport.clock.now_us()) {
+                warn!(%error, "屏幕 UDP 建链保活入队失败");
+            }
+            transport.flush_screen_outbox();
         }
-        transport.flush_screen_outbox();
         Some(transport)
     }
 
@@ -440,6 +445,11 @@ impl ScreenUdpTransport {
             .as_ref()
             .and_then(|slot| slot.lock().ok())
             .is_some_and(|session| session.sender.in_flight() > 0)
+    }
+
+    /// 取共享 KCP 会话句柄（切换 UDP 端点时跨传输复用）。
+    pub(super) fn kcp_handle(&self) -> Option<Arc<Mutex<KcpSession>>> {
+        self.kcp.clone()
     }
 
     /// 取走并清除 ControlWake 标记。
@@ -835,6 +845,8 @@ mod tests {
             &[0x5A; 32],
             &config,
             (Some("::1".to_owned()), port),
+            true,
+            None,
         )
         .expect("IPv6 screen UDP transport should open");
         assert!(transport.peer.is_ipv6());

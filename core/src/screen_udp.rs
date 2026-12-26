@@ -216,6 +216,8 @@ struct AgentUdpEntry {
     session_key: Vec<u8>,
     /// 上一次向该 agent 发送静默 RTT 探针的单调微秒时刻；0 表示尚未发送。
     last_rtt_probe_us: u64,
+    /// 是否已收到过该 agent 的屏幕 lane 数据报；KCP 冷启动条目初始为 false。
+    screen_lane_seen: bool,
     /// 该 agent 的 KCP 可靠流会话；收到第一个 KCP 段或首个下行消息后按需创建。
     ///
     /// `None` 表示这条 agent 目前只跑屏幕 lane。KCP 段头里没有 `agent_id`，
@@ -514,6 +516,7 @@ mod tests {
             idr_backoff_until_us: 0,
             session_key: TEST_KEY.to_vec(),
             last_rtt_probe_us: 0,
+            screen_lane_seen: true,
             kcp: None,
             kcp_outbox: Vec::new(),
         }
