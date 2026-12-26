@@ -710,7 +710,9 @@ def render_markdown(result: dict[str, object]) -> str:
     lines: list[str] = ["# SmartLink 屏幕 UDP M1 验收报告", "", "## 运行信息", ""]
     lines += ["| 项 | 值 |", "| --- | --- |"]
     lines.append(f"| 生成时间 | `{escape_markdown(meta.get('generated_at'))}` |")
-    lines.append(f"| 模式 | `{escape_markdown(meta.get('mode'))}` |")
+    lines.append(f"| 模式 | `{escape_markdown(meta.get('mode') or '')}` |")
+    if meta.get("command"):
+        lines.append(f"| 执行命令 | `{escape_markdown(meta.get('command'))}` |")
     lines.append(f"| SmartLink 日志 | `{escape_markdown(meta.get('teamserver_log'))}` |")
     agent = meta.get("agent_id") or "（未过滤，统计全部 agent）"
     lines.append(f"| agent id | `{escape_markdown(agent)}` |")
@@ -718,6 +720,10 @@ def render_markdown(result: dict[str, object]) -> str:
         lines.append(f"| profile | `{escape_markdown(meta.get('profile'))}` |")
     if meta.get("duration_seconds") is not None:
         lines.append(f"| 验收时长 | {format_number(meta.get('duration_seconds'))} 秒 |")
+    if meta.get("actual_duration_seconds") is not None:
+        lines.append(
+            f"| 实际观测时长 | {format_number(meta.get('actual_duration_seconds'))} 秒 |"
+        )
     if meta.get("width") is not None:
         lines.append(
             "| 分辨率 / 帧率 | "

@@ -1,6 +1,7 @@
 # SmartLink 屏幕 UDP M1 验收操作手册
 
-对应脚本：`automatic-test/screen_udp_acceptance.py`
+对应脚本：`automatic-test/screen_udp_acceptance.py`（手工版编排与日志解析）
+自动版本：`automatic-test/m1_acceptance.py`（自动拉起 SmartLink + Specter，通过本机 UDP 中继注入 200ms RTT + 3% 丢包并归档 `stats.md`，详见 `SOAK-AND-M1.md`；场景 41）
 
 ---
 
@@ -35,6 +36,9 @@ M1 验收目标：在 **200ms RTT + 3% 丢包** 的链路条件下，1080p30 屏
 > 20 秒损伤链路（单方向 100ms ± 20ms、3% 丢包，约 200ms RTT）与 10 秒断链恢复；
 > `--scenario 38` 通过 WebView2 CDP 打开真实屏幕页，校验 WebCodecs 解码、WebGL 绘制、
 > BT.709 limited 色彩空间、首帧耗时、截图与 30 秒管线保温后的二次打开延迟。
+> 10 分钟自动 M1 验收：`python automatic-test/m1_acceptance.py --duration-minutes 10`
+> （或 `python automatic-test/test.py --scenario 41 --skip-unit`），产物归档到
+> `automatic-test/runs/m1-acceptance-<时间戳>/stats.md`（含资源趋势与帧汇补充指标）。
 
 ---
 

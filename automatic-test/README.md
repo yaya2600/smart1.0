@@ -11,8 +11,10 @@
 ```
 automatic-test/
   test.py                     # 主入口：--unit / --scenario / --dry-run / --app-path
+  soak_test.py                # 30 分钟长跑衰老压测入口（--duration-minutes，默认 30）
+  m1_acceptance.py            # 10 分钟 M1 损伤链路自动验收入口（默认 10 分钟）
   check_known_failures.py     # 校验 KNOWN_FAILURES.md 里 bead 的当前状态
-  screen_udp_acceptance.py    # 屏幕 UDP M1 验收编排与日志判定
+  screen_udp_acceptance.py    # 手工版屏幕 UDP M1 验收编排与日志判定
   ui-smoke/                   # 真点界面的 UI 冒烟：launch.py 起壳 + ui-smoke-cdp.mjs 点断言
   requirements.txt            # 运行时前置清单（纯标准库，无 pip 依赖）
   config/
@@ -29,11 +31,18 @@ automatic-test/
     37_screen_udp_recover.py  # 屏幕 UDP 出帧 + 200ms RTT/3% 丢包损伤 + 10s 断链恢复（自带动态桌面窗口）
     38_screen_webview.py      # 真实 WebView 屏幕页：WebCodecs/WebGL + 保温二次打开
     39_screen_udp_ipv6.py     # 纯 IPv6 回连 + 屏幕 UDP 出帧（[::1] 回环 + IPv6 中继）
+    40_screen_soak.py         # 30 分钟长跑衰老压测（LONG_RUNNING：不随 all 自动执行）
+    41_m1_impairment_acceptance.py  # 10 分钟 M1 损伤链路自动验收（LONG_RUNNING）
   lib/
     __init__.py
     agent_checkin.py          # 等待 agent 回连
     app_boot.py               # 单 exe 启停与 profile 注入
     app_resource_monitor.py   # 单 exe CPU / RSS 采样
+    soak_monitor.py           # 长跑参数校验、Windows 句柄/GDI/USER 采样、SQLite 体积、CSV
+    soak_report.py            # 长跑趋势分析（阈值 + 单调上涨）与 Markdown/JSON 报告
+    screen_session.py         # 场景 40/41 复用的屏幕会话启动 / 回连 / 清理夹具
+    screen_view_control.py    # WebView2 CDP 打开/关闭/探测屏幕视图（长跑周期开关）
+    m1_acceptance.py          # M1 自动验收参数、帧汇补充指标与 stats.md 资源章节
     config.py                 # env.toml / targets.toml schema 校验
     deploy.py                 # SSH / SCP helpers（Linux + Windows）
     failure_diagnostics.py    # 失败时收集日志与端口快照（latest 支持 symlink/junction）
@@ -48,6 +57,7 @@ automatic-test/
     AGENT_TEST_PROMPT.md      # AI-agent 驱动测试的提示词
   KNOWN_FAILURES.md           # 已知失败速查（先查这里，再排查）
   SCREEN-UDP-ACCEPTANCE.md    # 屏幕 UDP 验收操作手册
+  SOAK-AND-M1.md              # 30 分钟长跑衰老压测与 10 分钟 M1 自动验收操作说明
 ```
 
 ## Running
@@ -72,12 +82,24 @@ python test.py --scenario 30 31 --app-path D:\claude\smart1.0\target\release\Sma
 
 # 走自动回归配置（SmartLink :40156，listener 191xx）
 python test.py --config-dir config-autotest --scenario all
+
+# 30 分钟长跑衰老压测（默认 30 分钟；参数与报告说明见 SOAK-AND-M1.md）
+python soak_test.py --duration-minutes 30 --out runs/soak-20261226
+
+# 10 分钟 M1 损伤链路自动验收（200ms RTT + 3% 丢包，自动归档 stats.md）
+python m1_acceptance.py --duration-minutes 10 --out runs/m1-20261226
+
+# 参数自检（不启动进程）
+python soak_test.py --dry-run
+python m1_acceptance.py --dry-run
 ```
 
 - `--scenario` 接受两位场景号或 `all`；`--config-dir` 默认 `automatic-test/config/`。
+- 场景 40（30 分钟长跑）与 41（10 分钟 M1 验收）标记 `LONG_RUNNING=True`，不会随
+  `--scenario all` 自动执行；请显式 `--scenario 40/41` 或用 `soak_test.py` / `m1_acceptance.py`。
 - 场景开跑前会先执行 `tests/` 单元测试；`--skip-unit` 可跳过。
 - `--unit` 不要求 `env.toml` / `targets.toml` 存在。
-- 当前单元测试基线：**509 passed**（2026-12）。
+- 当前单元测试基线：**590 passed**（2026-12；其中本批长跑 / M1 新增 69 条）。
 
 ## 配置与前置
 
