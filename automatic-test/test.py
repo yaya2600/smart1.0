@@ -389,13 +389,23 @@ def _scenario_windows_required(path: Path) -> bool:
 
     Loads only the module-level attributes — does not call ``run()``.
     """
+    return _scenario_module_flag(path, "WINDOWS_REQUIRED")
+
+
+def _scenario_module_flag(path: Path, attr: str) -> bool:
+    """读取场景模块的布尔属性（默认 False）；加载失败按 False 处理。"""
     spec = importlib.util.spec_from_file_location(path.stem, path)
     mod = importlib.util.module_from_spec(spec)
     try:
         spec.loader.exec_module(mod)
     except Exception:
         return False
-    return bool(getattr(mod, "WINDOWS_REQUIRED", False))
+    return bool(getattr(mod, attr, False))
+
+
+def _scenario_long_running(path: Path) -> bool:
+    """长跑场景（LONG_RUNNING=True）需显式 --scenario 指定，不随 all 自动执行。"""
+    return _scenario_module_flag(path, "LONG_RUNNING")
 
 
 # ── Runner ───────────────────────────────────────────────────────────────────
@@ -1043,7 +1053,21 @@ def main():
         sys.exit(1)
 
     if "all" in args.scenario:
-        selected = list(all_scenarios.items())
+        # 长跑场景（如 40/41）单次耗时 10–30 分钟，不随 all 自动执行；
+        # 需要时显式 --scenario 40 / 41 或走 soak_test.py / m1_acceptance.py。
+        long_running_ids = {
+            sid for sid, path in all_scenarios.items() if _scenario_long_running(path)
+        }
+        selected = [
+            (sid, path)
+            for sid, path in all_scenarios.items()
+            if sid not in long_running_ids
+        ]
+        if long_running_ids and not ctx.dry_run:
+            print(
+                "[INFO] 长跑场景不随 --scenario all 执行，需显式指定："
+                + ", ".join(sorted(long_running_ids))
+            )
     else:
         selected = []
         for sid in args.scenario:
