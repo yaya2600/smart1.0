@@ -1,4 +1,3 @@
-mod ack;
 mod callback;
 mod init;
 mod parser;
@@ -15,6 +14,17 @@ use zeroize::Zeroizing;
 
 use super::INIT_EXT_MONOTONIC_CTR;
 use crate::{AgentRegistry, Database};
+
+/// 测试用初始化确认：按当前 CTR 偏移加密 agent_id，并推进偏移。
+async fn build_init_ack(
+    registry: &AgentRegistry,
+    agent_id: u32,
+) -> Result<Vec<u8>, crate::demon::DemonParserError> {
+    registry
+        .encrypt_for_agent(agent_id, &agent_id.to_le_bytes())
+        .await
+        .map_err(|error| crate::demon::DemonParserError::Registry(error))
+}
 
 /// Generate a non-degenerate test key from a seed byte.
 /// Each byte differs, so no repeating-pattern check will flag it.

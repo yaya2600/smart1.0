@@ -8,7 +8,6 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use red_cell_common::crypto::ecdh::ListenerKeypair;
-use red_cell_common::demon::ArchonEnvelope;
 use red_cell_common::wire::{NativeCommand, NativeDirection, seal_frame};
 
 use smartlink_core::AgentRegistry;
@@ -96,33 +95,5 @@ async fn undecodable_long_packet_for_unknown_session_is_rejected() {
     assert!(
         matches!(result, Ok(EcdhOutcome::HandledReject)),
         "无会话归属且解不开注册的包必须拒绝；实际: {result:?}"
-    );
-}
-
-/// 回归护栏：合法的 Archon 信封必须继续返回 `NotEcdh`，不能被「未知会话」
-/// 判断误伤——否则所有 Archon 代理都会收到假的 404。
-#[tokio::test]
-async fn archon_envelope_still_falls_through() {
-    let (db, registry, events, dispatcher, keypair) = fixture().await;
-    let envelope = ArchonEnvelope::new(0x0BAD_F00D, 0xCAFE_BABE, vec![0x11_u8; 80])
-        .expect("build archon envelope");
-    let body = envelope.to_bytes();
-    assert!(body.len() >= 68, "测试前提：信封长度需超过注册包下限");
-
-    let result = process_ecdh_packet(
-        "test-listener",
-        Some(&keypair),
-        &registry,
-        &db,
-        &events,
-        &dispatcher,
-        &body,
-        test_ip(),
-    )
-    .await;
-
-    assert!(
-        matches!(result, Ok(EcdhOutcome::NotEcdh)),
-        "Archon 信封必须继续走 Demon 通道；实际: {result:?}"
     );
 }

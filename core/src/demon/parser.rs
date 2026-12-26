@@ -2,13 +2,12 @@
 
 use std::borrow::Cow;
 
-use red_cell_common::demon::{ArchonEnvelope, DemonCommand, DemonEnvelope, DemonHeader};
+use red_cell_common::demon::{DemonCommand, DemonEnvelope};
 use subtle::ConstantTimeEq;
 use time::OffsetDateTime;
 use tracing::{info, warn};
 use zeroize::Zeroizing;
 
-use super::ack::lift_crypto_encoding_error;
 use super::callback::{parse_batched_callback_packages, parse_callback_packages, read_u32_be};
 use super::init::parse_init_agent;
 use super::{DemonInitSecretConfig, DemonParserError, ParsedDemonInit, ParsedDemonPacket};
@@ -23,12 +22,6 @@ pub struct DemonPacketParser {
     /// See [`DemonInitSecretConfig`] for the three modes.  When `None`, raw
     /// agent keys are stored directly.
     init_secret_config: DemonInitSecretConfig,
-    /// Whether this parser handles legacy header layout (true) or Archon (false) agents.
-    ///
-    /// `true` — header layout: `size(4) | magic=0xDEADBEEF(4) | agent_id(4)`.
-    /// `false` — Archon header layout: `size(4) | agent_id(4) | magic=random(4)`;
-    ///   per-agent magic is validated against the value stored at first check-in.
-    legacy_mode: bool,
 }
 
 impl DemonPacketParser {
@@ -37,7 +30,7 @@ impl DemonPacketParser {
     /// 非单调 CTR 的旧版 Demon 注册包一律拒绝，不再提供降级开关。
     #[must_use]
     pub fn new(registry: AgentRegistry) -> Self {
-        Self { registry, init_secret_config: DemonInitSecretConfig::None, legacy_mode: true }
+        Self { registry, init_secret_config: DemonInitSecretConfig::None }
     }
 
     /// Create a packet parser with unversioned HKDF-based session key derivation.
@@ -54,7 +47,7 @@ impl DemonPacketParser {
             Some(s) => DemonInitSecretConfig::Unversioned(Zeroizing::new(s)),
             None => DemonInitSecretConfig::None,
         };
-        Self { registry, init_secret_config: config, legacy_mode: true }
+        Self { registry, init_secret_config: config }
     }
 
     /// Create a packet parser from an already-constructed [`DemonInitSecretConfig`].
@@ -64,7 +57,7 @@ impl DemonPacketParser {
     /// [`with_init_secrets`](Self::with_init_secrets) for explicit configuration.
     #[must_use]
     pub fn with_init_secret_config(registry: AgentRegistry, config: DemonInitSecretConfig) -> Self {
-        Self { registry, init_secret_config: config, legacy_mode: true }
+        Self { registry, init_secret_config: config }
     }
 
     /// Create a packet parser with versioned HKDF-based session key derivation.
@@ -84,18 +77,7 @@ impl DemonPacketParser {
                 secrets.into_iter().map(|(v, s)| (v, Zeroizing::new(s))).collect(),
             )
         };
-        Self { registry, init_secret_config: config, legacy_mode: true }
-    }
-
-    /// Set the listener mode for this parser.
-    ///
-    /// `true` — legacy Demon mode: header layout `size|magic=0xDEADBEEF|agent_id`.
-    /// `false` — Archon mode: header layout `size|agent_id|magic=random`; per-agent
-    ///   magic is validated on every callback before AES decryption.
-    #[must_use]
-    pub fn with_legacy_mode(mut self, legacy: bool) -> Self {
-        self.legacy_mode = legacy;
-        self
+        Self { registry, init_secret_config: config }
     }
 
     /// Parse an incoming Demon request and update the registry for newly registered agents.
@@ -135,21 +117,8 @@ impl DemonPacketParser {
         listener_name: &str,
         now: OffsetDateTime,
     ) -> Result<ParsedDemonPacket, DemonParserError> {
-        // For non-legacy (Archon) listeners, the header field order differs from Demon.
-        // Parse using ArchonEnvelope and synthesise a DemonHeader so the rest of the
-        // pipeline can remain header-format agnostic.
-        let (envelope, archon_magic_from_packet) = if self.legacy_mode {
-            (DemonEnvelope::from_bytes(bytes)?, None)
-        } else {
-            let archon = ArchonEnvelope::from_bytes(bytes)?;
-            let header = DemonHeader::from_raw(
-                archon.header.size,
-                archon.header.magic,
-                archon.header.agent_id,
-            );
-            let env = DemonEnvelope { header, payload: archon.payload };
-            (env, Some(archon.header.magic))
-        };
+        // SMB pivot 子代理仍走经典 Demon 信封（size | magic | agent_id）。
+        let envelope = DemonEnvelope::from_bytes(bytes)?;
         let mut offset = 0_usize;
         let command_id = read_u32_be(&envelope.payload, &mut offset, "top-level command id")?;
         let request_id = read_u32_be(&envelope.payload, &mut offset, "top-level request id")?;
@@ -168,16 +137,13 @@ impl DemonPacketParser {
             }
 
             if let Some(existing) = self.registry.get(envelope.header.agent_id).await {
-                let (mut agent, legacy_ctr, seq_protected) = parse_init_agent(
+                let (agent, legacy_ctr, seq_protected) = parse_init_agent(
                     envelope.header.agent_id,
                     remaining,
                     &external_ip,
                     now,
                     &self.init_secret_config,
                 )?;
-                // Stamp the per-build Archon magic into the agent record on re-init.
-                agent.archon_magic = archon_magic_from_packet;
-
                 // Guard against key-rotation hijack.
                 let keys_match = existing.encryption.aes_key.ct_eq(&agent.encryption.aes_key)
                     & existing.encryption.aes_iv.ct_eq(&agent.encryption.aes_iv);
@@ -217,16 +183,13 @@ impl DemonPacketParser {
                 })));
             }
 
-            let (mut agent, legacy_ctr, seq_protected) = parse_init_agent(
+            let (agent, legacy_ctr, seq_protected) = parse_init_agent(
                 envelope.header.agent_id,
                 remaining,
                 &external_ip,
                 now,
                 &self.init_secret_config,
             )?;
-            // Stamp the per-build Archon magic into the agent record on first registration.
-            agent.archon_magic = archon_magic_from_packet;
-
             if legacy_ctr {
                 warn!(
                     agent_id = format_args!("0x{:08X}", envelope.header.agent_id),
@@ -244,40 +207,6 @@ impl DemonPacketParser {
                 request_id,
                 agent,
             })));
-        }
-
-        // Archon only: validate per-agent magic before AES decryption.
-        // This rejects packets whose magic doesn't match the value stored at first check-in,
-        // preventing an attacker from probing the CTR keystream with crafted ciphertext.
-        if let Some(packet_magic) = archon_magic_from_packet {
-            let agent_id = envelope.header.agent_id;
-            match self.registry.get(agent_id).await {
-                Some(record) => match record.archon_magic {
-                    Some(expected) if expected == packet_magic => {}
-                    Some(_) => {
-                        warn!(
-                            agent_id = format_args!("0x{agent_id:08X}"),
-                            listener_name,
-                            packet_magic = format_args!("0x{packet_magic:08X}"),
-                            "rejecting Archon callback: magic mismatch"
-                        );
-                        return Err(DemonParserError::ArchonMagicMismatch {
-                            agent_id,
-                            actual: packet_magic,
-                        });
-                    }
-                    None => {
-                        warn!(
-                            agent_id = format_args!("0x{agent_id:08X}"),
-                            listener_name, "rejecting Archon callback: no archon_magic on file"
-                        );
-                        return Err(DemonParserError::ArchonMagicNotOnFile { agent_id });
-                    }
-                },
-                None => {
-                    // Unknown agent — fall through; the registry lookup later will handle it.
-                }
-            }
         }
 
         // Decrypt without advancing the CTR offset first.  AES-CTR has no authentication tag, so
@@ -366,5 +295,18 @@ impl DemonPacketParser {
         self.registry.advance_ctr_for_agent(agent_id, remaining.len()).await?;
 
         Ok(ParsedDemonPacket::Callback { header: envelope.header, packages })
+    }
+}
+
+/// Lift [`TeamserverError::InvalidPersistedValue`] for AES key/IV fields into the
+/// more specific [`DemonParserError::InvalidStoredCryptoEncoding`] variant.
+fn lift_crypto_encoding_error(agent_id: u32, error: TeamserverError) -> DemonParserError {
+    match error {
+        TeamserverError::InvalidPersistedValue { field, message }
+            if field == "aes_key" || field == "aes_iv" =>
+        {
+            DemonParserError::InvalidStoredCryptoEncoding { agent_id, field, message }
+        }
+        other => DemonParserError::Registry(other),
     }
 }

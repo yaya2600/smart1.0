@@ -1,4 +1,4 @@
-//! Linux host metadata helpers for Demon-compatible [`AgentMetadata`](crate::protocol::AgentMetadata) collection.
+//! Linux host metadata helpers for [`AgentMetadata`](crate::protocol::AgentMetadata) collection.
 
 use std::fs;
 use std::path::PathBuf;

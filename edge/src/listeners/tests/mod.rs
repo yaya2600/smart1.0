@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::{ListenerManager, ListenerManagerError, ListenerStatus, ListenerSummary};
 use red_cell_common::AgentEncryptionInfo;
 use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH, encrypt_agent_data};
-use red_cell_common::demon::{ArchonEnvelope, DemonCommand, DemonEnvelope};
+use red_cell_common::demon::{DemonCommand, DemonEnvelope};
 use red_cell_common::operator::ListenerInfo;
 use red_cell_common::{HttpListenerConfig, ListenerConfig, ListenerProtocol};
 use reqwest::Client;
@@ -22,10 +22,6 @@ use smartlink_core::SocketRelayManager;
 use smartlink_core::database::PersistedListenerState;
 use tokio::time::sleep;
 use zeroize::Zeroizing;
-
-/// 测试用 Archon 每构建随机魔数；所有 HTTP 监听器现强制 Archon 头部布局
-/// （size | agent_id | magic），init / callback / reconnect 必须使用同一个魔数。
-const TEST_ARCHON_MAGIC: u32 = 0xA5A5_5A5A;
 
 /// Generate a non-degenerate test key from a seed byte.
 fn test_key(seed: u8) -> [u8; AGENT_KEY_LENGTH] {
@@ -270,9 +266,9 @@ fn valid_demon_request_body(agent_id: u32) -> Vec<u8> {
     ]
     .concat();
 
-    ArchonEnvelope::new(agent_id, TEST_ARCHON_MAGIC, payload)
+    DemonEnvelope::new(agent_id, payload)
         .unwrap_or_else(|error| {
-            panic!("failed to build valid archon request body: {error}");
+            panic!("failed to build demon request body: {error}");
         })
         .to_bytes()
 }
@@ -314,7 +310,7 @@ fn sample_agent_info(
         working_hours: Some(0b101010),
         first_call_in: "2026-03-09T19:00:00Z".to_owned(),
         last_call_in: "2026-03-09T19:01:00Z".to_owned(),
-        archon_magic: Some(TEST_ARCHON_MAGIC),
+        archon_magic: None,
     }
 }
 
@@ -369,8 +365,8 @@ fn valid_demon_init_body(
     iv: [u8; AGENT_IV_LENGTH],
 ) -> Vec<u8> {
     let payload = demon_init_payload(agent_id, key, iv);
-    ArchonEnvelope::new(agent_id, TEST_ARCHON_MAGIC, payload)
-        .unwrap_or_else(|error| panic!("failed to build archon init request body: {error}"))
+    DemonEnvelope::new(agent_id, payload)
+        .unwrap_or_else(|error| panic!("failed to build demon init request body: {error}"))
         .to_bytes()
 }
 
@@ -447,8 +443,8 @@ fn valid_demon_multi_callback_body(
         [first.0.to_be_bytes().as_slice(), first.1.to_be_bytes().as_slice(), encrypted.as_slice()]
             .concat();
 
-    ArchonEnvelope::new(agent_id, TEST_ARCHON_MAGIC, payload)
-        .unwrap_or_else(|error| panic!("failed to build archon callback request body: {error}"))
+    DemonEnvelope::new(agent_id, payload)
+        .unwrap_or_else(|error| panic!("failed to build demon callback request body: {error}"))
         .to_bytes()
 }
 

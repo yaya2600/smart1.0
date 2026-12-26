@@ -385,7 +385,7 @@ async fn phantom_ecdh_session_packet_produces_size_mismatch_in_demon_decoder() {
 
     let db = Database::connect_in_memory().await.expect("in-memory DB");
     let registry = AgentRegistry::new(db);
-    let parser = DemonPacketParser::new(registry).with_legacy_mode(false);
+    let parser = DemonPacketParser::new(registry);
 
     let err = parser
         .parse_for_listener(&packet, "127.0.0.1", "test-listener")
@@ -393,10 +393,9 @@ async fn phantom_ecdh_session_packet_produces_size_mismatch_in_demon_decoder() {
         .expect_err("Native v3 session packet must fail when it reaches the legacy Demon decoder");
 
     match err {
-        DemonParserError::Protocol(DemonProtocolError::SizeMismatch { declared, actual }) => {
-            assert_eq!(declared, 0x0300_0100, "header[0..4] read as big-endian size");
-            assert_eq!(actual, 109, "actual size must be packet.len()-4 = 113-4");
+        DemonParserError::Protocol(DemonProtocolError::InvalidMagic { .. }) => {}
+        other => {
+            panic!("expected DemonParserError InvalidMagic for Native v3 frame, got: {other:?}")
         }
-        other => panic!("expected DemonParserError SizeMismatch, got: {other:?}"),
     }
 }

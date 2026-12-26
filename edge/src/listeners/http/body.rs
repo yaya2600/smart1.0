@@ -284,20 +284,9 @@ mod tests {
     use red_cell_common::crypto::ecdh::{
         ECDH_REG_MIN_LEN, ListenerKeypair, build_registration_packet_from_parts,
     };
-    use red_cell_common::demon::{ArchonEnvelope, DemonCommand};
 
     use super::*;
     use smartlink_core::MAX_AGENT_MESSAGE_LEN;
-
-    /// Build a minimal DEMON_INIT payload (command_id + request_id + 1 extra byte).
-    fn demon_init_payload() -> Vec<u8> {
-        let command_id: u32 = u32::from(DemonCommand::DemonInit);
-        let mut p = Vec::with_capacity(9);
-        p.extend_from_slice(&command_id.to_be_bytes());
-        p.extend_from_slice(&0_u32.to_be_bytes()); // request_id
-        p.push(0xFF); // non-empty → Init (not Reconnect)
-        p
-    }
 
     // ── collect_body_with_magic_precheck — DEADBEEF collision regression ───
 
@@ -313,17 +302,6 @@ mod tests {
         header[4..8].copy_from_slice(&agent_id.to_le_bytes());
         header[8..16].copy_from_slice(&1u64.to_le_bytes());
         header
-    }
-
-    /// Archon packet whose agent_id == 0xDEADBEEF must NOT be rejected by the precheck.
-    #[tokio::test]
-    async fn archon_agent_id_deadbeef_passes_precheck() {
-        let envelope = ArchonEnvelope::new(0xDEAD_BEEF, 0xCAFE_BABE, demon_init_payload()).unwrap();
-        let raw = envelope.to_bytes();
-        assert_eq!(&raw[4..8], &0xDEAD_BEEFu32.to_be_bytes());
-
-        let result = collect_body_with_magic_precheck(make_body(raw), usize::MAX, None).await;
-        assert!(result.is_some(), "Archon packet with agent_id=0xDEADBEEF must pass the precheck");
     }
 
     /// ECDH packet whose connection_id bytes equal 0xDEADBEEF must pass the precheck.

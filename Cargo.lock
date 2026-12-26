@@ -4439,7 +4439,6 @@ dependencies = [
  "reqwest 0.12.28",
  "rustls",
  "scopeguard",
- "smartlink-core",
  "tempfile",
  "thiserror 2.0.21",
  "time",

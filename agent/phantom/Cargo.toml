@@ -51,6 +51,3 @@ scopeguard = "1"
 # filesystem / persist 单测需要临时目录。
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
-# 集成测试在内存库上直接跑 core 的 DEMON_INIT 解析链路（版本化 InitSecrets）。
-smartlink-core = { path = "../../core" }
-red-cell-common = { path = "../../common" }

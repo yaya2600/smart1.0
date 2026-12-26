@@ -5,13 +5,13 @@ use red_cell_common::demon::{DemonCommand, DemonEnvelope, DemonProtocolError};
 use time::macros::datetime;
 
 use super::{
-    agent_with_raw_crypto, build_callback_packet, build_init_packet,
+    agent_with_raw_crypto, build_callback_packet, build_init_ack, build_init_packet,
     build_init_packet_with_ext_flags, temp_db_path, test_iv, test_key, test_registry, u32_be,
 };
 use crate::demon::callback::{parse_batched_callback_packages, parse_callback_packages};
 use crate::demon::{
     DemonCallbackPackage, DemonPacketParser, DemonParserError, INIT_EXT_MONOTONIC_CTR,
-    INIT_EXT_SEQ_PROTECTED, ParsedDemonPacket, build_init_ack,
+    INIT_EXT_SEQ_PROTECTED, ParsedDemonPacket,
 };
 use crate::{AgentRegistry, Database};
 

@@ -13,6 +13,11 @@ use crate::error::PhantomError;
 impl PhantomAgent {
     /// Run the main callback loop until exit conditions are met.
     pub async fn run(&mut self) -> Result<(), PhantomError> {
+        if self.config.listener_pub_key.is_none() {
+            return Err(PhantomError::InvalidConfig(
+                "listener_pub_key required for Native Wire v3",
+            ));
+        }
         if self.kill_date_elapsed() {
             warn!("phantom kill date already reached at startup; exiting");
             return Ok(());
