@@ -4,6 +4,14 @@
 > 范围：主控单进程（`SmartLink.exe` = `master` + `app` + `core` + `edge` + `common` + `ai-core`）、前端（`master/src`）、三端自研可控 Agent（`Archon` / `Specter` / `Phantom`）与自动化回归（`automatic-test`）。  
 > 前提：**`agent/demon/` 已物理删除（83 文件 / 1.5 MB），全仓不再考虑任何 Havoc Demon 协议、构建、配置或前端兼容。**
 
+> **执行进度（2026-12-26）**
+> - ✅ Phase 0：有界通道、AI 单通道合批、AiPanel 懒加载、Cargo 精简
+> - ✅ Phase 1：统一 `ring` 去 `aws-lc-rs`、拔 `utoipa`/`axum/ws`/`flate2`、去 `corpus` 生产、清 dead Tauri 命令、payload_builder 移除 Demon 仅留 Archon
+> - ✅ Phase 2（核心项）：DXGI 零帧看门狗、SQLite 历史表滚动裁剪、停机构建取消树、Specter 残留单测修复、KCP 判死前 flush
+> - ✅ Phase 4 前置：IPv6 harness 支持 + 场景 39 纯 `[::1]` 回连/屏幕 UDP（DXGI 与 WGC 均 PASS）
+> - ✅ Phase 5 部分：深色主题与设置页切换、icons.tsx 未用图标清理
+> - ⏳ 剩余：Phase 3（伪 REST 强类型化、拆 `core` 巨石）、Phase 4（Native v3 AEAD/去 legacy CTR、KCP 与屏幕解耦、Specter 句柄 RAII、Phantom 屏幕流对齐）、Phase 5（FileBrowser/SftpBrowser 合并、CSS 收口、30 分钟长跑 + 10 分钟 M1 验收）、release 重编
+
 ---
 
 ## 0. 目标与设计原则
