@@ -7,10 +7,10 @@ use super::hex_short;
 
 /// Minimum bytes for a valid registration packet.
 pub const ECDH_REG_MIN_LEN: usize = 32 + 12 + 8 + 16;
-/// Minimum bytes for a valid session packet.
-pub const ECDH_SESSION_MIN_LEN: usize = 16 + 12 + 1 + 16;
-/// Minimum bytes for a valid session response (`[nonce: 12] | [ciphertext] | [tag: 16]`).
-pub const ECDH_SESSION_RESP_MIN_LEN: usize = 12 + 16;
+/// Minimum bytes for a valid Native Wire v3 session frame（空载荷：16 字节头 + 16 字节标签）。
+pub const ECDH_SESSION_MIN_LEN: usize = crate::wire::NATIVE_MIN_FRAME_LEN;
+/// Minimum bytes for a valid Native Wire v3 session response（同帧最小长度）。
+pub const ECDH_SESSION_RESP_MIN_LEN: usize = crate::wire::NATIVE_MIN_FRAME_LEN;
 /// Minimum bytes for a valid registration response
 /// (`[connection_id: 16] | [nonce: 12] | [agent_id: 4] | [tag: 16]`).
 pub const ECDH_REG_RESP_MIN_LEN: usize = 16 + 12 + 4 + 16;
@@ -45,6 +45,10 @@ pub enum EcdhError {
     Base64(String),
     #[error("invalid key length: expected 32 bytes")]
     InvalidKeyLength,
+    #[error("native wire error: {0}")]
+    Wire(#[from] crate::wire::NativeWireError),
+    #[error("unexpected session frame direction/command/agent/seq")]
+    UnexpectedResponse,
 }
 
 /// Live ECDH session after a successful registration handshake.

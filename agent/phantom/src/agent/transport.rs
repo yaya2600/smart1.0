@@ -103,16 +103,13 @@ impl PhantomAgent {
             .map(|s| (s.connection_id, s.session_key, s.agent_id))?;
         let msg_bytes = DemonMessage::new(packages).to_bytes()?;
 
-        // seq_num(8 LE) | DemonMessage — server rejects packets with seq ≤ last seen.
+        // Native Wire v3 把 seq 放在 16 字节明文头里，内层载荷只保留 package 流。
         let seq = self.callback_seq;
-        let mut payload = Vec::with_capacity(8 + msg_bytes.len());
-        payload.extend_from_slice(&seq.to_le_bytes());
-        payload.extend_from_slice(&msg_bytes);
-
         let result = send_session_packet(
             &self.transport,
             &crate::ecdh::EcdhSession { connection_id, session_key, agent_id },
-            &payload,
+            seq,
+            &msg_bytes,
         )
         .await;
 

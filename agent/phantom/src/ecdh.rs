@@ -50,9 +50,10 @@ pub async fn perform_registration(
 pub async fn send_session_packet(
     transport: &HttpTransport,
     session: &EcdhSession,
+    seq: u64,
     payload: &[u8],
 ) -> Result<Vec<u8>, PhantomError> {
-    red_cell_common::crypto::ecdh::send_session_packet(transport, session, payload)
+    red_cell_common::crypto::ecdh::send_session_packet(transport, session, seq, payload)
         .await
         .map_err(map_ecdh)
 }

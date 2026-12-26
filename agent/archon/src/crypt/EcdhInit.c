@@ -152,57 +152,84 @@ ei_bool ecdh_parse_registration_response(
 }
 
 ei_bool ecdh_build_session_packet(
-    const ei_u8 *connection_id,
     const ei_u8 *session_key,
+    ei_u32       agent_id,
+    ei_u64       seq,
     const ei_u8 *payload,
     ei_size_t    payload_len,
     ei_u8       *out,
-    ei_size_t   *out_len,
-    ei_bool    (*rng_fill)(ei_u8 *buf, ei_size_t len)
+    ei_size_t   *out_len
 ) {
     gcm_u8 nonce[AESGCM_NONCE_LEN];
     ei_size_t i;
 
-    /* out = connection_id(16) | nonce(12) | ciphertext | tag(16) */
-    for (i = 0; i < 16; i++) out[i] = connection_id[i];
+    /* Native Wire v3 header: ver | flags | cmd u16 | agent_id u32 | seq u64 (all LE). */
+    out[0]  = (ei_u8)ECDH_NATIVE_VERSION;
+    out[1]  = 0;
+    out[2]  = 1;
+    out[3]  = 0;
+    out[4]  = (ei_u8)(agent_id      );
+    out[5]  = (ei_u8)(agent_id >>  8);
+    out[6]  = (ei_u8)(agent_id >> 16);
+    out[7]  = (ei_u8)(agent_id >> 24);
+    for (i = 0; i < 8; i++) out[8 + i] = (ei_u8)(seq >> (8 * i));
 
-    if (!rng_fill(nonce, AESGCM_NONCE_LEN)) return EI_FALSE;
-    for (i = 0; i < AESGCM_NONCE_LEN; i++) out[16 + i] = nonce[i];
+    /* nonce = direction(U32 LE=0) | seq(U64 LE) */
+    for (i = 0; i < 4; i++) nonce[i] = 0;
+    for (i = 0; i < 8; i++) nonce[4 + i] = (ei_u8)(seq >> (8 * i));
 
-    if (!aes256gcm_encrypt(
+    if (!aes256gcm_encrypt_aad(
             (const gcm_u8 *)session_key,
             nonce,
-            (const gcm_u8 *)payload,
-            (gcm_size_t)payload_len,
-            (gcm_u8 *)(out + 16 + AESGCM_NONCE_LEN)
+            out, ECDH_NATIVE_HEADER_LEN,
+            (const gcm_u8 *)payload, (gcm_size_t)payload_len,
+            (gcm_u8 *)(out + ECDH_NATIVE_HEADER_LEN)
         )) return EI_FALSE;
 
-    *out_len = 16 + AESGCM_NONCE_LEN + payload_len + AESGCM_TAG_LEN;
+    *out_len = (ei_size_t)(ECDH_NATIVE_HEADER_LEN + payload_len + ECDH_NATIVE_TAG_LEN);
     return EI_TRUE;
 }
 
 ei_bool ecdh_open_session_response(
     const ei_u8 *session_key,
+    ei_u32       agent_id,
+    ei_u64       seq,
     const ei_u8 *response,
     ei_size_t    response_len,
     ei_u8       *out,
     ei_size_t   *out_len
 ) {
-    gcm_size_t n;
+    gcm_u8 nonce[AESGCM_NONCE_LEN];
+    ei_size_t i;
+    ei_u64   got_agent;
+    ei_u64   got_seq;
 
     if (response_len < (ei_size_t)ECDH_SESS_RESP_MIN) return EI_FALSE;
+    if (response[0] != (ei_u8)ECDH_NATIVE_VERSION) return EI_FALSE;
+    if (response[1] != 0x01) return EI_FALSE; /* flags: server→agent */
+    if (response[2] != 0x02 || response[3] != 0x00) return EI_FALSE; /* cmd=SessionResponse */
 
-    /* Response: nonce(12) | ciphertext | tag(16) */
-    n = aes256gcm_open(
-        (const gcm_u8 *)session_key,
-        (const gcm_u8 *)response,
-        (gcm_size_t)response_len,
-        (gcm_u8 *)out
-    );
+    got_agent = (ei_u64)response[4]
+              | ((ei_u64)response[5] << 8)
+              | ((ei_u64)response[6] << 16)
+              | ((ei_u64)response[7] << 24);
+    got_seq = 0;
+    for (i = 0; i < 8; i++) got_seq |= (ei_u64)response[8 + i] << (8 * i);
+    if (got_agent != (ei_u64)agent_id || got_seq != seq) return EI_FALSE;
 
-    if (n == 0 && response_len > (ei_size_t)(AESGCM_NONCE_LEN + AESGCM_TAG_LEN))
-        return EI_FALSE;
+    /* nonce = direction(U32 LE=1) | seq(U64 LE) */
+    nonce[0] = 1; nonce[1] = 0; nonce[2] = 0; nonce[3] = 0;
+    for (i = 0; i < 8; i++) nonce[4 + i] = (ei_u8)(seq >> (8 * i));
 
-    *out_len = (ei_size_t)n;
+    if (!aes256gcm_decrypt_aad(
+            (const gcm_u8 *)session_key,
+            nonce,
+            response, ECDH_NATIVE_HEADER_LEN,
+            (const gcm_u8 *)(response + ECDH_NATIVE_HEADER_LEN),
+            (gcm_size_t)(response_len - ECDH_NATIVE_HEADER_LEN),
+            (gcm_u8 *)out
+        )) return EI_FALSE;
+
+    *out_len = (ei_size_t)(response_len - ECDH_NATIVE_HEADER_LEN - ECDH_NATIVE_TAG_LEN);
     return EI_TRUE;
 }

@@ -396,51 +396,86 @@ static void test_ecdh_full_protocol(void) {
               "ecdh_parse_registration_response: rejects tampered connection_id");
     }
 
-    /* Agent side: build a session packet */
+    /* Agent side: build a Native Wire v3 session packet */
     static const uint8_t payload[] = "task-result-bytes";
     size_t payload_len = sizeof(payload) - 1;
-    size_t sess_pkt_max = 16 + 12 + payload_len + 16;
+    size_t sess_pkt_max = 16 + payload_len + 16;
     uint8_t *sess_pkt = malloc(sess_pkt_max);
     size_t   sess_pkt_len = sess_pkt_max;
+    uint32_t sess_seq = 1;
 
     ei_bool ok_sess = ecdh_build_session_packet(
-        out_conn_id, agent_session_key,
+        agent_session_key, out_agent_id, sess_seq,
         payload, payload_len,
-        sess_pkt, &sess_pkt_len,
-        test_rng);
+        sess_pkt, &sess_pkt_len);
     CHECK(ok_sess, "ecdh_build_session_packet: returns EI_TRUE");
-    CHECK(memcmp(sess_pkt, out_conn_id, 16) == 0,
-          "ecdh_build_session_packet: starts with connection_id");
+    CHECK(sess_pkt[0] == 3 && sess_pkt[1] == 0 && sess_pkt[2] == 1 && sess_pkt[3] == 0,
+          "ecdh_build_session_packet: Native v3 request header");
 
-    /* Server side: decrypt session packet (bytes 16 onwards = nonce|ct|tag) */
-    size_t sess_body_len = sess_pkt_len - 16;
-    uint8_t *sess_plain = malloc(sess_body_len);
-    gcm_size_t sess_plain_len = aes256gcm_open(
-        server_session_key, sess_pkt + 16, (gcm_size_t)sess_body_len, sess_plain);
-    CHECK(sess_plain_len == (gcm_size_t)payload_len,
-          "ecdh: server decrypts session packet");
-    CHECK(memcmp(sess_plain, payload, payload_len) == 0,
-          "ecdh: server sees correct session payload");
-    free(sess_plain);
+    /* Server side: decrypt with header as AAD and deterministic direction/seq nonce */
+    {
+        uint8_t server_nonce[12] = {0};
+        size_t  sess_body_len = sess_pkt_len - 16;
+        uint8_t *sess_plain = malloc(sess_body_len);
+        uint64_t hdr_seq = 0;
+        for (int i = 0; i < 8; i++) hdr_seq |= (uint64_t)sess_pkt[8 + i] << (8 * i);
+        for (int i = 0; i < 8; i++) server_nonce[4 + i] = (uint8_t)(hdr_seq >> (8 * i));
+        gcm_bool ok_dec = aes256gcm_decrypt_aad(
+            server_session_key, server_nonce,
+            sess_pkt, 16,
+            sess_pkt + 16, (gcm_size_t)sess_body_len,
+            sess_plain);
+        CHECK(ok_dec, "ecdh: server decrypts Native v3 session packet");
+        CHECK(hdr_seq == sess_seq, "ecdh: session header carries seq");
+        CHECK(sess_body_len - 16 == payload_len,
+              "ecdh: session payload length survives roundtrip");
+        CHECK(memcmp(sess_plain, payload, payload_len) == 0,
+              "ecdh: server sees correct session payload");
+        free(sess_plain);
+    }
 
-    /* Server side: seal a session response */
+    /* Server side: seal a Native Wire v3 response with same agent_id/seq, direction=1 */
     static const uint8_t task_data[] = "command-from-teamserver";
     size_t task_len = sizeof(task_data) - 1;
-    uint8_t *task_sealed = malloc(12 + task_len + 16);
-    gcm_size_t task_sealed_len = aes256gcm_seal(
-        server_session_key, task_data, task_len, task_sealed, test_rng);
+    uint8_t *task_sealed = malloc(16 + task_len + 16);
+    {
+        uint8_t resp_nonce[12] = {0};
+        uint32_t aid = out_agent_id;
+        size_t task_sealed_len = 0;
+        task_sealed[0] = 3; task_sealed[1] = 1; task_sealed[2] = 2; task_sealed[3] = 0;
+        task_sealed[4] = (uint8_t)(aid      ); task_sealed[5] = (uint8_t)(aid >>  8);
+        task_sealed[6] = (uint8_t)(aid >> 16); task_sealed[7] = (uint8_t)(aid >> 24);
+        for (int i = 0; i < 8; i++) task_sealed[8 + i] = (uint8_t)(sess_seq >> (8 * i));
+        resp_nonce[0] = 1;
+        for (int i = 0; i < 8; i++) resp_nonce[4 + i] = (uint8_t)(sess_seq >> (8 * i));
+        CHECK(aes256gcm_encrypt_aad(
+                  server_session_key, resp_nonce,
+                  task_sealed, 16,
+                  task_data, (gcm_size_t)task_len,
+                  task_sealed + 16),
+              "server: seal Native v3 session response");
+        task_sealed_len = 16 + task_len + 16;
 
-    /* Agent side: open session response */
-    uint8_t resp_out[64];
-    size_t  resp_out_len = 0;
-    ei_bool ok_open = ecdh_open_session_response(
-        agent_session_key,
-        task_sealed, (ei_size_t)task_sealed_len,
-        resp_out, &resp_out_len);
-    CHECK(ok_open, "ecdh_open_session_response: returns EI_TRUE");
-    CHECK(resp_out_len == task_len, "ecdh_open_session_response: correct plaintext length");
-    CHECK(memcmp(resp_out, task_data, task_len) == 0,
-          "ecdh_open_session_response: correct plaintext content");
+        /* Agent side: open session response */
+        uint8_t resp_out[64];
+        size_t  resp_out_len = 0;
+        ei_bool ok_open = ecdh_open_session_response(
+            agent_session_key, out_agent_id, sess_seq,
+            task_sealed, (ei_size_t)task_sealed_len,
+            resp_out, &resp_out_len);
+        CHECK(ok_open, "ecdh_open_session_response: returns EI_TRUE");
+        CHECK(resp_out_len == task_len, "ecdh_open_session_response: correct plaintext length");
+        CHECK(memcmp(resp_out, task_data, task_len) == 0,
+              "ecdh_open_session_response: correct plaintext content");
+
+        /* Tamper response header must fail authentication / validation */
+        task_sealed[5] ^= 0xff;
+        CHECK(! ecdh_open_session_response(
+                   agent_session_key, out_agent_id, sess_seq,
+                   task_sealed, (ei_size_t)task_sealed_len,
+                   resp_out, &resp_out_len),
+              "ecdh_open_session_response: rejects tampered header");
+    }
 
     free(task_sealed);
     free(sess_pkt);
@@ -448,81 +483,44 @@ static void test_ecdh_full_protocol(void) {
 }
 
 /*
- * Verify that the session packet GCM plaintext starts with an 8-byte
- * little-endian seq_num prefix followed by the application payload.
- *
- * This mirrors the agent-side PackageTransmitAll ECDH path: the agent
- * prepends seq_num(8 LE) before the DemonMessage bytes and seals the
- * whole thing.  The teamserver strips the prefix and validates it.
+ * Verify Native Wire v3 header/nonce separation: the seq lives in the
+ * authenticated header, request/response directions use distinct nonces, and
+ * a wrong expected seq is rejected before decryption.
  */
 static void test_ecdh_session_seq_num(void)
 {
-    printf("  seq_num prefix: ");
+    printf("  native v3 seq/header: ");
 
-    /* Shared secret for this test */
     uint8_t key[32];
     memset(key, 0xAA, sizeof(key));
+    uint32_t agent_id = 0x0BADF00Du;
+    uint64_t seq = 0x0000000000000007ULL;
+    const uint8_t msg[] = { 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00 };
 
-    /* Simulate what PackageTransmitAll builds: seq_num(8) | payload */
-    uint64_t seq = 0x0000000000000007ULL; /* seq_num = 7 */
-    const uint8_t demon_msg[] = {
-        /* DemonMessage: cmd_id(4 LE) | req_id(4 LE) | len(4 LE) */
-        0x01, 0x00, 0x00, 0x00,  /* cmd_id = 1 */
-        0x02, 0x00, 0x00, 0x00,  /* req_id = 2 */
-        0x00, 0x00, 0x00, 0x00   /* len = 0 (empty payload) */
-    };
-
-    uint8_t plaintext[8 + sizeof(demon_msg)];
-    /* Write seq_num as little-endian u64 */
-    for (int i = 0; i < 8; i++) {
-        plaintext[i] = (uint8_t)(seq >> (8 * i));
-    }
-    memcpy(plaintext + 8, demon_msg, sizeof(demon_msg));
-    size_t plaintext_len = sizeof(plaintext);
-
-    /* Seal with AES-256-GCM (as ecdh_build_session_packet does internally) */
-    uint8_t conn_id[16];
-    memset(conn_id, 0xBB, sizeof(conn_id));
-    size_t pkt_max = 16 + 12 + plaintext_len + 16;
+    size_t pkt_max = 16 + sizeof(msg) + 16;
     uint8_t *pkt = malloc(pkt_max);
-    size_t   pkt_len = pkt_max;
+    size_t   pkt_len = 0;
     ei_bool ok = ecdh_build_session_packet(
-        conn_id, key,
-        plaintext, plaintext_len,
-        pkt, &pkt_len,
-        test_rng);
-    CHECK(ok, "seq_num: ecdh_build_session_packet succeeds");
+        key, agent_id, seq, msg, sizeof(msg), pkt, &pkt_len);
+    CHECK(ok, "native v3: ecdh_build_session_packet succeeds");
+    CHECK(pkt_len == 16 + sizeof(msg) + 16, "native v3: frame length = header+payload+tag");
 
-    /* Server decrypts: body[16..] = nonce | ciphertext | tag */
-    size_t body_len = pkt_len - 16;
-    uint8_t *decrypted = malloc(body_len);
-    gcm_size_t decrypted_len = aes256gcm_open(key, pkt + 16, (gcm_size_t)body_len, decrypted);
-    CHECK(decrypted_len == (gcm_size_t)plaintext_len,
-          "seq_num: server decrypts full GCM plaintext");
-
-    /* Verify seq_num prefix (little-endian u64) */
     uint64_t got_seq = 0;
-    for (int i = 0; i < 8; i++) {
-        got_seq |= (uint64_t)decrypted[i] << (8 * i);
-    }
-    CHECK(got_seq == seq, "seq_num: server reads correct seq_num from prefix");
+    uint32_t got_agent = 0;
+    for (int i = 0; i < 8; i++) got_seq |= (uint64_t)pkt[8 + i] << (8 * i);
+    for (int i = 0; i < 4; i++) got_agent |= (uint32_t)pkt[4 + i] << (8 * i);
+    CHECK(got_seq == seq, "native v3: header carries seq");
+    CHECK(got_agent == agent_id, "native v3: header carries agent_id");
 
-    /* Verify remainder is the DemonMessage */
-    CHECK(decrypted_len - 8 == sizeof(demon_msg),
-          "seq_num: remainder length matches DemonMessage");
-    CHECK(memcmp(decrypted + 8, demon_msg, sizeof(demon_msg)) == 0,
-          "seq_num: remainder bytes match DemonMessage");
+    /* Wrong seq response must be rejected. */
+    uint8_t resp[16 + 4 + 16];
+    memset(resp, 0, sizeof(resp));
+    resp[0] = 3; resp[1] = 1; resp[2] = 2; resp[3] = 0;
+    uint8_t out[16];
+    size_t out_len = 0;
+    CHECK(! ecdh_open_session_response(key, agent_id, seq + 1, resp, sizeof(resp), out, &out_len),
+          "native v3: wrong seq rejected");
 
-    /* Verify replay detection: a second packet with seq 6 (< 7) must be
-     * distinguishable.  We just confirm the seq_num is lower. */
-    uint64_t old_seq = 6;
-    uint8_t old_prefix[8];
-    for (int i = 0; i < 8; i++) old_prefix[i] = (uint8_t)(old_seq >> (8 * i));
-    uint64_t read_old = 0;
-    for (int i = 0; i < 8; i++) read_old |= (uint64_t)old_prefix[i] << (8 * i);
-    CHECK(read_old < seq, "seq_num: lower seq_num correctly identified as replay candidate");
-
-    free(decrypted);
     free(pkt);
 }
 

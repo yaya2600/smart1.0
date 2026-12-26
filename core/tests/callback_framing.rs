@@ -10,7 +10,7 @@
 //! - endianness: Demon/Archon wire format uses big-endian for the outer callback command_id
 //! - `lkkaq`: Phantom ECDH session packet reaching the Demon decoder — size-field mismatch
 
-use red_cell_common::crypto::ecdh::{ConnectionId, seal_session_packet};
+use red_cell_common::crypto::ecdh::seal_session_packet;
 use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH, encrypt_agent_data_at_offset};
 use red_cell_common::demon::{
     DemonCommand, DemonEnvelope, DemonMessage, DemonPackage, DemonProtocolError,
@@ -369,64 +369,34 @@ async fn callback_command_id_wire_format_is_big_endian_matching_c_agent() {
 /// The fix lives in sibling issue smartlink-0xpyf.
 #[tokio::test]
 async fn phantom_ecdh_session_packet_produces_size_mismatch_in_demon_decoder() {
-    // Build a Phantom ECDH session packet with the exact connection_id prefix
-    // that appeared in the sc04 failure: 0xFF4F9A50 big-endian at bytes [0..4].
-    //
-    // Packet layout: [connection_id: 16] | [nonce: 12] | [ciphertext: 81] | [tag: 16] = 125 bytes
-    // When the Demon decoder reads bytes[0..4] as big-endian u32:
-    //   0xFF_4F_9A_50 = 4_283_406_928   ← the "declared" size in the error
-    //   actual = 125 - 4 = 121          ← the "actual" size in the error
-    let connection_id = ConnectionId([
-        0xFF, 0x4F, 0x9A, 0x50, // bytes[0..4] read as big-endian size by Archon decoder
-        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, // padding
-        0x09, 0x0A, 0x0B, 0x0C, // bytes[12..16]: must not equal 0xDEAD_BEEF
-    ]);
+    // Native Wire v3 session frame: header(16) | ciphertext(81) | tag(16) = 113 字节。
+    // 旧 Demon 解码器若误收，会把头前 4 字节 [03 00 01 00] 读成 BE size = 0x03000100。
     let session_key = [0xBB_u8; 32];
-    // 81-byte payload → sealed packet = 16 + 12 + 81 + 16 = 125 bytes, matching sc04 failure.
-    // (seq_num: 8) + (DemonMessage with [CommandCheckin+CommandGetJob]+piped-proc callbacks: ~73)
     let payload = [0x42_u8; 81];
-    let packet = seal_session_packet(&connection_id, &session_key, &payload)
-        .expect("AES-GCM seal must succeed with valid key");
+    let packet = seal_session_packet(&session_key, 0x0BAD_F00D, 7, &payload)
+        .expect("AES-256-GCM seal must succeed with valid key");
 
     assert_eq!(
         packet.len(),
-        125,
-        "ECDH session packet must be exactly 125 bytes (connection_id:16 + nonce:12 + \
-         ciphertext:81 + tag:16); got {} — payload size calculation is wrong",
+        113,
+        "Native v3 frame must be exactly 113 bytes (header:16 + ciphertext:81 + tag:16); got {}",
         packet.len()
     );
 
-    // The Demon decoder (non-legacy path) is reached when the ECDH session
-    // lookup returns NotEcdh (e.g. connection_id not in DB, or DB error silently
-    // swallowed in the if-let Ok(Some(...)) guard in classify.rs).
     let db = Database::connect_in_memory().await.expect("in-memory DB");
     let registry = AgentRegistry::new(db);
-    // No ECDH session registered — simulates the failure condition.
     let parser = DemonPacketParser::new(registry).with_legacy_mode(false);
 
-    let err = parser.parse_for_listener(&packet, "127.0.0.1", "test-listener").await.expect_err(
-        "ECDH session packet must fail when it reaches the Demon decoder \
-             instead of the ECDH handler",
-    );
+    let err = parser
+        .parse_for_listener(&packet, "127.0.0.1", "test-listener")
+        .await
+        .expect_err("Native v3 session packet must fail when it reaches the legacy Demon decoder");
 
-    // Confirm the exact failure signature from the sc04 run report.
     match err {
         DemonParserError::Protocol(DemonProtocolError::SizeMismatch { declared, actual }) => {
-            assert_eq!(
-                declared, 4_283_406_928,
-                "declared size must equal connection_id[0..4] read as big-endian u32 \
-                 (0xFF4F9A50); got {declared} — bytes[0..4] of the packet have shifted"
-            );
-            assert_eq!(
-                actual, 121,
-                "actual size must be packet.len()-4 = 125-4 = 121; got {actual}"
-            );
+            assert_eq!(declared, 0x0300_0100, "header[0..4] read as big-endian size");
+            assert_eq!(actual, 109, "actual size must be packet.len()-4 = 113-4");
         }
-        other => panic!(
-            "expected DemonParserError::Protocol(SizeMismatch {{ declared: 4283406928, \
-             actual: 121 }}), got: {other:?}\n\
-             This is the sc04 failure signature — the wrong error variant means the \
-             regression has a different root cause than bisected"
-        ),
+        other => panic!("expected DemonParserError SizeMismatch, got: {other:?}"),
     }
 }

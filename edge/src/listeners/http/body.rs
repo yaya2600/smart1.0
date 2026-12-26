@@ -3,8 +3,10 @@
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use red_cell_common::crypto::ecdh::CONNECTION_ID_LEN;
 use red_cell_common::demon::{ArchonHeader, DEMON_MAGIC_VALUE, DemonHeader};
+use red_cell_common::wire::{
+    NATIVE_MIN_FRAME_LEN, NATIVE_WIRE_VERSION, NativeCommand, NativeHeader,
+};
 use tokio::time::{Instant, timeout};
 use tracing::debug;
 
@@ -243,7 +245,9 @@ async fn collect_body_with_limits(
 
             let declared = u32::from_be_bytes(hdr[0..4].try_into().ok()?);
             let archon_claim = 4usize.checked_add(declared as usize)?;
-            effective_max = if archon_claim < NONLEGACY_PRECHECK_HEADER_LEN
+            let native_agent = native_session_agent_id(&hdr);
+            effective_max = if native_agent.is_some()
+                || archon_claim < NONLEGACY_PRECHECK_HEADER_LEN
                 || archon_claim > max_len
             {
                 // ECDH-shaped traffic: first 4 bytes are random key/id
@@ -252,49 +256,30 @@ async fn collect_body_with_limits(
                 // large screenshots/file-transfers pass through.  For
                 // unauthenticated traffic, cap at the pre-auth DoS limit.
                 if let Some(db) = ecdh_db {
-                    // Extract 16-byte connection_id candidate from the
-                    // buffered header (12 bytes) plus the start of `data`.
-                    let mut cid = [0u8; CONNECTION_ID_LEN];
-                    cid[..NONLEGACY_PRECHECK_HEADER_LEN]
-                        .copy_from_slice(&hdr[..NONLEGACY_PRECHECK_HEADER_LEN]);
-                    let extra = CONNECTION_ID_LEN - NONLEGACY_PRECHECK_HEADER_LEN;
-                    if let Some(tail) = data.get(from_data..from_data + extra) {
-                        cid[NONLEGACY_PRECHECK_HEADER_LEN..].copy_from_slice(tail);
+                    // Native Wire v3 会话帧头前 8 字节已包含 version/flags/cmd/agent_id，
+                    // 先按 agent_id 查会话；查不到（例如注册包或旧流量）走 4 MiB 上限。
+                    if let Some(agent_id) = native_agent {
                         let mut known_agent_id = None;
                         let mut authenticated = false;
-                        if registry.is_some() {
-                            // 一次查询同时拿到 agent_id 和会话密钥，既完成
-                            // 认证判定，也为在途大包申请活性租约。
-                            match timeout(ECDH_SESSION_LOOKUP_TIMEOUT, db.lookup_session(&cid))
-                                .await
-                            {
-                                Ok(Ok(Some((agent_id, _session_key)))) => {
-                                    known_agent_id = Some(agent_id);
-                                    authenticated = true;
-                                }
-                                Ok(Ok(None)) => {}
-                                Ok(Err(error)) => {
-                                    debug!(%error, "ECDH session lookup failed during body precheck");
-                                }
-                                Err(_) => {
-                                    debug!(
-                                        timeout = ?ECDH_SESSION_LOOKUP_TIMEOUT,
-                                        "ECDH session lookup timed out during body precheck"
-                                    );
-                                }
+                        match timeout(
+                            ECDH_SESSION_LOOKUP_TIMEOUT,
+                            db.lookup_session_by_agent(agent_id),
+                        )
+                        .await
+                        {
+                            Ok(Ok(Some((_connection_id, _session_key)))) => {
+                                known_agent_id = Some(agent_id);
+                                authenticated = true;
                             }
-                        } else {
-                            match timeout(ECDH_SESSION_LOOKUP_TIMEOUT, db.session_exists(&cid))
-                                .await
-                            {
-                                Ok(true) => authenticated = true,
-                                Ok(false) => {}
-                                Err(_) => {
-                                    debug!(
-                                        timeout = ?ECDH_SESSION_LOOKUP_TIMEOUT,
-                                        "ECDH session existence check timed out during body precheck"
-                                    );
-                                }
+                            Ok(Ok(None)) => {}
+                            Ok(Err(error)) => {
+                                debug!(%error, "Native session lookup failed during body precheck");
+                            }
+                            Err(_) => {
+                                debug!(
+                                    timeout = ?ECDH_SESSION_LOOKUP_TIMEOUT,
+                                    "Native session lookup timed out during body precheck"
+                                );
                             }
                         }
                         if authenticated {
@@ -336,15 +321,32 @@ async fn collect_body_with_limits(
     Some(CollectedBody { bytes: Bytes::from(buf), transfer_lease })
 }
 
-/// Validate an Archon/ECDH callback body (header layout: size | agent_id | magic=random).
+/// 判断前 12 字节是否像一条 agent→server 的 Native Wire v3 会话帧。
+fn native_session_agent_id(header: &[u8; NONLEGACY_PRECHECK_HEADER_LEN]) -> Option<u32> {
+    if header[0] != NATIVE_WIRE_VERSION || header[1] != 0 {
+        return None;
+    }
+    let cmd = u16::from_le_bytes([header[2], header[3]]);
+    if cmd != NativeCommand::Session.to_wire() {
+        return None;
+    }
+    Some(u32::from_le_bytes([header[4], header[5], header[6], header[7]]))
+}
+
+/// Validate an agent callback body.
 ///
-/// Rejects any body shorter than the minimum callback envelope or carrying the
-/// legacy Demon `0xDEADBEEF` fingerprint at the Archon magic position (bytes 8–11).
+/// Native Wire v3 帧按最小帧长放行；过渡期仍保留旧 Archon 信封的最小长度与
+/// DEADBEEF 指纹拒绝（legacy 清理切片会整体删除该分支）。
 pub(crate) fn is_valid_archon_callback_request(body: &[u8]) -> bool {
+    if body.len() >= NATIVE_MIN_FRAME_LEN
+        && body[0] == NATIVE_WIRE_VERSION
+        && NativeHeader::parse(&body[..16]).is_ok()
+    {
+        return true;
+    }
     if body.len() < MINIMUM_DEMON_CALLBACK_BYTES {
         return false;
     }
-    // Reject any packet with the Demon fingerprint at the magic position (bytes 8-11).
     body[8..12] != DEMON_MAGIC_VALUE.to_be_bytes()
 }
 
@@ -372,6 +374,16 @@ mod tests {
 
     fn make_body(bytes: Vec<u8>) -> Body {
         Body::from(Bytes::from(bytes))
+    }
+
+    fn native_request_prefix(agent_id: u32) -> [u8; 16] {
+        let mut header = [0u8; 16];
+        header[0] = NATIVE_WIRE_VERSION;
+        header[1] = 0;
+        header[2..4].copy_from_slice(&NativeCommand::Session.to_wire().to_le_bytes());
+        header[4..8].copy_from_slice(&agent_id.to_le_bytes());
+        header[8..16].copy_from_slice(&1u64.to_le_bytes());
+        header
     }
 
     /// Archon packet whose agent_id == 0xDEADBEEF must NOT be rejected by the precheck.
@@ -419,7 +431,7 @@ mod tests {
     #[tokio::test]
     async fn nonlegacy_deadbeef_at_archon_magic_position_passes_precheck() {
         let mut raw = vec![0u8; 1024];
-        raw[8..12].copy_from_slice(&DEMON_MAGIC_VALUE.to_be_bytes());
+        raw[8..12].copy_from_slice(&0xDEAD_BEEFu32.to_be_bytes());
 
         let result = collect_body_with_magic_precheck(make_body(raw), usize::MAX, None).await;
         assert!(
@@ -557,18 +569,14 @@ mod tests {
         let db = Database::connect_in_memory().await.expect("in-memory db");
         let ecdh_repo = db.ecdh();
 
-        // Construct a connection_id whose first 4 bytes trigger the ECDH path
-        // (archon_claim > max_len).
-        let mut cid_bytes = [0xAAu8; CONNECTION_ID_LEN];
-        cid_bytes[0..4].copy_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
-        let conn_id = ConnectionId(cid_bytes);
-
+        let conn_id = ConnectionId([0xAAu8; 16]);
         ecdh_repo.store_session(&conn_id, 0xAAAA_0001, &[0x42u8; 32]).await.expect("store session");
 
-        // Build a body > 4 MiB whose first 16 bytes are the known connection_id.
+        // Build a body > 4 MiB whose first 16 bytes are a Native v3 request header
+        // for the known agent.
         let body_len = MAX_NONLEGACY_PREAUTH_BODY_LEN + 1024;
         let mut raw = vec![0xCCu8; body_len];
-        raw[..CONNECTION_ID_LEN].copy_from_slice(&conn_id.0);
+        raw[..16].copy_from_slice(&native_request_prefix(0xAAAA_0001));
 
         let result = collect_body_with_magic_precheck(
             make_body(raw.clone()),
@@ -594,14 +602,12 @@ mod tests {
         let ecdh_repo = db.ecdh();
         let registry = AgentRegistry::new(db.clone());
 
-        let mut cid_bytes = [0xBBu8; CONNECTION_ID_LEN];
-        cid_bytes[0..4].copy_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
-        let conn_id = ConnectionId(cid_bytes);
+        let conn_id = ConnectionId([0xBBu8; 16]);
         ecdh_repo.store_session(&conn_id, 0xAAAA_0002, &[0x43u8; 32]).await.expect("store session");
 
         let body_len = MAX_NONLEGACY_PREAUTH_BODY_LEN + 1024;
         let mut raw = vec![0xDDu8; body_len];
-        raw[..CONNECTION_ID_LEN].copy_from_slice(&conn_id.0);
+        raw[..16].copy_from_slice(&native_request_prefix(0xAAAA_0002));
 
         let collected = collect_body_with_magic_precheck_and_lease(
             make_body(raw),
@@ -657,17 +663,13 @@ mod tests {
         let db = Database::connect_in_memory().await.expect("in-memory db");
         let ecdh_repo = db.ecdh();
 
-        // First 4 bytes trigger the ECDH path.
-        let mut cid_bytes = [0xBBu8; CONNECTION_ID_LEN];
-        cid_bytes[0..4].copy_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
-        let conn_id = ConnectionId(cid_bytes);
-
+        let conn_id = ConnectionId([0xBBu8; 16]);
         ecdh_repo.store_session(&conn_id, 0xBBBB_0002, &[0x55u8; 32]).await.expect("store session");
 
         // 10 MiB body (representative large screenshot/file-transfer)
         let body_len = 10 * 1024 * 1024;
         let mut raw = vec![0xAAu8; body_len];
-        raw[..CONNECTION_ID_LEN].copy_from_slice(&conn_id.0);
+        raw[..16].copy_from_slice(&native_request_prefix(0xBBBB_0002));
 
         let result = collect_body_with_magic_precheck(
             make_body(raw.clone()),

@@ -48,7 +48,7 @@ pub use handshake::{
     open_registration_packet, parse_registration_response,
 };
 pub use session::{
-    extract_connection_id_candidate, open_session_packet, open_session_response,
+    OpenedSessionFrame, extract_session_agent_id, open_session_packet, open_session_response,
     perform_registration, seal_session_packet, seal_session_response, send_session_packet,
 };
 pub use types::{

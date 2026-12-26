@@ -6,7 +6,7 @@ use tracing::{debug, error, warn};
 
 use red_cell_common::crypto::ecdh::{
     ECDH_REG_FINGERPRINT_LEN, ECDH_REG_MIN_LEN, EcdhError, ListenerKeypair,
-    extract_connection_id_candidate, open_registration_packet,
+    extract_session_agent_id, open_registration_packet,
 };
 use red_cell_common::demon::ArchonEnvelope;
 
@@ -19,11 +19,6 @@ use smartlink_core::events::EventBus;
 use super::registration::process_ecdh_registration;
 use super::session::{EcdhSessionContext, process_ecdh_session};
 use super::types::{ECDH_REPLAY_WINDOW_SECS, EcdhOutcome};
-
-/// 把 16 字节连接 ID 渲染成日志用的十六进制字符串。
-fn hex_prefix(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02X}")).collect()
-}
 
 /// Process a non-legacy HTTP body as an ECDH new-protocol packet.
 ///
@@ -58,39 +53,36 @@ pub(crate) async fn process_ecdh_packet(
     // 是否按「过期会话」拒绝要等注册解析也失败之后再定。
     let mut stale_session_candidate = false;
 
-    // Try session first: look up the first 16 bytes as a connection_id.
-    if let Some(candidate_id) = extract_connection_id_candidate(body) {
-        match ecdh_db.lookup_session(&candidate_id).await {
-            Ok(Some((agent_id, session_key))) => {
+    // Try Native Wire v3 session frame first: header exposes agent_id, look up current session.
+    if let Some(agent_id) = extract_session_agent_id(body) {
+        match ecdh_db.lookup_session_by_agent(agent_id).await {
+            Ok(Some((connection_id, session_key))) => {
                 return Ok(EcdhOutcome::Handled(
                     process_ecdh_session(
                         body,
                         &session_key,
                         agent_id,
-                        &candidate_id,
+                        &connection_id.0,
                         EcdhSessionContext { ecdh_db, registry, dispatcher, events, listener_name },
                     )
                     .await?,
                 ));
             }
             Ok(None) => {
-                // 连接 ID 候选未命中会话：可能是注册包（前 16 字节是随机
-                // 密钥材料），也可能是会话刚被清理。保留 debug 以便事后区分。
+                // Native 帧头合法但会话不存在（典型是 master 重启后会话表被清空）。
                 stale_session_candidate = true;
                 debug!(
-                    candidate_id = %hex_prefix(&candidate_id),
+                    agent_id = format_args!("0x{agent_id:08X}"),
                     body_len = body.len(),
-                    "ECDH session candidate not found"
+                    "Native session candidate not found"
                 );
             }
             Err(error) => {
-                // 数据库故障时不能把包落到 Archon 解析：14 MB 级截图包会被
-                // 误报成 invalid Demon packet size，掩盖真实的会话查询失败。
                 warn!(
-                    candidate_id = %hex_prefix(&candidate_id),
+                    agent_id = format_args!("0x{agent_id:08X}"),
                     body_len = body.len(),
                     %error,
-                    "ECDH session lookup failed — rejecting instead of misrouting to Archon"
+                    "Native session lookup failed — rejecting"
                 );
                 return Ok(EcdhOutcome::HandledReject);
             }

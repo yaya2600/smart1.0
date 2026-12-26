@@ -46,6 +46,7 @@ BOOL TransportInit( )
                      (const ei_u8 *)RespData, (ei_size_t)RespSize,
                      ConnId, &AgentId ) ) {
                 MemCopy( Instance->ECDH.ConnectionId, ConnId, 16 );
+                Instance->Session.AgentID   = AgentId;
                 Instance->ECDH.Active       = TRUE;
                 Instance->Session.Connected = TRUE;
                 Success = TRUE;
@@ -86,6 +87,7 @@ BOOL TransportInit( )
                              (const ei_u8 *)RespData, (ei_size_t)RespSize,
                              ConnId, &AgentId ) ) {
                         MemCopy( Instance->ECDH.ConnectionId, ConnId, 16 );
+                        Instance->Session.AgentID   = AgentId;
                         Instance->ECDH.Active       = TRUE;
                         Instance->Session.Connected = TRUE;
                         Success = TRUE;

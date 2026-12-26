@@ -50,9 +50,10 @@ pub async fn perform_registration<T: AgentTransport>(
 pub async fn send_session_packet<T: AgentTransport>(
     transport: &T,
     session: &EcdhSession,
+    seq: u64,
     payload: &[u8],
 ) -> Result<Vec<u8>, SpecterError> {
-    red_cell_common::crypto::ecdh::send_session_packet(transport, session, payload)
+    red_cell_common::crypto::ecdh::send_session_packet(transport, session, seq, payload)
         .await
         .map_err(map_ecdh)
 }
@@ -109,24 +110,26 @@ mod tests {
 
         let payload = b"specter-checkin";
         let packet = red_cell_common::crypto::ecdh::seal_session_packet(
-            &session.connection_id,
             &session.session_key,
+            session.agent_id,
+            1,
             payload,
         )
         .expect("seal");
 
-        let decrypted = open_session_packet(&session.session_key, &packet[16..]).expect("open");
-        assert_eq!(decrypted, payload);
+        let opened = open_session_packet(&session.session_key, &packet).expect("open");
+        assert_eq!(opened.payload, payload);
 
         let response_payload = b"task-for-specter";
         let sealed_resp =
-            seal_session_response(&session.session_key, response_payload).expect("seal resp");
+            seal_session_response(&session.session_key, session.agent_id, 1, response_payload)
+                .expect("seal resp");
         let opened_resp = red_cell_common::crypto::ecdh::open_session_response(
             &session.session_key,
             &sealed_resp,
         )
         .expect("open resp");
-        assert_eq!(opened_resp, response_payload);
+        assert_eq!(opened_resp.payload, response_payload);
     }
 
     #[test]

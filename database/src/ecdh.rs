@@ -175,6 +175,42 @@ impl EcdhRepository {
         Ok(Some((agent_id, session_key)))
     }
 
+    /// 按 agent_id 查找当前会话，返回 `(connection_id, session_key)`。
+    ///
+    /// Native Wire v3 控制帧头只携带 `agent_id`，不再携带明文 connection_id；
+    /// 同一 agent 重新注册时会清理旧会话，这里按最近活跃行取唯一有效会话。
+    pub async fn lookup_session_by_agent(
+        &self,
+        agent_id: u32,
+    ) -> Result<Option<(ConnectionId, [u8; 32])>, TeamserverError> {
+        let row: Option<(Vec<u8>, String)> = sqlx::query_as(
+            "SELECT connection_id, session_key_enc FROM ts_ecdh_sessions \
+             WHERE agent_id = ? ORDER BY last_seen DESC, rowid DESC LIMIT 1",
+        )
+        .bind(i64::from(agent_id))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(TeamserverError::Sqlx)?;
+
+        let Some((connection_bytes, key_enc)) = row else {
+            return Ok(None);
+        };
+        let connection_id: [u8; CONNECTION_ID_LEN] =
+            connection_bytes.as_slice().try_into().map_err(|_| {
+                TeamserverError::Internal("persisted ECDH connection_id has wrong length".into())
+            })?;
+
+        let key_bytes = self
+            .master_key
+            .decrypt(&key_enc)
+            .map_err(|e| TeamserverError::Internal(format!("decrypt ECDH session key: {e}")))?;
+        let session_key: [u8; 32] = key_bytes.as_slice().try_into().map_err(|_| {
+            TeamserverError::Internal("persisted ECDH session key has wrong length".into())
+        })?;
+
+        Ok(Some((ConnectionId(connection_id), session_key)))
+    }
+
     /// Validate and advance the sequence number for a session.
     ///
     /// Returns `Ok(true)` if `candidate_seq` is strictly greater than `last_seq_num`

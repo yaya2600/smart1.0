@@ -1,8 +1,17 @@
-use super::{
-    AgentTransport, CONNECTION_ID_LEN, ConnectionId, ECDH_SESSION_MIN_LEN, EcdhError, EcdhSession,
-    aes_gcm_open, aes_gcm_seal,
-};
+use super::{AgentTransport, ECDH_SESSION_MIN_LEN, EcdhError, EcdhSession};
 use crate::crypto::ecdh::{build_registration_packet, parse_registration_response};
+use crate::wire::{
+    NATIVE_HEADER_LEN, NativeCommand, NativeDirection, NativeHeader, open_frame, seal_frame,
+};
+
+/// 解封后的 Native Wire v3 会话帧。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedSessionFrame {
+    /// 已通过 AEAD 认证的 16 字节明文头。
+    pub header: NativeHeader,
+    /// 解密后的内层载荷。
+    pub payload: Vec<u8>,
+}
 
 /// Perform the ECDH registration handshake with the teamserver and return the negotiated session.
 pub async fn perform_registration<T: AgentTransport>(
@@ -19,13 +28,14 @@ pub async fn perform_registration<T: AgentTransport>(
     Ok(EcdhSession { connection_id, session_key, agent_id })
 }
 
-/// Encrypt a payload with the session key, send it, and return the decrypted response.
+/// Encrypt a Native Wire v3 session request with `seq`, send it, and return the decrypted response payload.
 pub async fn send_session_packet<T: AgentTransport>(
     transport: &T,
     session: &EcdhSession,
+    seq: u64,
     payload: &[u8],
 ) -> Result<Vec<u8>, EcdhError> {
-    let packet = seal_session_packet(&session.connection_id, &session.session_key, payload)?;
+    let packet = seal_session_packet(&session.session_key, session.agent_id, seq, payload)?;
 
     let response = transport.send(&packet).await.map_err(EcdhError::Transport)?;
 
@@ -33,65 +43,90 @@ pub async fn send_session_packet<T: AgentTransport>(
         return Ok(Vec::new());
     }
 
-    open_session_response(&session.session_key, &response)
+    let opened = open_session_response(&session.session_key, &response)?;
+    if opened.header.agent_id != session.agent_id || opened.header.seq != seq {
+        return Err(EcdhError::UnexpectedResponse);
+    }
+    Ok(opened.payload)
 }
 
-/// Encrypt an agent → teamserver session payload.
-///
-/// Returns `[connection_id: 16] | [nonce: 12] | [ciphertext] | [tag: 16]`.
+/// Encrypt an agent → teamserver Native Wire v3 session frame.
 pub fn seal_session_packet(
-    connection_id: &ConnectionId,
     session_key: &[u8; 32],
+    agent_id: u32,
+    seq: u64,
     payload: &[u8],
 ) -> Result<Vec<u8>, EcdhError> {
-    let sealed = aes_gcm_seal(session_key, payload)?;
-    let mut out = Vec::with_capacity(CONNECTION_ID_LEN + sealed.len());
-    out.extend_from_slice(&connection_id.0);
-    out.extend_from_slice(&sealed);
-    Ok(out)
+    seal_frame(
+        session_key,
+        NativeDirection::AgentToServer,
+        NativeCommand::Session,
+        agent_id,
+        seq,
+        payload,
+    )
+    .map_err(EcdhError::from)
 }
 
-/// Decrypt a teamserver → agent session response.
-///
-/// Response format: `[nonce: 12] | [ciphertext] | [tag: 16]`
+/// Decrypt and validate an agent → teamserver Native Wire v3 session frame.
+pub fn open_session_packet(
+    session_key: &[u8; 32],
+    packet: &[u8],
+) -> Result<OpenedSessionFrame, EcdhError> {
+    let (header, payload) = open_frame(session_key, packet)?;
+    if header.direction() != NativeDirection::AgentToServer
+        || header.command != NativeCommand::Session
+    {
+        return Err(EcdhError::UnexpectedResponse);
+    }
+    Ok(OpenedSessionFrame { header, payload })
+}
+
+/// Build a teamserver → agent Native Wire v3 session response frame.
+pub fn seal_session_response(
+    session_key: &[u8; 32],
+    agent_id: u32,
+    seq: u64,
+    payload: &[u8],
+) -> Result<Vec<u8>, EcdhError> {
+    seal_frame(
+        session_key,
+        NativeDirection::ServerToAgent,
+        NativeCommand::SessionResponse,
+        agent_id,
+        seq,
+        payload,
+    )
+    .map_err(EcdhError::from)
+}
+
+/// Decrypt and validate a teamserver → agent Native Wire v3 session response frame.
 pub fn open_session_response(
     session_key: &[u8; 32],
     response: &[u8],
-) -> Result<Vec<u8>, EcdhError> {
-    aes_gcm_open(session_key, response)
-}
-
-/// Open an agent → teamserver session packet.
-///
-/// The caller must first strip the leading `connection_id` (16 bytes) and look
-/// up the associated session key; this function decrypts what remains.
-///
-/// Remaining format: `[nonce: 12] | [ciphertext] | [tag: 16]`
-pub fn open_session_packet(
-    session_key: &[u8; 32],
-    packet_body: &[u8],
-) -> Result<Vec<u8>, EcdhError> {
-    aes_gcm_open(session_key, packet_body)
-}
-
-/// Build a teamserver → agent session response.
-///
-/// Returns `[nonce: 12] | [ciphertext] | [tag: 16]`.
-pub fn seal_session_response(session_key: &[u8; 32], payload: &[u8]) -> Result<Vec<u8>, EcdhError> {
-    aes_gcm_seal(session_key, payload)
-}
-
-/// Classify an incoming non-legacy HTTP body.
-///
-/// Returns the leading 16 bytes interpreted as a potential `ConnectionId`,
-/// so the caller can look it up in the session table. If the packet is too
-/// short to be a session packet but long enough for registration, the caller
-/// should try `open_registration_packet`.
-#[must_use]
-pub fn extract_connection_id_candidate(packet: &[u8]) -> Option<[u8; CONNECTION_ID_LEN]> {
-    if packet.len() >= ECDH_SESSION_MIN_LEN {
-        packet[..CONNECTION_ID_LEN].try_into().ok()
-    } else {
-        None
+) -> Result<OpenedSessionFrame, EcdhError> {
+    let (header, payload) = open_frame(session_key, response)?;
+    if header.direction() != NativeDirection::ServerToAgent
+        || header.command != NativeCommand::SessionResponse
+    {
+        return Err(EcdhError::UnexpectedResponse);
     }
+    Ok(OpenedSessionFrame { header, payload })
+}
+
+/// 从 Native Wire v3 帧前 16 字节提取会话路由用的 `agent_id`。
+///
+/// 仅做头前缀解析，不验证 AEAD；调用方必须随后用会话密钥解密验证。
+#[must_use]
+pub fn extract_session_agent_id(packet: &[u8]) -> Option<u32> {
+    if packet.len() < NATIVE_HEADER_LEN || packet.len() < ECDH_SESSION_MIN_LEN {
+        return None;
+    }
+    let header = NativeHeader::parse(&packet[..NATIVE_HEADER_LEN]).ok()?;
+    if header.direction() != NativeDirection::AgentToServer
+        || header.command != NativeCommand::Session
+    {
+        return None;
+    }
+    Some(header.agent_id)
 }

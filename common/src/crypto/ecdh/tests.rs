@@ -103,15 +103,16 @@ async fn send_session_packet_encrypts_and_decrypts_response() {
 
     let response_payload = b"server-reply";
     let server_response =
-        seal_session_response(&session.session_key, response_payload).expect("seal");
+        seal_session_response(&session.session_key, session.agent_id, 7, response_payload)
+            .expect("seal");
 
     let transport = MockTransport::ok(server_response);
 
     let decrypted =
-        send_session_packet(&transport, &session, b"agent-payload").await.expect("send");
+        send_session_packet(&transport, &session, 7, b"agent-payload").await.expect("send");
 
     assert_eq!(transport.sent_packets().len(), 1);
-    assert_eq!(&transport.sent_packets()[0][..16], &conn_id.0);
+    assert_eq!(transport.sent_packets()[0][0], crate::wire::NATIVE_WIRE_VERSION);
     assert_eq!(decrypted, response_payload);
 }
 
@@ -124,7 +125,7 @@ async fn send_session_packet_propagates_transport_error() {
 
     let transport = MockTransport::error();
 
-    let err = send_session_packet(&transport, &session, b"payload").await.unwrap_err();
+    let err = send_session_packet(&transport, &session, 1, b"payload").await.unwrap_err();
     assert!(matches!(err, EcdhError::Transport(_)));
 }
 
@@ -227,15 +228,17 @@ fn session_packet_round_trip() {
     let kp = test_listener_keypair();
     let (_, session_key) = build_registration_packet(&kp.public_bytes, b"meta").expect("build");
 
-    let conn_id = ConnectionId::generate().expect("conn_id");
+    let agent_id = 0x1234_5678_u32;
     let payload = b"task-response-data";
 
-    let packet = seal_session_packet(&conn_id, &session_key, payload).expect("seal");
+    let packet = seal_session_packet(&session_key, agent_id, 3, payload).expect("seal");
     assert!(packet.len() >= ECDH_SESSION_MIN_LEN);
-    assert_eq!(&packet[..16], &conn_id.0);
 
-    let decrypted = open_session_packet(&session_key, &packet[16..]).expect("open");
-    assert_eq!(decrypted, payload);
+    let opened = open_session_packet(&session_key, &packet).expect("open");
+    assert_eq!(opened.header.agent_id, agent_id);
+    assert_eq!(opened.header.seq, 3);
+    assert_eq!(opened.payload, payload);
+    assert_eq!(extract_session_agent_id(&packet), Some(agent_id));
 }
 
 #[test]
@@ -243,10 +246,13 @@ fn session_response_round_trip() {
     let kp = test_listener_keypair();
     let (_, session_key) = build_registration_packet(&kp.public_bytes, b"meta").expect("build");
 
+    let agent_id = 0xABCD_EF01_u32;
     let payload = b"teamserver-response";
-    let sealed = seal_session_response(&session_key, payload).expect("seal");
+    let sealed = seal_session_response(&session_key, agent_id, 4, payload).expect("seal");
     let opened = open_session_response(&session_key, &sealed).expect("open");
-    assert_eq!(opened, payload);
+    assert_eq!(opened.header.agent_id, agent_id);
+    assert_eq!(opened.header.seq, 4);
+    assert_eq!(opened.payload, payload);
 }
 
 #[test]
@@ -280,16 +286,61 @@ fn short_packet_is_rejected() {
 }
 
 #[test]
-fn extract_connection_id_returns_first_16_bytes() {
-    let packet = (0u8..45).collect::<Vec<u8>>();
-    let candidate = extract_connection_id_candidate(&packet).expect("candidate");
-    assert_eq!(candidate, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+fn extract_session_agent_id_reads_native_header() {
+    let packet = seal_session_packet(&[0x11u8; 32], 0x0A0B_0C0D, 9, b"payload").expect("seal");
+    assert_eq!(extract_session_agent_id(&packet), Some(0x0A0B_0C0D));
 }
 
 #[test]
-fn extract_connection_id_returns_none_for_short_packet() {
-    let packet = [0u8; 44];
-    assert!(extract_connection_id_candidate(&packet).is_none());
+fn extract_session_agent_id_returns_none_for_short_or_wrong_frame() {
+    assert!(extract_session_agent_id(&[0u8; 31]).is_none());
+    let response = seal_session_response(&[0x11u8; 32], 0x0A0B_0C0D, 9, b"payload").expect("seal");
+    assert!(extract_session_agent_id(&response).is_none());
+}
+
+#[test]
+fn tampered_native_session_frame_is_rejected() {
+    let key = [0x22u8; 32];
+    let mut packet = seal_session_packet(&key, 7, 2, b"secret").expect("seal");
+    let last = packet.len() - 1;
+    packet[last] ^= 0x01;
+    assert!(matches!(
+        open_session_packet(&key, &packet),
+        Err(EcdhError::Wire(crate::wire::NativeWireError::Authentication))
+    ));
+}
+
+#[test]
+fn mismatched_response_seq_is_rejected_by_send_session_packet() {
+    let kp = test_listener_keypair();
+    let (_, session_key) = build_registration_packet(&kp.public_bytes, b"meta").expect("build");
+    let session = EcdhSession {
+        connection_id: ConnectionId::generate().expect("conn_id"),
+        session_key,
+        agent_id: 5,
+    };
+    let response =
+        seal_session_response(&session.session_key, session.agent_id, 99, b"r").expect("seal");
+    let transport = MockTransport::ok(response);
+    let err = futures_lite_block_on(send_session_packet(&transport, &session, 1, b"req"));
+    assert!(matches!(err, Err(EcdhError::UnexpectedResponse)));
+}
+
+/// 极简阻塞执行器：仅用于同步单测里驱动立即就绪的 mock future。
+fn futures_lite_block_on<F: std::future::Future>(mut future: F) -> F::Output {
+    use std::task::{Context, Poll, Wake, Waker};
+    struct Noop;
+    impl Wake for Noop {
+        fn wake(self: std::sync::Arc<Self>) {}
+    }
+    let waker = Waker::from(std::sync::Arc::new(Noop));
+    let mut context = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+    }
 }
 
 #[test]

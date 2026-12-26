@@ -154,28 +154,28 @@ fn replay_ecdh_session_packet_round_trip() {
         0x89,
     ]);
 
-    // Agent → teamserver
+    // Agent → teamserver（Native Wire v3：明文头 + AEAD）
     let task_output = b"whoami\noperator\n";
-    let agent_packet = seal_session_packet(&conn_id, &FIXTURE_SESSION_KEY, task_output)
+    let agent_packet = seal_session_packet(&FIXTURE_SESSION_KEY, FIXTURE_AGENT_ID, 3, task_output)
         .expect("seal_session_packet must succeed");
-
-    // Teamserver opens it: strip the 16-byte connection_id prefix, then decrypt.
-    assert!(
-        agent_packet.len() > 16,
-        "sealed session packet must be longer than the connection_id prefix"
-    );
-    assert_eq!(&agent_packet[..16], &conn_id.0, "packet must start with the connection_id");
-    let decrypted = open_session_packet(&FIXTURE_SESSION_KEY, &agent_packet[16..])
+    assert!(agent_packet.len() > 16, "sealed session packet must carry a 16-byte header");
+    assert_eq!(agent_packet[0], red_cell_common::wire::NATIVE_WIRE_VERSION);
+    let opened = open_session_packet(&FIXTURE_SESSION_KEY, &agent_packet)
         .expect("open_session_packet must succeed");
-    assert_eq!(decrypted, task_output, "decrypted payload must match original");
+    assert_eq!(opened.header.agent_id, FIXTURE_AGENT_ID);
+    assert_eq!(opened.header.seq, 3);
+    assert_eq!(opened.payload, task_output, "decrypted payload must match original");
 
     // Teamserver → agent
     let server_reply = b"tasks dispatched";
-    let server_packet = seal_session_response(&FIXTURE_SESSION_KEY, server_reply)
-        .expect("seal_session_response must succeed");
+    let server_packet =
+        seal_session_response(&FIXTURE_SESSION_KEY, FIXTURE_AGENT_ID, 3, server_reply)
+            .expect("seal_session_response must succeed");
     let opened = open_session_response(&FIXTURE_SESSION_KEY, &server_packet)
         .expect("open_session_response must succeed");
-    assert_eq!(opened, server_reply, "server reply must survive the round-trip");
+    assert_eq!(opened.header.seq, 3);
+    assert_eq!(opened.payload, server_reply, "server reply must survive the round-trip");
+    let _ = conn_id;
 }
 
 /// Verify that a tampered session packet is rejected by `open_session_packet`.
@@ -187,12 +187,11 @@ fn replay_ecdh_tampered_session_packet_is_rejected() {
     let conn_id = ConnectionId([0x11; 16]);
     let payload = b"sensitive-beacon-data";
 
-    let mut packet =
-        seal_session_packet(&conn_id, &FIXTURE_SESSION_KEY, payload).expect("seal must succeed");
+    let mut packet = seal_session_packet(&FIXTURE_SESSION_KEY, FIXTURE_AGENT_ID, 5, payload)
+        .expect("seal must succeed");
 
-    // Flip a byte in the ciphertext (after the 16-byte connection_id prefix
-    // and 12-byte nonce — target the ciphertext body).
-    let flip_offset = 16 + 12 + 1;
+    // Flip a byte in the ciphertext body after the 16-byte header.
+    let flip_offset = 16 + 1;
     let packet_len = packet.len();
     if flip_offset < packet_len {
         packet[flip_offset] ^= 0xFF;
@@ -200,7 +199,7 @@ fn replay_ecdh_tampered_session_packet_is_rejected() {
         packet[packet_len - 17] ^= 0xFF;
     }
 
-    let result = open_session_packet(&FIXTURE_SESSION_KEY, &packet[16..]);
+    let result = open_session_packet(&FIXTURE_SESSION_KEY, &packet);
     assert!(result.is_err(), "tampered session packet must be rejected by open_session_packet");
 }
 

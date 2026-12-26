@@ -51,16 +51,13 @@ impl SpecterAgent {
             .to_bytes()
             .map_err(|e| SpecterError::Transport(format!("ECDH message encode: {e}")))?;
 
-        // seq_num(8 LE) | DemonMessage — server rejects packets with seq ≤ last seen.
+        // Native Wire v3 把 seq 放在 16 字节明文头里，内层载荷只保留 package 流。
         let seq = self.callback_seq;
-        let mut payload = Vec::with_capacity(8 + msg_bytes.len());
-        payload.extend_from_slice(&seq.to_le_bytes());
-        payload.extend_from_slice(&msg_bytes);
-
         let result = send_session_packet(
             &self.transport,
             &EcdhSession { connection_id, session_key, agent_id },
-            &payload,
+            seq,
+            &msg_bytes,
         )
         .await;
 

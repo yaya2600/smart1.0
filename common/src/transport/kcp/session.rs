@@ -15,7 +15,6 @@
 
 use super::super::{TRANSPORT_LANE_KCP, TRANSPORT_LANE_TAG_LEN};
 use super::arq::KcpSender;
-use super::arq_flush::KcpOutbound;
 use super::arq_recv::{KcpRecvBuffer, KcpRecvOutcome};
 use super::segment::{KCP_SEGMENT_HEADER_LEN, KcpCommand, KcpSegment};
 use super::{KCP_RCV_WND, KcpCrypto, derive_conv};
@@ -38,6 +37,7 @@ pub struct KcpSession {
 
 impl KcpSession {
     /// 按连接号新建明文会话；仅供本模块单元测试使用。
+    #[cfg(test)]
     pub(crate) fn new_plaintext(conv: u32) -> Self {
         Self {
             sender: KcpSender::new(conv),

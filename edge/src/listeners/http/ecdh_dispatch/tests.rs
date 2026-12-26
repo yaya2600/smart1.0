@@ -11,7 +11,6 @@ use smartlink_core::dispatch::CommandDispatcher;
 use smartlink_core::events::EventBus;
 
 use super::classify::process_ecdh_packet;
-use super::parse::parse_seq_num_prefix;
 use super::registration::process_ecdh_registration;
 use super::session::{EcdhSessionContext, process_ecdh_session};
 use super::types::EcdhOutcome;
@@ -64,6 +63,17 @@ async fn process_ecdh_packet_without_keypair_falls_through_to_demon() {
     );
 }
 
+fn native_request_header(agent_id: u32, seq: u64) -> [u8; 16] {
+    let mut header = [0u8; 16];
+    header[0] = 3;
+    header[1] = 0;
+    header[2] = 1;
+    header[3] = 0;
+    header[4..8].copy_from_slice(&agent_id.to_le_bytes());
+    header[8..16].copy_from_slice(&seq.to_le_bytes());
+    header
+}
+
 async fn query_last_seen(db: &Database, conn_id: &[u8; 16]) -> i64 {
     sqlx::query("SELECT last_seen FROM ts_ecdh_sessions WHERE connection_id = ?")
         .bind(conn_id.as_slice())
@@ -84,12 +94,11 @@ async fn invalid_ciphertext_does_not_refresh_last_seen() {
 
     let last_seen_before = query_last_seen(&db, &conn_id.0).await;
 
-    // Build a body: [connection_id: 16] | [nonce: 12] | [garbage ciphertext: 1] | [bad tag: 16]
-    let mut body = Vec::with_capacity(16 + 12 + 1 + 16);
-    body.extend_from_slice(&conn_id.0);
-    body.extend_from_slice(&[0u8; 12]); // nonce
-    body.push(0xAB); // ciphertext byte
-    body.extend_from_slice(&[0u8; 16]); // bad tag
+    // Build a Native v3 frame header + garbage ciphertext/tag.
+    let mut body = Vec::with_capacity(16 + 1 + 16);
+    body.extend_from_slice(&native_request_header(1, 1));
+    body.push(0xAB);
+    body.extend_from_slice(&[0u8; 16]);
 
     let registry = AgentRegistry::new(db.clone());
     let dispatcher = CommandDispatcher::new();
@@ -112,41 +121,6 @@ async fn invalid_ciphertext_does_not_refresh_last_seen() {
 
     let last_seen_after = query_last_seen(&db, &conn_id.0).await;
     assert_eq!(last_seen_before, last_seen_after, "last_seen must not change on failed auth");
-}
-
-#[test]
-fn parse_seq_num_prefix_round_trips() {
-    let seq: u64 = 0xDEAD_BEEF_1234_5678;
-    let payload = b"hello world";
-    let mut buf = seq.to_le_bytes().to_vec();
-    buf.extend_from_slice(payload);
-
-    let (got_seq, got_payload) = parse_seq_num_prefix(&buf).expect("parse");
-    assert_eq!(got_seq, seq);
-    assert_eq!(got_payload, payload);
-}
-
-#[test]
-fn parse_seq_num_prefix_zero() {
-    let mut buf = 0u64.to_le_bytes().to_vec();
-    buf.push(0xAB);
-    let (seq, rest) = parse_seq_num_prefix(&buf).expect("parse");
-    assert_eq!(seq, 0);
-    assert_eq!(rest, &[0xAB]);
-}
-
-#[test]
-fn parse_seq_num_prefix_exact_8_bytes() {
-    let buf = 42u64.to_le_bytes().to_vec();
-    let (seq, rest) = parse_seq_num_prefix(&buf).expect("parse");
-    assert_eq!(seq, 42);
-    assert!(rest.is_empty());
-}
-
-#[test]
-fn parse_seq_num_prefix_too_short_fails() {
-    assert!(parse_seq_num_prefix(&[0u8; 7]).is_err());
-    assert!(parse_seq_num_prefix(&[]).is_err());
 }
 
 // ── ECDH registration seq_protected persistence ─────────────────────
@@ -499,21 +473,22 @@ async fn touch_session_failure_broadcasts_liveness_drift_warning() {
 
     repo.store_session(&conn_id, agent_id, &session_key).await.expect("store");
 
-    // The registry is intentionally left empty so that after the pool is closed,
-    // both `touch_session` and `set_last_call_in` will fail.
+    // Make touch_session fail while advance_seq_num still succeeds.
+    sqlx::query(
+        "CREATE TRIGGER fail_touch BEFORE UPDATE OF last_seen ON ts_ecdh_sessions \
+         BEGIN SELECT RAISE(ABORT, 'touch_session injected failure'); END",
+    )
+    .execute(db.pool())
+    .await
+    .expect("create trigger");
+
+    // The registry is intentionally left empty so set_last_call_in also fails.
     let registry = AgentRegistry::new(db.clone());
     // Use non-zero capacity so broadcast_teamserver_line retains log entries.
     let events = EventBus::new(64);
     let dispatcher = CommandDispatcher::new();
 
-    // Build a valid empty session packet: connection_id | sealed("").
-    // An empty plaintext skips seq_num advance, so touch_session is the
-    // first DB write after the auth/decrypt step.
-    let body = seal_session_packet(&conn_id, &session_key, b"").expect("seal");
-
-    // Close the pool — touch_session will fail, set_last_call_in will also
-    // fail (AgentNotFound), but the function must still return Ok and broadcast.
-    db.close().await;
+    let body = seal_session_packet(&session_key, agent_id, 1, b"").expect("seal");
 
     let result = process_ecdh_session(
         &body,
@@ -565,7 +540,7 @@ async fn set_last_call_in_failure_broadcasts_liveness_drift_warning() {
     let events = EventBus::new(64);
     let dispatcher = CommandDispatcher::new();
 
-    let body = seal_session_packet(&conn_id, &session_key, b"").expect("seal");
+    let body = seal_session_packet(&session_key, agent_id, 1, b"").expect("seal");
 
     let result = process_ecdh_session(
         &body,
@@ -687,8 +662,8 @@ async fn empty_ecdh_session_packet_dequeues_pending_job() {
     let dispatcher =
         CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), db, sockets);
 
-    // 明文只有 8 字节 seq_num 前缀 —— 正是 agent 无待回传结果时的真实轮询包。
-    let body = seal_session_packet(&conn_id, &session_key, &1u64.to_le_bytes()).expect("seal");
+    // 空 payload 的实际轮询帧：seq 在明文头里，内层没有 package。
+    let body = seal_session_packet(&session_key, agent_id, 1, b"").expect("seal");
 
     let response = process_ecdh_session(
         &body,
@@ -706,8 +681,8 @@ async fn empty_ecdh_session_packet_dequeues_pending_job() {
     .await
     .expect("session");
 
-    let plain = open_session_response(&session_key, &response.payload).expect("decrypt response");
-    let message = DemonMessage::from_bytes(&plain).expect("parse response");
+    let opened = open_session_response(&session_key, &response.payload).expect("decrypt response");
+    let message = DemonMessage::from_bytes(&opened.payload).expect("parse response");
     let delivered = message
         .packages
         .iter()

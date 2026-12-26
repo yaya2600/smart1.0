@@ -2,6 +2,7 @@
 
 use red_cell_common::crypto::ecdh::{open_session_packet, seal_session_response};
 use red_cell_common::demon::{DemonCommand, DemonPackage};
+use red_cell_common::wire::{NativeCommand, NativeDirection};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tracing::warn;
@@ -14,7 +15,7 @@ use smartlink_core::database::ecdh::EcdhRepository;
 use smartlink_core::dispatch::CommandDispatcher;
 use smartlink_core::events::broadcast_teamserver_line;
 
-use super::parse::{parse_ecdh_session_payload, parse_seq_num_prefix};
+use super::parse::parse_ecdh_session_payload;
 use super::types::EcdhResponse;
 
 /// Infrastructure dependencies for processing an ECDH session packet.
@@ -35,59 +36,67 @@ pub(crate) async fn process_ecdh_session(
 ) -> Result<EcdhResponse, ListenerManagerError> {
     let EcdhSessionContext { ecdh_db, registry, dispatcher, events, listener_name } = ctx;
 
-    // body = [connection_id: 16] | [nonce: 12] | [ciphertext] | [tag: 16]
-    let decrypted = open_session_packet(session_key, &body[16..]).map_err(|e| {
-        let msg = format!("ECDH session decrypt failed: {e}");
+    // body = Native Wire v3 帧：16 字节明文头（AAD）+ AES-256-GCM 密文 + 16 字节标签。
+    let opened = open_session_packet(session_key, body).map_err(|e| {
+        let msg = format!("Native session decrypt failed: {e}");
         let text = format!("[listener={listener_name}] agent={agent_id:08X} {msg}");
         broadcast_teamserver_line(events, "teamserver", &text);
-        warn!(listener = listener_name, agent_id = format_args!("{agent_id:08X}"), %e, "ECDH session decrypt failed");
+        warn!(listener = listener_name, agent_id = format_args!("{agent_id:08X}"), %e, "Native session decrypt failed");
         ListenerManagerError::InvalidConfig { message: msg }
     })?;
+    if opened.header.direction() != NativeDirection::AgentToServer
+        || opened.header.command != NativeCommand::Session
+        || opened.header.agent_id != agent_id
+    {
+        let msg = format!(
+            "Native session header mismatch: agent={} seq={}",
+            opened.header.agent_id, opened.header.seq
+        );
+        let text = format!("[listener={listener_name}] agent={agent_id:08X} {msg}");
+        broadcast_teamserver_line(events, "teamserver", &text);
+        warn!(
+            listener = listener_name,
+            agent_id = format_args!("{agent_id:08X}"),
+            "Native session header mismatch"
+        );
+        return Err(ListenerManagerError::InvalidConfig { message: msg });
+    }
 
-    let mut packages: Vec<DemonCallbackPackage> = if decrypted.is_empty() {
+    let seq_num = opened.header.seq;
+    // Reject replays and oversized forward gaps. Native Wire v3 把 seq 放在明文中头，
+    // 已经过 AEAD 认证，不再需要旧版前缀解析。
+    let accepted = ecdh_db.advance_seq_num(connection_id, agent_id, seq_num).await.map_err(|e| {
+        let msg = format!("Native session seq_num rejected: {e}");
+        let text = format!("[listener={listener_name}] agent={agent_id:08X} {msg}");
+        broadcast_teamserver_line(events, "teamserver", &text);
+        warn!(listener = listener_name, agent_id = format_args!("{agent_id:08X}"), %e, "Native session seq_num rejected");
+        ListenerManagerError::InvalidConfig {
+            message: msg,
+        }
+    })?;
+
+    if !accepted {
+        let msg = format!("Native session replay detected: seq_num {seq_num} already seen");
+        let text = format!("[listener={listener_name}] agent={agent_id:08X} {msg}");
+        broadcast_teamserver_line(events, "teamserver", &text);
+        warn!(
+            listener = listener_name,
+            agent_id = format_args!("{agent_id:08X}"),
+            seq_num,
+            "Native session replay rejected"
+        );
+        return Err(ListenerManagerError::InvalidConfig { message: msg });
+    }
+
+    let mut packages: Vec<DemonCallbackPackage> = if opened.payload.is_empty() {
         Vec::new()
     } else {
-        let (seq_num, payload) =
-            parse_seq_num_prefix(&decrypted).map_err(|e| {
-                let msg = format!("ECDH session seq_num prefix: {e}");
-                let text = format!("[listener={listener_name}] agent={agent_id:08X} {msg}");
-                broadcast_teamserver_line(events, "teamserver", &text);
-                warn!(listener = listener_name, agent_id = format_args!("{agent_id:08X}"), error = %e, "ECDH seq_num prefix parse failed");
-                ListenerManagerError::InvalidConfig {
-                    message: msg,
-                }
-            })?;
-
-        // Reject replays and oversized forward gaps (aligns with legacy seq-protected policy).
-        let accepted = ecdh_db.advance_seq_num(connection_id, agent_id, seq_num).await.map_err(|e| {
-            let msg = format!("ECDH seq_num rejected: {e}");
-            let text = format!("[listener={listener_name}] agent={agent_id:08X} {msg}");
-            broadcast_teamserver_line(events, "teamserver", &text);
-            warn!(listener = listener_name, agent_id = format_args!("{agent_id:08X}"), %e, "ECDH seq_num rejected");
-            ListenerManagerError::InvalidConfig {
-                message: msg,
-            }
-        })?;
-
-        if !accepted {
-            let msg = format!("ECDH session replay detected: seq_num {seq_num} already seen");
-            let text = format!("[listener={listener_name}] agent={agent_id:08X} {msg}");
-            broadcast_teamserver_line(events, "teamserver", &text);
-            warn!(
-                listener = listener_name,
-                agent_id = format_args!("{agent_id:08X}"),
-                seq_num,
-                "ECDH session replay rejected"
-            );
-            return Err(ListenerManagerError::InvalidConfig { message: msg });
-        }
-
-        parse_ecdh_session_payload(payload)
+        parse_ecdh_session_payload(&opened.payload)
             .map_err(|e| {
-                let msg = format!("ECDH session payload parse failed: {e}");
+                let msg = format!("Native session payload parse failed: {e}");
                 let text = format!("[listener={listener_name}] agent={agent_id:08X} {msg}");
                 broadcast_teamserver_line(events, "teamserver", &text);
-                warn!(listener = listener_name, agent_id = format_args!("{agent_id:08X}"), error = %e, "ECDH session inner payload parse failed");
+                warn!(listener = listener_name, agent_id = format_args!("{agent_id:08X}"), error = %e, "Native session inner payload parse failed");
                 ListenerManagerError::InvalidConfig {
                     message: msg,
                 }
@@ -195,7 +204,8 @@ pub(crate) async fn process_ecdh_session(
         }
     };
 
-    let sealed = seal_session_response(session_key, &response_bytes).map_err(|e| {
+    let sealed = seal_session_response(session_key, agent_id, opened.header.seq, &response_bytes)
+        .map_err(|e| {
         let msg = format!("ECDH seal_session_response failed: {e}");
         let text = format!("[listener={listener_name}] agent={agent_id:08X} {msg}");
         broadcast_teamserver_line(events, "teamserver", &text);

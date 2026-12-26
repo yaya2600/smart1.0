@@ -9,6 +9,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use red_cell_common::crypto::ecdh::ListenerKeypair;
 use red_cell_common::demon::ArchonEnvelope;
+use red_cell_common::wire::{NativeCommand, NativeDirection, seal_frame};
 
 use smartlink_core::AgentRegistry;
 use smartlink_core::database::Database;
@@ -33,13 +34,19 @@ fn test_ip() -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(198, 51, 100, 77))
 }
 
-/// 长度落在「会话包最短 45 字节」与「注册包最短 68 字节」之间的短控制包，
-/// 在会话表里查不到连接 ID 时必须直接拒绝，而不是回落到 Demon 通道。
+/// 合法 Native v3 帧头指向不存在的会话时必须直接拒绝，而不是回落到旧通道。
 #[tokio::test]
 async fn short_packet_for_unknown_session_is_rejected() {
     let (db, registry, events, dispatcher, keypair) = fixture().await;
-    // 60 字节：≥ ECDH_SESSION_MIN_LEN(45) 且 < ECDH_REG_MIN_LEN(68)。
-    let body = vec![0x5A_u8; 60];
+    let body = seal_frame(
+        &[0x5Au8; 32],
+        NativeDirection::AgentToServer,
+        NativeCommand::Session,
+        0x0BAD_F00D,
+        1,
+        b"stale",
+    )
+    .expect("seal");
 
     let result = process_ecdh_packet(
         "test-listener",
@@ -64,7 +71,15 @@ async fn short_packet_for_unknown_session_is_rejected() {
 #[tokio::test]
 async fn undecodable_long_packet_for_unknown_session_is_rejected() {
     let (db, registry, events, dispatcher, keypair) = fixture().await;
-    let body = vec![0xA5_u8; 200];
+    let body = seal_frame(
+        &[0xA5u8; 32],
+        NativeDirection::AgentToServer,
+        NativeCommand::Session,
+        0x0BAD_F00E,
+        2,
+        &[0xABu8; 180],
+    )
+    .expect("seal");
 
     let result = process_ecdh_packet(
         "test-listener",
