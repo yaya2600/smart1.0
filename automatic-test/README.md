@@ -28,6 +28,7 @@ automatic-test/
     31_agent_checkin.py       # 部署 agent → 等待回连 → 清理
     37_screen_udp_recover.py  # 屏幕 UDP 出帧 + 200ms RTT/3% 丢包损伤 + 10s 断链恢复（自带动态桌面窗口）
     38_screen_webview.py      # 真实 WebView 屏幕页：WebCodecs/WebGL + 保温二次打开
+    39_screen_udp_ipv6.py     # 纯 IPv6 回连 + 屏幕 UDP 出帧（[::1] 回环 + IPv6 中继）
   lib/
     __init__.py
     agent_checkin.py          # 等待 agent 回连
@@ -38,7 +39,7 @@ automatic-test/
     failure_diagnostics.py    # 失败时收集日志与端口快照（latest 支持 symlink/junction）
     kerberos_checks.py        # Kerberos 相关断言
     screen_webview_cdp.mjs    # 场景 38 的 CDP 页面操作与渲染断言
-    dxgi_dynamic_window.ps1   # 场景 37/38 的动态桌面动画窗口夹具
+    dxgi_dynamic_window.ps1   # 场景 37/38/39 的动态桌面动画窗口夹具
     openssl_probe.py          # openssl 可执行文件探测
     wait.py                   # poll helpers：wait_for_agent / wait_for_output
   tests/                      # harness 自身单元测试

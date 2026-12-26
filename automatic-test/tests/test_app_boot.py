@@ -233,6 +233,25 @@ class TestProcessHelpers(unittest.TestCase):
         finally:
             proc.wait(timeout=5)
 
+    def test_wait_for_port_or_exit_accepts_ipv6_literal(self) -> None:
+        try:
+            srv = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            srv.bind(("::1", 0))
+            # 两次探测各占一个未 accept 的连接，backlog 给足避免第二次被拒。
+            srv.listen(4)
+        except OSError as exc:
+            self.skipTest(f"当前环境 IPv6 回环不可用: {exc}")
+        port = srv.getsockname()[1]
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            # 裸地址与带方括号两种 IPv6 写法都应识别为 AF_INET6 并连通。
+            wait_for_port_or_exit(proc, "::1", port, timeout=5.0)
+            wait_for_port_or_exit(proc, "[::1]", port, timeout=5.0)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+            srv.close()
+
     def test_stop_process_terminates_running_child(self) -> None:
         proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         returncode = stop_process(proc, timeout=5.0)

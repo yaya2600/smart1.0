@@ -746,6 +746,17 @@ def wait_for_log_line(
         time.sleep(interval)
 
 
+def _tcp_probe_target(host: str, port: int) -> tuple[int, tuple]:
+    """把主机字面量 / 主机名转成 socket 族与 connect 地址。
+
+    IPv6 字面量含冒号（``::1`` 或带方括号的 ``[::1]``），按 RFC 3986 去方括号
+    后走 ``AF_INET6``；IPv4 与主机名保持原样走 ``AF_INET``。
+    """
+    bare = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    family = socket.AF_INET6 if ":" in bare else socket.AF_INET
+    return family, (bare, port)
+
+
 def wait_for_port_or_exit(
     proc: subprocess.Popen,
     host: str,
@@ -756,19 +767,21 @@ def wait_for_port_or_exit(
 ) -> None:
     """进程存活期间轮询端口，直到可建立 TCP 连接。
 
+    ``host`` 支持 IPv6 字面量（``::1`` / ``[::1]``），按地址自动选协议族。
     两个失败分支分别报清楚：进程提前退出（带退出码）说明启动即崩；端口在
     预算内没打开说明卡在配置或 listener 初始化。两者都抛 ScenarioFailed，
     避免场景把崩溃误当成单纯的超时。
     """
+    family, address = _tcp_probe_target(host, port)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         returncode = proc.poll()
         if returncode is not None:
             raise ScenarioFailed(f"应用启动后提前退出，退出码 {returncode}")
-        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe = socket.socket(family, socket.SOCK_STREAM)
         try:
             probe.settimeout(1.0)
-            probe.connect((host, port))
+            probe.connect(address)
             return
         except OSError:
             time.sleep(interval)
@@ -818,11 +831,13 @@ def count_established_from_ss(output: str, port: int) -> int:
 def count_established(port: int, *, timeout: float = 10.0) -> int:
     """跑一次系统命令统计到本地端口的已建立 TCP 连接数。
 
-    Windows 用 ``netstat -ano -p tcp``，其它平台用 ``ss -tan``。命令失败或
-    超时直接抛 ScenarioFailed —— 统计不准会让“回连成功”的断言变成假绿。
+    Windows 用 ``netstat -ano``（不带 ``-p tcp``：该过滤只输出 IPv4，会漏掉
+    ``tcpv6`` 连接，纯 IPv6 场景会误判成 0），解析时只认 TCP 行；其它平台用
+    ``ss -tan``。命令失败或超时直接抛 ScenarioFailed —— 统计不准会让“回连成功”
+    的断言变成假绿。
     """
     if sys.platform == "win32":
-        command = ["netstat", "-ano", "-p", "tcp"]
+        command = ["netstat", "-ano"]
         parser = count_established_from_netstat
     else:
         command = ["ss", "-tan"]
