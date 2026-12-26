@@ -92,10 +92,10 @@ mod tests {
     use serde_json::json;
     use zeroize::Zeroizing;
 
-    use crate::database::Database;
+    use crate::Database;
 
     use super::{LootOrder, query_ordered};
-    use crate::database::{LootFilter, LootRecord};
+    use crate::{LootFilter, LootRecord};
 
     /// 构造一条最小可用的 Agent 记录，仅用于满足 `ts_loot.agent_id` 外键。
     fn stub_agent(agent_id: u32) -> AgentRecord {

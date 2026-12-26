@@ -1,7 +1,7 @@
 use red_cell_common::{AgentEncryptionInfo, AgentRecord};
 use zeroize::Zeroizing;
 
-use crate::database::Database;
+use crate::Database;
 
 use super::{AgentResponseRecord, PayloadBuildRecord};
 

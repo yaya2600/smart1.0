@@ -1,0 +1,25 @@
+[package]
+name = "smartlink-events"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "SmartLink 进程内事件总线：广播 AppEvent 并保留最近的服务端日志环，无数据库依赖"
+
+[lints]
+workspace = true
+
+[dependencies]
+# 领域事件定义（AppEvent / EventPayload / TeamserverLogInfo）。
+red-cell-common = { path = "../common" }
+# 服务端日志事件的时间戳格式化（UTC Unix 秒）。
+time = { version = "0.3", features = ["formatting", "macros", "local-offset"] }
+# 广播通道与异步测试运行时。
+tokio = { version = "1.45", features = ["macros", "rt", "sync"] }
+# 事件广播异常与告警日志。
+tracing = "0.1"
+
+[dev-dependencies]
+# 域名事件测试载荷的 JSON 字段。
+serde_json = "1.0"

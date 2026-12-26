@@ -202,7 +202,7 @@ impl SettingsRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::Database;
+    use crate::Database;
 
     /// 起一个内存库，并返回可用的仓储。
     async fn test_repo() -> SettingsRepository {

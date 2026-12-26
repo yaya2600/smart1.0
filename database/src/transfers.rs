@@ -363,7 +363,7 @@ fn push_filters(builder: &mut QueryBuilder<'_, Sqlite>, filter: &TransferFilter)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::Database;
+    use crate::Database;
 
     /// 构造内存数据库，供仓储测试使用。
     async fn test_database() -> Database {

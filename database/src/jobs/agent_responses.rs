@@ -3,7 +3,7 @@
 use serde_json::Value;
 use sqlx::{FromRow, SqlitePool};
 
-use crate::database::TeamserverError;
+use crate::TeamserverError;
 
 /// Persisted agent response entry captured from a callback.
 #[derive(Clone, Debug, PartialEq)]

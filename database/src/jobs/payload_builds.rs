@@ -2,7 +2,7 @@
 
 use sqlx::{FromRow, SqlitePool};
 
-use crate::database::TeamserverError;
+use crate::TeamserverError;
 
 /// Persisted payload build job record.
 #[derive(Clone, Debug, PartialEq, Eq)]

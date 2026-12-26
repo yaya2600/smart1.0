@@ -284,7 +284,7 @@ mod tests {
     use serde_json::json;
     use zeroize::Zeroizing;
 
-    use crate::database::Database;
+    use crate::Database;
 
     use super::{LootFilter, LootRecord};
 

@@ -972,7 +972,7 @@ mod tests {
             .connect("sqlite::memory:")
             .await
             .expect("内存库应能打开");
-        sqlx::query(include_str!("../../migrations/20261119000000_ts_settings.sql"))
+        sqlx::query(include_str!("../../../database/migrations/20261119000000_ts_settings.sql"))
             .execute(&pool)
             .await
             .expect("ts_settings 应能建表");

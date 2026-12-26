@@ -129,7 +129,7 @@ async fn column_names(pool: &SqlitePool, table: &str) -> Result<Vec<String>, sql
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::Database;
+    use crate::Database;
 
     /// 空库跑完迁移后两列都应存在，重复跑不报错（幂等）。
     #[tokio::test]

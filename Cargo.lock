@@ -6257,6 +6257,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "smartlink-database",
+ "smartlink-events",
  "smartlink-logging",
  "smartlink-payload",
  "socket2",
@@ -6271,6 +6273,27 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "x509-cert",
+ "zeroize",
+]
+
+[[package]]
+name = "smartlink-database"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm 0.10.3",
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "red-cell-common",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "smartlink-events",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
  "zeroize",
 ]
 
@@ -6296,6 +6319,17 @@ dependencies = [
  "tokio",
  "tracing",
  "zeroize",
+]
+
+[[package]]
+name = "smartlink-events"
+version = "0.1.0"
+dependencies = [
+ "red-cell-common",
+ "serde_json",
+ "time",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

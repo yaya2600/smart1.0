@@ -1,7 +1,7 @@
 use red_cell_common::{AgentEncryptionInfo, AgentRecord};
 use zeroize::Zeroizing;
 
-use crate::database::{Database, TeamserverError};
+use crate::{Database, TeamserverError};
 
 fn stub_agent(agent_id: u32) -> AgentRecord {
     AgentRecord {

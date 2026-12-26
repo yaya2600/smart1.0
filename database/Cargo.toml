@@ -1,0 +1,42 @@
+[package]
+name = "smartlink-database"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "SmartLink 唯一持久化层：SQLite + WAL + 迁移与各领域仓储"
+
+[lints]
+workspace = true
+
+[dependencies]
+# 领域模型与协议（AgentRecord / ListenerConfig / AppEvent 等）。
+red-cell-common = { path = "../common" }
+# 健康监控通过事件总线广播降级/恢复事件。
+smartlink-events = { path = "../events" }
+# 列级密钥加密（agent 会话密钥落库保护）。
+aes-gcm = "0.10"
+# 密文列与 ECDH 数据的 base64 编解码。
+base64 = "0.22"
+# 主密钥 / 会话密钥的随机字节生成。
+getrandom = { version = "0.3", features = ["std"] }
+# 列明文缓冲用 Zeroizing 擦除。
+zeroize = "1"
+# 产物摘要与 payload 指纹（SHA-256）。
+sha2 = "0.10"
+# 监听器配置等列的 JSON 序列化。
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# 唯一持久化层：SQLite + WAL + 迁移（本地文件库无需 TLS，不拉 rustls/aws-lc-rs）。
+sqlx = { version = "0.8.6", features = ["sqlite", "runtime-tokio", "macros", "migrate"] }
+# 产物落盘采用临时文件 + 原子重命名。
+tempfile = "3.20"
+# 持久化错误枚举统一用 thiserror。
+thiserror = "2.0"
+# 备份文件名与时间戳列格式化。
+time = { version = "0.3", features = ["formatting", "macros", "local-offset"] }
+# 连接池并发锁、后台健康探测 / 备份任务与文件 IO。
+tokio = { version = "1.45", features = ["fs", "macros", "rt", "rt-multi-thread", "sync", "time"] }
+# 数据库操作与健康探测日志。
+tracing = "0.1"

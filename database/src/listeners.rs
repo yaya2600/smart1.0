@@ -215,7 +215,7 @@ impl TryFrom<ListenerRow> for PersistedListener {
 mod tests {
     use red_cell_common::{HttpListenerConfig, ListenerConfig};
 
-    use crate::database::Database;
+    use crate::Database;
 
     use super::ListenerStatus;
 

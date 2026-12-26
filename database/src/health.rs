@@ -15,8 +15,8 @@ use red_cell_common::operator::DatabaseStatusInfo;
 use tracing::{debug, info, warn};
 
 use super::write_queue::WriteQueue;
-use crate::database::Database;
-use crate::events::EventBus;
+use crate::Database;
+use smartlink_events::EventBus;
 
 /// Default number of consecutive probe failures before entering degraded mode.
 pub const DEFAULT_DEGRADED_THRESHOLD: u32 = 3;
@@ -51,7 +51,7 @@ impl DatabaseHealthState {
     /// Create a health state that starts in degraded mode.
     ///
     /// Intended for tests that need to exercise degraded-mode code paths.
-    #[cfg(test)]
+    #[doc(hidden)]
     #[must_use]
     pub fn new_degraded() -> Self {
         let state = Self::new();
@@ -245,9 +245,9 @@ mod tests {
         DEFAULT_DEGRADED_THRESHOLD, DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS,
         DatabaseHealthMonitor,
     };
-    use crate::database::write_queue::{DeferredWrite, WriteQueue};
-    use crate::database::{Database, TeamserverError};
-    use crate::events::EventBus;
+    use crate::write_queue::{DeferredWrite, WriteQueue};
+    use crate::{Database, TeamserverError};
+    use smartlink_events::EventBus;
 
     // Verify the defaults are sane so that a misconfigured profile can never
     // produce a zero-second timeout or zero-failure threshold.

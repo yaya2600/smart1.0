@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 use tracing::{error, info, warn};
 
 use super::TeamserverError;
-use crate::database::Database;
+use crate::Database;
 
 /// Default maximum number of deferred writes held in the queue.
 pub const DEFAULT_WRITE_QUEUE_CAPACITY: usize = 1024;

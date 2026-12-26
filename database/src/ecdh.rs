@@ -416,7 +416,7 @@ fn now_secs() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::{Database, DbMasterKey};
+    use crate::{Database, DbMasterKey};
 
     async fn test_db() -> (Database, Arc<DbMasterKey>) {
         let db = Database::connect_in_memory().await.expect("db");
