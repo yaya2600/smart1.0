@@ -17,6 +17,8 @@ red-cell-common = { path = "../common" }
 ai-core = { path = "../ai-core" }
 # 滚动文件日志与 tracing 初始化。
 smartlink-logging = { path = "../logging" }
+# 载荷构建流水（Archon C/ASM 编译与 Specter/Phantom Rust agent 构建）。
+smartlink-payload = { path = "../payload-builder" }
 # AI provider 的流式 HTTP 客户端；rustls+ring 静态 TLS，不引入 OpenSSL。
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 # 消费 reqwest 的字节流（StreamExt::next）。

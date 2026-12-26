@@ -1,12 +1,14 @@
 //! Archon C/ASM payload compilation support, plus Specter/Phantom Rust agent builds.
 
+// 测试允许 unwrap 断言；生产代码仍由 workspace lint 禁止。
+#![cfg_attr(test, allow(clippy::unwrap_used))]
+
 mod agent_config;
 mod archon_pipeline;
 mod build_defs;
 mod cache;
 mod compiler;
 mod config_values;
-pub mod ecdh;
 mod formats;
 mod pe_patch;
 pub mod rust_agent;

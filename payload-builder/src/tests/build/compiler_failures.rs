@@ -138,7 +138,7 @@ async fn build_payload_stderr_tail_caps_line_count() -> Result<(), Box<dyn std::
         PayloadBuildError::CommandFailed { stderr_tail, .. } => {
             assert_eq!(
                 stderr_tail.len(),
-                crate::payload_builder::MAX_STDERR_TAIL_LINES,
+                crate::MAX_STDERR_TAIL_LINES,
                 "stderr_tail must be capped at MAX_STDERR_TAIL_LINES",
             );
             assert!(
@@ -164,7 +164,7 @@ fn stderr_preview_prefers_root_cause_error_lines() {
         "error: could not compile `cfg-if` (lib) due to 1 previous error".to_owned(),
     ];
 
-    let preview = crate::payload_builder::format_stderr_preview(&tail);
+    let preview = crate::format_stderr_preview(&tail);
 
     assert!(
         preview.contains("can't find crate for `core`"),

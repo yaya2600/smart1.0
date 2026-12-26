@@ -1,0 +1,39 @@
+[package]
+name = "smartlink-payload"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "SmartLink 载荷构建流水：Archon C/ASM 交叉编译与 Specter/Phantom Rust agent 构建，无数据库依赖"
+
+[lints]
+workspace = true
+
+[dependencies]
+# 领域模型与协议（ListenerConfig / DemonConfig / 载荷清单等）。
+red-cell-common = { path = "../common" }
+# Archon 监听器 ECDH 公钥的 base64 日志输出。
+base64 = "0.22"
+# Archon 导出名与 magic 的随机种子。
+getrandom = { version = "0.3", features = ["std"] }
+# 构建请求配置解析与序列化。
+serde_json = "1.0"
+# 载荷缓存键与源码指纹（SHA-256）。
+sha2 = "0.10"
+# 构建在临时目录落盘源码树与产物，结束自动清理。
+tempfile = "3.20"
+# 构建错误枚举统一用 thiserror。
+thiserror = "2.0"
+# 载荷清单 built_at 时间戳。
+time = { version = "0.3", features = ["formatting", "macros", "local-offset"] }
+# 编译子进程执行与异步读取 stdout/stderr。
+tokio = { version = "1.45", features = ["fs", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
+# 构建进度与失败日志。
+tracing = "0.1"
+# 打包配置里的敏感字节用 Zeroizing 擦除。
+zeroize = "1"
+
+[dev-dependencies]
+# 测试需要在进程级临时改写环境变量（ARCHON_HTTP_LOG 等），用完自动还原。
+temp-env = "0.3"

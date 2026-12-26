@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::payload_builder::agent_config::rust_agent_build_config;
+use crate::agent_config::rust_agent_build_config;
 
 // ── merged_request_config profile default tests ──────────────────────
 
