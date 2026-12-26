@@ -96,8 +96,8 @@ fn header_plus_tag_plus_crypto_plus_mss_equals_mtu() {
         KCP_MSS_BYTES + TRANSPORT_LANE_TAG_LEN + KCP_SEGMENT_HEADER_LEN + KCP_CRYPTO_OVERHEAD,
         KCP_MTU_BYTES
     );
-    // 1147 = 1200 - 1 - 24 - 28，为 GCM nonce 与标签留出空间，改动会被这里挡住。
-    assert_eq!(KCP_MSS_BYTES, 1147);
+    // 1143 = 1200 - 1 - 24 - 32，为 agent_id/nonce/tag 留出空间，改动会被这里挡住。
+    assert_eq!(KCP_MSS_BYTES, 1143);
 }
 
 #[test]
@@ -105,8 +105,8 @@ fn encrypted_roundtrip_hides_plaintext_and_fits_mtu() {
     use super::KcpSession;
 
     let key = [0x5Au8; 32];
-    let mut sender = KcpSession::from_session_id(&key);
-    let mut receiver = KcpSession::from_session_id(&key);
+    let mut sender = KcpSession::from_session_id(0x1234_5678, &key);
+    let mut receiver = KcpSession::from_session_id(0x1234_5678, &key);
     let marker = b"smartlink-secret-chunk";
     let payload = vec![0x41u8; KCP_MSS_BYTES];
 
@@ -115,6 +115,11 @@ fn encrypted_roundtrip_hides_plaintext_and_fits_mtu() {
     assert_eq!(datagrams.len(), 1);
     assert!(datagrams[0].len() <= KCP_MTU_BYTES, "加密后整包不得超过 MTU");
     assert_eq!(datagrams[0][0], TRANSPORT_LANE_KCP);
+    assert_eq!(
+        super::parse_kcp_agent_id(&datagrams[0]),
+        Some(0x1234_5678),
+        "数据报必须携带明文 agent_id"
+    );
     assert!(
         !datagrams[0].windows(marker.len()).any(|window| window == marker),
         "线上数据报不得泄露明文"
@@ -132,9 +137,9 @@ fn encrypted_roundtrip_hides_plaintext_and_fits_mtu() {
 fn encrypted_datagram_rejects_wrong_key_and_tampering() {
     use super::KcpSession;
 
-    let mut sender = KcpSession::from_session_id(b"session-a");
-    let mut receiver = KcpSession::from_session_id(b"session-a");
-    let mut stranger = KcpSession::from_session_id(b"session-b");
+    let mut sender = KcpSession::from_session_id(7, b"session-a");
+    let mut receiver = KcpSession::from_session_id(7, b"session-a");
+    let mut stranger = KcpSession::from_session_id(7, b"session-b");
     sender.send(b"secret", 0);
     let mut datagram = sender.tick(0).remove(0);
 

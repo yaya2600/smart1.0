@@ -292,9 +292,9 @@ fn peer_learns_restored_window_from_tick_announcement() {
 
 #[test]
 fn conv_follows_session_id() {
-    let first = KcpSession::from_session_id(b"session-a");
-    let second = KcpSession::from_session_id(b"session-a");
-    let other = KcpSession::from_session_id(b"session-b");
+    let first = KcpSession::from_session_id(1, b"session-a");
+    let second = KcpSession::from_session_id(1, b"session-a");
+    let other = KcpSession::from_session_id(1, b"session-b");
 
     assert_eq!(first.conv(), derive_conv(b"session-a"));
     assert_eq!(first.conv(), second.conv());

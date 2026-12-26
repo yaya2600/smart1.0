@@ -199,9 +199,15 @@ impl SpecterAgent {
                     continue;
                 }
 
-                // 屏幕 UDP 通道上的 KCP 会话（独立推流线程优先，其次内联 UDP）。
+                // 只有 BOF 内联执行需要把 KCP 句柄交给工作线程；仅在此时按需建链，
+                // 其它命令复用已有会话（没有就传 None），避免空闲 agent 凭空拉起 UDP。
                 #[cfg(windows)]
-                let transport = self.screen_kcp_session();
+                let transport =
+                    if package.command_id == u32::from(DemonCommand::CommandInlineExecute) {
+                        self.screen_kcp_session()
+                    } else {
+                        self.screen_existing_kcp_session()
+                    };
                 #[cfg(not(windows))]
                 let transport = None;
                 let result = dispatch::dispatch_with_transport(

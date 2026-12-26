@@ -327,7 +327,7 @@ fn mismatched_response_seq_is_rejected_by_send_session_packet() {
 }
 
 /// 极简阻塞执行器：仅用于同步单测里驱动立即就绪的 mock future。
-fn futures_lite_block_on<F: std::future::Future>(mut future: F) -> F::Output {
+fn futures_lite_block_on<F: std::future::Future>(future: F) -> F::Output {
     use std::task::{Context, Poll, Wake, Waker};
     struct Noop;
     impl Wake for Noop {

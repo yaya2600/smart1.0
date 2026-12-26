@@ -879,7 +879,7 @@ mod tests {
     ///
     /// 会话密钥与服务器条目一致，客户端会话会派生相同的 conv 与 AEAD 密钥。
     fn kcp_datagram(payload: &[u8]) -> Vec<u8> {
-        let mut client = KcpSession::from_session_id(&TEST_KEY);
+        let mut client = KcpSession::from_session_id(AGENT_ID, &TEST_KEY);
         assert_eq!(client.send(payload, 0), payload.len());
         client.tick(0).into_iter().next().expect("入队消息必须产出数据报")
     }
@@ -914,15 +914,28 @@ mod tests {
         }
     }
 
-    /// 未知 peer 的 KCP 段反查不到 agent，直接丢弃、不建表项。
+    /// 没有屏幕首包时，KCP 段凭明文 agent_id 直接冷启动条目并回 ACK。
     #[tokio::test]
-    async fn kcp_from_unknown_peer_is_dropped() {
+    async fn kcp_cold_starts_entry_without_screen_datagram() {
         let hub = FrameSink::new();
         let keys = keys_for(AGENT_ID, &TEST_KEY);
         let mut entries = HashMap::new();
         let datagram = kcp_datagram(b"orphan");
         handle_datagram(&mut entries, &keys, &hub, None, &datagram, peer(), T0_US).await;
-        assert!(entries.is_empty(), "未知 peer 的 KCP 段不得凭空建表项");
+        let entry = entries.get(&AGENT_ID).expect("KCP 段应能独立冷启动条目");
+        assert!(entry.kcp.is_some(), "冷启动后应创建 KCP 会话");
+        assert!(!entry.kcp_outbox.is_empty(), "Push 段必须回 ACK");
+    }
+
+    /// 取不到会话密钥的未知 agent KCP 段仍然丢弃。
+    #[tokio::test]
+    async fn kcp_from_unknown_agent_without_key_is_dropped() {
+        let hub = FrameSink::new();
+        let keys = FixedKeys(HashMap::new());
+        let mut entries = HashMap::new();
+        let datagram = kcp_datagram(b"orphan");
+        handle_datagram(&mut entries, &keys, &hub, None, &datagram, peer(), T0_US).await;
+        assert!(entries.is_empty(), "无会话密钥的 KCP 段不得建表项");
     }
 
     /// 屏幕 IdrRequest 同样以 0x02 开头，必须留在屏幕 lane，不能建 KCP 会话。
@@ -1074,7 +1087,7 @@ mod tests {
         entries.insert(AGENT_ID, new_entry(AGENT_ID, T0_US));
 
         let wrong_key = [0x99u8; 32];
-        let mut client = KcpSession::from_session_id(&wrong_key);
+        let mut client = KcpSession::from_session_id(AGENT_ID, &wrong_key);
         assert_eq!(client.send(b"wrong-conv", 0), 10);
         let datagram = client.tick(0).into_iter().next().expect("应产出数据报");
 
@@ -1091,7 +1104,7 @@ mod tests {
         let hub = FrameSink::new();
         let mut entries = HashMap::new();
         let mut entry = new_entry(AGENT_ID, T0_US);
-        entry.kcp = Some(KcpSession::from_session_id(&TEST_KEY));
+        entry.kcp = Some(KcpSession::from_session_id(AGENT_ID, &TEST_KEY));
         entries.insert(AGENT_ID, entry);
 
         prune_idle_entries(&mut entries, &hub, T0_US + SCREEN_UDP_ENTRY_IDLE_TIMEOUT_US);
@@ -1135,7 +1148,7 @@ mod tests {
         message.extend_from_slice(&0x1234_u32.to_le_bytes());
         message.extend_from_slice(&1_u32.to_le_bytes());
 
-        let mut client = KcpSession::from_session_id(&TEST_KEY);
+        let mut client = KcpSession::from_session_id(AGENT_ID, &TEST_KEY);
         assert_eq!(client.send(&message, 0), message.len(), "单条小消息应整段入队");
         let datagrams = client.tick(0);
         assert!(!datagrams.is_empty(), "首次 tick 必须把入队消息发出去");
@@ -1225,8 +1238,8 @@ mod tests {
     #[tokio::test]
     async fn kcp_backpressure_keeps_messages_until_queue_has_capacity() {
         let key = [0x42u8; SCREEN_KEY_LEN];
-        let mut client = KcpSession::from_session_id(&key);
-        let mut server = KcpSession::from_session_id(&key);
+        let mut client = KcpSession::from_session_id(AGENT_ID, &key);
+        let mut server = KcpSession::from_session_id(AGENT_ID, &key);
 
         assert_eq!(client.send(b"chunk-one", 0), 9);
         assert_eq!(client.send(b"chunk-two", 0), 9);

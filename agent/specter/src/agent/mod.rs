@@ -233,7 +233,14 @@ impl SpecterAgent {
         let queued_before = self.kcp_push.len();
         #[cfg(windows)]
         {
-            // 优先走独立推流线程持有的共享 KCP 会话，其次走内联 `screen_udp`。
+            // 优先走独立推流线程持有的共享 KCP 会话，其次走内联 `screen_udp`；
+            // 两者都不存在时按需建立独立实时通道，再排空积压回调。
+            if self.screen_worker.as_ref().is_none_or(|w| !w.is_alive())
+                && self.screen_udp.is_none()
+                && !self.kcp_push.is_empty()
+            {
+                let _ = self.ensure_realtime_transport();
+            }
             let stop = if let Some(worker) = self.screen_worker.as_ref().filter(|w| w.is_alive()) {
                 self.kcp_push.drain(|channel, request_id, payload| {
                     worker.send_kcp_channel(channel, request_id, payload)

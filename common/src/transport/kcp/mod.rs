@@ -30,6 +30,7 @@ pub use arq_flush::{KCP_MAX_SEGMENTS_PER_TICK, KCP_RTO_BACKOFF_MULT, KcpOutbound
 pub use arq_recv::{KcpRecvBuffer, KcpRecvEntry, KcpRecvOutcome};
 pub use arq_window::KCP_WND_PROBE_INTERVAL_MS;
 pub(crate) use secure::KcpCrypto;
+pub use secure::parse_kcp_agent_id;
 pub use segment::{KCP_SEGMENT_HEADER_LEN, KcpCommand, KcpSegment, KcpSegmentError};
 pub use session::KcpSession;
 
@@ -52,19 +53,22 @@ mod tests;
 /// PPPoE（1492）与隧道封装的路径 MTU 陷阱。这个 MTU 含通道标识与段头。
 pub const KCP_MTU_BYTES: usize = 1200;
 
+/// KCP lane 外层的明文 `agent_id` 长度，单位字节（小端 u32）。
+pub const KCP_AGENT_ID_LEN: usize = 4;
+
 /// AES-256-GCM nonce 长度，单位字节。
 pub const KCP_NONCE_LEN: usize = 12;
 
 /// AES-256-GCM 认证标签长度，单位字节。
 pub const KCP_AUTH_TAG_LEN: usize = 16;
 
-/// 单条 KCP 数据报的加密封装开销（nonce + tag），单位字节。
-pub const KCP_CRYPTO_OVERHEAD: usize = KCP_NONCE_LEN + KCP_AUTH_TAG_LEN;
+/// 单条 KCP 数据报的加密封装开销（agent_id + nonce + tag），单位字节。
+pub const KCP_CRYPTO_OVERHEAD: usize = KCP_AGENT_ID_LEN + KCP_NONCE_LEN + KCP_AUTH_TAG_LEN;
 
 /// 单段能携带的最大用户数据，单位字节。
 ///
 /// 由 MTU 减掉通道标识、段头与 AEAD 封装开销得到：
-/// 1200 - 1 - 24 - 12 - 16 = 1147。加密后整条数据报仍不超过 [`KCP_MTU_BYTES`]。
+/// 1200 - 1 - 24 - 4 - 12 - 16 = 1143。加密后整条数据报仍不超过 [`KCP_MTU_BYTES`]。
 pub const KCP_MSS_BYTES: usize =
     KCP_MTU_BYTES - super::TRANSPORT_LANE_TAG_LEN - KCP_SEGMENT_HEADER_LEN - KCP_CRYPTO_OVERHEAD;
 

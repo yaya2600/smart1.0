@@ -386,7 +386,7 @@ mod tests {
 
     /// 装一个空会话，返回句柄供用例检查内部状态。
     fn install_session() -> Arc<Mutex<KcpSession>> {
-        let session = Arc::new(Mutex::new(KcpSession::from_session_id(b"specter-bof-test")));
+        let session = Arc::new(Mutex::new(KcpSession::from_session_id(1, b"specter-bof-test")));
         install(Some(Arc::clone(&session)));
         session
     }
@@ -610,8 +610,8 @@ mod tests {
     fn recv_wakes_on_notify_before_timeout() {
         reset();
         let key = [0x42u8; 32];
-        let session = Arc::new(Mutex::new(KcpSession::from_session_id(&key)));
-        let mut client = KcpSession::from_session_id(&key);
+        let session = Arc::new(Mutex::new(KcpSession::from_session_id(1, &key)));
+        let mut client = KcpSession::from_session_id(1, &key);
         let payload = [0xABu8; 6];
         let mut message = Vec::new();
         message.extend_from_slice(&CHAN.to_le_bytes());

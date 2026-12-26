@@ -33,6 +33,8 @@ pub struct KcpSession {
     pub advertised_rcv_wnd: u16,
     /// 数据面 AEAD 密钥；`None` 仅用于单测的明文会话。
     crypto: Option<KcpCrypto>,
+    /// 该会话所属的 agent_id；加密模式下写入并校验数据报明文头。
+    agent_id: u32,
 }
 
 impl KcpSession {
@@ -44,24 +46,25 @@ impl KcpSession {
             receiver: KcpRecvBuffer::new(conv),
             advertised_rcv_wnd: KCP_RCV_WND,
             crypto: None,
+            agent_id: 0,
         }
     }
 
-    /// 按会话标识新建加密会话：conv 走 [`derive_conv`]，数据面密钥由同一
-    /// 会话标识经 HKDF-SHA256 派生，收发两侧传入同一会话密钥即可互通。
-    pub fn from_session_id(session_id: &[u8]) -> Self {
+    /// 按 agent 标识与会话密钥新建加密会话：conv 与数据面密钥都由会话密钥派生。
+    pub fn from_session_id(agent_id: u32, session_id: &[u8]) -> Self {
         Self {
             sender: KcpSender::new(derive_conv(session_id)),
             receiver: KcpRecvBuffer::new(derive_conv(session_id)),
             advertised_rcv_wnd: KCP_RCV_WND,
             crypto: Some(KcpCrypto::derive(session_id)),
+            agent_id,
         }
     }
 
     /// 把一段已编码的 KCP 段封装成可直接发送的数据报。
     fn wrap_body(&self, body: Vec<u8>) -> Option<Vec<u8>> {
         match &self.crypto {
-            Some(crypto) => crypto.seal(&body),
+            Some(crypto) => crypto.seal(self.agent_id, &body),
             None => {
                 let mut datagram = Vec::with_capacity(TRANSPORT_LANE_TAG_LEN + body.len());
                 datagram.push(TRANSPORT_LANE_KCP);
@@ -171,8 +174,8 @@ impl KcpSession {
         // 加密会话先认证解密；失败时静默丢弃，不产生任何回包。
         let opened = match &self.crypto {
             Some(crypto) => match crypto.open(datagram) {
-                Some(body) => Some(body),
-                None => return replies,
+                Some((agent_id, body)) if agent_id == self.agent_id => Some(body),
+                _ => return replies,
             },
             None => None,
         };

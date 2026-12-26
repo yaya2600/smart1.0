@@ -217,7 +217,7 @@ impl ScreenUdpTransport {
         info!(peer = %peer, %host, port, "屏幕 UDP 传输已就绪");
         // KCP 的连接号由会话密钥派生：两侧拿同一把 key 就得到同一个 conv，
         // 不额外协商，也不会因为 agent 重启而串会话。
-        let kcp = Some(Arc::new(Mutex::new(KcpSession::from_session_id(session_key))));
+        let kcp = Some(Arc::new(Mutex::new(KcpSession::from_session_id(agent_id, session_key))));
         let mut transport = Self {
             socket,
             peer,
@@ -313,6 +313,11 @@ impl ScreenUdpTransport {
         let pending = self.keyframe_pending;
         self.keyframe_pending = false;
         pending
+    }
+
+    /// 当前 UDP 目标端口，供屏幕启动命令判断是否复用已有实时通道。
+    pub(super) fn peer_port(&self) -> u16 {
+        self.peer.port()
     }
 
     /// 当前通道统计快照，停流时打一条汇总日志用。

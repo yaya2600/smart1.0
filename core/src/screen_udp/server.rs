@@ -270,9 +270,9 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
                 // 不再等待 agent 300ms HTTP 轮询。
                 let downlinks = hub.take_kcp_downlinks(agent_id);
                 if !downlinks.is_empty() {
-                    let session = entry
-                        .kcp
-                        .get_or_insert_with(|| KcpSession::from_session_id(&entry.session_key));
+                    let session = entry.kcp.get_or_insert_with(|| {
+                        KcpSession::from_session_id(agent_id, &entry.session_key)
+                    });
                     let kcp_now = now_ms(now_us);
                     for msg in downlinks {
                         let framed = encode_kcp_v2_channel_message(
@@ -289,9 +289,9 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
                     || now_us.saturating_sub(entry.last_rtt_probe_us)
                         >= SCREEN_UDP_RTT_PROBE_INTERVAL_US
                 {
-                    let session = entry
-                        .kcp
-                        .get_or_insert_with(|| KcpSession::from_session_id(&entry.session_key));
+                    let session = entry.kcp.get_or_insert_with(|| {
+                        KcpSession::from_session_id(agent_id, &entry.session_key)
+                    });
                     let framed = encode_kcp_v2_channel_message(KCP_CHAN_RTT_PROBE, 0, &[0u8]);
                     let _ = session.send(&framed, now_ms(now_us));
                     entry.last_rtt_probe_us = now_us;
