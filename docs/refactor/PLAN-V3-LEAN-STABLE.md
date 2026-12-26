@@ -23,7 +23,8 @@
 > - ✅ Phase 5 切片 2：新增 `soak_test.py`（30 分钟长跑采样/趋势报告）与 `m1_acceptance.py`（10 分钟 M1 验收入口），automatic-test 590 测通过并完成短时真机 smoke
 > - ✅ Phase 4 切片 3：新增 `common::wire` Native Wire v3 帧（16 字节小端头作 AAD + AES-256-GCM），ECDH 控制通道切到 Native v3，seq 移入认证头，edge 按 agent_id 查会话；Specter/Phantom/Archon 三端同步新帧
 > - ✅ Phase 4 切片 4：edge HTTP 只保留 ECDH/Native v3 路径并删除 legacy 回落与旧测试；Specter 删除 `legacy_loop.rs`、DEMON_INIT/CTR 与旧协议构建，强制 ECDH（Socket/Pivot 处理补回 ECDH 循环）
-> - ⏳ 剩余：Phase 4（Phantom 删除 legacy transport/protocol 与 CTR、`core/src/demon` 解析层与 SMB pivot legacy 兼容迁移、Archon C legacy 宏/CTR 清理、KCP 与屏幕解耦、Phantom IPv6 元数据/屏幕流）、Phase 5（CSS 收口、真机跑满 30 分钟长跑 + 10 分钟 M1 验收归档、release 重编）
+> - ✅ Phase 4 切片 5：Phantom 删除 legacy transport/protocol 与 CTR，强制 ECDH Native v3；`core/src/demon` 解析器收敛为 SMB pivot 专用经典信封路径，删除 `legacy_mode`/Archon 双轨、死 ACK 构建器与 `ArchonHeader/ArchonEnvelope`
+> - ⏳ 剩余：Phase 4（SMB pivot 子代理仍用经典 Demon 信封，后续迁移 Native v3 后即可删除 `core/src/demon` 解析器；Archon C legacy 宏/CTR 清理；KCP 与屏幕解耦；Phantom IPv6 元数据/屏幕流）、Phase 5（CSS 收口、真机跑满 30 分钟长跑 + 10 分钟 M1 验收归档、release 重编）
 
 ---
 
