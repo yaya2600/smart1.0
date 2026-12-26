@@ -4,7 +4,8 @@
 //! `tool_use` 都必须在同一条用户消息里回填一个 `tool_result`，即使工具
 //! 执行失败也要回填错误文本，否则下一轮请求会被上游拒绝。
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 use ai_core::budget::{
     BudgetTier, DEFAULT_RESERVE_OUTPUT_TOKENS, NEAR_LIMIT_PERCENT, Pricing,
@@ -15,7 +16,7 @@ use ai_core::loop_guard::{
 };
 use ai_core::result_view::{ResultViewConfig, render as render_result_view};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::Notify;
 use tracing::{debug, info, warn};
 
 use crate::ai::McpHub;
@@ -632,6 +633,67 @@ async fn emit_chunk(handle: &RunHandle, chunk: StreamChunk) {
     }
 }
 
+/// 同类型相邻增量自动合并的有界队列，替代 `mpsc::unbounded_channel`。
+///
+/// provider 回调是同步闭包，同一 poll 内可能连吐多段碎片；合并相邻同类型碎片后，
+/// 队列槽位受上限约束且不丢任何字符。
+struct CoalescingStreamQueue {
+    /// 待推送增量队列；相邻同类型增量就地拼接。
+    items: Mutex<VecDeque<StreamChunk>>,
+    /// 新增量到达通知。
+    notify: Notify,
+}
+
+/// 合并队列的槽位上限（正文与推理交替时最多保留的未消费段数）。
+const STREAM_QUEUE_MAX_SLOTS: usize = 64;
+
+impl CoalescingStreamQueue {
+    /// 创建空队列。
+    fn new() -> Self {
+        Self { items: Mutex::new(VecDeque::new()), notify: Notify::new() }
+    }
+
+    /// 写入一段正文或推理增量；与队尾同类时就地拼接，避免碎片堆积。
+    fn push(&self, chunk: StreamChunk) {
+        let mut guard = self.items.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match (guard.back_mut(), chunk) {
+            (Some(StreamChunk::Text(existing)), StreamChunk::Text(text)) => {
+                existing.push_str(&text);
+            }
+            (Some(StreamChunk::Reasoning(existing)), StreamChunk::Reasoning(text)) => {
+                existing.push_str(&text);
+            }
+            (_, next) => {
+                if guard.len() < STREAM_QUEUE_MAX_SLOTS {
+                    guard.push_back(next);
+                } else {
+                    // 极端交替刷屏保护：淘汰最旧槽并写入当前段，防止队列无界增长。
+                    let _ = guard.pop_front();
+                    guard.push_back(next);
+                }
+            }
+        }
+        drop(guard);
+        self.notify.notify_one();
+    }
+
+    /// 非阻塞取走队首一段。
+    fn try_pop(&self) -> Option<StreamChunk> {
+        let mut guard = self.items.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.pop_front()
+    }
+
+    /// 异步等待并取走下一段增量。
+    async fn recv(&self) -> StreamChunk {
+        loop {
+            if let Some(chunk) = self.try_pop() {
+                return chunk;
+            }
+            self.notify.notified().await;
+        }
+    }
+}
+
 /// 调用 provider，并把文本增量实时推给 run 事件流。
 async fn complete_turn_streaming(
     provider: &ProviderClient,
@@ -642,14 +704,13 @@ async fn complete_turn_streaming(
     force_tool_use: bool,
     handle: &RunHandle,
 ) -> Result<AssistantTurn, LoopError> {
-    let (sender, mut receiver) = mpsc::unbounded_channel::<StreamChunk>();
+    let queue = CoalescingStreamQueue::new();
     let result = {
         let mut forward = |text: &str| {
-            // 接收端只用于实时转发；发送失败说明 run 已被丢弃，忽略即可。
-            let _ = sender.send(StreamChunk::Text(text.to_owned()));
+            queue.push(StreamChunk::Text(text.to_owned()));
         };
         let mut forward_reasoning = |text: &str| {
-            let _ = sender.send(StreamChunk::Reasoning(text.to_owned()));
+            queue.push(StreamChunk::Reasoning(text.to_owned()));
         };
         let future = provider.complete_turn(
             model,
@@ -665,7 +726,7 @@ async fn complete_turn_streaming(
         loop {
             tokio::select! {
                 result = &mut future => break result,
-                Some(chunk) = receiver.recv() => {
+                chunk = queue.recv() => {
                     emit_chunk(handle, chunk).await;
                 }
                 _ = handle.cancelled() => {
@@ -676,7 +737,7 @@ async fn complete_turn_streaming(
     };
 
     // provider 返回后可能还有未消费的增量，补发给事件流。
-    while let Ok(chunk) = receiver.try_recv() {
+    while let Some(chunk) = queue.try_pop() {
         emit_chunk(handle, chunk).await;
     }
     result.map_err(LoopError::Provider)

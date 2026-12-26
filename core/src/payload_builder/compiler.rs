@@ -12,6 +12,12 @@ use tokio::sync::mpsc;
 use super::formats::Architecture;
 use super::{BuildProgress, MAX_STDERR_TAIL_LINES, PayloadBuildError};
 
+/// 子进程输出通道容量：有界背压，避免编译器刷屏时无界占用内存。
+const COMPILER_OUTPUT_CHANNEL_CAPACITY: usize = 256;
+
+/// 诊断收集阶段最多保留的 stderr 行数上限（超出后仍继续排空管道，避免子进程阻塞）。
+const MAX_COLLECTED_STDERR_LINES: usize = 512;
+
 /// Tag identifying which stream a line originated from.
 enum StreamTag {
     Stdout,
@@ -81,23 +87,27 @@ where
         .take()
         .ok_or_else(|| PayloadBuildError::Io(std::io::Error::other("missing child stderr")))?;
 
-    // Use a tagged channel so stdout and stderr lines can be handled differently.
-    // Stderr lines are collected for diagnostic parsing on failure.
-    let (sender, mut receiver) = mpsc::unbounded_channel::<(StreamTag, String)>();
+    // 使用有界通道对子进程输出施加背压，避免编译器模板报错刷屏时无界占用内存。
+    let (sender, mut receiver) =
+        mpsc::channel::<(StreamTag, String)>(COMPILER_OUTPUT_CHANNEL_CAPACITY);
     let stdout_sender = sender.clone();
     let stderr_sender = sender;
 
     let stdout_task = tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         while let Some(line) = lines.next_line().await? {
-            let _ = stdout_sender.send((StreamTag::Stdout, line));
+            if stdout_sender.send((StreamTag::Stdout, line)).await.is_err() {
+                break;
+            }
         }
         Ok::<(), std::io::Error>(())
     });
     let stderr_task = tokio::spawn(async move {
         let mut lines = BufReader::new(stderr).lines();
         while let Some(line) = lines.next_line().await? {
-            let _ = stderr_sender.send((StreamTag::Stderr, line));
+            if stderr_sender.send((StreamTag::Stderr, line)).await.is_err() {
+                break;
+            }
         }
         Ok::<(), std::io::Error>(())
     });
@@ -112,7 +122,9 @@ where
                 progress(BuildProgress { level: "Info".to_owned(), message: line });
             }
             StreamTag::Stderr => {
-                stderr_lines.push(line.clone());
+                if stderr_lines.len() < MAX_COLLECTED_STDERR_LINES {
+                    stderr_lines.push(line.clone());
+                }
                 // Forward stderr as a warning so the operator sees it in real time.
                 progress(BuildProgress { level: "Warning".to_owned(), message: line });
             }

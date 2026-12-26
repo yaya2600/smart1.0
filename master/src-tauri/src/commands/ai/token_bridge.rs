@@ -1,20 +1,19 @@
 //! AI run 事件桥：把 `core.ai` 的 run 事件推到前端。
 //!
-//! 两条通道分工：
-//! - `ai:token`：只发文本增量，流式渲染走这条轻量通道；
-//! - `agent:event`：转发每一条完整 run 事件（status / text_delta / tool_call /
-//!   tool_result / done / error），前端 `bridge.ts` 的
-//!   `handleAgentPayload` 按 `RunEvent` 同形消费。
+//! 两条通道分工（不再双发同一文本增量）：
+//! - `ai:token`：只发文本增量（`TextDelta`），按短时间窗合并连续碎片后单次推送，
+//!   减少高频跨进程 IPC 序列化；
+//! - `agent:event`：转发除 `TextDelta` 外的状态跃迁、工具轨迹、推理与终态事件
+//!   （status / reasoning_delta / tool_call / tool_result / done / error），
+//!   发送前先冲刷待发文本批次保证严格有序。
 //!
 //! 终态必须转发。后端结束一个 run 时会依次发出 `Status{completed}`、
 //! `Done`（失败路径还会先发 `Error`）；少了这些事件，前端永远收不到
-//! 「跑完了」，界面会一直停在「执行中」，发送按钮跟着锁死——这是曾经的
-//! 线上故障根因，改这里时不要再把终态吞掉。
-//!
-//! 文本增量会在两条通道各出现一次，前端按 `seq` 去重，不会出现叠字。
+//! 「跑完了」，界面会一直停在「执行中」，发送按钮跟着锁死。
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use smartlink_app::Core;
@@ -34,6 +33,44 @@ const AI_TOKEN_EVENT: &str = "ai:token";
 /// `run_id` + `seq` + `type` 三个字段区分 AI run 事件与 agent 任务事件，
 /// 两路事件共用一条通道不会互相干扰。
 const AGENT_EVENT: &str = "agent:event";
+
+/// 连续 `TextDelta` 合并的冲刷窗口，单位毫秒（约 40 fps，兼顾顺滑与低 IPC 负载）。
+const TOKEN_FLUSH_INTERVAL: Duration = Duration::from_millis(24);
+
+/// 单批合并文本达到该字节上限立即冲刷，避免超大块延迟。
+const TOKEN_FLUSH_MAX_BYTES: usize = 2048;
+
+/// 待冲刷的流式文本合批缓冲。
+#[derive(Default)]
+struct TokenBatch {
+    /// 已合并的增量文本。
+    text: String,
+    /// 本批最后一条事件的序号，供前端游标推进与去重。
+    last_seq: u64,
+}
+
+impl TokenBatch {
+    /// 追加一条增量文本；若达到体积阈值返回 `true` 提示调用方立即冲刷。
+    fn push(&mut self, seq: u64, delta: &str) -> bool {
+        self.text.push_str(delta);
+        self.last_seq = seq;
+        self.text.len() >= TOKEN_FLUSH_MAX_BYTES
+    }
+
+    /// 当前是否有待发文本。
+    fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// 取走并清空当前批次，返回 `(last_seq, text)`。
+    fn take(&mut self) -> Option<(u64, String)> {
+        if self.text.is_empty() {
+            return None;
+        }
+        let text = std::mem::take(&mut self.text);
+        Some((self.last_seq, text))
+    }
+}
 
 /// 已建立事件桥的 run 集合：同一 run 只桥接一次，避免每个 token 发两遍。
 static SUBSCRIBED_RUNS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -57,26 +94,35 @@ pub(super) fn spawn_token_bridge(app: tauri::AppHandle, core: Arc<Core>, run_id:
                 return;
             }
         };
+        let mut batch = TokenBatch::default();
         loop {
-            match receiver.recv().await {
+            let received = if batch.is_empty() {
+                receiver.recv().await
+            } else {
+                tokio::select! {
+                    biased;
+                    msg = receiver.recv() => msg,
+                    () = tokio::time::sleep(TOKEN_FLUSH_INTERVAL) => {
+                        flush_token_batch(&app, &run_id, &mut batch);
+                        continue;
+                    }
+                }
+            };
+
+            match received {
                 Ok(RunEvent { seq, body }) => {
-                    // 终态标记必须在匹配前算好：下面那步会把 `body` 移走。
-                    //
-                    // 注意只认 `Done` / `Error`：后端结束时会先发一条终态
-                    // `Status`，紧接着才发 `Done`；若把 `Status` 也算作收工信号，
-                    // 就会漏掉携带最终文本的 `Done`，界面照样卡住。
+                    if let RunEventBody::TextDelta { text } = body {
+                        // 文本增量只走 ai:token 单通道，按短时间窗合并减少跨进程 IPC。
+                        if batch.push(seq, &text) {
+                            flush_token_batch(&app, &run_id, &mut batch);
+                        }
+                        continue;
+                    }
+                    // 非文本事件前先冲刷已积累的文本，保证工具调用/终态顺序不倒挂。
+                    flush_token_batch(&app, &run_id, &mut batch);
                     let terminal =
                         matches!(&body, RunEventBody::Done { .. } | RunEventBody::Error { .. });
-                    // 全量转发：状态跃迁、工具轨迹、确认请求、终态都靠这条通道。
                     emit_run_event(&app, &run_id, seq, &body);
-                    if let RunEventBody::TextDelta { text } = body {
-                        // 载荷形状锁定 `run_id` + `seq` + `text`（前端 `handleTokenPayload`）。
-                        let payload =
-                            json!({ "run_id": run_id.as_str(), "seq": seq, "text": text });
-                        if let Err(error) = app.emit(AI_TOKEN_EVENT, payload) {
-                            warn!(run_id = %run_id, error = %error, "发送流式 token 失败");
-                        }
-                    }
                     if terminal {
                         // 终态之后不会再有事件：撤掉登记并结束常驻任务。
                         // 注意这里是「先转发再退出」，顺序不能反过来。
@@ -85,16 +131,29 @@ pub(super) fn spawn_token_bridge(app: tauri::AppHandle, core: Arc<Core>, run_id:
                     }
                 }
                 Err(RecvError::Lagged(skipped)) => {
+                    flush_token_batch(&app, &run_id, &mut batch);
                     // 落后只影响流式观感；界面重拉快照即可补齐。
                     warn!(run_id = %run_id, skipped, "AI 事件订阅落后，已跳过部分增量");
                 }
                 Err(RecvError::Closed) => {
+                    flush_token_batch(&app, &run_id, &mut batch);
                     forget_subscribed(&run_id);
                     return;
                 }
             }
         }
     });
+}
+
+/// 将已合批的流式文本通过 `ai:token` 单次发出。
+fn flush_token_batch(app: &tauri::AppHandle, run_id: &str, batch: &mut TokenBatch) {
+    let Some((seq, text)) = batch.take() else {
+        return;
+    };
+    let payload = json!({ "run_id": run_id, "seq": seq, "text": text });
+    if let Err(error) = app.emit(AI_TOKEN_EVENT, payload) {
+        warn!(run_id = %run_id, error = %error, "发送流式 token 失败");
+    }
 }
 
 /// 把一条 run 事件整理成前端 `agent:event` 载荷。
@@ -176,5 +235,21 @@ mod tests {
         assert_eq!(value["type"], json!("done"));
         assert_eq!(value["status"], json!("completed"));
         assert_eq!(value["output"], json!("收到"));
+    }
+
+    /// 连续增量文本应合并并在取走后清空；达到体积上限返回冲刷信号。
+    #[test]
+    fn token_batch_coalesces_deltas_and_triggers_size_flush() {
+        let mut batch = TokenBatch::default();
+        assert!(batch.is_empty());
+        assert!(!batch.push(1, "你"));
+        assert!(!batch.push(2, "好"));
+        assert_eq!(batch.take(), Some((2, "你好".to_owned())));
+        assert!(batch.is_empty());
+        assert_eq!(batch.take(), None);
+
+        let large = "a".repeat(TOKEN_FLUSH_MAX_BYTES);
+        assert!(batch.push(9, &large));
+        assert_eq!(batch.take(), Some((9, large)));
     }
 }

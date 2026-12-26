@@ -9,10 +9,10 @@ import { Cast, Monitor, Radio } from "lucide-react";
 import { Titlebar } from "./components/Titlebar";
 import { SvgBrandDefs } from "./components/icons";
 import { Sidebar } from "./components/Sidebar";
-import AiPanel from "./components/AiPanel";
 import { Overview } from "./pages/Overview";
 
-// 非首屏主路由按需懒加载，缩短冷启动解析与执行时间。
+// 非首屏主路由与默认收起的 AI 面板按需懒加载，缩短冷启动解析与执行时间。
+const AiPanel = lazy(() => import("./components/AiPanel"));
 const Listeners = lazy(() => import("./pages/Listeners").then((m) => ({ default: m.Listeners })));
 const Payloads = lazy(() => import("./pages/Payloads").then((m) => ({ default: m.Payloads })));
 const Logs = lazy(() => import("./pages/Logs").then((m) => ({ default: m.Logs })));
@@ -154,8 +154,9 @@ function AppShell() {
 
   // 侧栏收起状态：首次进入读 localStorage
   const [collapsed, setCollapsed] = useState(loadCollapsed);
-  // AI 面板开合：收起时整个面板不渲染、不占宽；状态与面板模块共用同一个 localStorage 键。
+  // AI 面板开合：收起时不占宽；首次真正展开前不挂载组件，冷启动不加载 vendor-markdown。
   const [aiOpen, setAiOpen] = useState(() => loadAiPanelState().open);
+  const [aiEverOpened, setAiEverOpened] = useState(() => loadAiPanelState().open);
   // 窄屏（≤820px）侧栏浮层是否打开
   const [mobileOpen, setMobileOpen] = useState(false);
   // 核心服务实时状态：健康检查 + 监听器，8 秒一轮
@@ -179,8 +180,9 @@ function AppShell() {
   // 切换 AI 面板开合：开合状态由外壳持有，收起时面板直接卸载。
   const toggleAi = useCallback(() => setAiOpen((prev) => !prev), []);
 
-  // 开合状态落盘；收起时顺带退出全屏，避免下次展开直接盖住工作区。
+  // 开合状态落盘；首次展开后标记挂载，收起时顺带退出全屏，避免下次展开直接盖住工作区。
   useEffect(() => {
+    if (aiOpen) setAiEverOpened(true);
     saveAiPanelState(aiOpen ? { open: true } : { open: false, fullscreen: false });
   }, [aiOpen]);
 
@@ -306,14 +308,18 @@ function AppShell() {
             </Suspense>
           </div>
         </main>
-        {/* 右侧 AI 面板：与路由 outlet 平级、不参与路由；收起时外壳直接卸载，不占宽 */}
-        <AiPanel
-          open={aiOpen}
-          onCollapse={() => {
-            setAiOpen(false);
-            saveAiPanelState({ open: false, fullscreen: false });
-          }}
-        />
+        {/* 右侧 AI 面板：与路由 outlet 平级；首次展开前按需懒加载，展开过则隐藏保状态 */}
+        {aiEverOpened ? (
+          <Suspense fallback={null}>
+            <AiPanel
+              open={aiOpen}
+              onCollapse={() => {
+                setAiOpen(false);
+                saveAiPanelState({ open: false, fullscreen: false });
+              }}
+            />
+          </Suspense>
+        ) : null}
       </div>
       <StatusBar status={status} onNavigate={handleNavigate} />
       {/* 窄屏侧栏浮层的遮罩，仅在 820px 以下由 CSS 显示 */}

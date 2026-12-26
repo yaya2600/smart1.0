@@ -12,9 +12,9 @@ name = "SmartLink"
 path = "src/main.rs"
 
 [lib]
-# 独立 lib 名，避免与 bin 目标同名冲突（Windows 链接器限制）
+# 独立 lib 名，避免与 bin 目标同名冲突（Windows 链接器限制）；桌面端仅需 rlib
 name = "master_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [lints]
 # 继承 workspace 的 lint 基线：UI 侧同样禁止 unsafe，禁止 unwrap_used。
@@ -32,13 +32,13 @@ smartlink-core = { path = "../../core" }
 # 事件桥需要按 OperatorMessage 的具体变体拍平载荷；这是 L0 共享领域模型，
 # 不含业务逻辑，也不引入 HTTP / DB 依赖。
 red-cell-common = { path = "../../common" }
-tauri = { version = "2", features = ["devtools"] }
+tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 远程口令在离开保险箱后包进 Zeroizing，drop 即清零。
 zeroize = "1"
-# 异步运行时原语：事件桥与 SFTP 本地流式读写（fs / io-util / sync，均为工作区已启特性）。
-tokio = { version = "1", features = ["fs", "io-util", "sync"] }
+# 异步运行时原语：事件桥与 SFTP 本地流式读写（fs / io-util / sync / time，均为工作区已启特性）。
+tokio = { version = "1", features = ["fs", "io-util", "sync", "time"] }
 # 关键路径日志：统一走 tracing facade；subscriber 与落盘 appender 由
 # Core::boot 初始化，master 不再自带日志栈。
 tracing = "0.1"
@@ -61,4 +61,6 @@ clipboard-win = "5.4"
 # 不再依赖调用方记得加 --features；需要 vite 热更新时用 tauri dev --no-default-features。
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+# 仅开发排障时显式启用 WebView DevTools，生产构建默认不编入。
+devtools = ["tauri/devtools"]
 
