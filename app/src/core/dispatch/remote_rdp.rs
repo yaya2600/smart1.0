@@ -20,7 +20,7 @@ use smartlink_core::remote::{
 };
 
 use super::Core;
-use super::remote::{db_error, opt_i64, opt_str, opt_u16, req_u64};
+use super::remote::{RemoteOpenView, db_error, open_view_json, opt_i64, opt_str, opt_u16, req_u64};
 
 /// RDP 端口合法区间与惯例默认值：0 无意义，65536 越界；Windows 远程桌面默认 3389。
 const MIN_PORT: u16 = 1;
@@ -47,6 +47,37 @@ thread_local! {
     static JPEG_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
+/// RDP 会话的目标来源：已保存目标主键或内联连接参数。
+enum RdpTarget {
+    /// 已保存的远程目标主键，以目标簿为准并刷新最近使用。
+    Saved(i64),
+    /// 内联连接参数，`host` / `username` 已校验非空，端口已按合法区间校验。
+    Inline {
+        /// 目标主机。
+        host: String,
+        /// 登录用户名。
+        username: String,
+        /// 目标端口（未给时已回落为默认 3389）。
+        port: u16,
+    },
+}
+
+/// 一次 RDP 会话打开请求。
+struct RdpOpenRequest {
+    /// 目标来源。
+    target: RdpTarget,
+    /// 桌面宽度（像素）。
+    width: u16,
+    /// 桌面高度（像素）。
+    height: u16,
+    /// Windows 域；本机账号为 `None`。
+    domain: Option<String>,
+    /// 内联口令；优先于保险箱引用。
+    password: Option<String>,
+    /// 内联或从目标簿取出的凭据引用。
+    credential_ref: Option<String>,
+}
+
 /// 打开一条 RDP 会话，回包必带数字 `sessionId`。
 ///
 /// 支持两种入参形态：已保存目标的 `targetId`（别名 `id`），或内联
@@ -63,12 +94,64 @@ pub(super) async fn rdp_open(core: &Core, params: &Value) -> Result<Value, ToolE
     let height = opt_u16(params, "height", MIN_DIMENSION, MAX_DIMENSION)?.unwrap_or(DEFAULT_HEIGHT);
     // 本机账号不填域；AD 账号才需要。
     let domain = opt_str(params, "domain")?.map(str::to_owned);
-    let mut password = opt_str(params, "password")?.map(str::to_owned);
-    let mut credential_ref = opt_str(params, "credentialRef")?.map(str::to_owned);
+    let password = opt_str(params, "password")?.map(str::to_owned);
+    let credential_ref = opt_str(params, "credentialRef")?.map(str::to_owned);
+
+    let target = match target_id {
+        Some(id) => RdpTarget::Saved(id),
+        None => {
+            let host = opt_str(params, "host")?
+                .map(str::to_owned)
+                .ok_or_else(|| ToolError::invalid("缺少 `targetId`，也没有内联的 `host`"))?;
+            let username = opt_str(params, "username")?
+                .map(str::to_owned)
+                .ok_or_else(|| ToolError::invalid("内联连接必须提供 `username`"))?;
+            let port = opt_u16(params, "port", MIN_PORT, MAX_PORT)?.unwrap_or(DEFAULT_RDP_PORT);
+            RdpTarget::Inline { host, username, port }
+        }
+    };
+    let view = rdp_open_request(
+        core,
+        RdpOpenRequest { target, width, height, domain, password, credential_ref },
+    )
+    .await?;
+    open_view_json(&view)
+}
+
+/// 强类型按已保存目标打开 RDP 会话；规则与 JSON 入口共用 [`rdp_open_request`]。
+pub(super) async fn rdp_open_target_typed(
+    core: &Core,
+    target_id: i64,
+) -> Result<RemoteOpenView, ToolError> {
+    // 与 JSON 入口 `opt_i64(.., "targetId", MIN_TARGET_ID)` 保持同一校验与文案。
+    if target_id < MIN_TARGET_ID {
+        return Err(ToolError::invalid(format!("参数 `targetId` 必须 ≥ {MIN_TARGET_ID}")));
+    }
+    rdp_open_request(
+        core,
+        RdpOpenRequest {
+            target: RdpTarget::Saved(target_id),
+            width: DEFAULT_WIDTH,
+            height: DEFAULT_HEIGHT,
+            domain: None,
+            password: None,
+            credential_ref: None,
+        },
+    )
+    .await
+}
+
+/// 打开 RDP 会话的业务实现：目标解析、口令取值、同主机收敛与建连都在这里。
+async fn rdp_open_request(
+    core: &Core,
+    request: RdpOpenRequest,
+) -> Result<RemoteOpenView, ToolError> {
+    let RdpOpenRequest { target, width, height, domain, mut password, mut credential_ref } =
+        request;
 
     // 有 targetId 时以目标簿为准，内联字段只作兜底；命中目标顺手刷新「最近使用」。
-    let (host, port, username, title) = match target_id {
-        Some(id) => {
+    let (host, port, username, title) = match target {
+        RdpTarget::Saved(id) => {
             let target = core
                 .remote_targets
                 .get(id)
@@ -90,14 +173,7 @@ pub(super) async fn rdp_open(core: &Core, params: &Value) -> Result<Value, ToolE
             };
             (target.host, target.port, target.username, title)
         }
-        None => {
-            let host = opt_str(params, "host")?
-                .map(str::to_owned)
-                .ok_or_else(|| ToolError::invalid("缺少 `targetId`，也没有内联的 `host`"))?;
-            let username = opt_str(params, "username")?
-                .map(str::to_owned)
-                .ok_or_else(|| ToolError::invalid("内联连接必须提供 `username`"))?;
-            let port = opt_u16(params, "port", MIN_PORT, MAX_PORT)?.unwrap_or(DEFAULT_RDP_PORT);
+        RdpTarget::Inline { host, username, port } => {
             let title = format!("{username}@{host}");
             (host, port, username, title)
         }
@@ -179,13 +255,13 @@ pub(super) async fn rdp_open(core: &Core, params: &Value) -> Result<Value, ToolE
             state = info.state.as_str(),
             "RDP 同主机单会话：复用 session_id={reused_id}"
         );
-        return Ok(json!({
-            "sessionId": reused_id,
-            "host": host,
-            "port": port,
-            "username": username,
-            "reused": true
-        }));
+        return Ok(RemoteOpenView {
+            session_id: reused_id,
+            host,
+            port,
+            username,
+            reused: Some(true),
+        });
     }
     let session = core.remote.allocate(RemoteProtocol::Rdp, host.clone(), port, title);
     let session_id = session.get();
@@ -205,7 +281,7 @@ pub(super) async fn rdp_open(core: &Core, params: &Value) -> Result<Value, ToolE
     }
     core.remote.set_state(session, SessionState::Ready);
     tracing::info!(target: REMOTE_LOG_TARGET, session_id, host = %host, port, "RDP 会话已就绪");
-    Ok(json!({ "sessionId": session_id, "host": host, "port": port, "username": username }))
+    Ok(RemoteOpenView { session_id, host, port, username, reused: None })
 }
 
 /// 同主机会话的处置结果：可复用的那一条，与需要先关掉的残留。

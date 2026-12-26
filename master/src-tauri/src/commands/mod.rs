@@ -1,8 +1,8 @@
 //! 单进程命令层：Tauri `invoke` 直调 `Arc<Core>`，中间没有 HTTP / WebSocket。
 //!
 //! 每个子模块只负责一件固定的事：把前端传入的 camelCase 参数折叠成
-//! [`CoreCommand`]，交给 `smartlink-app` 里已经实现的 [`CoreDispatch`]，
-//! 再把 [`ToolError`] 转成前端能直接显示的一句中文。
+//! 强类型参数，直调 `smartlink-app` 的 `Core` 服务；AI 运行时仍通过
+//! [`CoreDispatch`] 复用同一套业务实现，再把 [`ToolError`] 转成前端文案。
 //!
 //! 约束（与 PLAN §11.2 一致）：
 //! - 命令签名统一 `State<'_, Arc<Core>>`，不用 `FromRef`，避免再引入一层状态拆分；
@@ -34,9 +34,8 @@ pub mod system_clipboard;
 
 use std::sync::Arc;
 
-use serde_json::{Map, Value};
 use smartlink_app::Core;
-use smartlink_core::ai::tools::runtime::{CoreCommand, CoreDispatch};
+use smartlink_core::ai::tools::runtime::CoreDispatch;
 use smartlink_core::ai::types::ToolError;
 
 /// 把 Tauri 管理的 `Arc<Core>` 提升成命令层使用的 trait object。
@@ -48,14 +47,6 @@ pub(super) fn dispatcher(core: &Arc<Core>) -> Arc<dyn CoreDispatch> {
     // 会被推断成 &Arc<dyn CoreDispatch>，类型对不上。
     let handle: Arc<Core> = Arc::clone(core);
     handle
-}
-
-/// 组装一条会话命令；参数统一放在 JSON 对象里。
-///
-/// 放在公共位置是因为 payload / server / loot 域都要用同一种信封；各业务模块不再
-/// 各自实现一份，避免参数结构出现细微差异。
-pub(super) fn session_command(name: &str, params: Map<String, Value>) -> CoreCommand {
-    CoreCommand::SessionCommand { command: name.to_owned(), params: Value::Object(params) }
 }
 
 /// `ToolError` → 前端可读字符串（形如 `INVALID_ARGS: 缺少 agentId`）。

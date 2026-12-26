@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 use smartlink_core::ai::types::ToolError;
 use smartlink_core::remote::input::RdpInputEvent;
@@ -41,6 +42,36 @@ const DEFAULT_PTY_ROWS: u16 = 32;
 /// 单次读取预算：至少 1 字节，最多 1 MiB；核心层单次最多回 64 KiB。
 const MIN_READ_BYTES: usize = 1;
 const MAX_READ_BYTES: usize = 1024 * 1024;
+
+/// 强类型结果序列化失败时使用的错误码；前端按此码区分「后端失败」与「回包编码失败」。
+const SERIALIZE_FAILED_CODE: &str = "SERIALIZE_FAILED";
+
+/// 打开远程会话（SSH / RDP）的强类型返回视图。
+///
+/// 字段与旧派发层 JSON 回包同形：`sessionId` / `host` / `port` / `username`；
+/// RDP 复用同主机已有会话时追加 `reused: true`（其余情况不序列化该键）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteOpenView {
+    /// 会话标识，进程内唯一。
+    pub session_id: u64,
+    /// 目标主机原文。
+    pub host: String,
+    /// 目标端口。
+    pub port: u16,
+    /// 登录用户名。
+    pub username: String,
+    /// RDP 同主机复用标记；`None` 时不输出该键，保持旧回包形状。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reused: Option<bool>,
+}
+
+/// 把会话打开视图序列化成旧 JSON 回包。
+pub(super) fn open_view_json(view: &RemoteOpenView) -> Result<Value, ToolError> {
+    serde_json::to_value(view).map_err(|error| {
+        ToolError::api(SERIALIZE_FAILED_CODE, format!("序列化会话打开回包失败：{error}"))
+    })
+}
 
 /// `remote.*` 会话命令的统一入口；`None` 表示命令名不归这里，交回上层继续匹配。
 /// `Some(Err(..))` 表示命令命中但执行失败（参数错误也算失败）。
@@ -281,18 +312,97 @@ pub(super) async fn target_delete_typed(core: &Core, target_id: i64) -> Result<V
     Ok(json!({ "deleted": true }))
 }
 
+/// SSH 会话的目标来源：已保存目标主键或内联连接参数。
+enum SshTarget {
+    /// 已保存的远程目标主键，以目标簿为准并刷新最近使用。
+    Saved(i64),
+    /// 内联连接参数，`host` / `username` 已校验非空，端口已按合法区间校验。
+    Inline {
+        /// 目标主机。
+        host: String,
+        /// 登录用户名。
+        username: String,
+        /// 目标端口（未给时已回落为默认 22）。
+        port: u16,
+    },
+}
+
+/// 一次 SSH 会话打开请求。
+///
+/// 目标来源二选一；尺寸已按合法区间夹好，口令优先级由 [`ssh_open_request`] 统一处理。
+struct SshOpenRequest {
+    /// 目标来源。
+    target: SshTarget,
+    /// PTY 列数。
+    cols: u16,
+    /// PTY 行数。
+    rows: u16,
+    /// 内联口令；优先于保险箱引用。
+    password: Option<String>,
+    /// 内联或从目标簿取出的凭据引用。
+    credential_ref: Option<String>,
+}
+
 /// 打开一条交互式 SSH PTY 会话，回包必带数字 `sessionId`。
 async fn ssh_open(core: &Core, params: &Value) -> Result<Value, ToolError> {
     tracing::info!(target: REMOTE_LOG_TARGET, command = "remote.ssh_open", "处理 SSH 会话打开命令");
     let target_id = opt_i64(params, "targetId", MIN_TARGET_ID)?;
     let cols = opt_u16(params, "cols", MIN_PTY_COLS, MAX_PTY_COLS)?.unwrap_or(DEFAULT_PTY_COLS);
     let rows = opt_u16(params, "rows", MIN_PTY_ROWS, MAX_PTY_ROWS)?.unwrap_or(DEFAULT_PTY_ROWS);
-    let mut password = opt_str(params, "password")?.map(str::to_owned);
-    let mut credential_ref = opt_str(params, "credentialRef")?.map(str::to_owned);
+    let password = opt_str(params, "password")?.map(str::to_owned);
+    let credential_ref = opt_str(params, "credentialRef")?.map(str::to_owned);
+
+    let target = match target_id {
+        Some(id) => SshTarget::Saved(id),
+        None => {
+            let host = opt_str(params, "host")?
+                .map(str::to_owned)
+                .ok_or_else(|| ToolError::invalid("缺少 `targetId`，也没有内联的 `host`"))?;
+            let username = opt_str(params, "username")?
+                .map(str::to_owned)
+                .ok_or_else(|| ToolError::invalid("内联连接必须提供 `username`"))?;
+            let port = opt_u16(params, "port", MIN_PORT, MAX_PORT)?.unwrap_or(DEFAULT_SSH_PORT);
+            SshTarget::Inline { host, username, port }
+        }
+    };
+    let view =
+        ssh_open_request(core, SshOpenRequest { target, cols, rows, password, credential_ref })
+            .await?;
+    open_view_json(&view)
+}
+
+/// 强类型按已保存目标打开 SSH PTY 会话；规则与 JSON 入口共用 [`ssh_open_request`]。
+pub(super) async fn ssh_open_target_typed(
+    core: &Core,
+    target_id: i64,
+) -> Result<RemoteOpenView, ToolError> {
+    // 与 JSON 入口 `opt_i64(.., "targetId", MIN_TARGET_ID)` 保持同一校验与文案。
+    if target_id < MIN_TARGET_ID {
+        return Err(ToolError::invalid(format!("参数 `targetId` 必须 ≥ {MIN_TARGET_ID}")));
+    }
+    ssh_open_request(
+        core,
+        SshOpenRequest {
+            target: SshTarget::Saved(target_id),
+            cols: DEFAULT_PTY_COLS,
+            rows: DEFAULT_PTY_ROWS,
+            password: None,
+            credential_ref: None,
+        },
+    )
+    .await
+}
+
+/// 打开 SSH PTY 会话的业务实现：目标解析、口令取值、建连与 SFTP 登记都在这里。
+async fn ssh_open_request(
+    core: &Core,
+    request: SshOpenRequest,
+) -> Result<RemoteOpenView, ToolError> {
+    let SshOpenRequest { target, cols, rows, mut password, mut credential_ref } = request;
 
     // 有 targetId 时以目标簿为准，内联字段只作兜底；命中目标顺手刷新「最近使用」。
-    let (host, port, username, title) = match target_id {
-        Some(id) => {
+    let (host, port, username, title) = match target {
+        SshTarget::Saved(id) => {
             let target = core
                 .remote_targets
                 .get(id)
@@ -314,14 +424,7 @@ async fn ssh_open(core: &Core, params: &Value) -> Result<Value, ToolError> {
             };
             (target.host, target.port, target.username, title)
         }
-        None => {
-            let host = opt_str(params, "host")?
-                .map(str::to_owned)
-                .ok_or_else(|| ToolError::invalid("缺少 `targetId`，也没有内联的 `host`"))?;
-            let username = opt_str(params, "username")?
-                .map(str::to_owned)
-                .ok_or_else(|| ToolError::invalid("内联连接必须提供 `username`"))?;
-            let port = opt_u16(params, "port", MIN_PORT, MAX_PORT)?.unwrap_or(DEFAULT_SSH_PORT);
+        SshTarget::Inline { host, username, port } => {
             let title = format!("{username}@{host}");
             (host, port, username, title)
         }
@@ -369,7 +472,7 @@ async fn ssh_open(core: &Core, params: &Value) -> Result<Value, ToolError> {
     }
     core.remote.set_state(session, SessionState::Ready);
     tracing::info!(target: REMOTE_LOG_TARGET, session_id, host = %host, port, "SSH 会话已就绪");
-    Ok(json!({ "sessionId": session_id, "host": host, "port": port, "username": username }))
+    Ok(RemoteOpenView { session_id, host, port, username, reused: None })
 }
 
 /// 按绝对游标读取 PTY 增量；截断时游标只推进到实际返回的字节末尾。
@@ -662,4 +765,73 @@ pub(super) async fn rdp_input(
         .map_err(|error| ToolError::api(error.code(), format!("投递 RDP 键鼠事件失败：{error}")))?;
     tracing::info!(target: REMOTE_LOG_TARGET, session_id, sent, "已投递 RDP 键鼠事件");
     Ok(json!({ "sessionId": session_id, "sent": sent }))
+}
+
+/// 远程会话打开强类型入口：供 Tauri `remote_open` 直调，规则与 `remote.ssh_open`
+/// / `remote.rdp_open` 会话命令共用同一份实现。
+impl Core {
+    /// 按已保存目标打开 SSH PTY 会话。
+    pub async fn remote_open_ssh_typed(&self, target_id: i64) -> Result<RemoteOpenView, ToolError> {
+        ssh_open_target_typed(self, target_id).await
+    }
+
+    /// 按已保存目标打开 RDP 图形桌面会话。
+    pub async fn remote_open_rdp_typed(&self, target_id: i64) -> Result<RemoteOpenView, ToolError> {
+        super::remote_rdp::rdp_open_target_typed(self, target_id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 打开视图序列化后保持旧回包字段 `sessionId/host/port/username`；
+    /// `reused` 只在 RDP 复用时出现，其余情况不输出该键。
+    #[test]
+    fn open_view_serializes_legacy_field_names() {
+        let view = RemoteOpenView {
+            session_id: 7,
+            host: "10.0.0.1".to_owned(),
+            port: 22,
+            username: "root".to_owned(),
+            reused: None,
+        };
+        let value = open_view_json(&view).expect("打开视图必须可序列化");
+        assert_eq!(
+            value,
+            json!({ "sessionId": 7, "host": "10.0.0.1", "port": 22, "username": "root" })
+        );
+
+        let reused = RemoteOpenView {
+            session_id: 8,
+            host: "10.0.0.2".to_owned(),
+            port: 3389,
+            username: "administrator".to_owned(),
+            reused: Some(true),
+        };
+        let value = open_view_json(&reused).expect("复用视图必须可序列化");
+        assert_eq!(value["reused"], true);
+    }
+
+    /// 强类型入口对非法 targetId 与缺失目标的校验和文案与 JSON 入口一致。
+    #[tokio::test]
+    async fn typed_open_keeps_target_id_validation() {
+        let core = Core::new_for_test().await;
+
+        let error = core.remote_open_ssh_typed(0).await.expect_err("targetId=0 必须被拒绝");
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert_eq!(error.message, "参数 `targetId` 必须 ≥ 1");
+
+        let error = core.remote_open_rdp_typed(0).await.expect_err("targetId=0 必须被拒绝");
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert_eq!(error.message, "参数 `targetId` 必须 ≥ 1");
+
+        let error = core.remote_open_ssh_typed(1).await.expect_err("不存在的目标必须报 NOT_FOUND");
+        assert_eq!(error.code, "NOT_FOUND");
+        assert_eq!(error.message, "远程目标 1 不存在");
+
+        let error = core.remote_open_rdp_typed(1).await.expect_err("不存在的目标必须报 NOT_FOUND");
+        assert_eq!(error.code, "NOT_FOUND");
+        assert_eq!(error.message, "远程目标 1 不存在");
+    }
 }

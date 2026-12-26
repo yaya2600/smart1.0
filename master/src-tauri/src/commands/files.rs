@@ -8,10 +8,9 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use smartlink_app::Core;
-use smartlink_core::ai::tools::runtime::CoreCommand;
 use tauri::{AppHandle, State};
 
-use super::{dispatcher, to_command_error};
+use super::to_command_error;
 
 /// 空本地路径错误文案。
 const ERROR_EMPTY_LOCAL_PATH: &str = "INVALID_ARGS: 本地文件路径不能为空";
@@ -66,11 +65,7 @@ pub async fn agent_download(
     agent_id: String,
     remote_path: String,
 ) -> Result<Value, String> {
-    let dispatch = dispatcher(state.inner());
-    dispatch
-        .dispatch(CoreCommand::AgentDownload { agent_id, remote_path })
-        .await
-        .map_err(to_command_error)
+    state.agent_download_typed(&agent_id, &remote_path).await.map_err(to_command_error)
 }
 
 #[cfg(test)]

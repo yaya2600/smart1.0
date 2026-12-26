@@ -17,11 +17,10 @@ use tauri::State;
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{info, warn};
 
+use super::to_command_error;
+
 /// RDP 桌面单边像素上限；超出按畸形值拒收，避免把异常尺寸送进协议层。
 const MAX_RDP_DIMENSION: u16 = 4096;
-
-/// 派发层打开远程会话的参数键：目标主键。
-const PARAM_TARGET_ID: &str = "targetId";
 
 /// 前端使用的会话快照；字段名与 `master/src/lib/remoteApi.ts` 的
 /// `RemoteSessionInfo` 一一对应，前端不解析 Rust 侧类型。
@@ -72,11 +71,6 @@ pub fn remote_status(state: State<'_, Arc<Core>>) -> Vec<RemoteSessionView> {
 // close 幂等，SSH/RDP 音视频与画面全部走 Tauri 2 Channel 原始二进制流。
 // 命令层不复制业务规则，只做参数装配、状态机落点与错误码整形。
 
-/// 派发层里打开 SSH PTY 会话的命令名；默认行列数与 SFTP 登记都在那边。
-const COMMAND_SSH_OPEN: &str = "remote.ssh_open";
-/// 派发层里打开 RDP 图形桌面的命令名；默认尺寸与口令取值都在那边。
-const COMMAND_RDP_OPEN: &str = "remote.rdp_open";
-
 /// 参数校验失败统一前缀。
 fn invalid_args(reason: &str) -> String {
     format!("INVALID_ARGS: {reason}")
@@ -84,8 +78,9 @@ fn invalid_args(reason: &str) -> String {
 
 /// 按已存目标建会话；成功只回 sessionId 数字（前端契约 `open: Promise<number>`）。
 ///
-/// 只做「查协议 → 选命令 → 转派发层」三步：目标读取、口令取值、建连、SFTP 登记
-/// 与 `touch` 都在 `app/src/core/dispatch/remote{,_rdp}.rs`，与 AI 工具共用一份实现。
+/// 只做「查协议 → 选强类型入口」两步：目标读取、口令取值、建连、SFTP 登记
+/// 与 `touch` 都在 `app/src/core/dispatch/remote{,_rdp}.rs` 的
+/// `remote_open_{ssh,rdp}_typed` 里，与 AI 工具共用一份实现。
 #[tauri::command]
 pub async fn remote_open(state: State<'_, Arc<Core>>, target_id: i64) -> Result<u64, String> {
     let target = state
@@ -94,24 +89,16 @@ pub async fn remote_open(state: State<'_, Arc<Core>>, target_id: i64) -> Result<
         .map_err(|error| format!("DATABASE: 读取远程目标失败：{error}"))?
         .ok_or_else(|| format!("NOT_FOUND: 远程目标 {target_id} 不存在"))?;
 
-    // 命令名按协议二选一；协议校验在派发层会再核一次，这里只负责选对入口。
-    let command = match target.protocol {
-        RemoteProtocol::Ssh => COMMAND_SSH_OPEN,
-        RemoteProtocol::Rdp => COMMAND_RDP_OPEN,
-    };
-    let mut params = serde_json::Map::new();
-    params.insert(PARAM_TARGET_ID.to_owned(), serde_json::json!(target_id));
+    // 协议二选一；协议校验在强类型入口会再核一次，这里只负责选对入口。
+    let core = state.inner();
+    let view = match target.protocol {
+        RemoteProtocol::Ssh => core.remote_open_ssh_typed(target_id).await,
+        RemoteProtocol::Rdp => core.remote_open_rdp_typed(target_id).await,
+    }
+    .map_err(to_command_error)?;
 
-    let out = crate::commands::dispatcher(&state)
-        .dispatch(crate::commands::session_command(command, params))
-        .await
-        .map_err(crate::commands::to_command_error)?;
-
-    // 派发层两种协议都回 `{ sessionId, host, port, username }`；
-    // 前端契约只要数字，这里取不到就是回包漂移，必须报错而不是回 0。
-    out.get("sessionId")
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| format!("SERIALIZE_FAILED: 派发层回包缺少数字 sessionId：{out}"))
+    // 强类型视图两种协议都带 `session_id`；前端契约只要数字。
+    Ok(view.session_id)
 }
 
 /// 主动断开会话；会话已经不在表里时幂等返回 `Ok(())`。
