@@ -16,7 +16,8 @@
 > - ✅ Phase 3 续：删除旧 `OperatorMessage` 信封/编解码与多用户死类型（common 净删约 2,000 行）；远程 AI 工具改走强类型 `CoreCommand`；拆出 `smartlink-payload` 独立 crate（payload-builder 326 测全迁），连同之前的 `smartlink-logging`，core 已连续瘦身
 > - ✅ Phase 3c 续：`core` 再拆出 `smartlink-events`（19 测）、`smartlink-database`（155 测，43 个迁移随迁）、`smartlink-image`（12 测）与 `smartlink-remote`（134 测，SSH/SFTP/RDP/目标簿/保险箱），`ToolError` 下沉 common；core 直接依赖已同步清理；core 从 12 万行降至约 8.7 万行
 > - ✅ Phase 3c 续：拆出 `smartlink-shutdown`（11 测）与 `smartlink-ai`（321 测），core 兼容重导出；`core/tests/remote_input_encoding.rs` 迁入 remote；core 清理 AI/HTTP 等无用依赖，核心 crate 从 12 万行降至约 **5.9 万行**（AI 27.5k、remote 11.9k、payload 11.5k、database 8.1k 均已独立）
-> - ⏳ 剩余：Phase 3（收拢 `CoreCommand::SessionCommand` 通用白名单）、Phase 4（Native v3 AEAD/去 legacy CTR、KCP 与屏幕解耦、Phantom 屏幕流对齐）、Phase 5（FileBrowser/SftpBrowser 合并、CSS 收口、30 分钟长跑 + 10 分钟 M1 验收）、release 重编
+> - ✅ Phase 3 完成：`smartlink_api` 50 条白名单命令全部强类型化为 `CoreCommand` 变体，`SessionCommand` 与 `app::core::dispatch::session()` 字符串分发链已删除；Phase 3（事件去信封、Tauri/AI 强类型直调、core 拆 crate）整体收官
+> - ⏳ 剩余：Phase 4（Native v3 AEAD/去 legacy CTR、KCP 与屏幕解耦、Phantom 屏幕流对齐）、Phase 5（FileBrowser/SftpBrowser 合并、CSS 收口、30 分钟长跑 + 10 分钟 M1 验收）、release 重编
 
 ---
 
