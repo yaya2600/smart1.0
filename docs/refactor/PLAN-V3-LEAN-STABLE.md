@@ -21,7 +21,9 @@
 > - ✅ Phase 4 切片 2：KCP 数据面由明文切换为 AES-256-GCM（会话密钥 HKDF 派生子密钥、随机 nonce、通道标识改为 `0x04` 消除与屏幕 `IdrRequest` 冲突）
 > - ✅ Phase 5 切片 1：`FileBrowser.tsx` 与 `SftpBrowser.tsx` 合并为统一双栏视图 + Agent FS / SFTP 双适配器，前端 461 测通过
 > - ✅ Phase 5 切片 2：新增 `soak_test.py`（30 分钟长跑采样/趋势报告）与 `m1_acceptance.py`（10 分钟 M1 验收入口），automatic-test 590 测通过并完成短时真机 smoke
-> - ⏳ 剩余：Phase 4（控制通道 Native v3 AEAD/去 legacy CTR、`legacy_mode`/`legacy_loop.rs` 与 `core/src/demon` 兼容层删除、KCP 与屏幕解耦、Phantom 屏幕流对齐）、Phase 5（CSS 收口、真机跑满 30 分钟长跑 + 10 分钟 M1 验收归档、release 重编）
+> - ✅ Phase 4 切片 3：新增 `common::wire` Native Wire v3 帧（16 字节小端头作 AAD + AES-256-GCM），ECDH 控制通道切到 Native v3，seq 移入认证头，edge 按 agent_id 查会话；Specter/Phantom/Archon 三端同步新帧
+> - ✅ Phase 4 切片 4：edge HTTP 只保留 ECDH/Native v3 路径并删除 legacy 回落与旧测试；Specter 删除 `legacy_loop.rs`、DEMON_INIT/CTR 与旧协议构建，强制 ECDH（Socket/Pivot 处理补回 ECDH 循环）
+> - ⏳ 剩余：Phase 4（Phantom 删除 legacy transport/protocol 与 CTR、`core/src/demon` 解析层与 SMB pivot legacy 兼容迁移、Archon C legacy 宏/CTR 清理、KCP 与屏幕解耦、Phantom IPv6 元数据/屏幕流）、Phase 5（CSS 收口、真机跑满 30 分钟长跑 + 10 分钟 M1 验收归档、release 重编）
 
 ---
 
