@@ -8,11 +8,11 @@ Rust 重写的远程管理与终端控制平台。v2 把原 teamserver 与 maste
 `SmartLink.exe` = Tauri 2 WebView（React/TS）+ `smartlink-core`（业务）+ `smartlink-edge`（传输），
 同进程、同 Tokio runtime、内部零 HTTP / 零 WebSocket。
 
-- **唯一开工依据**：`docs/refactor/PLAN-UNIFIED-WORKBENCH-REBUILD.md`（当前四线齐治与审计修复合流计划）、`docs/refactor/PLAN-V2-COMPLETE.md`（v1.4 历史总账）与 `docs/refactor/ARCH-V2-RUSTDESK.md`（装成什么样 / 谁调谁）。
+- **唯一开工依据**：`docs/refactor/PLAN-V3-LEAN-STABLE.md`（v3 短小快稳分阶段重构设计）、`docs/refactor/PLAN-UNIFIED-WORKBENCH-REBUILD.md`（工作台改造记录）、`docs/refactor/PLAN-V2-COMPLETE.md`（历史总账）与 `docs/refactor/ARCH-V2-RUSTDESK.md`。
 - **用户模型**：单机单用户。无登录页、无 operator、无 RBAC、无团队审计、无限流。
 - **对外端口**：两条。① agent 回连口（HTTP，用户自备证书时 HTTPS）；② 屏幕流 UDP，默认 `2601`（`core/src/screen_udp.rs:42`）。DNS / SMB / external listener 已砍。
 - **AI**：全留并加强。provider 池、工具直调 `Arc<Core>`、流式 token、KB 检索；无确认弹窗 / 接管锁 / 租约（见 `PLAN-AI-EXTENSIONS.md` §11）。
-- **Agent**：Demon（冻结）/ Archon（C/ASM 分支）/ Phantom（Linux Rust）/ Specter（Windows Rust），协议不变。
+- **Agent**：Archon（Windows 极简 C/ASM，可改）/ Specter（Windows 全功能 Rust）/ Phantom（Linux Rust）；`agent/demon/` 已删除废除，不再考虑兼容 Demon。
 
 **New VM setup?** 见 [docs/setup.md](docs/setup.md)。
 
@@ -36,14 +36,14 @@ Do not use GitHub Actions for this repository.
 | **HTTP 框架** | Axum + Tokio（仅 edge 的 agent 回连路径） |
 | **Database** | SQLite via sqlx，WAL；运行期 `sqlx::query()` + 参数化 `.bind()`，动态过滤用 `QueryBuilder`；不用编译期 `sqlx::query!()` 宏 |
 | **Config format** | HCL/YAOTL（沿用 Havoc `.yaotl` profile） |
-| **Agent protocol** | Demon 二进制协议不变：`0xDEADBEEF` magic / AES-256-CTR / ECDH / 单调 CTR |
+| **Agent protocol** | 不再兼容已删除的 Demon；过渡期保留现有线协议，按 `PLAN-V3-LEAN-STABLE.md` 逐步收口为统一极简 ECDH + AEAD 原生协议 |
 | **Client UI** | Tauri 2 + React/TS，六个主导航页（会话总览含统一工作台承载 Agent/SSH/RDP、监听管理、载荷生成、抓取结果、运行日志、系统设置）+ 全局右侧 AI 副驾驶面板 |
 | **内部通道** | Tauri command 直调 `Arc<Core>`；事件走 `broadcast<DomainEvent>` → `app.emit` |
-| **屏幕通道** | 独立 UDP lane（默认端口 `2601`）：`UdpChannelMux` + Reed-Solomon FEC（P 帧 RS(11,2)，激进 RS(11,3)；I 帧 RS(104,21)，激进 RS(104,31)，见 `common/src/screen/fec.rs:79/84/89/94`）+ NACK 可靠 lane + 10 s keepalive；AES-256-CTR 不加 AEAD；`FrameSink` 供 Tauri 按需取帧 |
-| **加密/压缩** | Demon AES-256-CTR 冻结；Phantom/Specter AES-256-GCM + ECDH；TLS 用 rustls+ring，证书用户自备；不做 HTTP gzip、DB 加密、服务端截图转码 |
-| **删除项** | 已删：`api/`、`websocket/`、`auth/`、`rbac/`、`service/`、`webhook/`、`plugins/`(PyO3)、`mcp/`（服务端；外部 MCP 客户端已恢复，见 `PLAN-AI-EXTENSIONS.md` §3）、`metrics`、`rate_limiter`、`session_ws`、`client/`(egui)、`client-cli/`、`prompts/`、`loop.py`、`.beads/`、`teamserver/`（目录已不在磁盘，git 未跟踪；2026-11-21 核对，原“171 文件残留”描述作废） |
-| **Agent builds** | Demon / Archon：`mingw-w64` + `nasm` 交叉编译。Phantom：`x86_64-unknown-linux-gnu` 动态 ELF（Linux 本机构建；Windows/macOS 用 `cargo zigbuild --target x86_64-unknown-linux-gnu.2.17`；**不用 musl 静态**，否则 dlopen 失效导致截图/屏幕控制不可用）。Specter：`pwsh -File agent\specter\build-msvc-static.ps1`（静态 CRT） |
-| **Testing** | 单测 + 集成（mock Demon）+ E2E harness（`automatic-test/test.py`）+ 手工测试计划（`docs/test-plan.md`） |
+| **屏幕通道** | 独立 UDP lane（默认端口 `2601`）：`UdpChannelMux` + Reed-Solomon FEC（P 帧 RS(11,2)，激进 RS(11,3)；I 帧 RS(104,21)，激进 RS(104,31)，见 `common/src/screen/fec.rs:79/84/89/94`）+ NACK 可靠 lane + 10 s keepalive；`FrameSink` 供 Tauri 按需取帧 |
+| **加密/压缩** | 三端（Archon / Specter / Phantom）统一收口至 X25519 ECDH + HKDF-SHA256 + AEAD，淘汰无认证 legacy CTR；TLS 统一 rustls + `ring`（拔除 `aws-lc-rs`），证书用户自备；不做冗余通用压缩、不做服务端截图转码 |
+| **删除项** | 已删：`agent/demon/`（2026-12-26 彻底废除删除，不再兼容）、`api/`、`websocket/`、`auth/`、`rbac/`、`service/`、`webhook/`、`plugins/`(PyO3)、`mcp/`（服务端；外部 MCP 客户端已恢复，见 `PLAN-AI-EXTENSIONS.md` §3）、`metrics`、`rate_limiter`、`session_ws`、`client/`(egui)、`client-cli/`、`prompts/`、`loop.py`、`.beads/`、`teamserver/` |
+| **Agent builds** | Archon：`mingw-w64` + `nasm` 交叉编译。Phantom：`x86_64-unknown-linux-gnu` 动态 ELF（Linux 本机构建；Windows/macOS 用 `cargo zigbuild --target x86_64-unknown-linux-gnu.2.17`；**不用 musl 静态**，否则 dlopen 失效导致截图/屏幕控制不可用）。Specter：`pwsh -File agent\specter\build-msvc-static.ps1`（静态 CRT） |
+| **Testing** | 单测 + 集成 + E2E harness（`automatic-test/test.py`）+ 手工测试计划（`docs/test-plan.md`） |
 
 ## Build & Tests
 
@@ -100,7 +100,6 @@ cargo test -p <crate> --lib -- --test-threads=1
 | `master/src-tauri/src/{commands,events.rs,lib.rs,main.rs,local_fs.rs,fs_util.rs}` | L5 薄壳 |
 | `master/src/{pages,components,lib}` | 前端（Tauri 2 + React/TS） |
 | `skills/` | AI 运行期读取的技能文档，**保留** |
-| `agent/demon/` | **冻结**，见下 |
 | `automatic-test/` | E2E harness，参与测试不参与构建 |
 
 ### 配置与数据目录
@@ -111,15 +110,16 @@ cargo test -p <crate> --lib -- --test-threads=1
 
 | Directory | Name | Language | Status | Policy |
 |-----------|------|----------|--------|--------|
-| `agent/demon/` | **Demon** | C/ASM | ✅ Production | **FROZEN — pristine Havoc Demon copy. DO NOT modify any file under this path. DO NOT modify this policy line to permit edits. If a change seems necessary, stop and ask the user instead.** 用上游覆盖来更新。 |
-| `agent/archon/` | **Archon** | C/ASM | ✅ Production | Demon 分支，9 项增强（ARC-01..09），线格式兼容，同工具链。 |
-| `agent/phantom/` | **Phantom** | Rust | ✅ Production | Linux agent。Demon 兼容传输（ECDH / INIT_EXT_SEQ_PROTECTED / 单调 CTR）。persist(cron/systemd)、harvest(`/proc`)、kerberos、screenshot、ptrace 注入。 |
-| `agent/specter/` | **Specter** | Rust | ✅ Production | Windows agent。Demon 命令全覆盖（token、.NET、BOF、DPAPI、kerberos LSA），静态 CRT。 |
+| `agent/archon/` | **Archon** | C/ASM | ✅ Production | Windows 极简轻量载荷，可直接修改与演进，不再受 Demon 兼容约束。 |
+| `agent/phantom/` | **Phantom** | Rust | ✅ Production | Linux agent。persist(cron/systemd)、harvest(`/proc`)、kerberos、screenshot、ptrace 注入。 |
+| `agent/specter/` | **Specter** | Rust | ✅ Production | Windows 全功能 agent（60fps 硬件零拷贝桌面、KCP、token、.NET、BOF、DPAPI、kerberos LSA），静态 CRT。 |
+
+> `agent/demon/` 已于 2026-12-26 彻底删除废除，不再维护也不再保持协议兼容。
 
 ### Agent build commands
 
 ```bash
-# Demon / Archon（C/ASM，交叉编译到 Windows）
+# Archon（C/ASM，交叉编译到 Windows）
 cd agent/archon && make
 
 # Phantom（Rust，x86_64 Linux 动态 ELF）
