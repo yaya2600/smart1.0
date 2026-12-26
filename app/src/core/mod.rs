@@ -239,6 +239,9 @@ impl Core {
                 "关机等待回调排空超时，仍有回调未完成"
             );
         }
+        // 通知 AI run 取消、中止上传泵与未结束后台任务，再关闭数据库连接池。
+        self.ai.shutdown();
+        self.uploads.shutdown();
         self.db.close().await;
     }
 }

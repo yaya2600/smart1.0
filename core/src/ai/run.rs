@@ -167,6 +167,15 @@ pub struct AiRuntime {
 impl Drop for AiRuntime {
     fn drop(&mut self) {
         // 先广播停机让正在收尾的 drive 走取消路径，再中止仍未结束的后台任务。
+        self.shutdown();
+    }
+}
+
+impl AiRuntime {
+    /// 显式触发运行时停机：通知活跃 run 取消并中止后台扫描/蒸馏任务。
+    ///
+    /// 幂等；Core 优雅关机与 Drop 都走这里。
+    pub fn shutdown(&self) {
         self.shutdown.initiate();
         self.tasks.shutdown();
     }

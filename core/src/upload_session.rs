@@ -466,6 +466,17 @@ impl UploadSessionStore {
         }
     }
 
+    /// 停机时中止全部仍在运行的上传入队泵；幂等。
+    pub fn shutdown(&self) {
+        let handles = {
+            let mut pumps = self.pumps.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *pumps)
+        };
+        for handle in handles.into_values() {
+            handle.abort();
+        }
+    }
+
     /// 标记完成，并删除临时文件。
     pub async fn mark_completed(&self, upload_id: &str) {
         let temp_path = {
