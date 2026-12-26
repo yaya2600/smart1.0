@@ -1,5 +1,6 @@
-/* SSH SFTP 双栏文件管理与右键菜单样式（同时保留 RemoteFileExplorer 所需的 .sftp-root 等基础类）。
-   颜色一律取 index.css 的语义 token，不写死色值；由 SftpPane 引入一次。 */
+/* 统一双栏文件管理（Agent FS / SFTP）与右键菜单样式，由 UnifiedFileBrowser 导入一次。
+   Agent 文件页与 SSH SFTP 页共用本文件的列表 / 工具栏 / 弹窗样式，禁止在页面内再写重复覆盖。
+   颜色一律取 index.css 的语义 token，不写死色值；同时保留 RemoteFileExplorer 所需的 .sftp-root 等基础类。 */
 
 /* ── SFTP 极简双栏主壳 ──────────────────────────────────────────────────────── */
 .sftp-shell {

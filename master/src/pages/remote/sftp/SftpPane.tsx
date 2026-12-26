@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "react";
 import { SftpBrowser } from "./SftpBrowser";
 import { useSftp } from "./useSftp";
-import "./sftp.css";
+// 双栏样式由统一视图组件导入一次，SftpBrowser 与 Agent FileBrowser 共用同一份 sftp.css。
 
 /**
  * SFTP 面板。
