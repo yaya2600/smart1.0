@@ -1,6 +1,7 @@
 //! payload 文件域命令：构建记录删除与产物下载。
 //!
-//! 下载产物直接调用 `Core::read_payload_bytes` 读取磁盘/库内原始字节并落盘，
+//! 删除直调 `Core::payload_delete` 强类型方法；下载直接调用
+//! `Core::read_payload_bytes` 读取磁盘/库内原始字节并落盘，
 //! 进程内零 Base64 编解码，前端只收最终落盘绝对路径。
 //!
 //! 下载目录解析、文件名清洗、同名追加序号统一由 [`crate::fs_util`] 提供：
@@ -8,16 +9,16 @@
 
 use std::sync::Arc;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 use smartlink_app::Core;
 use tauri::{AppHandle, State};
 
 use crate::fs_util::{resolve_download_dir, save_bytes_to_dir};
 
-use super::{dispatcher, session_command, to_command_error};
+use super::to_command_error;
 
-/// 会话命令名：删除构建记录与产物。
-const SESSION_PAYLOAD_DELETE: &str = "payload.delete";
+/// 回包序列化失败的错误码，与 app 派发层口径一致。
+const SERIALIZE_FAILED_CODE: &str = "SERIALIZE_FAILED";
 
 /// 前端没给文件名时的兜底名；`save_bytes_to_dir` 也会再兜一层。
 const DEFAULT_DOWNLOAD_NAME: &str = "payload.bin";
@@ -25,11 +26,9 @@ const DEFAULT_DOWNLOAD_NAME: &str = "payload.bin";
 /// 删除一条构建记录；返回 `{ deleted: true }`。
 #[tauri::command]
 pub async fn payload_delete(state: State<'_, Arc<Core>>, id: String) -> Result<Value, String> {
-    let dispatch = dispatcher(state.inner());
-    dispatch
-        .dispatch(session_command(SESSION_PAYLOAD_DELETE, id_params(id)))
-        .await
-        .map_err(to_command_error)
+    let deleted = state.payload_delete(&id).await.map_err(to_command_error)?;
+    serde_json::to_value(deleted)
+        .map_err(|error| format!("{SERIALIZE_FAILED_CODE}: 序列化 payload 回包失败：{error}"))
 }
 
 /// 下载产物：进程内直读原始字节 → 落盘 → 返回绝对路径（零 Base64）。
@@ -65,13 +64,6 @@ fn resolve_download_name(name: Option<String>) -> String {
         .unwrap_or_else(|| DEFAULT_DOWNLOAD_NAME.to_owned())
 }
 
-/// 折出只有 `id` 一个键的参数对象（下载与删除共用）。
-fn id_params(id: String) -> Map<String, Value> {
-    let mut params = Map::new();
-    params.insert("id".to_owned(), Value::String(id));
-    params
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,13 +74,5 @@ mod tests {
         assert_eq!(resolve_download_name(None), DEFAULT_DOWNLOAD_NAME);
         assert_eq!(resolve_download_name(Some("   ".to_owned())), DEFAULT_DOWNLOAD_NAME);
         assert_eq!(resolve_download_name(Some(" a.bin ".to_owned())), "a.bin");
-    }
-
-    /// 下载与删除共用同一个 id 参数结构。
-    #[test]
-    fn id_params_use_single_key() {
-        let params = id_params("payload-1".to_owned());
-        assert_eq!(params.get("id").and_then(Value::as_str), Some("payload-1"));
-        assert_eq!(params.len(), 1);
     }
 }

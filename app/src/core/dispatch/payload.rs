@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use red_cell_common::operator::{
     BuildPayloadMessageInfo, EventCode, Message, MessageHead, OperatorMessage,
 };
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use smartlink_core::PayloadBuilderService;
 use smartlink_core::ai::types::ToolError;
@@ -60,6 +61,104 @@ const PAYLOAD_ARTIFACT_KEEP: i64 = 20;
 /// 份数上限只能约束「留几次构建」，约束不了体积：一个 Specter 产物就有 20 MB 上下，
 /// 20 份能到 400 MB。字节上限是给这种大产物兜底的第二道闸。
 const PAYLOAD_ARTIFACT_MAX_BYTES: i64 = 256 * 1024 * 1024;
+
+/// 已构建载荷的摘要视图；字段与旧 REST 的 `PayloadSummary` 同形。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PayloadSummary {
+    /// 构建记录 ID。
+    pub id: String,
+    /// 产物文件名。
+    pub name: String,
+    /// 目标架构（x64 / x86）。
+    pub arch: String,
+    /// 输出格式。
+    pub format: String,
+    /// 内嵌的回连 listener 名。
+    pub listener: String,
+    /// 构建时间（UTC RFC 3339）。
+    pub built_at: String,
+    /// 产物字节数；历史记录可能为空。
+    pub size_bytes: Option<u64>,
+}
+
+/// 提交构建任务的受理回执。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PayloadBuildAccepted {
+    /// 后台构建任务 ID，用于轮询 `payload.job`。
+    pub job_id: String,
+}
+
+/// 构建任务状态视图；字段与旧 REST 任务响应一致。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PayloadJobStatus {
+    /// 构建任务 ID。
+    pub job_id: String,
+    /// 任务状态：pending / running / done / error。
+    pub status: String,
+    /// 请求构建的 agent 类型。
+    pub agent_type: String,
+    /// 构建成功后的载荷 ID；非 done 状态为 null。
+    pub payload_id: Option<String>,
+    /// 产物字节数；构建成功才有值。
+    pub size_bytes: Option<u64>,
+    /// 失败原因；成功时为 null。
+    pub error: Option<String>,
+    /// Archon DLL 的随机导出名；其他类型不返回该字段。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub export_name: Option<String>,
+}
+
+/// 当前主机的构建能力。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PayloadCapabilities {
+    /// Phantom 是否能在当前主机构建。
+    pub phantom_buildable: bool,
+    /// 宿主操作系统标识。
+    pub platform: String,
+}
+
+/// 导入外部 Phantom ELF 的回执。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PayloadImportSummary {
+    /// 新载荷记录 ID。
+    pub payload_id: String,
+    /// 落库后的产物名。
+    pub name: String,
+    /// 产物字节数。
+    pub size_bytes: u64,
+}
+
+/// 产物下载的 base64 信封，字段与旧会话协议一致。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PayloadDownloadEnvelope {
+    /// 固定为 `base64`。
+    pub encoding: &'static str,
+    /// 产物正文的 base64 编码。
+    pub data: String,
+}
+
+/// 删除载荷记录的确认回执。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PayloadDeleted {
+    /// 固定为 true；旧 REST 用 204 表达成功。
+    pub deleted: bool,
+}
+
+/// Phantom 构建脚本导出结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PayloadBuildScript {
+    /// 构建脚本正文。
+    pub script: String,
+    /// 建议保存的文件名。
+    pub filename: String,
+}
+
+/// 清空载荷构建缓存的回执。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PayloadCacheFlush {
+    /// 删除的缓存文件条数。
+    pub flushed: u64,
+}
 
 /// 读取必填字符串参数；缺失时给出统一的参数错误。
 fn param_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ToolError> {
@@ -187,7 +286,7 @@ pub(super) async fn handle(
         "payload.import" => import(core, params).await,
         "payload.download" => download(core, params).await,
         "payload.delete" => delete(core, params).await,
-        "payload.capabilities" => Ok(capabilities()),
+        "payload.capabilities" => to_json_value(&core.payload_capabilities()),
         "payload.build_script" => build_script(core, params).await,
         "payload.job" => job(core, params).await,
         // 工具白名单里同时存在点号与连字符两种写法，历史调用方各用一半，
@@ -198,111 +297,35 @@ pub(super) async fn handle(
     Some(out)
 }
 
+/// 把强类型结果序列化成工具协议要求的 JSON；失败只可能来自结构实现错误。
+fn to_json_value<T: Serialize>(value: &T) -> Result<Value, ToolError> {
+    serde_json::to_value(value)
+        .map_err(|error| ToolError::api("SERIALIZE_ERROR", format!("序列化结果失败：{error}")))
+}
+
 /// 当前主机能力：Phantom 是否可构建 + 平台标识。
-fn capabilities() -> Value {
-    json!({ "phantom_buildable": phantom_build_supported_on_current_host(), "platform": std::env::consts::OS })
+fn capabilities() -> PayloadCapabilities {
+    PayloadCapabilities {
+        phantom_buildable: phantom_build_supported_on_current_host(),
+        platform: std::env::consts::OS.to_owned(),
+    }
 }
 
-/// 列出构建完成的载荷，字段照抄旧 REST 的 `PayloadSummary`。
+/// 列出构建完成的载荷，参数解析后调用强类型服务。
 async fn list(core: &Core) -> Result<Value, ToolError> {
-    let records = core
-        .db
-        .payload_builds()
-        .list_summaries()
-        .await
-        .map_err(|e| ToolError::api("PAYLOAD_LIST_FAILED", e.to_string()))?;
-    // 仓储层已只返回 `done`，这里不再二次过滤，避免两处口径漂移。
-    let items: Vec<Value> = records
-        .into_iter()
-        .map(|record| {
-            json!({
-                "id": record.id, "name": record.name, "arch": record.arch, "format": record.format,
-                "listener": record.listener,
-                "built_at": record.created_at, "size_bytes": record.size_bytes.map(to_u64),
-            })
-        })
-        .collect();
-    Ok(Value::Array(items))
+    let items = core.payload_list().await?;
+    to_json_value(&items)
 }
 
-/// 提交构建任务：校验 → 查 listener → 落 pending 记录 → 后台编译。
+/// 提交构建任务：解析参数后调用强类型服务。
 async fn build(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let listener = param_str(params, "listener")?;
     let arch = param_str(params, "arch")?;
     let format = param_str(params, "format")?;
-    let agent = param_opt_str(params, "agent").unwrap_or(DEFAULT_AGENT_TYPE);
+    let agent = param_opt_str(params, "agent");
     let sleep = params.get("sleep").and_then(Value::as_u64);
-    // 校验顺序与旧实现一致：格式 → agent → 组合 → 架构。
-    let havoc_format = cli_format_to_havoc(format).map_err(ToolError::invalid)?;
-    let agent_type = normalize_agent_type(agent).map_err(ToolError::invalid)?;
-    // Phantom / Specter 是 Rust agent，构建流水线只产出 exe。
-    if matches!(agent_type, "Phantom" | "Specter") && format != "exe" {
-        return Err(ToolError::invalid(format!(
-            "agent '{agent_type}' only supports format 'exe'; got '{format}'"
-        )));
-    }
-    if !matches!(arch, "x64" | "x86") {
-        return Err(ToolError::invalid(format!(
-            "unsupported architecture '{arch}': expected x64 or x86"
-        )));
-    }
-    // listener 必须真实存在；数据库异常与「不存在」分开报，便于定位。
-    let summary = listener_summary(core, listener, "PAYLOAD_BUILD_LISTENER_LOOKUP_FAILED").await?;
-    let job_id = next_task_id();
-    let now = now_rfc3339();
-    let record = PayloadBuildRecord {
-        id: job_id.clone(),
-        status: "pending".to_owned(),
-        name: String::new(),
-        arch: arch.to_owned(),
-        format: format.to_owned(),
-        listener: listener.to_owned(),
-        agent_type: agent_type.to_owned(),
-        sleep_secs: sleep.map(i64_from_u64),
-        artifact: None,
-        // 待构建记录还没有产物，路径与摘要都为空。
-        artifact_path: None,
-        artifact_sha256: None,
-        size_bytes: None,
-        error: None,
-        export_name: None,
-        created_at: now.clone(),
-        updated_at: now,
-    };
-    core.db
-        .payload_builds()
-        .create(&record)
-        .await
-        .map_err(|e| ToolError::api("PAYLOAD_BUILD_CREATE_FAILED", e.to_string()))?;
-    // Archon / Phantom / Specter 在非 legacy HTTP listener 上必须注入 ECDH 公钥。
-    let ecdh = ecdh_pub_key_for_archon_build(agent_type, &summary.config, listener, &core.db)
-        .await
-        .map_err(|m| ToolError::api("ECDH_KEYPAIR_LOAD_FAILED", m))?;
-    // 只把请求里显式给出的 sleep 写进 config，其余交给 profile 默认值。
-    let mut config_map = Map::new();
-    if let Some(secs) = sleep {
-        config_map.insert("Sleep".to_owned(), json!(secs));
-    }
-    let request = red_cell_common::operator::BuildPayloadRequestInfo {
-        agent_type: agent_type.to_owned(),
-        listener: listener.to_owned(),
-        arch: arch.to_owned(),
-        format: havoc_format.to_owned(),
-        config: Value::Object(config_map).to_string(),
-    };
-    // 后台编译：成功失败都写回任务记录并通过事件总线即时通知前端；工具链缺失同样落 error，不 panic。
-    tokio::spawn(run_build(
-        core.db.clone(),
-        core.bus.clone(),
-        core.payloads.clone(),
-        summary.config,
-        request,
-        ecdh,
-        job_id.clone(),
-    ));
-    // Specter 的 AMSI/ETW 方式已在构建期固定为 hwbp，这里不再接收界面参数。
-    info!(job_id = %job_id, %listener, agent_type, "已提交 payload 构建任务");
-    Ok(json!({ "job_id": job_id }))
+    let accepted = core.payload_build(listener, arch, format, agent, sleep).await?;
+    to_json_value(&accepted)
 }
 
 /// 载荷构建事件发送方标签，供事件流与前端识别。
@@ -484,109 +507,20 @@ async fn remove_artifact_file_if_unshared(
     }
 }
 
-/// 查询构建任务状态；字段与旧 REST 的任务响应一致。
+/// 查询构建任务状态：解析参数后调用强类型服务。
 async fn job(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let job_id = param_str(params, "job_id")?;
-    let record = core
-        .db
-        .payload_builds()
-        .get_summary(job_id)
-        .await
-        .map_err(|e| ToolError::api("PAYLOAD_JOB_FETCH_FAILED", e.to_string()))?
-        .ok_or_else(|| ToolError::not_found(format!("build job '{job_id}' not found")))?;
-    let payload_id = (record.status == "done").then(|| record.id.clone());
-    let mut body = json!({
-        "job_id": record.id, "status": record.status, "agent_type": record.agent_type,
-        "payload_id": payload_id, "size_bytes": record.size_bytes.map(to_u64), "error": record.error,
-    });
-    // 旧响应只在有导出名时序列化该字段（skip_serializing_if）。
-    if let Some(export_name) = record.export_name {
-        body["export_name"] = Value::String(export_name);
-    }
-    Ok(body)
+    let status = core.payload_job(job_id).await?;
+    to_json_value(&status)
 }
 
-/// 导入外部构建机产出的 Phantom ELF。
+/// 导入外部构建机产出的 Phantom ELF：解析参数后调用强类型服务。
 async fn import(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let listener = param_str(params, "listener")?;
-    // 记录必须绑定真实 listener，否则产物永远无法下载。
-    listener_summary(core, listener, "PAYLOAD_IMPORT_LISTENER_LOOKUP_FAILED").await?;
-    let encoded = param_str(params, "artifact_base64")?.trim();
-    if encoded.is_empty() {
-        return Err(ToolError::invalid("artifact_base64 must not be empty"));
-    }
-    let artifact = BASE64
-        .decode(encoded)
-        .map_err(|e| ToolError::invalid(format!("artifact_base64 is not valid base64: {e}")))?;
-    if artifact.is_empty() {
-        return Err(ToolError::invalid("decoded artifact is empty"));
-    }
-    // dispatch 的输入本身就是 base64，因此解码后立即比对导入大小上限。
-    let size_bytes = usize_to_u64(artifact.len());
-    let limit = super::PAYLOAD_IMPORT_MAX_BYTES;
-    if size_bytes > limit {
-        return Err(ToolError::api(
-            "PAYLOAD_TOO_LARGE",
-            format!("artifact is {size_bytes} bytes; the import limit is {limit} bytes"),
-        ));
-    }
-    if !artifact.starts_with(&ELF_MAGIC) {
-        return Err(ToolError::invalid("artifact is not an ELF file (missing 0x7F ELF magic)"));
-    }
-    // 用 get() 取 e_machine 两字节，任何输入都不会触发下标越界。
-    let machine = artifact
-        .get(ELF_E_MACHINE_OFFSET..ELF_HEADER_MIN_LEN)
-        .and_then(|h| <[u8; 2]>::try_from(h).ok())
-        .map(u16::from_le_bytes)
-        .ok_or_else(|| ToolError::invalid("artifact is too short to contain an ELF64 header"))?;
-    if machine != ELF_MACHINE_X86_64 {
-        return Err(ToolError::invalid(format!(
-            "artifact ELF machine is 0x{machine:04X}; Phantom requires x86-64 (0x{ELF_MACHINE_X86_64:04X})"
-        )));
-    }
-    // 只取路径最后一段并清洗；前缀用于界面识别 agent。
-    let name = match param_opt_str(params, "name").map(str::trim).filter(|v| !v.is_empty()) {
-        Some(raw) => sanitize_filename(raw.rsplit(['/', '\\']).next().unwrap_or(raw)),
-        None => PHANTOM_IMPORT_DEFAULT_NAME.to_owned(),
-    };
-    if !name.to_ascii_lowercase().starts_with("phantom") {
-        return Err(ToolError::invalid(
-            "payload name must start with 'phantom' so the UI can identify the agent",
-        ));
-    }
-    let payload_id = next_task_id();
-    let now = now_rfc3339();
-    // 导入的 ELF 同样先落盘；数据库只留路径与摘要。
-    let (artifact_path, artifact_sha256) = store_artifact(&core.db, &payload_id, &name, &artifact)
-        .await
-        .map_err(|e| ToolError::api("PAYLOAD_IMPORT_FAILED", format!("产物写入磁盘失败：{e}")))?;
-    let record = PayloadBuildRecord {
-        id: payload_id.clone(),
-        status: "done".to_owned(),
-        name: name.clone(),
-        arch: PHANTOM_IMPORT_ARCH.to_owned(),
-        format: PHANTOM_IMPORT_FORMAT.to_owned(),
-        listener: listener.to_owned(),
-        agent_type: PHANTOM_IMPORT_AGENT.to_owned(),
-        sleep_secs: None,
-        // 产物已落盘，数据库只留路径与摘要；`artifact` 列显式置空。
-        artifact: None,
-        artifact_path: Some(artifact_path),
-        artifact_sha256: Some(artifact_sha256),
-        size_bytes: Some(i64_from_u64(size_bytes)),
-        error: None,
-        export_name: None,
-        created_at: now.clone(),
-        updated_at: now,
-    };
-    core.db
-        .payload_builds()
-        .create(&record)
-        .await
-        .map_err(|e| ToolError::api("PAYLOAD_IMPORT_FAILED", e.to_string()))?;
-    info!(payload_id = %payload_id, %listener, size_bytes, "已导入 Phantom 载荷");
-    emit_payload_event(&core.bus, "imported", &payload_id);
-    Ok(json!({ "payload_id": payload_id, "name": name, "size_bytes": size_bytes }))
+    let artifact_base64 = param_str(params, "artifact_base64")?;
+    let name = param_opt_str(params, "name");
+    let summary = core.payload_import(listener, artifact_base64, name).await?;
+    to_json_value(&summary)
 }
 
 /// 读取已构建产物的原始字节（优先读磁盘并校验 SHA-256，旧库内联 BLOB 自动回退）。
@@ -660,80 +594,342 @@ pub(crate) async fn read_payload_bytes(core: &Core, id: &str) -> Result<Vec<u8>,
     }
 }
 
-/// 下载产物：优先读磁盘，旧库里只有内联 BLOB 的记录回退到 BLOB。
+/// 下载产物：解析参数后调用强类型服务，按旧会话协议回 base64 信封。
 async fn download(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let id = param_str(params, "id")?;
-    let bytes = read_payload_bytes(core, id).await?;
-    Ok(json!({ "encoding": "base64", "data": BASE64.encode(bytes) }))
+    let envelope = core.payload_download(id).await?;
+    to_json_value(&envelope)
 }
 
-/// 删除构建记录与产物；旧 REST 返回 204，这里用 `{"deleted":true}` 表达。
+/// 删除构建记录与产物：解析参数后调用强类型服务。
 async fn delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let id = param_str(params, "id")?;
-    // 先只取磁盘路径（不读 BLOB），删行成功后再删文件，避免留下孤儿行。
-    let path = match core.db.payload_builds().artifact_path_for(id).await {
-        Ok(Some(path)) => path,
-        Ok(None) => return Err(ToolError::not_found(format!("payload '{id}' not found"))),
-        Err(error) => return Err(ToolError::api("PAYLOAD_DELETE_FAILED", error.to_string())),
-    };
-    match core.db.payload_builds().delete(id).await {
-        Ok(true) => {
-            // 行删掉后再看文件：同内容被别的构建行复用时只删行，不动共用文件。
-            if let Some(path) = path {
-                match core.db.payload_builds().count_artifact_path_refs(&path).await {
-                    Ok(0) => core.db.artifact_store().remove(&path).await,
-                    Ok(_) => {}
-                    Err(error) => warn!(%path, %error, "统计载荷产物引用失败，保留文件"),
-                }
-            }
-            emit_payload_event(&core.bus, "deleted", id);
-            Ok(json!({ "deleted": true }))
-        }
-        // 查询与删除之间可能被并发删除，保持幂等 404。
-        Ok(false) => Err(ToolError::not_found(format!("payload '{id}' not found"))),
-        Err(error) => Err(ToolError::api("PAYLOAD_DELETE_FAILED", error.to_string())),
-    }
+    let deleted = core.payload_delete(id).await?;
+    to_json_value(&deleted)
 }
 
-/// 导出 Phantom 的 Linux 构建脚本（含当前 listener 的回连参数）。
+/// 导出 Phantom 的 Linux 构建脚本：解析参数后调用强类型服务。
 async fn build_script(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let listener = param_str(params, "listener")?;
-    let summary =
-        listener_summary(core, listener, "PAYLOAD_BUILD_SCRIPT_LISTENER_LOOKUP_FAILED").await?;
-    // 与正常构建共用同一取键逻辑；数据库异常必须显式失败，不能少注入 ECDH。
-    let ecdh = ecdh_pub_key_for_archon_build("Phantom", &summary.config, listener, &core.db)
-        .await
-        .map_err(|m| ToolError::api("ECDH_KEYPAIR_LOAD_FAILED", m))?;
-    let env_vars = match rust_agent_build_env(
-        &summary.config,
-        PHANTOM_BUILD_ENV_PREFIX,
-        &core.cfg.demon,
-        ecdh,
-    )
-    .await
-    {
-        Ok(vars) => vars,
-        // 非 HTTP listener 无法提供 Phantom 所需的回调地址，属于请求不适用。
-        Err(PayloadBuildError::InvalidRequest { message }) => {
-            return Err(ToolError::api("UNSUPPORTED_LISTENER", message));
-        }
-        Err(error) => return Err(ToolError::api("BUILD_SCRIPT_FAILED", error.to_string())),
-    };
-    let script = render_phantom_build_script(listener, &env_vars, ecdh.is_some());
-    let filename = build_script_filename(listener);
-    info!(%listener, ecdh = ecdh.is_some(), env_count = env_vars.len(), "已导出 Phantom 构建脚本");
-    Ok(json!({ "script": script, "filename": filename }))
+    let script = core.payload_build_script(listener).await?;
+    to_json_value(&script)
 }
 
-/// 清空构建缓存目录，返回删除的文件条数。
-///
-/// 缓存是纯派生数据：清空后下一次构建会重新编译，不影响已入库的载荷记录。
+/// 清空构建缓存目录：调用强类型服务并序列化回执。
 async fn flush_cache(core: &Core) -> Result<Value, ToolError> {
-    let flushed = core.payloads.cache().flush().await.map_err(|error| {
-        ToolError::api("PAYLOAD_CACHE_FLUSH_FAILED", format!("清空 payload 缓存失败：{error}"))
-    })?;
-    info!(flushed, "payload 缓存已清空");
-    Ok(json!({ "flushed": flushed }))
+    let result = core.payload_cache_flush().await?;
+    to_json_value(&result)
+}
+
+/// payload 域强类型服务：`Core` 直接暴露真实 Rust 类型，供 master 的 Tauri
+/// 命令与会话命令适配层共同调用，业务规则只保留一份。
+impl Core {
+    /// 列出构建完成的载荷摘要。
+    ///
+    /// 仓储层已只返回 `done`，这里不再二次过滤，避免两处口径漂移。
+    pub async fn payload_list(&self) -> Result<Vec<PayloadSummary>, ToolError> {
+        let records = self
+            .db
+            .payload_builds()
+            .list_summaries()
+            .await
+            .map_err(|e| ToolError::api("PAYLOAD_LIST_FAILED", e.to_string()))?;
+        Ok(records
+            .into_iter()
+            .map(|record| PayloadSummary {
+                id: record.id,
+                name: record.name,
+                arch: record.arch,
+                format: record.format,
+                listener: record.listener,
+                built_at: record.created_at,
+                size_bytes: record.size_bytes.map(to_u64),
+            })
+            .collect())
+    }
+
+    /// 提交构建任务：校验 → 查 listener → 落 pending 记录 → 后台编译。
+    pub async fn payload_build(
+        &self,
+        listener: &str,
+        arch: &str,
+        format: &str,
+        agent: Option<&str>,
+        sleep: Option<u64>,
+    ) -> Result<PayloadBuildAccepted, ToolError> {
+        let agent = agent.unwrap_or(DEFAULT_AGENT_TYPE);
+        // 校验顺序与旧实现一致：格式 → agent → 组合 → 架构。
+        let havoc_format = cli_format_to_havoc(format).map_err(ToolError::invalid)?;
+        let agent_type = normalize_agent_type(agent).map_err(ToolError::invalid)?;
+        // Phantom / Specter 是 Rust agent，构建流水线只产出 exe。
+        if matches!(agent_type, "Phantom" | "Specter") && format != "exe" {
+            return Err(ToolError::invalid(format!(
+                "agent '{agent_type}' only supports format 'exe'; got '{format}'"
+            )));
+        }
+        if !matches!(arch, "x64" | "x86") {
+            return Err(ToolError::invalid(format!(
+                "unsupported architecture '{arch}': expected x64 or x86"
+            )));
+        }
+        // listener 必须真实存在；数据库异常与「不存在」分开报，便于定位。
+        let summary =
+            listener_summary(self, listener, "PAYLOAD_BUILD_LISTENER_LOOKUP_FAILED").await?;
+        let job_id = next_task_id();
+        let now = now_rfc3339();
+        let record = PayloadBuildRecord {
+            id: job_id.clone(),
+            status: "pending".to_owned(),
+            name: String::new(),
+            arch: arch.to_owned(),
+            format: format.to_owned(),
+            listener: listener.to_owned(),
+            agent_type: agent_type.to_owned(),
+            sleep_secs: sleep.map(i64_from_u64),
+            artifact: None,
+            // 待构建记录还没有产物，路径与摘要都为空。
+            artifact_path: None,
+            artifact_sha256: None,
+            size_bytes: None,
+            error: None,
+            export_name: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        self.db
+            .payload_builds()
+            .create(&record)
+            .await
+            .map_err(|e| ToolError::api("PAYLOAD_BUILD_CREATE_FAILED", e.to_string()))?;
+        // Archon / Phantom / Specter 在非 legacy HTTP listener 上必须注入 ECDH 公钥。
+        let ecdh = ecdh_pub_key_for_archon_build(agent_type, &summary.config, listener, &self.db)
+            .await
+            .map_err(|m| ToolError::api("ECDH_KEYPAIR_LOAD_FAILED", m))?;
+        // 只把请求里显式给出的 sleep 写进 config，其余交给 profile 默认值。
+        let mut config_map = Map::new();
+        if let Some(secs) = sleep {
+            config_map.insert("Sleep".to_owned(), json!(secs));
+        }
+        let request = red_cell_common::operator::BuildPayloadRequestInfo {
+            agent_type: agent_type.to_owned(),
+            listener: listener.to_owned(),
+            arch: arch.to_owned(),
+            format: havoc_format.to_owned(),
+            config: Value::Object(config_map).to_string(),
+        };
+        // 后台编译：成功失败都写回任务记录并通过事件总线即时通知前端；工具链缺失同样落 error，不 panic。
+        tokio::spawn(run_build(
+            self.db.clone(),
+            self.bus.clone(),
+            self.payloads.clone(),
+            summary.config,
+            request,
+            ecdh,
+            job_id.clone(),
+        ));
+        // Specter 的 AMSI/ETW 方式已在构建期固定为 hwbp，这里不再接收界面参数。
+        info!(job_id = %job_id, %listener, agent_type, "已提交 payload 构建任务");
+        Ok(PayloadBuildAccepted { job_id })
+    }
+
+    /// 查询构建任务状态；字段与旧 REST 的任务响应一致。
+    pub async fn payload_job(&self, job_id: &str) -> Result<PayloadJobStatus, ToolError> {
+        let record = self
+            .db
+            .payload_builds()
+            .get_summary(job_id)
+            .await
+            .map_err(|e| ToolError::api("PAYLOAD_JOB_FETCH_FAILED", e.to_string()))?
+            .ok_or_else(|| ToolError::not_found(format!("build job '{job_id}' not found")))?;
+        let payload_id = (record.status == "done").then(|| record.id.clone());
+        Ok(PayloadJobStatus {
+            job_id: record.id,
+            status: record.status,
+            agent_type: record.agent_type,
+            payload_id,
+            size_bytes: record.size_bytes.map(to_u64),
+            error: record.error,
+            export_name: record.export_name,
+        })
+    }
+
+    /// 当前主机能力：Phantom 是否可构建 + 平台标识。
+    pub fn payload_capabilities(&self) -> PayloadCapabilities {
+        capabilities()
+    }
+
+    /// 导入外部构建机产出的 Phantom ELF。
+    pub async fn payload_import(
+        &self,
+        listener: &str,
+        artifact_base64: &str,
+        name: Option<&str>,
+    ) -> Result<PayloadImportSummary, ToolError> {
+        // 记录必须绑定真实 listener，否则产物永远无法下载。
+        listener_summary(self, listener, "PAYLOAD_IMPORT_LISTENER_LOOKUP_FAILED").await?;
+        let encoded = artifact_base64.trim();
+        if encoded.is_empty() {
+            return Err(ToolError::invalid("artifact_base64 must not be empty"));
+        }
+        let artifact = BASE64
+            .decode(encoded)
+            .map_err(|e| ToolError::invalid(format!("artifact_base64 is not valid base64: {e}")))?;
+        if artifact.is_empty() {
+            return Err(ToolError::invalid("decoded artifact is empty"));
+        }
+        // dispatch 的输入本身就是 base64，因此解码后立即比对导入大小上限。
+        let size_bytes = usize_to_u64(artifact.len());
+        let limit = super::PAYLOAD_IMPORT_MAX_BYTES;
+        if size_bytes > limit {
+            return Err(ToolError::api(
+                "PAYLOAD_TOO_LARGE",
+                format!("artifact is {size_bytes} bytes; the import limit is {limit} bytes"),
+            ));
+        }
+        if !artifact.starts_with(&ELF_MAGIC) {
+            return Err(ToolError::invalid("artifact is not an ELF file (missing 0x7F ELF magic)"));
+        }
+        // 用 get() 取 e_machine 两字节，任何输入都不会触发下标越界。
+        let machine = artifact
+            .get(ELF_E_MACHINE_OFFSET..ELF_HEADER_MIN_LEN)
+            .and_then(|h| <[u8; 2]>::try_from(h).ok())
+            .map(u16::from_le_bytes)
+            .ok_or_else(|| {
+                ToolError::invalid("artifact is too short to contain an ELF64 header")
+            })?;
+        if machine != ELF_MACHINE_X86_64 {
+            return Err(ToolError::invalid(format!(
+                "artifact ELF machine is 0x{machine:04X}; Phantom requires x86-64 (0x{ELF_MACHINE_X86_64:04X})"
+            )));
+        }
+        // 只取路径最后一段并清洗；前缀用于界面识别 agent。
+        let name = match name.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(raw) => sanitize_filename(raw.rsplit(['/', '\\']).next().unwrap_or(raw)),
+            None => PHANTOM_IMPORT_DEFAULT_NAME.to_owned(),
+        };
+        if !name.to_ascii_lowercase().starts_with("phantom") {
+            return Err(ToolError::invalid(
+                "payload name must start with 'phantom' so the UI can identify the agent",
+            ));
+        }
+        let payload_id = next_task_id();
+        let now = now_rfc3339();
+        // 导入的 ELF 同样先落盘；数据库只留路径与摘要。
+        let (artifact_path, artifact_sha256) =
+            store_artifact(&self.db, &payload_id, &name, &artifact).await.map_err(|e| {
+                ToolError::api("PAYLOAD_IMPORT_FAILED", format!("产物写入磁盘失败：{e}"))
+            })?;
+        let record = PayloadBuildRecord {
+            id: payload_id.clone(),
+            status: "done".to_owned(),
+            name: name.clone(),
+            arch: PHANTOM_IMPORT_ARCH.to_owned(),
+            format: PHANTOM_IMPORT_FORMAT.to_owned(),
+            listener: listener.to_owned(),
+            agent_type: PHANTOM_IMPORT_AGENT.to_owned(),
+            sleep_secs: None,
+            // 产物已落盘，数据库只留路径与摘要；`artifact` 列显式置空。
+            artifact: None,
+            artifact_path: Some(artifact_path),
+            artifact_sha256: Some(artifact_sha256),
+            size_bytes: Some(i64_from_u64(size_bytes)),
+            error: None,
+            export_name: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        self.db
+            .payload_builds()
+            .create(&record)
+            .await
+            .map_err(|e| ToolError::api("PAYLOAD_IMPORT_FAILED", e.to_string()))?;
+        info!(payload_id = %payload_id, %listener, size_bytes, "已导入 Phantom 载荷");
+        emit_payload_event(&self.bus, "imported", &payload_id);
+        Ok(PayloadImportSummary { payload_id, name, size_bytes })
+    }
+
+    /// 下载产物：优先读磁盘，旧库里只有内联 BLOB 的记录回退到 BLOB，返回 base64 信封。
+    pub async fn payload_download(&self, id: &str) -> Result<PayloadDownloadEnvelope, ToolError> {
+        let bytes = read_payload_bytes(self, id).await?;
+        Ok(PayloadDownloadEnvelope { encoding: "base64", data: BASE64.encode(bytes) })
+    }
+
+    /// 删除构建记录与产物；旧 REST 返回 204，这里用 `{"deleted":true}` 表达。
+    pub async fn payload_delete(&self, id: &str) -> Result<PayloadDeleted, ToolError> {
+        // 先只取磁盘路径（不读 BLOB），删行成功后再删文件，避免留下孤儿行。
+        let path = match self.db.payload_builds().artifact_path_for(id).await {
+            Ok(Some(path)) => path,
+            Ok(None) => return Err(ToolError::not_found(format!("payload '{id}' not found"))),
+            Err(error) => {
+                return Err(ToolError::api("PAYLOAD_DELETE_FAILED", error.to_string()));
+            }
+        };
+        match self.db.payload_builds().delete(id).await {
+            Ok(true) => {
+                // 行删掉后再看文件：同内容被别的构建行复用时只删行，不动共用文件。
+                if let Some(path) = path {
+                    match self.db.payload_builds().count_artifact_path_refs(&path).await {
+                        Ok(0) => self.db.artifact_store().remove(&path).await,
+                        Ok(_) => {}
+                        Err(error) => warn!(%path, %error, "统计载荷产物引用失败，保留文件"),
+                    }
+                }
+                emit_payload_event(&self.bus, "deleted", id);
+                Ok(PayloadDeleted { deleted: true })
+            }
+            // 查询与删除之间可能被并发删除，保持幂等 404。
+            Ok(false) => Err(ToolError::not_found(format!("payload '{id}' not found"))),
+            Err(error) => Err(ToolError::api("PAYLOAD_DELETE_FAILED", error.to_string())),
+        }
+    }
+
+    /// 导出 Phantom 的 Linux 构建脚本（含当前 listener 的回连参数）。
+    pub async fn payload_build_script(
+        &self,
+        listener: &str,
+    ) -> Result<PayloadBuildScript, ToolError> {
+        let summary =
+            listener_summary(self, listener, "PAYLOAD_BUILD_SCRIPT_LISTENER_LOOKUP_FAILED").await?;
+        // 与正常构建共用同一取键逻辑；数据库异常必须显式失败，不能少注入 ECDH。
+        let ecdh = ecdh_pub_key_for_archon_build("Phantom", &summary.config, listener, &self.db)
+            .await
+            .map_err(|m| ToolError::api("ECDH_KEYPAIR_LOAD_FAILED", m))?;
+        let env_vars = match rust_agent_build_env(
+            &summary.config,
+            PHANTOM_BUILD_ENV_PREFIX,
+            &self.cfg.demon,
+            ecdh,
+        )
+        .await
+        {
+            Ok(vars) => vars,
+            // 非 HTTP listener 无法提供 Phantom 所需的回调地址，属于请求不适用。
+            Err(PayloadBuildError::InvalidRequest { message }) => {
+                return Err(ToolError::api("UNSUPPORTED_LISTENER", message));
+            }
+            Err(error) => return Err(ToolError::api("BUILD_SCRIPT_FAILED", error.to_string())),
+        };
+        let script = render_phantom_build_script(listener, &env_vars, ecdh.is_some());
+        let filename = build_script_filename(listener);
+        info!(
+            %listener,
+            ecdh = ecdh.is_some(),
+            env_count = env_vars.len(),
+            "已导出 Phantom 构建脚本"
+        );
+        Ok(PayloadBuildScript { script, filename })
+    }
+
+    /// 清空构建缓存目录，返回删除的文件条数。
+    ///
+    /// 缓存是纯派生数据：清空后下一次构建会重新编译，不影响已入库的载荷记录。
+    pub async fn payload_cache_flush(&self) -> Result<PayloadCacheFlush, ToolError> {
+        let flushed = self.payloads.cache().flush().await.map_err(|error| {
+            ToolError::api("PAYLOAD_CACHE_FLUSH_FAILED", format!("清空 payload 缓存失败：{error}"))
+        })?;
+        info!(flushed, "payload 缓存已清空");
+        Ok(PayloadCacheFlush { flushed })
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -860,8 +1056,72 @@ mod tests {
     #[test]
     fn capabilities_reports_current_platform() {
         let caps = capabilities();
-        assert_eq!(caps["platform"], json!(std::env::consts::OS));
-        assert!(caps["phantom_buildable"].is_boolean());
+        assert_eq!(caps.platform, std::env::consts::OS);
+        let serialized = to_json_value(&caps).expect("能力回执必须可序列化");
+        assert_eq!(serialized["platform"], json!(std::env::consts::OS));
+        assert!(serialized["phantom_buildable"].is_boolean());
+        assert_eq!(serialized.as_object().map(serde_json::Map::len), Some(2));
+    }
+
+    /// 任务状态只在实际有导出名时才带 `export_name`，其余键始终出现。
+    #[test]
+    fn job_status_serialization_matches_legacy_shape() {
+        let status = PayloadJobStatus {
+            job_id: "job-1".to_owned(),
+            status: "done".to_owned(),
+            agent_type: "Specter".to_owned(),
+            payload_id: Some("job-1".to_owned()),
+            size_bytes: Some(128),
+            error: None,
+            export_name: None,
+        };
+        let without_export = to_json_value(&status).expect("状态必须可序列化");
+        assert_eq!(
+            without_export,
+            json!({
+                "job_id": "job-1",
+                "status": "done",
+                "agent_type": "Specter",
+                "payload_id": "job-1",
+                "size_bytes": 128,
+                "error": null,
+            })
+        );
+
+        let with_export =
+            PayloadJobStatus { export_name: Some("ReflectiveLoader".to_owned()), ..status };
+        let serialized = to_json_value(&with_export).expect("状态必须可序列化");
+        assert_eq!(serialized["export_name"], json!("ReflectiveLoader"));
+    }
+
+    /// 旧 JSON 路由仍可命中能力查询，返回形状与强类型结构一致。
+    #[tokio::test]
+    async fn handle_capabilities_matches_typed_shape() {
+        let core = Core::new_for_test().await;
+        let value = handle(&core, "payload.capabilities", &json!({}))
+            .await
+            .expect("payload.capabilities 必须命中")
+            .expect("payload.capabilities 必须成功");
+        assert_eq!(value["platform"], json!(std::env::consts::OS));
+        assert!(value["phantom_buildable"].is_boolean());
+    }
+
+    /// 未知命令必须交回上层继续匹配，不产生错误结果。
+    #[tokio::test]
+    async fn handle_returns_none_for_unknown_command() {
+        let core = Core::new_for_test().await;
+        assert!(handle(&core, "payload.nope", &json!({})).await.is_none());
+    }
+
+    /// 空库上的载荷列表返回裸数组，与旧 REST 形状一致。
+    #[tokio::test]
+    async fn handle_list_returns_empty_array_on_fresh_database() {
+        let core = Core::new_for_test().await;
+        let value = handle(&core, "payload.list", &json!({}))
+            .await
+            .expect("payload.list 必须命中")
+            .expect("payload.list 必须成功");
+        assert_eq!(value, json!([]));
     }
 
     /// 载荷状态广播必须走 EventCode::Gate 并携带状态标签与任务 ID，供前端即时刷新。
