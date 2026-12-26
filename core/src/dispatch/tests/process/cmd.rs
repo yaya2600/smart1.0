@@ -30,7 +30,7 @@ async fn builtin_process_list_handler_broadcasts_formatted_agent_response()
     assert_eq!(response, None);
 
     let event = receiver.recv().await.ok_or_else(|| "agent response event missing".to_owned())?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.demon_id, "DEADBEEF");
@@ -71,7 +71,7 @@ async fn builtin_process_kill_and_token_handlers_broadcast_agent_responses()
         .await?;
 
     let event = receiver.recv().await.ok_or_else(|| "kill response missing".to_owned())?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -88,7 +88,7 @@ async fn builtin_process_kill_and_token_handlers_broadcast_agent_responses()
         .await?;
 
     let event = receiver.recv().await.ok_or_else(|| "token response missing".to_owned())?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -119,7 +119,7 @@ async fn builtin_shellcode_handler_broadcasts_agent_response()
         .await?;
 
     let event = receiver.recv().await.ok_or_else(|| "shellcode response missing".to_owned())?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -152,7 +152,7 @@ async fn builtin_process_modules_handler_broadcasts_module_list()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandProc), 10, &payload).await?;
 
     let event = receiver.recv().await.ok_or_else(|| "modules response missing".to_owned())?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -197,7 +197,7 @@ async fn builtin_process_grep_handler_broadcasts_matching_processes()
     dispatcher.dispatch(0x1122_3344, u32::from(DemonCommand::CommandProc), 11, &payload).await?;
 
     let event = receiver.recv().await.ok_or_else(|| "grep response missing".to_owned())?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Message"), Some(&Value::String("Process Grep:".to_owned())));
@@ -240,7 +240,7 @@ async fn builtin_process_memory_handler_broadcasts_memory_regions()
     dispatcher.dispatch(0xDEAD_BEEF, u32::from(DemonCommand::CommandProc), 12, &payload).await?;
 
     let event = receiver.recv().await.ok_or_else(|| "memory response missing".to_owned())?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert!(
@@ -285,7 +285,7 @@ async fn builtin_process_modules_handler_handles_empty_module_list()
     dispatcher.dispatch(0xCAFE_BABE, u32::from(DemonCommand::CommandProc), 13, &payload).await?;
 
     let event = receiver.recv().await.ok_or_else(|| "empty modules response missing".to_owned())?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let rows = message
@@ -318,7 +318,7 @@ async fn builtin_inject_dll_handler_broadcasts_success() -> Result<(), Box<dyn s
         .await?;
 
     let event = receiver.recv().await.ok_or("inject dll response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -349,7 +349,7 @@ async fn builtin_inject_dll_handler_broadcasts_error() -> Result<(), Box<dyn std
         .await?;
 
     let event = receiver.recv().await.ok_or("inject dll error missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -381,7 +381,7 @@ async fn builtin_inject_dll_handler_broadcasts_arch_mismatch()
         .await?;
 
     let event = receiver.recv().await.ok_or("inject dll arch mismatch missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -411,7 +411,7 @@ async fn builtin_spawn_dll_handler_broadcasts_success() -> Result<(), Box<dyn st
         .await?;
 
     let event = receiver.recv().await.ok_or("spawn dll response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -442,7 +442,7 @@ async fn builtin_spawn_dll_handler_broadcasts_error() -> Result<(), Box<dyn std:
         .await?;
 
     let event = receiver.recv().await.ok_or("spawn dll error missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -475,14 +475,14 @@ async fn builtin_exit_handler_marks_agent_dead_and_broadcasts_events()
         .await?;
 
     let event = receiver.recv().await.ok_or("agent update missing")?;
-    let OperatorMessage::AgentUpdate(message) = event else {
+    let AppEvent::AgentUpdate(message) = event else {
         panic!("expected agent update event");
     };
     assert_eq!(message.info.agent_id, "AABBCCDD");
     assert_eq!(message.info.marked, "Dead");
 
     let event = receiver.recv().await.ok_or("agent response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -516,7 +516,7 @@ async fn builtin_exit_handler_process_exit_broadcasts_process_message()
 
     // First event: AgentUpdate marking dead.
     let event = receiver.recv().await.ok_or("agent update missing")?;
-    let OperatorMessage::AgentUpdate(message) = event else {
+    let AppEvent::AgentUpdate(message) = event else {
         panic!("expected agent update event");
     };
     assert_eq!(message.info.agent_id, "BBCCDD01");
@@ -524,7 +524,7 @@ async fn builtin_exit_handler_process_exit_broadcasts_process_message()
 
     // Second event: AgentResponse with the process-exit message.
     let event = receiver.recv().await.ok_or("agent response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -557,7 +557,7 @@ async fn builtin_exit_handler_unknown_method_broadcasts_generic_message()
 
     // First event: AgentUpdate marking dead.
     let event = receiver.recv().await.ok_or("agent update missing")?;
-    let OperatorMessage::AgentUpdate(message) = event else {
+    let AppEvent::AgentUpdate(message) = event else {
         panic!("expected agent update event");
     };
     assert_eq!(message.info.agent_id, "BBCCDD02");
@@ -565,7 +565,7 @@ async fn builtin_exit_handler_unknown_method_broadcasts_generic_message()
 
     // Second event: AgentResponse with the generic fallback message.
     let event = receiver.recv().await.ok_or("agent response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Message"), Some(&Value::String("Agent exited".to_owned())));
@@ -596,7 +596,7 @@ async fn builtin_kill_date_handler_marks_agent_dead_and_broadcasts_response()
 
     let _ = receiver.recv().await.ok_or("agent update missing")?;
     let event = receiver.recv().await.ok_or("agent response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -628,7 +628,7 @@ async fn builtin_demon_info_handler_formats_memory_and_process_messages()
     dispatcher.dispatch(0xDEAD_BEEF, u32::from(DemonCommand::DemonInfo), 42, &payload).await?;
 
     let event = receiver.recv().await.ok_or("mem alloc response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type"), Some(&Value::String("Info".to_owned())));
@@ -659,7 +659,7 @@ async fn builtin_demon_info_handler_formats_memory_and_process_messages()
     dispatcher.dispatch(0xDEAD_BEEF, u32::from(DemonCommand::DemonInfo), 43, &payload).await?;
 
     let event = receiver.recv().await.ok_or("proc create response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert!(message.info.extra.get("Message").and_then(Value::as_str).is_some_and(|value| {
@@ -684,7 +684,7 @@ async fn builtin_command_error_handler_broadcasts_win32_and_token_messages()
     dispatcher.dispatch(0xCAFE_BABE, u32::from(DemonCommand::CommandError), 44, &payload).await?;
 
     let event = receiver.recv().await.ok_or("win32 error response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -699,7 +699,7 @@ async fn builtin_command_error_handler_broadcasts_win32_and_token_messages()
     dispatcher.dispatch(0xCAFE_BABE, u32::from(DemonCommand::CommandError), 45, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token error response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -726,7 +726,7 @@ async fn command_error_handler_win32_unknown_code_and_token_non_0x1_status()
     dispatcher.dispatch(0xCAFE_BABE, u32::from(DemonCommand::CommandError), 50, &payload).await?;
 
     let event = receiver.recv().await.ok_or("win32 unknown code response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -742,7 +742,7 @@ async fn command_error_handler_win32_unknown_code_and_token_non_0x1_status()
     dispatcher.dispatch(0xCAFE_BABE, u32::from(DemonCommand::CommandError), 51, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token non-0x1 response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -780,7 +780,7 @@ async fn command_error_handler_coffee_and_unknown_class_broadcast_nothing()
 
     let first = timeout(Duration::from_millis(50), receiver.recv()).await;
     match first {
-        Ok(Some(OperatorMessage::TeamserverLog(_))) => {}
+        Ok(Some(AppEvent::TeamserverLog(_))) => {}
         Ok(None) => panic!("event subscription closed before unknown-class TeamserverLog"),
         Err(_) => panic!("unknown CommandError class should retain a TeamserverLog line"),
         Ok(Some(other)) => panic!("expected TeamserverLog for unknown error class, got {other:?}"),

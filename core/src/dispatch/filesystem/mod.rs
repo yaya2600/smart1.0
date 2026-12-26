@@ -139,7 +139,7 @@ pub(crate) async fn handle_filesystem_callback(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use red_cell_common::operator::OperatorMessage;
+    use red_cell_common::app_event::AppEvent;
 
     mod cat;
     mod common;
@@ -245,7 +245,7 @@ mod tests {
         let _open_ev = receiver.recv().await.expect("open event");
         let _write_ev = receiver.recv().await.expect("write event");
         let error_ev = receiver.recv().await.expect("error event");
-        let OperatorMessage::AgentResponse(error_msg) = error_ev else {
+        let AppEvent::AgentResponse(error_msg) = error_ev else {
             panic!("expected AgentResponse error event");
         };
         assert_eq!(
@@ -364,7 +364,7 @@ mod tests {
         let _open_ev = receiver.recv().await.expect("open event");
         let _write_ev = receiver.recv().await.expect("write event");
         let error_ev = receiver.recv().await.expect("error event");
-        let OperatorMessage::AgentResponse(error_msg) = error_ev else {
+        let AppEvent::AgentResponse(error_msg) = error_ev else {
             panic!("expected AgentResponse error event");
         };
         assert_eq!(error_msg.info.extra.get("Type").and_then(|v| v.as_str()), Some("Error"),);
@@ -412,7 +412,7 @@ mod tests {
         // Drain: open event, then error event.
         let _open_ev = receiver.recv().await.expect("open event");
         let error_ev = receiver.recv().await.expect("error event");
-        let OperatorMessage::AgentResponse(error_msg) = error_ev else {
+        let AppEvent::AgentResponse(error_msg) = error_ev else {
             panic!("expected AgentResponse error event");
         };
         assert_eq!(error_msg.info.extra.get("Type").and_then(|v| v.as_str()), Some("Error"),);

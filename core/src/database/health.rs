@@ -10,9 +10,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
-use red_cell_common::operator::{
-    DatabaseStatusInfo, EventCode, Message, MessageHead, OperatorMessage,
-};
+use red_cell_common::app_event::{AppEvent, EventPayload};
+use red_cell_common::operator::DatabaseStatusInfo;
 use tracing::{debug, info, warn};
 
 use super::write_queue::WriteQueue;
@@ -220,42 +219,27 @@ async fn run_health_monitor(
     }
 }
 
-fn make_head() -> MessageHead {
-    MessageHead {
-        event: EventCode::Teamserver,
-        user: String::new(),
-        timestamp: String::new(),
-        one_time: String::new(),
-    }
+fn make_degraded_event(consecutive_failures: u32) -> AppEvent {
+    AppEvent::DatabaseDegraded(EventPayload::plain(DatabaseStatusInfo {
+        message: format!(
+            "database unreachable after {consecutive_failures} consecutive probe failures"
+        ),
+        consecutive_failures,
+    }))
 }
 
-fn make_degraded_event(consecutive_failures: u32) -> OperatorMessage {
-    OperatorMessage::DatabaseDegraded(Message {
-        head: make_head(),
-        info: DatabaseStatusInfo {
-            message: format!(
-                "database unreachable after {consecutive_failures} consecutive probe failures"
-            ),
-            consecutive_failures,
-        },
-    })
-}
-
-fn make_recovered_event() -> OperatorMessage {
-    OperatorMessage::DatabaseRecovered(Message {
-        head: make_head(),
-        info: DatabaseStatusInfo {
-            message: "database connectivity restored".to_owned(),
-            consecutive_failures: 0,
-        },
-    })
+fn make_recovered_event() -> AppEvent {
+    AppEvent::DatabaseRecovered(EventPayload::plain(DatabaseStatusInfo {
+        message: "database connectivity restored".to_owned(),
+        consecutive_failures: 0,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use red_cell_common::operator::OperatorMessage;
+    use red_cell_common::app_event::AppEvent;
 
     use super::{
         DEFAULT_DEGRADED_THRESHOLD, DEFAULT_PROBE_SECS, DEFAULT_QUERY_TIMEOUT_SECS,
@@ -390,7 +374,7 @@ mod tests {
         // Verify that a DatabaseDegraded event was broadcast.
         let event = tokio::time::timeout(Duration::from_millis(100), receiver.recv()).await;
         match event {
-            Ok(Some(OperatorMessage::DatabaseDegraded(msg))) => {
+            Ok(Some(AppEvent::DatabaseDegraded(msg))) => {
                 assert!(msg.info.consecutive_failures >= threshold);
             }
             other => panic!("expected DatabaseDegraded event, got: {other:?}"),
@@ -426,7 +410,7 @@ mod tests {
         let mut degraded_count = 0u32;
         loop {
             match tokio::time::timeout(Duration::from_millis(50), receiver.recv()).await {
-                Ok(Some(OperatorMessage::DatabaseDegraded(_))) => degraded_count += 1,
+                Ok(Some(AppEvent::DatabaseDegraded(_))) => degraded_count += 1,
                 Ok(Some(_)) => {} // other event types — skip
                 _ => break,       // timeout or closed
             }
@@ -577,7 +561,7 @@ mod tests {
     async fn recovered_event_structure_is_correct() {
         let event = super::make_recovered_event();
         match event {
-            OperatorMessage::DatabaseRecovered(msg) => {
+            AppEvent::DatabaseRecovered(msg) => {
                 assert_eq!(msg.info.consecutive_failures, 0);
                 assert_eq!(msg.info.message, "database connectivity restored");
             }
@@ -590,7 +574,7 @@ mod tests {
     async fn degraded_event_structure_is_correct() {
         let event = super::make_degraded_event(5);
         match event {
-            OperatorMessage::DatabaseDegraded(msg) => {
+            AppEvent::DatabaseDegraded(msg) => {
                 assert_eq!(msg.info.consecutive_failures, 5);
                 assert!(msg.info.message.contains("5"));
             }

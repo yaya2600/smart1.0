@@ -5,8 +5,8 @@ use super::common::*;
 use super::super::socket::handle_socket_callback;
 use super::super::{CommandDispatchError, CommandDispatcher};
 use crate::{AgentRegistry, Database, EventBus, SocketRelayManager};
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::{DemonCommand, DemonSocketCommand, DemonSocketType};
-use red_cell_common::operator::OperatorMessage;
 use serde_json::Value;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -34,7 +34,7 @@ async fn socket_read_callback_broadcasts_error_when_relay_delivery_fails()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandSocket), 27, &payload).await?;
 
     let event = receiver.recv().await.ok_or("socket relay delivery error missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let msg = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -66,7 +66,7 @@ async fn socket_rportfwd_add_callback_broadcasts_success_and_failure()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandSocket), 28, &success).await?;
 
     let success_event = receiver.recv().await.ok_or("missing rportfwd add success event")?;
-    let OperatorMessage::AgentResponse(success_message) = success_event else {
+    let AppEvent::AgentResponse(success_message) = success_event else {
         panic!("expected agent response event");
     };
     assert_eq!(success_message.info.extra.get("Type"), Some(&Value::String("Info".to_owned())));
@@ -89,7 +89,7 @@ async fn socket_rportfwd_add_callback_broadcasts_success_and_failure()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandSocket), 29, &failure).await?;
 
     let failure_event = receiver.recv().await.ok_or("missing rportfwd add failure event")?;
-    let OperatorMessage::AgentResponse(failure_message) = failure_event else {
+    let AppEvent::AgentResponse(failure_message) = failure_event else {
         panic!("expected agent response event");
     };
     assert_eq!(failure_message.info.extra.get("Type"), Some(&Value::String("Error".to_owned())));
@@ -129,7 +129,7 @@ async fn socket_rportfwd_list_callback_formats_output_rows()
     dispatcher.dispatch(0xCAFE_BABE, u32::from(DemonCommand::CommandSocket), 30, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing rportfwd list event")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type"), Some(&Value::String("Info".to_owned())));
@@ -165,7 +165,7 @@ async fn socket_rportfwd_remove_callback_only_broadcasts_for_rportfwd_type()
     dispatcher.dispatch(0xBEEF_CAFE, u32::from(DemonCommand::CommandSocket), 31, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing rportfwd remove event")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type"), Some(&Value::String("Info".to_owned())));
@@ -213,7 +213,7 @@ async fn socket_rportfwd_clear_callback_broadcasts_success_and_failure()
     dispatcher.dispatch(0xDEAD_BEEF, u32::from(DemonCommand::CommandSocket), 33, &success).await?;
 
     let success_event = receiver.recv().await.ok_or("missing rportfwd clear success event")?;
-    let OperatorMessage::AgentResponse(success_message) = success_event else {
+    let AppEvent::AgentResponse(success_message) = success_event else {
         panic!("expected agent response event");
     };
     assert_eq!(success_message.info.extra.get("Type"), Some(&Value::String("Good".to_owned())));
@@ -228,7 +228,7 @@ async fn socket_rportfwd_clear_callback_broadcasts_success_and_failure()
     dispatcher.dispatch(0xDEAD_BEEF, u32::from(DemonCommand::CommandSocket), 34, &failure).await?;
 
     let failure_event = receiver.recv().await.ok_or("missing rportfwd clear failure event")?;
-    let OperatorMessage::AgentResponse(failure_message) = failure_event else {
+    let AppEvent::AgentResponse(failure_message) = failure_event else {
         panic!("expected agent response event");
     };
     assert_eq!(failure_message.info.extra.get("Type"), Some(&Value::String("Error".to_owned())));
@@ -259,7 +259,7 @@ async fn socket_write_callback_broadcasts_error_on_failure()
     dispatcher.dispatch(0xFACE_FEED, u32::from(DemonCommand::CommandSocket), 35, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing socket write failure event")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type"), Some(&Value::String("Error".to_owned())));
@@ -386,7 +386,7 @@ async fn socket_read_callback_broadcasts_error_on_agent_read_failure()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandSocket), 40, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing socket read failure event")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type"), Some(&Value::String("Error".to_owned())));
@@ -498,7 +498,7 @@ async fn test_deps() -> (EventBus, SocketRelayManager) {
 
 async fn call_and_recv(
     payload: &[u8],
-) -> (Result<Option<Vec<u8>>, CommandDispatchError>, Option<OperatorMessage>) {
+) -> (Result<Option<Vec<u8>>, CommandDispatchError>, Option<AppEvent>) {
     let (events, sockets) = test_deps().await;
     let mut rx = events.subscribe();
     let result = handle_socket_callback(&events, &sockets, AGENT_ID, REQUEST_ID, payload).await;
@@ -510,8 +510,8 @@ async fn call_and_recv(
     (result, msg)
 }
 
-fn assert_agent_response(msg: &OperatorMessage, expected_kind: &str, expected_substr: &str) {
-    let OperatorMessage::AgentResponse(m) = msg else {
+fn assert_agent_response(msg: &AppEvent, expected_kind: &str, expected_substr: &str) {
+    let AppEvent::AgentResponse(m) = msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     assert_eq!(m.info.demon_id, format!("{AGENT_ID:08X}"));
@@ -525,15 +525,15 @@ fn assert_agent_response(msg: &OperatorMessage, expected_kind: &str, expected_su
     );
 }
 
-fn get_output(msg: &OperatorMessage) -> &str {
-    let OperatorMessage::AgentResponse(m) = msg else {
+fn get_output(msg: &AppEvent) -> &str {
+    let AppEvent::AgentResponse(m) = msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     &m.info.output
 }
 
-fn get_extra_message(msg: &OperatorMessage) -> String {
-    let OperatorMessage::AgentResponse(m) = msg else {
+fn get_extra_message(msg: &AppEvent) -> String {
+    let AppEvent::AgentResponse(m) = msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     m.info.extra.get("Message").and_then(Value::as_str).unwrap_or("").to_owned()

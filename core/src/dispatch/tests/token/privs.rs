@@ -24,7 +24,7 @@ async fn token_privs_list_callback_formats_privilege_table()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 13, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token privs list response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert!(message.info.output.contains("SeDebugPrivilege"));
@@ -51,7 +51,7 @@ async fn token_privs_get_callback_success_and_failure() -> Result<(), Box<dyn st
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 14, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token privs get response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let msg = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -66,7 +66,7 @@ async fn token_privs_get_callback_success_and_failure() -> Result<(), Box<dyn st
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 15, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token privs get failure response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let msg = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -92,7 +92,7 @@ async fn token_privs_get_success_emits_good_type() -> Result<(), Box<dyn std::er
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 46, &payload).await?;
 
     let event = receiver.recv().await.ok_or("privs get success response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Good"));
@@ -110,7 +110,7 @@ async fn token_privs_get_success_emits_good_type() -> Result<(), Box<dyn std::er
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 47, &payload).await?;
 
     let event = receiver.recv().await.ok_or("privs get failure response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Error"));
@@ -145,7 +145,7 @@ async fn token_privs_list_emits_good_type_with_all_states() -> Result<(), Box<dy
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 48, &payload).await?;
 
     let event = receiver.recv().await.ok_or("privs list response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Good"));

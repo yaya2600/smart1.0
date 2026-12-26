@@ -187,7 +187,7 @@ pub(super) async fn handle_screenshot_callback(
 
 #[cfg(test)]
 mod tests {
-    use red_cell_common::operator::OperatorMessage;
+    use red_cell_common::app_event::AppEvent;
     use serde_json::Value;
     use zeroize::Zeroizing;
 
@@ -296,7 +296,7 @@ mod tests {
 
         // First broadcast: loot-new event.
         let msg1 = rx.recv().await.expect("should receive loot-new event");
-        let OperatorMessage::AgentResponse(loot_resp) = &msg1 else {
+        let AppEvent::AgentResponse(loot_resp) = &msg1 else {
             panic!("expected AgentResponse (loot-new), got {msg1:?}");
         };
         assert_eq!(loot_resp.info.extra.get("MiscType").and_then(Value::as_str), Some("loot-new"),);
@@ -304,7 +304,7 @@ mod tests {
 
         // Second broadcast: screenshot download-complete response.
         let msg2 = rx.recv().await.expect("should receive screenshot response");
-        let OperatorMessage::AgentResponse(resp) = &msg2 else {
+        let AppEvent::AgentResponse(resp) = &msg2 else {
             panic!("expected AgentResponse (screenshot), got {msg2:?}");
         };
         assert_eq!(resp.info.extra.get("Type").and_then(Value::as_str), Some("Good"),);
@@ -387,7 +387,7 @@ mod tests {
 
         // Should receive exactly one error broadcast.
         let msg = rx.recv().await.expect("should receive error event");
-        let OperatorMessage::AgentResponse(resp) = &msg else {
+        let AppEvent::AgentResponse(resp) = &msg else {
             panic!("expected AgentResponse, got {msg:?}");
         };
         assert_eq!(resp.info.extra.get("Type").and_then(Value::as_str), Some("Error"));
@@ -425,7 +425,7 @@ mod tests {
         assert_eq!(result.expect("unwrap"), None);
 
         let msg = rx.recv().await.expect("should receive error event");
-        let OperatorMessage::AgentResponse(resp) = &msg else {
+        let AppEvent::AgentResponse(resp) = &msg else {
             panic!("expected AgentResponse, got {msg:?}");
         };
         assert_eq!(resp.info.extra.get("Type").and_then(Value::as_str), Some("Error"));
@@ -462,7 +462,7 @@ mod tests {
 
         // Should receive exactly one error broadcast.
         let msg = rx.recv().await.expect("should receive error event");
-        let OperatorMessage::AgentResponse(resp) = &msg else {
+        let AppEvent::AgentResponse(resp) = &msg else {
             panic!("expected AgentResponse, got {msg:?}");
         };
         assert_eq!(resp.info.extra.get("Type").and_then(Value::as_str), Some("Error"),);
@@ -578,7 +578,7 @@ mod tests {
 
         // Must still broadcast an error event.
         let msg = rx.recv().await.expect("should receive error event");
-        let OperatorMessage::AgentResponse(resp) = &msg else {
+        let AppEvent::AgentResponse(resp) = &msg else {
             panic!("expected AgentResponse, got {msg:?}");
         };
         assert_eq!(resp.info.extra.get("Type").and_then(Value::as_str), Some("Error"));

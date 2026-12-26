@@ -19,7 +19,7 @@ async fn builtin_filesystem_getpwd_broadcasts_current_directory()
     dispatcher.dispatch(0xF500_000A, u32::from(DemonCommand::CommandFs), 0xAA, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing getpwd event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse for getpwd");
     };
     assert_eq!(
@@ -49,7 +49,7 @@ async fn builtin_filesystem_cat_success_broadcasts_content()
     dispatcher.dispatch(0xF500_000B, u32::from(DemonCommand::CommandFs), 0xAB, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing cat event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse for cat");
     };
     assert_eq!(
@@ -80,7 +80,7 @@ async fn builtin_filesystem_cat_failure_broadcasts_error() -> Result<(), Box<dyn
     dispatcher.dispatch(0xF500_000C, u32::from(DemonCommand::CommandFs), 0xAC, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing cat failure event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse for cat failure");
     };
     assert_eq!(

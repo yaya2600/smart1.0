@@ -40,7 +40,7 @@ async fn pivot_connect_callback_registers_child_and_link() -> Result<(), Box<dyn
         .recv()
         .await
         .ok_or_else(|| "expected AgentNew event after pivot connect".to_owned())?;
-    let red_cell_common::operator::OperatorMessage::AgentNew(message) = event else {
+    let red_cell_common::app_event::AppEvent::AgentNew(message) = event else {
         return Err("expected AgentNew event after pivot connect".into());
     };
     assert_eq!(message.info.name_id, "51525354");
@@ -119,7 +119,7 @@ async fn pivot_list_callback_demon_id_is_zero_padded_on_left()
         .recv()
         .await
         .ok_or_else(|| "expected AgentResponse event after pivot list".to_owned())?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         return Err("expected AgentResponse".into());
     };
     let output = &msg.info.output;
@@ -166,7 +166,7 @@ async fn pivot_list_callback_with_entries_broadcasts_formatted_table()
         .recv()
         .await
         .ok_or_else(|| "expected AgentResponse event after pivot list".to_owned())?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         return Err("expected AgentResponse".into());
     };
     assert_eq!(msg.info.demon_id, format!("{agent_id:08X}"));
@@ -205,7 +205,7 @@ async fn pivot_list_callback_empty_broadcasts_no_pivots_message()
         .recv()
         .await
         .ok_or_else(|| "expected AgentResponse event after empty pivot list".to_owned())?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         return Err("expected AgentResponse".into());
     };
     assert_eq!(msg.info.extra.get("Type"), Some(&Value::String("Info".to_owned())));
@@ -261,7 +261,7 @@ async fn pivot_disconnect_callback_success_marks_affected_and_broadcasts_info()
 
     // First event: AgentUpdate (mark) for the disconnected child.
     let event = receiver.recv().await.ok_or("expected AgentUpdate event for disconnected child")?;
-    let OperatorMessage::AgentUpdate(mark_msg) = event else {
+    let AppEvent::AgentUpdate(mark_msg) = event else {
         return Err(format!("expected AgentUpdate (mark), got {event:?}").into());
     };
     assert_eq!(mark_msg.info.agent_id, format!("{child_id:08X}"));
@@ -269,7 +269,7 @@ async fn pivot_disconnect_callback_success_marks_affected_and_broadcasts_info()
 
     // Second event: AgentResponse with Info about successful disconnect.
     let event = receiver.recv().await.ok_or("expected AgentResponse event after disconnect")?;
-    let OperatorMessage::AgentResponse(resp_msg) = event else {
+    let AppEvent::AgentResponse(resp_msg) = event else {
         return Err(format!("expected AgentResponse, got {event:?}").into());
     };
     assert_eq!(resp_msg.info.demon_id, format!("{parent_id:08X}"));
@@ -330,7 +330,7 @@ async fn pivot_disconnect_callback_success_no_link_emits_response_without_marks(
     // With no link, disconnect_link returns empty affected list, so the only event
     // should be the AgentResponse Info — no AgentUpdate marks.
     let event = receiver.recv().await.ok_or("expected AgentResponse event")?;
-    let OperatorMessage::AgentResponse(resp_msg) = event else {
+    let AppEvent::AgentResponse(resp_msg) = event else {
         return Err(format!("expected AgentResponse, got {event:?}").into());
     };
     let kind = resp_msg.info.extra.get("Type").and_then(|v| v.as_str()).unwrap_or("");
@@ -402,7 +402,7 @@ async fn pivot_command_callback_dispatches_inner_package_and_emits_mark_event()
     // First event should be the agent update (mark) event from last_call_in update.
     let mark_event =
         receiver.recv().await.ok_or("expected AgentUpdate event after pivot command")?;
-    let OperatorMessage::AgentUpdate(update) = mark_event else {
+    let AppEvent::AgentUpdate(update) = mark_event else {
         return Err(format!("expected AgentUpdate, got {mark_event:?}").into());
     };
     assert_eq!(
@@ -414,7 +414,7 @@ async fn pivot_command_callback_dispatches_inner_package_and_emits_mark_event()
     // Second event should be the output response from the inner CommandOutput handler.
     let output_event =
         receiver.recv().await.ok_or("expected AgentResponse from inner command handler")?;
-    let OperatorMessage::AgentResponse(msg) = output_event else {
+    let AppEvent::AgentResponse(msg) = output_event else {
         return Err(format!("expected AgentResponse, got {output_event:?}").into());
     };
     assert_eq!(
@@ -462,7 +462,7 @@ async fn pivot_list_empty_payload_returns_no_pivots_message() {
     assert!(matches!(result.as_ref(), Ok(None)));
 
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -493,7 +493,7 @@ async fn pivot_list_two_entries_returns_table_with_both() {
     assert!(matches!(result.as_ref(), Ok(None)));
 
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -525,7 +525,7 @@ async fn pivot_list_single_entry_returns_table_with_one() {
     assert!(matches!(result.as_ref(), Ok(None)));
 
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -580,7 +580,7 @@ async fn pivot_command_callback_happy_path_updates_last_call_in_and_dispatches()
 
     // First event: AgentUpdate (mark) from last_call_in update.
     let mark_event = rx.recv().await.expect("should receive AgentUpdate event");
-    let OperatorMessage::AgentUpdate(update) = &mark_event else {
+    let AppEvent::AgentUpdate(update) = &mark_event else {
         panic!("expected AgentUpdate, got {mark_event:?}");
     };
     assert_eq!(
@@ -596,7 +596,7 @@ async fn pivot_command_callback_happy_path_updates_last_call_in_and_dispatches()
     );
 
     let output_event = rx.recv().await.expect("should receive AgentResponse event");
-    let OperatorMessage::AgentResponse(msg) = &output_event else {
+    let AppEvent::AgentResponse(msg) = &output_event else {
         panic!("expected AgentResponse, got {output_event:?}");
     };
     assert_eq!(
@@ -645,7 +645,7 @@ async fn dispatch_builtin_packages_with_command_output_emits_event()
     assert_eq!(result.expect("unwrap"), None, "CommandOutput should not produce response bytes");
 
     let event = rx.recv().await.expect("should receive AgentResponse event");
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     assert_eq!(
@@ -690,7 +690,7 @@ async fn pivot_disconnect_success_marks_child_dead_and_broadcasts_events()
     assert!(matches!(result, Ok(None)), "handler should return Ok(None)");
 
     let mark_event = rx.recv().await.expect("should receive AgentUpdate mark event");
-    let OperatorMessage::AgentUpdate(update) = &mark_event else {
+    let AppEvent::AgentUpdate(update) = &mark_event else {
         panic!("expected AgentUpdate, got {mark_event:?}");
     };
     assert_eq!(
@@ -701,7 +701,7 @@ async fn pivot_disconnect_success_marks_child_dead_and_broadcasts_events()
     assert_eq!(update.info.marked, "Dead", "child agent must be marked Dead");
 
     let resp_event = rx.recv().await.expect("should receive AgentResponse event");
-    let OperatorMessage::AgentResponse(resp) = &resp_event else {
+    let AppEvent::AgentResponse(resp) = &resp_event else {
         panic!("expected AgentResponse, got {resp_event:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -756,14 +756,14 @@ async fn pivot_connect_reconnect_reuses_existing_agent_and_emits_mark_event()
     assert!(result.is_ok(), "reconnect must succeed: {result:?}");
 
     let mark_event = rx.recv().await.expect("should receive AgentUpdate mark event");
-    let OperatorMessage::AgentUpdate(update) = &mark_event else {
+    let AppEvent::AgentUpdate(update) = &mark_event else {
         panic!("expected AgentUpdate, got {mark_event:?}");
     };
     assert_eq!(update.info.agent_id, format!("{child_id:08X}"));
     assert_eq!(update.info.marked, "Alive", "reconnected child must be marked Alive");
 
     let resp_event = rx.recv().await.expect("should receive AgentResponse event");
-    let OperatorMessage::AgentResponse(resp) = &resp_event else {
+    let AppEvent::AgentResponse(resp) = &resp_event else {
         panic!("expected AgentResponse, got {resp_event:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -813,7 +813,7 @@ async fn pivot_connect_reconnect_active_agent_emits_mark_event()
 
     let event = rx.recv().await.expect("should receive event");
     assert!(
-        matches!(&event, OperatorMessage::AgentUpdate(_)),
+        matches!(&event, AppEvent::AgentUpdate(_)),
         "reconnect must emit AgentUpdate, not AgentNew; got {event:?}"
     );
 
@@ -860,12 +860,12 @@ async fn pivot_connect_new_agent_registers_child_and_emits_agent_new()
 
     let new_event = rx.recv().await.expect("should receive AgentNew event");
     assert!(
-        matches!(&new_event, OperatorMessage::AgentNew(_)),
+        matches!(&new_event, AppEvent::AgentNew(_)),
         "new-agent path must emit AgentNew, not AgentUpdate; got {new_event:?}"
     );
 
     let resp_event = rx.recv().await.expect("should receive AgentResponse event");
-    let OperatorMessage::AgentResponse(resp) = &resp_event else {
+    let AppEvent::AgentResponse(resp) = &resp_event else {
         panic!("expected AgentResponse, got {resp_event:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");

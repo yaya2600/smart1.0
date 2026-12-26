@@ -144,7 +144,7 @@ async fn demon_info_mem_alloc_formats_message() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive broadcast");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -166,7 +166,7 @@ async fn demon_info_mem_exec_formats_message() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive broadcast");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -187,7 +187,7 @@ async fn demon_info_mem_protect_formats_both_protections() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive broadcast");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -334,7 +334,7 @@ async fn demon_info_proc_create_verbose_success_broadcasts_started() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive broadcast");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -357,7 +357,7 @@ async fn demon_info_proc_create_verbose_fail_not_piped_broadcasts_could_not_star
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive broadcast");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -384,7 +384,7 @@ async fn demon_info_proc_create_verbose_fail_piped_broadcasts_without_output_pip
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive broadcast");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");

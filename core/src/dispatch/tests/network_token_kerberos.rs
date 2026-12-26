@@ -4,11 +4,11 @@ use super::common::*;
 
 use super::super::CommandDispatcher;
 use crate::{AgentRegistry, Database, EventBus, SocketRelayManager};
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::{
     DemonCommand, DemonFilesystemCommand, DemonKerberosCommand, DemonNetCommand,
     DemonTransferCommand,
 };
-use red_cell_common::operator::OperatorMessage;
 use serde_json::Value;
 use tokio::time::{Duration, timeout};
 
@@ -59,7 +59,7 @@ async fn builtin_kerberos_klist_handler_formats_ticket_output()
     dispatcher.dispatch(0x0102_0304, u32::from(DemonCommand::CommandKerberos), 9, &payload).await?;
 
     let event = receiver.recv().await.ok_or_else(|| "kerberos response missing".to_owned())?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected kerberos agent response event");
     };
     assert!(message.info.output.contains("UserName                : alice"));
@@ -105,7 +105,7 @@ async fn builtin_net_and_transfer_handlers_format_operator_output()
         .await?;
 
     let event = receiver.recv().await.ok_or("transfer response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -125,7 +125,7 @@ async fn builtin_net_and_transfer_handlers_format_operator_output()
     dispatcher.dispatch(0x1122_3344, u32::from(DemonCommand::CommandNet), 34, &net_payload).await?;
 
     let event = receiver.recv().await.ok_or("net response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -172,7 +172,7 @@ async fn net_sessions_two_rows_produces_formatted_table() -> Result<(), Box<dyn 
     dispatcher.dispatch(0x1122_3344, u32::from(DemonCommand::CommandNet), 50, &payload).await?;
 
     let event = receiver.recv().await.ok_or("net sessions response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -217,7 +217,7 @@ async fn net_share_one_row_contains_name_and_path() -> Result<(), Box<dyn std::e
     dispatcher.dispatch(0x1122_3344, u32::from(DemonCommand::CommandNet), 51, &payload).await?;
 
     let event = receiver.recv().await.ok_or("net share response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -258,7 +258,7 @@ async fn net_logons_lists_each_username() -> Result<(), Box<dyn std::error::Erro
     dispatcher.dispatch(0x1122_3344, u32::from(DemonCommand::CommandNet), 52, &payload).await?;
 
     let event = receiver.recv().await.ok_or("net logons response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -301,7 +301,7 @@ async fn net_group_two_rows_contains_both_names() -> Result<(), Box<dyn std::err
     dispatcher.dispatch(0x1122_3344, u32::from(DemonCommand::CommandNet), 53, &payload).await?;
 
     let event = receiver.recv().await.ok_or("net group response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -342,7 +342,7 @@ async fn net_localgroup_two_rows_contains_both_names() -> Result<(), Box<dyn std
     dispatcher.dispatch(0x1122_3344, u32::from(DemonCommand::CommandNet), 54, &payload).await?;
 
     let event = receiver.recv().await.ok_or("net localgroup response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -380,7 +380,7 @@ async fn net_domain_nonempty_reports_domain_name() -> Result<(), Box<dyn std::er
     dispatcher.dispatch(0x1122_3344, u32::from(DemonCommand::CommandNet), 55, &payload).await?;
 
     let event = receiver.recv().await.ok_or("net domain response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -415,7 +415,7 @@ async fn net_domain_empty_reports_not_joined() -> Result<(), Box<dyn std::error:
     dispatcher.dispatch(0x1122_3344, u32::from(DemonCommand::CommandNet), 56, &payload).await?;
 
     let event = receiver.recv().await.ok_or("net domain empty response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -456,7 +456,7 @@ async fn net_computer_broadcasts_computer_list() -> Result<(), Box<dyn std::erro
         .await
         .expect("should receive event")
         .expect("should have message");
-    let OperatorMessage::AgentResponse(resp) = msg else {
+    let AppEvent::AgentResponse(resp) = msg else {
         panic!("expected AgentResponse");
     };
     assert!(
@@ -503,7 +503,7 @@ async fn net_dclist_broadcasts_dc_list() -> Result<(), Box<dyn std::error::Error
         .await
         .expect("should receive event")
         .expect("should have message");
-    let OperatorMessage::AgentResponse(resp) = msg else {
+    let AppEvent::AgentResponse(resp) = msg else {
         panic!("expected AgentResponse");
     };
     assert!(

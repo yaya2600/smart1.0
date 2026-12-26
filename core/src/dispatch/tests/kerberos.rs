@@ -7,8 +7,8 @@ use super::super::kerberos::{
 use super::super::{CallbackParser, CommandDispatchError};
 use crate::EventBus;
 use base64::Engine as _;
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::{DemonCommand, DemonKerberosCommand};
-use red_cell_common::operator::OperatorMessage;
 
 // ── Byte-builder helpers for CallbackParser inputs ──
 
@@ -640,7 +640,7 @@ async fn handle_kerberos_luid_success_formats_hex_output() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             assert_eq!(
                 resp.info.extra.get("Type"),
                 Some(&serde_json::Value::String("Good".to_owned())),
@@ -676,7 +676,7 @@ async fn handle_kerberos_luid_failure_broadcasts_error() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             assert_eq!(
                 resp.info.extra.get("Type"),
                 Some(&serde_json::Value::String("Error".to_owned())),
@@ -705,7 +705,7 @@ async fn handle_kerberos_purge_success_broadcasts_good() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             assert_eq!(
                 resp.info.extra.get("Type"),
                 Some(&serde_json::Value::String("Good".to_owned())),
@@ -741,7 +741,7 @@ async fn handle_kerberos_purge_failure_broadcasts_error() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             assert_eq!(
                 resp.info.extra.get("Type"),
                 Some(&serde_json::Value::String("Error".to_owned())),
@@ -770,7 +770,7 @@ async fn handle_kerberos_ptt_success_broadcasts_good() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             assert_eq!(
                 resp.info.extra.get("Type"),
                 Some(&serde_json::Value::String("Good".to_owned())),
@@ -806,7 +806,7 @@ async fn handle_kerberos_ptt_failure_broadcasts_error() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             assert_eq!(
                 resp.info.extra.get("Type"),
                 Some(&serde_json::Value::String("Error".to_owned())),
@@ -870,7 +870,7 @@ async fn handle_kerberos_klist_success_broadcasts_info_with_output() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             assert_eq!(
                 resp.info.extra.get("Type"),
                 Some(&serde_json::Value::String("Info".to_owned())),
@@ -917,7 +917,7 @@ async fn handle_kerberos_klist_failure_broadcasts_error() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             assert_eq!(
                 resp.info.extra.get("Type"),
                 Some(&serde_json::Value::String("Error".to_owned())),
@@ -957,7 +957,7 @@ async fn handle_kerberos_klist_empty_sessions_broadcasts_stable_output() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             assert_eq!(
                 resp.info.extra.get("Type"),
                 Some(&serde_json::Value::String("Info".to_owned())),

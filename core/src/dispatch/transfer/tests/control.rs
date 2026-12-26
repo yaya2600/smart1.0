@@ -1,7 +1,7 @@
 //! Tests for the `Stop`, `Resume`, and `Remove` transfer subcommands.
 
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::DemonTransferCommand;
-use red_cell_common::operator::OperatorMessage;
 
 use super::super::super::{CommandDispatchError, DownloadState, DownloadTracker};
 use super::super::handle_transfer_callback;
@@ -28,8 +28,8 @@ fn stop_resume_remove_payload(
 }
 
 /// Extract (kind, message) from an `AgentResponse` event's extra map.
-fn extract_kind_message(event: &OperatorMessage) -> (&str, &str) {
-    let OperatorMessage::AgentResponse(msg) = event else {
+fn extract_kind_message(event: &AppEvent) -> (&str, &str) {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse; got: {event:?}");
     };
     let kind = msg.info.extra.get("Type").and_then(|v| v.as_str()).unwrap_or("");

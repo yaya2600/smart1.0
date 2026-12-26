@@ -16,8 +16,8 @@ pub(super) use super::super::token::{
 pub(super) use super::super::{CallbackParser, CommandDispatchError, CommandDispatcher};
 pub(super) use super::common::*;
 pub(super) use crate::{AgentRegistry, Database, EventBus, SocketRelayManager};
+pub(super) use red_cell_common::app_event::AppEvent;
 pub(super) use red_cell_common::demon::{DemonCommand, DemonTokenCommand};
-pub(super) use red_cell_common::operator::OperatorMessage;
 pub(super) use serde_json::Value;
 pub(super) use tokio::time::{Duration, timeout};
 
@@ -58,7 +58,7 @@ pub(super) fn unit_token_payload(subcmd: DemonTokenCommand, rest: &[u8]) -> Vec<
 
 pub(super) async fn unit_call_and_recv(
     payload: &[u8],
-) -> (Result<Option<Vec<u8>>, CommandDispatchError>, Option<OperatorMessage>) {
+) -> (Result<Option<Vec<u8>>, CommandDispatchError>, Option<AppEvent>) {
     let events = EventBus::default();
     let mut rx = events.subscribe();
     let result = handle_token_callback(&events, UNIT_AGENT_ID, UNIT_REQUEST_ID, payload).await;
@@ -68,11 +68,11 @@ pub(super) async fn unit_call_and_recv(
 }
 
 pub(super) fn assert_unit_response(
-    msg: &OperatorMessage,
+    msg: &AppEvent,
     expected_kind: &str,
     expected_message: &str,
 ) -> String {
-    let OperatorMessage::AgentResponse(m) = msg else {
+    let AppEvent::AgentResponse(m) = msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     assert_eq!(m.info.demon_id, format!("{UNIT_AGENT_ID:08X}"));

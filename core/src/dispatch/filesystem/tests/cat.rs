@@ -3,8 +3,8 @@
 //! Covers success + failure callbacks, the empty-content edge case, and
 //! truncated-payload rejection.
 
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::DemonFilesystemCommand;
-use red_cell_common::operator::OperatorMessage;
 
 use super::super::CommandDispatchError;
 
@@ -27,7 +27,7 @@ fn build_cat_payload(path: &str, success: bool, output: &str) -> Vec<u8> {
 async fn cat_success_callback_emits_file_content() {
     let content = "Hello, World!\nLine 2\n";
     let event = call_and_recv(&build_cat_payload("C:\\readme.txt", true, content), 0xAB, 80).await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -46,7 +46,7 @@ async fn cat_failure_callback_emits_error_with_no_content() {
     let event =
         call_and_recv(&build_cat_payload("C:\\secret.key", false, "ignored error data"), 0xAC, 81)
             .await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -81,7 +81,7 @@ async fn cat_truncated_payload_missing_success_returns_error() {
 #[tokio::test]
 async fn cat_success_empty_content_broadcasts_event() {
     let event = call_and_recv(&build_cat_payload("C:\\empty.txt", true, ""), 0xF5, 105).await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");

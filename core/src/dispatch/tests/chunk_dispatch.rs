@@ -7,8 +7,8 @@
 
 use std::time::Duration;
 
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::{DemonTransferCommand, ScreenFrame, ScreenFrameFlags};
-use red_cell_common::operator::OperatorMessage;
 
 use super::super::assembly::handle_inline_execute_callback_with_chunks;
 use super::super::bof_chunks::{
@@ -128,7 +128,7 @@ async fn transfer_chunks_reassemble_into_native_list_callback() {
     assert!(matches!(second, Ok(None)), "List 不产生应答包: {second:?}");
 
     let event = receiver.recv().await.expect("凑齐后应广播一条 List 回执");
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("应为 AgentResponse，实际 {event:?}");
     };
     assert!(
@@ -172,7 +172,7 @@ async fn memfile_chunk_broadcasts_registration_result() {
     assert!(matches!(result, Ok(None)), "memfile 不产生应答包: {result:?}");
 
     let event = receiver.recv().await.expect("应广播 memfile 回执");
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("应为 AgentResponse，实际 {event:?}");
     };
     let extra = &message.info.extra;

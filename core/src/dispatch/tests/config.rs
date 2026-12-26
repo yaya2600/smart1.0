@@ -4,8 +4,8 @@ use super::common::*;
 
 use super::super::{CommandDispatchError, CommandDispatcher};
 use crate::{AgentRegistry, Database, EventBus, SocketRelayManager};
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::{DemonCommand, DemonConfigKey};
-use red_cell_common::operator::OperatorMessage;
 use serde_json::Value;
 use tokio::time::{Duration, timeout};
 
@@ -35,11 +35,11 @@ async fn builtin_config_and_mem_file_handlers_update_agent_state_and_broadcast()
         .await?;
 
     let event = receiver.recv().await.ok_or("agent update missing")?;
-    let OperatorMessage::AgentUpdate(_) = event else {
+    let AppEvent::AgentUpdate(_) = event else {
         panic!("expected agent update event");
     };
     let event = receiver.recv().await.ok_or("config response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -59,7 +59,7 @@ async fn builtin_config_and_mem_file_handlers_update_agent_state_and_broadcast()
         .await?;
 
     let event = receiver.recv().await.ok_or("mem file response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -96,11 +96,11 @@ async fn builtin_config_handler_preserves_high_bit_working_hours()
         .await?;
 
     let event = receiver.recv().await.ok_or("agent update missing")?;
-    let OperatorMessage::AgentUpdate(_) = event else {
+    let AppEvent::AgentUpdate(_) = event else {
         panic!("expected agent update event");
     };
     let event = receiver.recv().await.ok_or("config response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -194,11 +194,11 @@ async fn builtin_config_handler_kill_date_set_then_clear_and_sleep_update()
 
     // Drain agent-update + response events
     let event = receiver.recv().await.ok_or("agent update missing after kill_date set")?;
-    let OperatorMessage::AgentUpdate(_) = event else {
+    let AppEvent::AgentUpdate(_) = event else {
         panic!("expected agent update event after kill_date set");
     };
     let event = receiver.recv().await.ok_or("config response missing after kill_date set")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event after kill_date set");
     };
     assert_eq!(
@@ -224,11 +224,11 @@ async fn builtin_config_handler_kill_date_set_then_clear_and_sleep_update()
 
     // Drain agent-update + response events
     let event = receiver.recv().await.ok_or("agent update missing after kill_date clear")?;
-    let OperatorMessage::AgentUpdate(_) = event else {
+    let AppEvent::AgentUpdate(_) = event else {
         panic!("expected agent update event after kill_date clear");
     };
     let event = receiver.recv().await.ok_or("config response missing after kill_date clear")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event after kill_date clear");
     };
     assert_eq!(
@@ -251,11 +251,11 @@ async fn builtin_config_handler_kill_date_set_then_clear_and_sleep_update()
 
     // Drain agent-update + response events
     let event = receiver.recv().await.ok_or("agent update missing after sleep")?;
-    let OperatorMessage::AgentUpdate(_) = event else {
+    let AppEvent::AgentUpdate(_) = event else {
         panic!("expected agent update event after sleep");
     };
     let event = receiver.recv().await.ok_or("sleep response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event after sleep");
     };
     assert_eq!(
@@ -295,7 +295,7 @@ async fn builtin_config_handler_memory_alloc() -> Result<(), Box<dyn std::error:
     dispatcher.dispatch(0xCF01_0001, u32::from(DemonCommand::CommandConfig), 100, &payload).await?;
 
     let event = receiver.recv().await.ok_or("config response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -328,7 +328,7 @@ async fn builtin_config_handler_memory_execute() -> Result<(), Box<dyn std::erro
     dispatcher.dispatch(0xCF01_0002, u32::from(DemonCommand::CommandConfig), 101, &payload).await?;
 
     let event = receiver.recv().await.ok_or("config response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -361,7 +361,7 @@ async fn builtin_config_handler_inject_spawn64() -> Result<(), Box<dyn std::erro
     dispatcher.dispatch(0xCF01_0003, u32::from(DemonCommand::CommandConfig), 102, &payload).await?;
 
     let event = receiver.recv().await.ok_or("config response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -396,7 +396,7 @@ async fn builtin_config_handler_inject_spawn32() -> Result<(), Box<dyn std::erro
     dispatcher.dispatch(0xCF01_0004, u32::from(DemonCommand::CommandConfig), 103, &payload).await?;
 
     let event = receiver.recv().await.ok_or("config response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -433,7 +433,7 @@ async fn builtin_config_handler_implant_spf_thread_start() -> Result<(), Box<dyn
     dispatcher.dispatch(0xCF01_0005, u32::from(DemonCommand::CommandConfig), 104, &payload).await?;
 
     let event = receiver.recv().await.ok_or("config response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -469,7 +469,7 @@ async fn builtin_config_handler_implant_sleep_technique() -> Result<(), Box<dyn 
     dispatcher.dispatch(0xCF01_0006, u32::from(DemonCommand::CommandConfig), 105, &payload).await?;
 
     let event = receiver.recv().await.ok_or("config response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -503,7 +503,7 @@ async fn builtin_config_handler_implant_coffee_veh() -> Result<(), Box<dyn std::
     dispatcher.dispatch(0xCF01_0007, u32::from(DemonCommand::CommandConfig), 106, &payload).await?;
 
     let event = receiver.recv().await.ok_or("config response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -518,7 +518,7 @@ async fn builtin_config_handler_implant_coffee_veh() -> Result<(), Box<dyn std::
     dispatcher.dispatch(0xCF01_0007, u32::from(DemonCommand::CommandConfig), 107, &payload).await?;
 
     let event = receiver.recv().await.ok_or("config response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -552,7 +552,7 @@ async fn builtin_config_handler_implant_coffee_threaded() -> Result<(), Box<dyn 
     dispatcher.dispatch(0xCF01_0008, u32::from(DemonCommand::CommandConfig), 108, &payload).await?;
 
     let event = receiver.recv().await.ok_or("config response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -585,7 +585,7 @@ async fn builtin_config_handler_inject_technique() -> Result<(), Box<dyn std::er
     dispatcher.dispatch(0xCF01_0009, u32::from(DemonCommand::CommandConfig), 109, &payload).await?;
 
     let event = receiver.recv().await.ok_or("config response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -619,7 +619,7 @@ async fn builtin_config_handler_inject_spoof_addr() -> Result<(), Box<dyn std::e
     dispatcher.dispatch(0xCF01_000A, u32::from(DemonCommand::CommandConfig), 110, &payload).await?;
 
     let event = receiver.recv().await.ok_or("config response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -655,7 +655,7 @@ async fn builtin_config_handler_implant_verbose() -> Result<(), Box<dyn std::err
     dispatcher.dispatch(0xCF01_000B, u32::from(DemonCommand::CommandConfig), 111, &payload).await?;
 
     let event = receiver.recv().await.ok_or("config response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -670,7 +670,7 @@ async fn builtin_config_handler_implant_verbose() -> Result<(), Box<dyn std::err
     dispatcher.dispatch(0xCF01_000B, u32::from(DemonCommand::CommandConfig), 112, &payload).await?;
 
     let event = receiver.recv().await.ok_or("config response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -703,11 +703,11 @@ async fn builtin_config_handler_working_hours_disabled() -> Result<(), Box<dyn s
     dispatcher.dispatch(0xCF01_000C, u32::from(DemonCommand::CommandConfig), 113, &payload).await?;
 
     let event = receiver.recv().await.ok_or("agent update missing")?;
-    let OperatorMessage::AgentUpdate(_) = event else {
+    let AppEvent::AgentUpdate(_) = event else {
         panic!("expected agent update event");
     };
     let event = receiver.recv().await.ok_or("config response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(

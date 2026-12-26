@@ -536,7 +536,7 @@ async fn touch_session_failure_broadcasts_liveness_drift_warning() {
     // if only the set_last_call_in path fires.
     let logs = events.recent_teamserver_logs();
     let got_drift_warning = logs.iter().any(|msg| {
-        if let red_cell_common::operator::OperatorMessage::TeamserverLog(m) = msg {
+        if let red_cell_common::app_event::AppEvent::TeamserverLog(m) = msg {
             m.info.text.contains("ECDH liveness drift") && m.info.text.contains("touch_session")
         } else {
             false
@@ -586,7 +586,7 @@ async fn set_last_call_in_failure_broadcasts_liveness_drift_warning() {
 
     let logs = events.recent_teamserver_logs();
     let got_drift_warning = logs.iter().any(|msg| {
-        if let red_cell_common::operator::OperatorMessage::TeamserverLog(m) = msg {
+        if let red_cell_common::app_event::AppEvent::TeamserverLog(m) = msg {
             m.info.text.contains("ECDH liveness drift") && m.info.text.contains("set_last_call_in")
         } else {
             false

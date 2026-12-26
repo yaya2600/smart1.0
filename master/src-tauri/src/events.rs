@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use red_cell_common::operator::OperatorMessage;
+use red_cell_common::app_event::AppEvent;
 use serde_json::{Value, json};
 use smartlink_app::Core;
 use smartlink_core::remote::RemoteSessionInfo;
@@ -60,36 +60,37 @@ fn extra_string(extra: &BTreeMap<String, Value>, key: &str) -> String {
     extra.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
-/// 把一条操作员消息整理成前端事件载荷。
+/// 把一条进程内事件整理成前端事件载荷。
 ///
-/// `AgentResponse` 拍平；其余消息原样序列化成 Havoc 信封。
-pub(crate) fn bus_event_payload(message: &OperatorMessage) -> Value {
-    if let OperatorMessage::AgentResponse(message) = message {
+/// `AgentResponse` 拍平；其余事件原样序列化成 Havoc 信封。
+pub(crate) fn bus_event_payload(event: &AppEvent) -> Value {
+    if let AppEvent::AgentResponse(payload) = event {
+        let info = &payload.info;
         // 先拍平前端等回执要用的四个字段；`task_id` / `response_type` 等
         // 小写键是判定入口，后续合并协议字段时不能被覆盖。
-        let mut payload = json!({
+        let mut flattened = json!({
             "type": AGENT_RESPONSE_TYPE,
-            "task_id": extra_string(&message.info.extra, EXTRA_TASK_ID_KEY),
-            "response_type": extra_string(&message.info.extra, EXTRA_TYPE_KEY),
-            "message": extra_string(&message.info.extra, EXTRA_MESSAGE_KEY),
-            "output": &message.info.output,
-            "demon_id": &message.info.demon_id,
-            "command_id": &message.info.command_id,
+            "task_id": extra_string(&info.extra, EXTRA_TASK_ID_KEY),
+            "response_type": extra_string(&info.extra, EXTRA_TYPE_KEY),
+            "message": extra_string(&info.extra, EXTRA_MESSAGE_KEY),
+            "output": &info.output,
+            "demon_id": &info.demon_id,
+            "command_id": &info.command_id,
         });
 
         // 文件传输的进度与完成字段（`FileName` / `CurrentSize` /
         // `ExpectedSize` / `SizeBytes` / `FileID` / `MiscType` / `State`）
-        // 全部装在 `message.info.extra` 里，上面那次拍平没有带上它们。
+        // 全部装在 `info.extra` 里，上面那次拍平没有带上它们。
         // 这里把 extra 的顶层键原样并入载荷；同名键保留已拍平的小写值，
         // 避免协议字段把 `task_id` 这类判定入口改写成别的形状。
-        if let Value::Object(map) = &mut payload {
-            for (key, value) in &message.info.extra {
+        if let Value::Object(map) = &mut flattened {
+            for (key, value) in &info.extra {
                 map.entry(key.clone()).or_insert_with(|| value.clone());
             }
         }
-        return payload;
+        return flattened;
     }
-    serde_json::to_value(message).unwrap_or_else(|error| {
+    serde_json::to_value(event).unwrap_or_else(|error| {
         // 序列化失败只可能是协议类型自身的实现有缺陷；丢弃这一条事件，
         // 但不能让整条事件桥跟着退出。
         warn!(error = %error, "操作员事件序列化失败，本条事件已丢弃");
@@ -232,18 +233,12 @@ fn spawn_remote_sessions_bridge<R: tauri::Runtime>(app: tauri::AppHandle<R>, cor
 #[cfg(test)]
 mod tests {
     use super::*;
-    use red_cell_common::operator::{
-        AgentResponseInfo, AgentUpdateInfo, EventCode, Message, MessageHead,
-    };
+    use red_cell_common::app_event::{EventMeta, EventPayload};
+    use red_cell_common::operator::{AgentResponseInfo, AgentUpdateInfo};
 
-    /// 构造一条固定头部的测试消息。
-    fn head(event: EventCode) -> MessageHead {
-        MessageHead {
-            event,
-            user: "teamserver".to_owned(),
-            timestamp: "0".to_owned(),
-            one_time: String::new(),
-        }
+    /// 构造一条固定头部的测试元数据。
+    fn meta() -> EventMeta {
+        EventMeta::teamserver("0")
     }
 
     /// 带任务 id 的回执必须拍平成文件传输等待的四个字段。
@@ -259,16 +254,16 @@ mod tests {
         extra.insert("FileName".to_owned(), json!("hostname"));
         extra.insert("CurrentSize".to_owned(), json!("4"));
         extra.insert("ExpectedSize".to_owned(), json!("7"));
-        let message = OperatorMessage::AgentResponse(Message {
-            head: head(EventCode::Session),
-            info: AgentResponseInfo {
+        let message = AppEvent::AgentResponse(EventPayload::new(
+            meta(),
+            AgentResponseInfo {
                 demon_id: "00000001".to_owned(),
                 command_id: "7".to_owned(),
                 output: "aGVsbG8=".to_owned(),
                 command_line: None,
                 extra,
             },
-        });
+        ));
 
         let payload = bus_event_payload(&message);
 
@@ -288,16 +283,16 @@ mod tests {
     /// 缺失的扩展字段归一成空串，前端按「无任务 id」忽略即可。
     #[test]
     fn missing_extra_fields_become_empty_strings() {
-        let message = OperatorMessage::AgentResponse(Message {
-            head: head(EventCode::Session),
-            info: AgentResponseInfo {
+        let message = AppEvent::AgentResponse(EventPayload::new(
+            meta(),
+            AgentResponseInfo {
                 demon_id: "00000002".to_owned(),
                 command_id: "8".to_owned(),
                 output: String::new(),
                 command_line: None,
                 extra: BTreeMap::new(),
             },
-        });
+        ));
 
         let payload = bus_event_payload(&message);
 
@@ -309,10 +304,10 @@ mod tests {
     /// 非回执消息保留 Havoc 信封，前端拆不出条目不报错。
     #[test]
     fn other_messages_keep_havoc_envelope() {
-        let message = OperatorMessage::AgentUpdate(Message {
-            head: head(EventCode::Session),
-            info: AgentUpdateInfo { agent_id: "00000001".to_owned(), marked: "Dead".to_owned() },
-        });
+        let message = AppEvent::AgentUpdate(EventPayload::new(
+            meta(),
+            AgentUpdateInfo { agent_id: "00000001".to_owned(), marked: "Dead".to_owned() },
+        ));
 
         let payload = bus_event_payload(&message);
 

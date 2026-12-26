@@ -24,7 +24,7 @@ async fn token_list_callback_formats_vault_table() -> Result<(), Box<dyn std::er
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 11, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token list response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert!(message.info.output.contains("LAB\\svc"));
@@ -47,7 +47,7 @@ async fn token_list_callback_empty_vault() -> Result<(), Box<dyn std::error::Err
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 12, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token list empty response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert!(message.info.output.contains("token vault is empty"));
@@ -96,7 +96,7 @@ async fn token_list_multiple_types_formats_correctly() -> Result<(), Box<dyn std
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 56, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token list multi response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Info"));

@@ -1,34 +1,30 @@
-//! Operator event broadcasting infrastructure.
+//! 进程内事件总线：广播 [`AppEvent`] 并保留最近的服务端日志环。
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use red_cell_common::operator::{
-    EventCode, Message, MessageHead, OperatorMessage, TeamserverLogInfo,
-};
+use red_cell_common::app_event::{AppEvent, EventMeta, EventPayload};
+use red_cell_common::operator::TeamserverLogInfo;
 use time::OffsetDateTime;
 use tokio::sync::broadcast;
 use tracing::{trace, warn};
 
 const DEFAULT_EVENT_BUS_CAPACITY: usize = 256;
 
-/// Builds a [`OperatorMessage::TeamserverLog`] retained for `/debug/server-logs` and operator consoles.
+/// 构造一条保留在 `/debug/server-logs` 日志环里的 `TeamserverLog` 事件。
+///
+/// 时间戳沿用旧实现口径：UTC Unix 秒的十进制字符串；`user` 由调用方给出。
 #[must_use]
-pub fn teamserver_log_operator_message(user: &str, text: &str) -> OperatorMessage {
-    OperatorMessage::TeamserverLog(Message {
-        head: MessageHead {
-            event: EventCode::Teamserver,
-            user: user.to_owned(),
-            timestamp: OffsetDateTime::now_utc().unix_timestamp().to_string(),
-            one_time: String::new(),
-        },
-        info: TeamserverLogInfo { text: text.to_owned() },
-    })
+pub fn teamserver_log_event(user: &str, text: &str) -> AppEvent {
+    AppEvent::TeamserverLog(EventPayload::new(
+        EventMeta::new(user, OffsetDateTime::now_utc().unix_timestamp().to_string()),
+        TeamserverLogInfo { text: text.to_owned() },
+    ))
 }
 
-/// Broadcasts a retained teamserver log line (ring buffer + live WebSocket subscribers).
+/// 广播一条会进入日志环的 teamserver 文本日志。
 pub fn broadcast_teamserver_line(events: &EventBus, user: &str, text: &str) -> usize {
-    events.broadcast(teamserver_log_operator_message(user, text))
+    events.broadcast(teamserver_log_event(user, text))
 }
 
 /// Emits a `WARN` tracing record and retains `text` for [`EventBus::recent_teamserver_logs`]
@@ -40,11 +36,11 @@ pub fn broadcast_teamserver_warning(events: &EventBus, text: impl ToString) -> u
     broadcast_teamserver_line(events, "teamserver", &text)
 }
 
-/// Fan-out broadcaster for operator WebSocket events.
+/// 进程内事件扇出广播器。
 #[derive(Clone, Debug)]
 pub struct EventBus {
-    sender: broadcast::Sender<OperatorMessage>,
-    recent_teamserver_logs: Arc<Mutex<VecDeque<OperatorMessage>>>,
+    sender: broadcast::Sender<AppEvent>,
+    recent_teamserver_logs: Arc<Mutex<VecDeque<AppEvent>>>,
     history_capacity: usize,
 }
 
@@ -69,17 +65,17 @@ impl EventBus {
         }
     }
 
-    /// Subscribe to future operator events.
+    /// Subscribe to future events.
     #[must_use]
     pub fn subscribe(&self) -> EventReceiver {
         EventReceiver { receiver: Some(self.sender.subscribe()) }
     }
 
-    /// Broadcast an event to all currently connected operators.
+    /// Broadcast an event to all currently connected subscribers.
     ///
     /// Returns the number of active subscribers that received the event.
-    pub fn broadcast(&self, event: OperatorMessage) -> usize {
-        if matches!(event, OperatorMessage::TeamserverLog(_)) {
+    pub fn broadcast(&self, event: AppEvent) -> usize {
+        if matches!(event, AppEvent::TeamserverLog(_)) {
             let mut history = match self.recent_teamserver_logs.lock() {
                 Ok(history) => history,
                 Err(poisoned) => {
@@ -111,8 +107,8 @@ impl EventBus {
         }
     }
 
-    /// Return the retained recent teamserver log messages in original order.
-    pub fn recent_teamserver_logs(&self) -> Vec<OperatorMessage> {
+    /// Return the retained recent teamserver log events in original order.
+    pub fn recent_teamserver_logs(&self) -> Vec<AppEvent> {
         match self.recent_teamserver_logs.lock() {
             Ok(history) => history.iter().cloned().collect(),
             Err(poisoned) => {
@@ -123,15 +119,15 @@ impl EventBus {
     }
 }
 
-/// Handle for receiving broadcast operator events.
+/// Handle for receiving broadcast events.
 #[derive(Debug)]
 pub struct EventReceiver {
-    receiver: Option<broadcast::Receiver<OperatorMessage>>,
+    receiver: Option<broadcast::Receiver<AppEvent>>,
 }
 
 impl EventReceiver {
     /// Receive the next event, dropping the subscription if it lagged or disconnected.
-    pub async fn recv(&mut self) -> Option<OperatorMessage> {
+    pub async fn recv(&mut self) -> Option<AppEvent> {
         let receiver = self.receiver.as_mut()?;
 
         match receiver.recv().await {
@@ -141,7 +137,7 @@ impl EventReceiver {
                 None
             }
             Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                warn!(skipped, "dropping lagging operator event subscription");
+                warn!(skipped, "dropping lagging event subscription");
                 self.receiver = None;
                 None
             }
@@ -160,26 +156,20 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    use red_cell_common::app_event::{AppEvent, EventMeta, EventPayload};
     use red_cell_common::operator::{
-        ChatUserInfo, EventCode, FlatInfo, ListenerErrorInfo, Message, MessageHead,
-        OperatorMessage, TeamserverLogInfo,
+        AgentUpdateInfo, FlatInfo, ListenerErrorInfo, TeamserverLogInfo,
     };
 
     use super::{
-        EventBus, broadcast_teamserver_line, broadcast_teamserver_warning,
-        teamserver_log_operator_message,
+        EventBus, broadcast_teamserver_line, broadcast_teamserver_warning, teamserver_log_event,
     };
 
-    fn log_message(text: &str) -> OperatorMessage {
-        OperatorMessage::TeamserverLog(Message {
-            head: MessageHead {
-                event: EventCode::Teamserver,
-                user: "operator".to_owned(),
-                timestamp: "12:34:56".to_owned(),
-                one_time: String::new(),
-            },
-            info: TeamserverLogInfo { text: text.to_owned() },
-        })
+    fn log_message(text: &str) -> AppEvent {
+        AppEvent::TeamserverLog(EventPayload::new(
+            EventMeta::new("operator", "12:34:56"),
+            TeamserverLogInfo { text: text.to_owned() },
+        ))
     }
 
     #[tokio::test]
@@ -250,15 +240,10 @@ mod tests {
 
         assert_eq!(bus.broadcast(first), 0);
         assert_eq!(
-            bus.broadcast(OperatorMessage::InitConnectionSuccess(Message {
-                head: MessageHead {
-                    event: EventCode::InitConnection,
-                    user: "operator".to_owned(),
-                    timestamp: String::new(),
-                    one_time: String::new(),
-                },
-                info: red_cell_common::operator::MessageInfo { message: "ok".to_owned() },
-            })),
+            bus.broadcast(AppEvent::AgentUpdate(EventPayload::plain(AgentUpdateInfo {
+                agent_id: "00000001".to_owned(),
+                marked: "Alive".to_owned(),
+            }))),
             0
         );
         assert_eq!(bus.broadcast(second.clone()), 0);
@@ -272,33 +257,19 @@ mod tests {
         let bus = EventBus::new(8);
         let mut receiver = bus.subscribe();
 
-        let head = |event| MessageHead {
-            event,
-            user: "operator".to_owned(),
-            timestamp: String::new(),
-            one_time: String::new(),
-        };
-
-        let non_log_events: Vec<OperatorMessage> = vec![
-            OperatorMessage::ChatMessage(Message {
-                head: head(EventCode::Chat),
-                info: FlatInfo { fields: BTreeMap::new() },
-            }),
-            OperatorMessage::ListenerError(Message {
-                head: head(EventCode::Listener),
-                info: ListenerErrorInfo {
-                    error: "bind failed".to_owned(),
-                    name: "http".to_owned(),
-                },
-            }),
-            OperatorMessage::ChatUserConnected(Message {
-                head: head(EventCode::Chat),
-                info: ChatUserInfo { user: "alice".to_owned() },
-            }),
-            OperatorMessage::AgentRemove(Message {
-                head: head(EventCode::Session),
-                info: FlatInfo { fields: BTreeMap::new() },
-            }),
+        let non_log_events: Vec<AppEvent> = vec![
+            AppEvent::AgentUpdate(EventPayload::plain(AgentUpdateInfo {
+                agent_id: "00000001".to_owned(),
+                marked: "Alive".to_owned(),
+            })),
+            AppEvent::ListenerError(EventPayload::plain(ListenerErrorInfo {
+                error: "bind failed".to_owned(),
+                name: "http".to_owned(),
+            })),
+            AppEvent::CredentialsAdd(EventPayload::plain(FlatInfo {
+                fields: BTreeMap::from([("Username".to_owned(), serde_json::json!("neo"))]),
+            })),
+            AppEvent::AgentRemove(EventPayload::plain(FlatInfo { fields: BTreeMap::new() })),
         ];
 
         for event in &non_log_events {
@@ -461,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn broadcast_teamserver_warning_retains_operator_visible_entry() {
+    fn broadcast_teamserver_warning_retains_visible_entry() {
         let bus = EventBus::new(8);
         let subscribers = broadcast_teamserver_warning(&bus, "callback decode dropped: test");
         assert_eq!(subscribers, 0);
@@ -469,15 +440,16 @@ mod tests {
         let logs = bus.recent_teamserver_logs();
         assert_eq!(logs.len(), 1);
         match &logs[0] {
-            OperatorMessage::TeamserverLog(m) => {
+            AppEvent::TeamserverLog(m) => {
                 assert_eq!(m.info.text, "callback decode dropped: test");
+                assert_eq!(m.meta.user, "teamserver");
             }
             other => panic!("expected TeamserverLog, got {other:?}"),
         }
     }
 
     #[test]
-    fn broadcast_teamserver_line_retains_operator_visible_entry() {
+    fn broadcast_teamserver_line_retains_visible_entry() {
         let bus = EventBus::new(8);
         let subscribers = broadcast_teamserver_line(&bus, "teamserver", "callback dispatch failed");
         assert_eq!(subscribers, 0);
@@ -485,8 +457,8 @@ mod tests {
         let logs = bus.recent_teamserver_logs();
         assert_eq!(logs.len(), 1);
         match &logs[0] {
-            OperatorMessage::TeamserverLog(m) => {
-                assert_eq!(m.head.user, "teamserver");
+            AppEvent::TeamserverLog(m) => {
+                assert_eq!(m.meta.user, "teamserver");
                 assert_eq!(m.info.text, "callback dispatch failed");
             }
             other => panic!("expected TeamserverLog, got {other:?}"),
@@ -494,11 +466,11 @@ mod tests {
     }
 
     #[test]
-    fn teamserver_log_operator_message_matches_broadcast_shape() {
-        let msg = teamserver_log_operator_message("alice", "hello");
+    fn teamserver_log_event_matches_broadcast_shape() {
+        let msg = teamserver_log_event("alice", "hello");
         match msg {
-            OperatorMessage::TeamserverLog(m) => {
-                assert_eq!(m.head.user, "alice");
+            AppEvent::TeamserverLog(m) => {
+                assert_eq!(m.meta.user, "alice");
                 assert_eq!(m.info.text, "hello");
             }
             other => panic!("expected TeamserverLog, got {other:?}"),

@@ -213,7 +213,7 @@ async fn process_list_happy_path_broadcasts_table_and_json() {
         .expect("should receive event")
         .expect("broadcast event");
 
-    let OperatorMessage::AgentResponse(ref msg) = event else {
+    let AppEvent::AgentResponse(ref msg) = event else {
         panic!("expected AgentResponse, got {event:?}");
     };
 
@@ -663,7 +663,7 @@ async fn process_modules_broadcasts_info_with_table_and_json() {
         .expect("timeout")
         .expect("event");
 
-    let OperatorMessage::AgentResponse(ref msg) = event else {
+    let AppEvent::AgentResponse(ref msg) = event else {
         panic!("expected AgentResponse, got {event:?}");
     };
 
@@ -697,7 +697,7 @@ async fn process_modules_empty_list_still_broadcasts() {
         .expect("timeout")
         .expect("event");
 
-    let OperatorMessage::AgentResponse(ref msg) = event else {
+    let AppEvent::AgentResponse(ref msg) = event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let rows_json = msg.info.extra.get("ModuleRows").expect("missing ModuleRows");
@@ -743,7 +743,7 @@ async fn process_grep_broadcasts_info_with_table_and_json() {
         .expect("timeout")
         .expect("event");
 
-    let OperatorMessage::AgentResponse(ref msg) = event else {
+    let AppEvent::AgentResponse(ref msg) = event else {
         panic!("expected AgentResponse, got {event:?}");
     };
 
@@ -783,7 +783,7 @@ async fn process_grep_user_bytes_null_terminator_edge_cases() {
         .expect("timeout")
         .expect("event");
 
-    let OperatorMessage::AgentResponse(ref msg) = event else {
+    let AppEvent::AgentResponse(ref msg) = event else {
         panic!("expected AgentResponse, got {event:?}");
     };
 
@@ -844,7 +844,7 @@ async fn process_memory_broadcasts_info_with_table_and_json() {
         .expect("timeout")
         .expect("event");
 
-    let OperatorMessage::AgentResponse(ref msg) = event else {
+    let AppEvent::AgentResponse(ref msg) = event else {
         panic!("expected AgentResponse, got {event:?}");
     };
 
@@ -882,7 +882,7 @@ async fn process_memory_with_protect_filter_shows_protect_name() {
         .expect("timeout")
         .expect("event");
 
-    let OperatorMessage::AgentResponse(ref msg) = event else {
+    let AppEvent::AgentResponse(ref msg) = event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");

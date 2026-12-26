@@ -1,7 +1,7 @@
 //! Shared test helpers for `handle_net_callback` test modules.
 
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::{DemonCommand, DemonNetCommand};
-use red_cell_common::operator::OperatorMessage;
 use serde_json::Value;
 
 use super::super::super::CommandDispatchError;
@@ -43,7 +43,7 @@ pub(super) fn net_payload(subcommand: DemonNetCommand, rest: &[u8]) -> Vec<u8> {
 
 pub(super) async fn call_and_recv(
     payload: &[u8],
-) -> (Result<Option<Vec<u8>>, CommandDispatchError>, Option<OperatorMessage>) {
+) -> (Result<Option<Vec<u8>>, CommandDispatchError>, Option<AppEvent>) {
     let events = EventBus::default();
     let mut rx = events.subscribe();
     let result = handle_net_callback(&events, AGENT_ID, REQUEST_ID, payload).await;
@@ -53,11 +53,11 @@ pub(super) async fn call_and_recv(
 }
 
 pub(super) fn assert_agent_response<'a>(
-    msg: &'a OperatorMessage,
+    msg: &'a AppEvent,
     expected_kind: &str,
     expected_message: &str,
 ) -> &'a str {
-    let OperatorMessage::AgentResponse(m) = msg else {
+    let AppEvent::AgentResponse(m) = msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     assert_eq!(m.info.demon_id, format!("{AGENT_ID:08X}"));

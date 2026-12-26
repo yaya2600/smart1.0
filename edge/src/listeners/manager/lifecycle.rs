@@ -10,9 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use red_cell_common::ListenerConfig;
-use red_cell_common::operator::{
-    EventCode, Message, MessageHead, OperatorMessage, TeamserverLogInfo,
-};
+use red_cell_common::app_event::{AppEvent, EventPayload};
+use red_cell_common::operator::TeamserverLogInfo;
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 use tracing::{info, instrument, warn};
@@ -69,15 +68,9 @@ impl ListenerManager {
                 info!(listener = name, protocol = %listener.protocol, "listener started");
                 for warning in super::super::opsec::opsec_warnings(&listener.config) {
                     warn!(listener = name, "{warning}");
-                    self.events.broadcast(OperatorMessage::TeamserverLog(Message {
-                        head: MessageHead {
-                            event: EventCode::Teamserver,
-                            user: String::new(),
-                            timestamp: String::new(),
-                            one_time: String::new(),
-                        },
-                        info: TeamserverLogInfo { text: warning.to_owned() },
-                    }));
+                    self.events.broadcast(AppEvent::TeamserverLog(EventPayload::plain(
+                        TeamserverLogInfo { text: warning.to_owned() },
+                    )));
                 }
                 self.summary(name).await
             }

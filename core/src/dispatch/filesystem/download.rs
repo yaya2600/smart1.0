@@ -633,7 +633,7 @@ pub fn download_progress_event(
     expected_size: u64,
     state: &str,
     context: &LootContext,
-) -> Result<red_cell_common::operator::OperatorMessage, CommandDispatchError> {
+) -> Result<red_cell_common::app_event::AppEvent, CommandDispatchError> {
     let message = format!(
         "{state} download of file: {remote_path} [{}/{}]",
         byte_count(current_size),
@@ -665,7 +665,7 @@ pub fn download_complete_event(
     file_id: u32,
     state: &DownloadState,
     context: &LootContext,
-) -> Result<red_cell_common::operator::OperatorMessage, CommandDispatchError> {
+) -> Result<red_cell_common::app_event::AppEvent, CommandDispatchError> {
     // 只广播定位信息，文件本体已落盘；把整份文件 base64 塞进事件会让
     // WebSocket 帧随文件线性膨胀，大文件必然打爆前端与网络。
     agent_response_event_with_extra_and_context(

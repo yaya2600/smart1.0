@@ -178,14 +178,15 @@ pub async fn handle_get_job_with_events(
             if let Ok(mut event) =
                 agent_response_event(agent_id, memfile_cmd, req_id, "Info", "upload progress", None)
             {
-                if let red_cell_common::operator::OperatorMessage::AgentResponse(ref mut msg) =
-                    event
+                if let red_cell_common::app_event::AppEvent::AgentResponse(ref mut payload) = event
                 {
-                    msg.info.extra.insert("TaskID".to_owned(), Value::String(task_id));
-                    msg.info
+                    payload.info.extra.insert("TaskID".to_owned(), Value::String(task_id));
+                    payload
+                        .info
                         .extra
                         .insert("CurrentSize".to_owned(), Value::String(sent.to_string()));
-                    msg.info
+                    payload
+                        .info
                         .extra
                         .insert("ExpectedSize".to_owned(), Value::String(total_size.to_string()));
                 }

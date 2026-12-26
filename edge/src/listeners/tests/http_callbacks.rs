@@ -1,10 +1,10 @@
 use super::*;
 use axum::http::StatusCode;
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::crypto::{
     ctr_blocks_for_len, decrypt_agent_data, decrypt_agent_data_at_offset,
 };
 use red_cell_common::demon::{DemonCommand, DemonMessage};
-use red_cell_common::operator::OperatorMessage;
 use smartlink_core::Job;
 
 #[tokio::test]
@@ -168,7 +168,7 @@ async fn http_listener_checkin_refreshes_metadata_and_rejects_key_rotation()
         .recv()
         .await
         .ok_or_else(|| "agent update event should broadcast".to_owned())?;
-    let OperatorMessage::AgentUpdate(message) = event else {
+    let AppEvent::AgentUpdate(message) = event else {
         panic!("unexpected operator event");
     };
     assert_eq!(message.info.agent_id, format!("{agent_id:08X}"));

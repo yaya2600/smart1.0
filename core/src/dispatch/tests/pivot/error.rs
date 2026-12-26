@@ -36,7 +36,7 @@ async fn pivot_connect_callback_failure_broadcasts_error_event()
 
     let event =
         receiver.recv().await.ok_or("expected an operator event after pivot connect failure")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         return Err(format!("expected AgentResponse, got {event:?}").into());
     };
     assert_eq!(msg.info.demon_id, format!("{parent_id:08X}"), "event must be for the parent agent");
@@ -81,7 +81,7 @@ async fn pivot_disconnect_callback_failure_broadcasts_error_event()
 
     let event =
         receiver.recv().await.ok_or("expected an operator event after pivot disconnect failure")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         return Err(format!("expected AgentResponse, got {event:?}").into());
     };
     assert_eq!(msg.info.demon_id, format!("{parent_id:08X}"), "event must be for the parent agent");
@@ -130,7 +130,7 @@ async fn pivot_connect_failure_unknown_error_code_omits_name()
 
     assert_eq!(response, None);
     let event = receiver.recv().await.ok_or("expected error event for unknown error code")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         return Err(format!("expected AgentResponse, got {event:?}").into());
     };
     let msg_text = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -566,7 +566,7 @@ async fn dispatch_builtin_packages_at_max_depth_returns_ok_none()
     assert_eq!(result.expect("must be Ok"), None, "dispatch at max depth must return Ok(None)");
 
     let event = rx.recv().await.expect("must receive an error event");
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     assert_eq!(msg.info.demon_id, format!("{child_id:08X}"), "event must name triggering agent");
@@ -613,10 +613,7 @@ async fn dispatch_builtin_packages_uses_configurable_depth_limit()
     assert_eq!(result.expect("must be Ok"), None, "at custom depth limit must return Ok(None)");
 
     let event = rx.recv().await.expect("must receive error event for custom limit");
-    assert!(
-        matches!(event, OperatorMessage::AgentResponse(_)),
-        "must emit AgentResponse error event"
-    );
+    assert!(matches!(event, AppEvent::AgentResponse(_)), "must emit AgentResponse error event");
 
     Ok(())
 }
@@ -645,7 +642,7 @@ async fn pivot_disconnect_failure_broadcasts_error_and_leaves_child_alive()
     assert!(matches!(result, Ok(None)), "handler should return Ok(None)");
 
     let resp_event = rx.recv().await.expect("should receive AgentResponse event");
-    let OperatorMessage::AgentResponse(resp) = &resp_event else {
+    let AppEvent::AgentResponse(resp) = &resp_event else {
         panic!("expected AgentResponse, got {resp_event:?}");
     };
     let kind = resp.info.extra.get("Type").and_then(Value::as_str).unwrap_or("");
@@ -696,7 +693,7 @@ async fn pivot_connect_failure_broadcasts_error_low_level() -> Result<(), Box<dy
     assert!(result.is_ok(), "failure path must return Ok(None): {result:?}");
 
     let resp_event = rx.recv().await.expect("should receive AgentResponse event");
-    let OperatorMessage::AgentResponse(resp) = &resp_event else {
+    let AppEvent::AgentResponse(resp) = &resp_event else {
         panic!("expected AgentResponse, got {resp_event:?}");
     };
     let kind = resp.info.extra.get("Type").and_then(Value::as_str).unwrap_or("");

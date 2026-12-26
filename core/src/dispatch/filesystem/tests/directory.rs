@@ -3,8 +3,8 @@
 //! Covers the Dir, Mkdir, Cd, GetPwd, Remove, Copy and Move subcommands —
 //! happy paths, empty-path edge cases, and truncated-payload rejection.
 
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
-use red_cell_common::operator::OperatorMessage;
 use tokio::time::{Duration, timeout};
 
 use super::super::CommandDispatchError;
@@ -169,7 +169,7 @@ async fn dir_explorer_mode_broadcasts_file_explorer_misc_data() {
         .expect("should receive event within timeout")
         .expect("should have a broadcast event");
 
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
 
@@ -255,7 +255,7 @@ async fn dir_list_only_mode_outputs_concatenated_paths() {
         .expect("should receive event within timeout")
         .expect("should have a broadcast event");
 
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
 
@@ -291,7 +291,7 @@ async fn dir_success_zero_rows_outputs_no_file_found_message() {
         .expect("should receive event within timeout")
         .expect("should have a broadcast event");
 
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
 
@@ -317,7 +317,7 @@ async fn dir_failure_outputs_no_file_found_message() {
         .expect("should receive event within timeout")
         .expect("should have a broadcast event");
 
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
 
@@ -373,7 +373,7 @@ async fn dir_normal_mode_formats_directory_listing() {
         .expect("should receive event")
         .expect("broadcast");
 
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
 
@@ -430,7 +430,7 @@ async fn dir_item_count_overflow_returns_error() {
 #[tokio::test]
 async fn cd_callback_emits_changed_directory() {
     let event = call_and_recv(&build_cd_payload("C:\\Windows\\System32"), 0xA2, 20).await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -446,7 +446,7 @@ async fn cd_callback_emits_changed_directory() {
 #[tokio::test]
 async fn remove_file_callback_emits_removed_file() {
     let event = call_and_recv(&build_remove_payload(false, "C:\\Temp\\old.log"), 0xA3, 30).await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -457,7 +457,7 @@ async fn remove_file_callback_emits_removed_file() {
 #[tokio::test]
 async fn remove_directory_callback_emits_removed_directory() {
     let event = call_and_recv(&build_remove_payload(true, "C:\\Temp\\cache"), 0xA4, 31).await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -472,7 +472,7 @@ async fn remove_directory_callback_emits_removed_directory() {
 #[tokio::test]
 async fn mkdir_callback_emits_created_directory() {
     let event = call_and_recv(&build_mkdir_payload("C:\\Users\\admin\\new_dir"), 0xA5, 40).await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -489,7 +489,7 @@ async fn copy_success_callback_emits_good_message() {
     let event =
         call_and_recv(&build_copy_move_payload(true, true, "C:\\src.txt", "C:\\dst.txt"), 0xA6, 50)
             .await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -507,7 +507,7 @@ async fn copy_failure_callback_emits_error_message() {
         51,
     )
     .await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -527,7 +527,7 @@ async fn move_success_callback_emits_good_message() {
         60,
     )
     .await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -545,7 +545,7 @@ async fn move_failure_callback_emits_error_message() {
         61,
     )
     .await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -560,7 +560,7 @@ async fn move_failure_callback_emits_error_message() {
 #[tokio::test]
 async fn getpwd_callback_emits_current_directory() {
     let event = call_and_recv(&build_getpwd_payload("C:\\Users\\admin"), 0xAA, 70).await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -653,7 +653,7 @@ async fn getpwd_truncated_payload_returns_error() {
 #[tokio::test]
 async fn cd_empty_path_broadcasts_event() {
     let event = call_and_recv(&build_cd_payload(""), 0xF0, 100).await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -663,7 +663,7 @@ async fn cd_empty_path_broadcasts_event() {
 #[tokio::test]
 async fn mkdir_empty_path_broadcasts_event() {
     let event = call_and_recv(&build_mkdir_payload(""), 0xF1, 101).await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -673,7 +673,7 @@ async fn mkdir_empty_path_broadcasts_event() {
 #[tokio::test]
 async fn remove_empty_path_broadcasts_event() {
     let event = call_and_recv(&build_remove_payload(false, ""), 0xF2, 102).await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -683,7 +683,7 @@ async fn remove_empty_path_broadcasts_event() {
 #[tokio::test]
 async fn getpwd_empty_path_broadcasts_event() {
     let event = call_and_recv(&build_getpwd_payload(""), 0xF3, 103).await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -693,7 +693,7 @@ async fn getpwd_empty_path_broadcasts_event() {
 #[tokio::test]
 async fn copy_empty_paths_success_broadcasts_event() {
     let event = call_and_recv(&build_copy_move_payload(true, true, "", ""), 0xF6, 106).await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -704,7 +704,7 @@ async fn copy_empty_paths_success_broadcasts_event() {
 #[tokio::test]
 async fn move_empty_paths_failure_broadcasts_error() {
     let event = call_and_recv(&build_copy_move_payload(false, false, "", ""), 0xF7, 107).await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");

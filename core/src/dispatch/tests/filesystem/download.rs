@@ -45,7 +45,7 @@ async fn builtin_filesystem_download_handler_persists_loot_and_progress()
     let third = receiver.recv().await.ok_or("missing loot event")?;
     let fourth = receiver.recv().await.ok_or("missing completion event")?;
 
-    let OperatorMessage::AgentResponse(open_message) = first else {
+    let AppEvent::AgentResponse(open_message) = first else {
         panic!("expected download open response");
     };
     assert_eq!(
@@ -53,7 +53,7 @@ async fn builtin_filesystem_download_handler_persists_loot_and_progress()
         Some(&Value::String("download-progress".to_owned()))
     );
 
-    let OperatorMessage::AgentResponse(progress_message) = second else {
+    let AppEvent::AgentResponse(progress_message) = second else {
         panic!("expected download progress response");
     };
     assert_eq!(
@@ -61,7 +61,7 @@ async fn builtin_filesystem_download_handler_persists_loot_and_progress()
         Some(&Value::String(content.len().to_string()))
     );
 
-    let OperatorMessage::AgentResponse(loot_message) = third else {
+    let AppEvent::AgentResponse(loot_message) = third else {
         panic!("expected loot event");
     };
     assert_eq!(
@@ -69,7 +69,7 @@ async fn builtin_filesystem_download_handler_persists_loot_and_progress()
         Some(&Value::String("loot-new".to_owned()))
     );
 
-    let OperatorMessage::AgentResponse(done_message) = fourth else {
+    let AppEvent::AgentResponse(done_message) = fourth else {
         panic!("expected download completion response");
     };
     assert_eq!(
@@ -137,13 +137,13 @@ async fn builtin_filesystem_download_handler_accumulates_multi_chunk_downloads_u
     let progress_one = receiver.recv().await.ok_or("missing first filesystem progress event")?;
     let progress_two = receiver.recv().await.ok_or("missing second filesystem progress event")?;
 
-    let OperatorMessage::AgentResponse(progress_one) = progress_one else {
+    let AppEvent::AgentResponse(progress_one) = progress_one else {
         panic!("expected first filesystem progress response");
     };
     assert_eq!(progress_one.info.extra.get("CurrentSize"), Some(&Value::String("7".to_owned())));
     assert_eq!(progress_one.info.extra.get("ExpectedSize"), Some(&Value::String("64".to_owned())));
 
-    let OperatorMessage::AgentResponse(progress_two) = progress_two else {
+    let AppEvent::AgentResponse(progress_two) = progress_two else {
         panic!("expected second filesystem progress response");
     };
     assert_eq!(progress_two.info.extra.get("CurrentSize"), Some(&Value::String("12".to_owned())));
@@ -175,7 +175,7 @@ async fn builtin_filesystem_download_handler_accumulates_multi_chunk_downloads_u
 
     let _ = receiver.recv().await.ok_or("missing filesystem loot event")?;
     let completion = receiver.recv().await.ok_or("missing filesystem completion event")?;
-    let OperatorMessage::AgentResponse(completion) = completion else {
+    let AppEvent::AgentResponse(completion) = completion else {
         panic!("expected filesystem completion response");
     };
     assert_eq!(completion.info.extra.get("SizeBytes"), Some(&Value::String("12".to_owned())));
@@ -661,14 +661,14 @@ async fn builtin_beacon_file_callbacks_reassemble_downloads()
     let _ = receiver.recv().await.ok_or("missing beacon progress event")?;
     let loot_event = receiver.recv().await.ok_or("missing beacon loot event")?;
     let final_event = receiver.recv().await.ok_or("missing beacon completion event")?;
-    let OperatorMessage::AgentResponse(loot_message) = loot_event else {
+    let AppEvent::AgentResponse(loot_message) = loot_event else {
         panic!("expected beacon file loot event");
     };
     assert_eq!(
         loot_message.info.extra.get("MiscType"),
         Some(&Value::String("loot-new".to_owned()))
     );
-    let OperatorMessage::AgentResponse(_) = final_event else {
+    let AppEvent::AgentResponse(_) = final_event else {
         panic!("expected beacon file completion response");
     };
     let loot = database.loot().list_for_agent(0xABCD_EF21).await?;
@@ -726,13 +726,13 @@ async fn builtin_beacon_file_callbacks_accumulate_partial_downloads_until_close(
     let progress_one = receiver.recv().await.ok_or("missing first beacon progress event")?;
     let progress_two = receiver.recv().await.ok_or("missing second beacon progress event")?;
 
-    let OperatorMessage::AgentResponse(progress_one) = progress_one else {
+    let AppEvent::AgentResponse(progress_one) = progress_one else {
         panic!("expected first beacon progress response");
     };
     assert_eq!(progress_one.info.extra.get("CurrentSize"), Some(&Value::String("7".to_owned())));
     assert_eq!(progress_one.info.extra.get("ExpectedSize"), Some(&Value::String("32".to_owned())));
 
-    let OperatorMessage::AgentResponse(progress_two) = progress_two else {
+    let AppEvent::AgentResponse(progress_two) = progress_two else {
         panic!("expected second beacon progress response");
     };
     assert_eq!(progress_two.info.extra.get("CurrentSize"), Some(&Value::String("12".to_owned())));
@@ -764,7 +764,7 @@ async fn builtin_beacon_file_callbacks_accumulate_partial_downloads_until_close(
 
     let _ = receiver.recv().await.ok_or("missing beacon loot event")?;
     let completion = receiver.recv().await.ok_or("missing beacon completion event")?;
-    let OperatorMessage::AgentResponse(completion) = completion else {
+    let AppEvent::AgentResponse(completion) = completion else {
         panic!("expected beacon completion response");
     };
     assert_eq!(completion.info.extra.get("SizeBytes"), Some(&Value::String("12".to_owned())));

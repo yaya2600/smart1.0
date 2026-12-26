@@ -1,10 +1,8 @@
 //! Listener lifecycle event helpers and operator-facing status conversions.
 
 use red_cell_common::ListenerConfig;
-use red_cell_common::operator::{
-    EventCode, ListenerErrorInfo, ListenerInfo, ListenerMarkInfo, Message, MessageHead, NameInfo,
-    OperatorMessage,
-};
+use red_cell_common::app_event::{AppEvent, EventMeta, EventPayload};
+use red_cell_common::operator::{ListenerErrorInfo, ListenerInfo, ListenerMarkInfo, NameInfo};
 
 use smartlink_core::database::ListenerStatus;
 
@@ -24,47 +22,42 @@ pub fn listener_event_for_action(
     user: &str,
     summary: &ListenerSummary,
     action: ListenerEventAction,
-) -> OperatorMessage {
+) -> AppEvent {
+    let meta = EventMeta::new(user, "");
     match action {
-        ListenerEventAction::Created => OperatorMessage::ListenerNew(Message {
-            head: listener_message_head(user),
-            info: summary.to_operator_info(),
-        }),
-        ListenerEventAction::Updated => OperatorMessage::ListenerEdit(Message {
-            head: listener_message_head(user),
-            info: summary.to_operator_info(),
-        }),
-        ListenerEventAction::Started => OperatorMessage::ListenerMark(Message {
-            head: listener_message_head(user),
-            info: ListenerMarkInfo { name: summary.name.clone(), mark: "Online".to_owned() },
-        }),
-        ListenerEventAction::Stopped => OperatorMessage::ListenerMark(Message {
-            head: listener_message_head(user),
-            info: ListenerMarkInfo { name: summary.name.clone(), mark: "Offline".to_owned() },
-        }),
+        ListenerEventAction::Created => {
+            AppEvent::ListenerNew(EventPayload::new(meta, summary.to_operator_info()))
+        }
+        ListenerEventAction::Updated => {
+            AppEvent::ListenerEdit(EventPayload::new(meta, summary.to_operator_info()))
+        }
+        ListenerEventAction::Started => AppEvent::ListenerMark(EventPayload::new(
+            meta,
+            ListenerMarkInfo { name: summary.name.clone(), mark: "Online".to_owned() },
+        )),
+        ListenerEventAction::Stopped => AppEvent::ListenerMark(EventPayload::new(
+            meta,
+            ListenerMarkInfo { name: summary.name.clone(), mark: "Offline".to_owned() },
+        )),
     }
 }
 
 /// Convert a listener error into a Havoc-compatible event payload.
 #[must_use]
-pub fn listener_error_event(
-    user: &str,
-    name: &str,
-    error: &ListenerManagerError,
-) -> OperatorMessage {
-    OperatorMessage::ListenerError(Message {
-        head: listener_message_head(user),
-        info: ListenerErrorInfo { error: error.to_string(), name: name.to_owned() },
-    })
+pub fn listener_error_event(user: &str, name: &str, error: &ListenerManagerError) -> AppEvent {
+    AppEvent::ListenerError(EventPayload::new(
+        EventMeta::new(user, ""),
+        ListenerErrorInfo { error: error.to_string(), name: name.to_owned() },
+    ))
 }
 
 /// Convert a deletion event into a Havoc-compatible operator payload.
 #[must_use]
-pub fn listener_removed_event(user: &str, name: &str) -> OperatorMessage {
-    OperatorMessage::ListenerRemove(Message {
-        head: listener_message_head(user),
-        info: NameInfo { name: name.to_owned() },
-    })
+pub fn listener_removed_event(user: &str, name: &str) -> AppEvent {
+    AppEvent::ListenerRemove(EventPayload::new(
+        EventMeta::new(user, ""),
+        NameInfo { name: name.to_owned() },
+    ))
 }
 
 /// The lifecycle action represented by an operator or REST request.
@@ -94,15 +87,6 @@ pub fn action_from_mark(mark: &str) -> Result<ListenerEventAction, ListenerManag
         Ok(ListenerEventAction::Stopped)
     } else {
         Err(ListenerManagerError::UnsupportedMark { mark: mark.to_owned() })
-    }
-}
-
-fn listener_message_head(user: &str) -> MessageHead {
-    MessageHead {
-        event: EventCode::Listener,
-        user: user.to_owned(),
-        timestamp: String::new(),
-        one_time: String::new(),
     }
 }
 

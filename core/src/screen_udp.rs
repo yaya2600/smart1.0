@@ -1125,7 +1125,7 @@ mod tests {
     /// 重组、派发，覆盖「线缆到业务」的整条链路。
     #[tokio::test]
     async fn kcp_full_message_reaches_data_plane_handler() {
-        use red_cell_common::operator::OperatorMessage;
+        use red_cell_common::app_event::AppEvent;
 
         let hub = FrameSink::new();
         let keys = keys_for(AGENT_ID, &TEST_KEY);
@@ -1179,7 +1179,7 @@ mod tests {
         worker.await.expect("派发 worker 应正常结束");
 
         let event = receiver.recv().await.expect("2560 消息应经事件总线广播");
-        let OperatorMessage::AgentResponse(response) = event else {
+        let AppEvent::AgentResponse(response) = event else {
             panic!("应为 AgentResponse，实际 {event:?}");
         };
         assert_eq!(
@@ -1200,7 +1200,7 @@ mod tests {
     /// 广播的次序与入队一致。
     #[tokio::test]
     async fn kcp_dispatch_queue_preserves_order() {
-        use red_cell_common::operator::OperatorMessage;
+        use red_cell_common::app_event::AppEvent;
 
         let events = EventBus::new(8);
         let mut receiver = events.subscribe();
@@ -1228,7 +1228,7 @@ mod tests {
 
         for expected in 1u32..=3 {
             let event = receiver.recv().await.expect("每条消息都应广播事件");
-            let OperatorMessage::AgentResponse(response) = event else {
+            let AppEvent::AgentResponse(response) = event else {
                 panic!("应为 AgentResponse，实际 {event:?}");
             };
             let message = response.info.extra.get("Message").and_then(|value| value.as_str());

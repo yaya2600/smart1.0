@@ -2,11 +2,11 @@
 
 use super::common::*;
 
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::crypto::{
     AGENT_IV_LENGTH, AGENT_KEY_LENGTH, ctr_blocks_for_len, encrypt_agent_data_at_offset,
 };
 use red_cell_common::demon::DemonCommand;
-use red_cell_common::operator::OperatorMessage;
 use tokio::time::{Duration, timeout};
 
 use super::super::util::{
@@ -50,7 +50,7 @@ async fn builtin_checkin_handler_updates_last_call_in_and_broadcasts()
 
     let event =
         receiver.recv().await.ok_or_else(|| "agent update event should be broadcast".to_owned())?;
-    let OperatorMessage::AgentUpdate(message) = event else {
+    let AppEvent::AgentUpdate(message) = event else {
         panic!("unexpected operator event");
     };
     assert_eq!(message.info.agent_id, format!("{agent_id:08X}"));
@@ -203,7 +203,7 @@ async fn builtin_checkin_handler_refreshes_metadata_and_transport_state()
 
     let event =
         receiver.recv().await.ok_or_else(|| "agent update event should be broadcast".to_owned())?;
-    let OperatorMessage::AgentUpdate(message) = event else {
+    let AppEvent::AgentUpdate(message) = event else {
         panic!("unexpected operator event");
     };
     assert_eq!(message.info.agent_id, format!("{agent_id:08X}"));

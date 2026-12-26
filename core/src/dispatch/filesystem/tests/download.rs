@@ -3,8 +3,8 @@
 //! Covers payload parsers (`parse_file_*`), the `DownloadTracker` state machine
 //! via the Download subcommand, operator event shape, and loot persistence.
 
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
-use red_cell_common::operator::OperatorMessage;
 use tokio::time::{Duration, timeout};
 
 use crate::AgentRegistry;
@@ -390,7 +390,7 @@ async fn download_close_nonzero_reason_emits_removed_and_discards_loot() {
         .expect("should receive close event")
         .expect("should have broadcast event");
 
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     assert_eq!(
@@ -484,7 +484,7 @@ async fn download_happy_path_persists_loot_and_emits_all_events() {
         .await
         .expect("should receive Started event")
         .expect("broadcast");
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     assert_eq!(msg.info.extra.get("State").and_then(|v| v.as_str()), Some("Started"),);
@@ -509,7 +509,7 @@ async fn download_happy_path_persists_loot_and_emits_all_events() {
         .await
         .expect("should receive InProgress event")
         .expect("broadcast");
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     assert_eq!(msg.info.extra.get("State").and_then(|v| v.as_str()), Some("InProgress"),);
@@ -537,7 +537,7 @@ async fn download_happy_path_persists_loot_and_emits_all_events() {
         .await
         .expect("should receive loot-new event")
         .expect("broadcast");
-    let OperatorMessage::AgentResponse(loot_msg) = &loot_event else {
+    let AppEvent::AgentResponse(loot_msg) = &loot_event else {
         panic!("expected AgentResponse for loot, got {loot_event:?}");
     };
     assert_eq!(loot_msg.info.extra.get("MiscType").and_then(|v| v.as_str()), Some("loot-new"),);
@@ -548,7 +548,7 @@ async fn download_happy_path_persists_loot_and_emits_all_events() {
         .await
         .expect("should receive download-complete event")
         .expect("broadcast");
-    let OperatorMessage::AgentResponse(complete_msg) = &complete_event else {
+    let AppEvent::AgentResponse(complete_msg) = &complete_event else {
         panic!("expected AgentResponse for completion, got {complete_event:?}");
     };
     assert_eq!(complete_msg.info.extra.get("MiscType").and_then(|v| v.as_str()), Some("download"),);
@@ -614,7 +614,7 @@ fn download_progress_event_produces_correct_structure() {
     )
     .expect("should build event");
 
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
 
@@ -651,7 +651,7 @@ fn download_progress_event_started_shows_zero_current() {
     )
     .expect("should build event");
 
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse");
     };
     assert_eq!(msg.info.extra.get("State").and_then(|v| v.as_str()), Some("Started"),);
@@ -673,7 +673,7 @@ fn download_progress_event_removed_state() {
     )
     .expect("should build event");
 
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse");
     };
     assert_eq!(msg.info.extra.get("State").and_then(|v| v.as_str()), Some("Removed"),);
@@ -766,7 +766,7 @@ fn download_complete_event_encodes_data_and_path() {
     )
     .expect("should build event");
 
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
 
@@ -815,7 +815,7 @@ fn download_complete_event_empty_data() {
     )
     .expect("should build event");
 
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse");
     };
 

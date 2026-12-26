@@ -34,7 +34,7 @@ async fn job_callback_died_broadcasts_info_event() {
     assert_eq!(result.expect("Died must succeed"), None);
 
     let msg = rx.recv().await.expect("Died must broadcast an event");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -54,7 +54,7 @@ async fn job_callback_died_without_job_id_broadcasts_generic_info() {
     assert_eq!(result.expect("Died without job_id must succeed"), None);
 
     let msg = rx.recv().await.expect("Died must broadcast an event");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -151,7 +151,7 @@ async fn job_callback_suspend_success_broadcasts_response() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive broadcast");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");

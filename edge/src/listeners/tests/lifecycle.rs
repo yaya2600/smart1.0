@@ -4,7 +4,7 @@ use super::super::{
     spawn_managed_listener_task,
 };
 use super::*;
-use red_cell_common::operator::OperatorMessage;
+use red_cell_common::app_event::AppEvent;
 
 #[tokio::test]
 async fn create_and_list_persist_listener_state() -> Result<(), ListenerManagerError> {
@@ -481,8 +481,8 @@ fn listener_event_for_action_created_returns_listener_new() {
     let summary = minimal_http_summary("alpha");
     let msg = listener_event_for_action("operator1", &summary, ListenerEventAction::Created);
     match msg {
-        OperatorMessage::ListenerNew(m) => {
-            assert_eq!(m.head.user, "operator1");
+        AppEvent::ListenerNew(m) => {
+            assert_eq!(m.meta.user, "operator1");
             assert_eq!(m.info.name.as_deref(), Some("alpha"));
         }
         other => panic!("expected ListenerNew, got {other:?}"),
@@ -494,8 +494,8 @@ fn listener_event_for_action_updated_returns_listener_edit() {
     let summary = minimal_http_summary("beta");
     let msg = listener_event_for_action("op", &summary, ListenerEventAction::Updated);
     match msg {
-        OperatorMessage::ListenerEdit(m) => {
-            assert_eq!(m.head.user, "op");
+        AppEvent::ListenerEdit(m) => {
+            assert_eq!(m.meta.user, "op");
             assert_eq!(m.info.name.as_deref(), Some("beta"));
         }
         other => panic!("expected ListenerEdit, got {other:?}"),
@@ -507,7 +507,7 @@ fn listener_event_for_action_started_returns_online_mark() {
     let summary = minimal_http_summary("gamma");
     let msg = listener_event_for_action("op", &summary, ListenerEventAction::Started);
     match msg {
-        OperatorMessage::ListenerMark(m) => {
+        AppEvent::ListenerMark(m) => {
             assert_eq!(m.info.name, "gamma");
             assert_eq!(m.info.mark, "Online");
         }
@@ -520,7 +520,7 @@ fn listener_event_for_action_stopped_returns_offline_mark() {
     let summary = minimal_http_summary("delta");
     let msg = listener_event_for_action("op", &summary, ListenerEventAction::Stopped);
     match msg {
-        OperatorMessage::ListenerMark(m) => {
+        AppEvent::ListenerMark(m) => {
             assert_eq!(m.info.name, "delta");
             assert_eq!(m.info.mark, "Offline");
         }
@@ -536,8 +536,8 @@ fn listener_error_event_preserves_name_and_error_text() {
     };
     let msg = listener_error_event("admin", "epsilon", &error);
     match msg {
-        OperatorMessage::ListenerError(m) => {
-            assert_eq!(m.head.user, "admin");
+        AppEvent::ListenerError(m) => {
+            assert_eq!(m.meta.user, "admin");
             assert_eq!(m.info.name, "epsilon");
             assert!(
                 m.info.error.contains("bind failed"),
@@ -553,7 +553,7 @@ fn listener_error_event_invalid_config_variant() {
     let error = ListenerManagerError::InvalidConfig { message: "missing port".to_owned() };
     let msg = listener_error_event("sysop", "zeta", &error);
     match msg {
-        OperatorMessage::ListenerError(m) => {
+        AppEvent::ListenerError(m) => {
             assert_eq!(m.info.name, "zeta");
             assert!(m.info.error.contains("missing port"));
         }
@@ -565,8 +565,8 @@ fn listener_error_event_invalid_config_variant() {
 fn listener_removed_event_preserves_name() {
     let msg = listener_removed_event("op", "eta");
     match msg {
-        OperatorMessage::ListenerRemove(m) => {
-            assert_eq!(m.head.user, "op");
+        AppEvent::ListenerRemove(m) => {
+            assert_eq!(m.meta.user, "op");
             assert_eq!(m.info.name, "eta");
         }
         other => panic!("expected ListenerRemove, got {other:?}"),
@@ -585,9 +585,9 @@ fn listener_event_for_action_head_user_is_propagated() {
     ] {
         let msg = listener_event_for_action("carol", &summary, action);
         let user = match &msg {
-            OperatorMessage::ListenerNew(m) => &m.head.user,
-            OperatorMessage::ListenerEdit(m) => &m.head.user,
-            OperatorMessage::ListenerMark(m) => &m.head.user,
+            AppEvent::ListenerNew(m) => &m.meta.user,
+            AppEvent::ListenerEdit(m) => &m.meta.user,
+            AppEvent::ListenerMark(m) => &m.meta.user,
             _ => panic!("unexpected variant"),
         };
         assert_eq!(user, "carol", "action {action:?} did not preserve user");

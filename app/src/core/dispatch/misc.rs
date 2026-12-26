@@ -5,7 +5,7 @@
 //! 通道，所以单进程化之后既不需要 HTTP 也不需要序列化中间层：直接在这里
 //! 拼出与旧接口 `data` 字段同形的 JSON。
 
-use red_cell_common::operator::OperatorMessage;
+use red_cell_common::app_event::AppEvent;
 use serde::Serialize;
 use serde_json::{Value, json};
 use smartlink_core::ListenerStatus;
@@ -256,8 +256,8 @@ fn server_logs(core: &Core, params: &Value) -> Result<Value, ToolError> {
         .recent_teamserver_logs()
         .into_iter()
         .filter_map(|message| match message {
-            OperatorMessage::TeamserverLog(log) => Some(json!({
-                "timestamp": log.head.timestamp,
+            AppEvent::TeamserverLog(log) => Some(json!({
+                "timestamp": log.meta.timestamp,
                 "text": log.info.text,
             })),
             // 日志环里还有 agent / session 事件，本命令只取服务端自身日志。

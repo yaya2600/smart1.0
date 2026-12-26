@@ -2,9 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use red_cell_common::operator::{
-    AgentResponseInfo, EventCode, FlatInfo, Message, MessageHead, OperatorMessage,
-};
+use red_cell_common::app_event::{AppEvent, EventMeta, EventPayload};
+use red_cell_common::operator::{AgentResponseInfo, FlatInfo};
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -211,7 +210,7 @@ pub fn loot_new_event(
     command_id: u32,
     request_id: u32,
     context: &LootContext,
-) -> Result<OperatorMessage, CommandDispatchError> {
+) -> Result<AppEvent, CommandDispatchError> {
     let context = enrich_loot_context_with_request_id(context, request_id);
     let mut extra = BTreeMap::from([
         ("MiscType".to_owned(), Value::String("loot-new".to_owned())),
@@ -300,15 +299,10 @@ pub fn broadcast_credential_event(
         fields.insert("TaskID".to_owned(), Value::String(context.task_id.clone()));
     }
 
-    events.broadcast(OperatorMessage::CredentialsAdd(Message {
-        head: MessageHead {
-            event: EventCode::Credentials,
-            user: "teamserver".to_owned(),
-            timestamp,
-            one_time: String::new(),
-        },
-        info: FlatInfo { fields },
-    }));
+    events.broadcast(AppEvent::CredentialsAdd(EventPayload::new(
+        EventMeta::teamserver(timestamp),
+        FlatInfo { fields },
+    )));
     Ok(())
 }
 
@@ -502,7 +496,7 @@ pub fn agent_response_event(
     kind: &str,
     message: &str,
     output: Option<String>,
-) -> Result<OperatorMessage, CommandDispatchError> {
+) -> Result<AppEvent, CommandDispatchError> {
     agent_response_event_with_extra_and_context(
         agent_id,
         command_id,
@@ -523,7 +517,7 @@ pub fn agent_response_event_with_extra(
     message: &str,
     mut extra: BTreeMap<String, Value>,
     output: String,
-) -> Result<OperatorMessage, CommandDispatchError> {
+) -> Result<AppEvent, CommandDispatchError> {
     agent_response_event_with_extra_and_context(
         agent_id,
         command_id,
@@ -545,26 +539,21 @@ pub fn agent_response_event_with_extra_and_context(
     extra: BTreeMap<String, Value>,
     output: String,
     context: Option<&LootContext>,
-) -> Result<OperatorMessage, CommandDispatchError> {
+) -> Result<AppEvent, CommandDispatchError> {
     let timestamp = OffsetDateTime::now_utc().format(&Rfc3339)?;
     let context = context.cloned().unwrap_or_default();
     let extra = agent_response_extra(extra, request_id, kind, message, &context);
 
-    Ok(OperatorMessage::AgentResponse(Message {
-        head: MessageHead {
-            event: EventCode::Session,
-            user: "teamserver".to_owned(),
-            timestamp,
-            one_time: String::new(),
-        },
-        info: AgentResponseInfo {
+    Ok(AppEvent::AgentResponse(EventPayload::new(
+        EventMeta::teamserver(timestamp),
+        AgentResponseInfo {
             demon_id: format!("{agent_id:08X}"),
             command_id: command_id.to_string(),
             output,
             command_line: non_empty_option(&context.command_line),
             extra,
         },
-    }))
+    )))
 }
 
 pub fn agent_response_extra(

@@ -19,7 +19,7 @@ async fn token_revert_callback_success_and_failure() -> Result<(), Box<dyn std::
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 20, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token revert response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let msg = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -31,7 +31,7 @@ async fn token_revert_callback_success_and_failure() -> Result<(), Box<dyn std::
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 21, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token revert failure response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let msg = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -55,7 +55,7 @@ async fn token_remove_callback_success_and_failure() -> Result<(), Box<dyn std::
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 22, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token remove response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let msg = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -68,7 +68,7 @@ async fn token_remove_callback_success_and_failure() -> Result<(), Box<dyn std::
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 23, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token remove failure response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let msg = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -90,7 +90,7 @@ async fn token_clear_callback_broadcasts_success() -> Result<(), Box<dyn std::er
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 24, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token clear response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let msg = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -114,7 +114,7 @@ async fn token_revert_success_emits_good_failure_emits_error()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 49, &payload).await?;
 
     let event = receiver.recv().await.ok_or("revert success response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Good"));
@@ -129,7 +129,7 @@ async fn token_revert_success_emits_good_failure_emits_error()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 50, &payload).await?;
 
     let event = receiver.recv().await.ok_or("revert failure response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Error"));
@@ -157,7 +157,7 @@ async fn token_remove_success_emits_good_failure_emits_error()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 51, &payload).await?;
 
     let event = receiver.recv().await.ok_or("remove success response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Good"));
@@ -173,7 +173,7 @@ async fn token_remove_success_emits_good_failure_emits_error()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 52, &payload).await?;
 
     let event = receiver.recv().await.ok_or("remove failure response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Error"));

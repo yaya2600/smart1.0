@@ -1,7 +1,7 @@
 use super::*;
 use axum::http::StatusCode;
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::crypto::decrypt_agent_data;
-use red_cell_common::operator::OperatorMessage;
 
 // ── legacy listener integration tests ────────────────────────────────────────
 
@@ -38,7 +38,7 @@ async fn http_listener_registers_demon_init_and_broadcasts_agent_event()
     assert_eq!(database.agents().get(0x1234_5678).await?, Some(stored.clone()));
 
     let event = event_receiver.recv().await.expect("agent registration should broadcast");
-    let OperatorMessage::AgentNew(message) = event else {
+    let AppEvent::AgentNew(message) = event else {
         panic!("unexpected operator event");
     };
     assert_eq!(message.info.name_id, "12345678");

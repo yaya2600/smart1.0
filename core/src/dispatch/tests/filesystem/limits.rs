@@ -43,7 +43,7 @@ async fn builtin_beacon_file_callbacks_surface_over_limit_as_error_event()
 
     // Open event (download-progress "Started").
     let open_event = receiver.recv().await.ok_or("missing beacon open event")?;
-    let OperatorMessage::AgentResponse(open_message) = open_event else {
+    let AppEvent::AgentResponse(open_message) = open_event else {
         panic!("expected beacon open response");
     };
     assert_eq!(
@@ -53,7 +53,7 @@ async fn builtin_beacon_file_callbacks_surface_over_limit_as_error_event()
 
     // Error event surfaced to operator.
     let error_event = receiver.recv().await.ok_or("missing error event")?;
-    let OperatorMessage::AgentResponse(error_message) = error_event else {
+    let AppEvent::AgentResponse(error_message) = error_event else {
         panic!("expected AgentResponse error event");
     };
     assert_eq!(error_message.info.extra.get("Type"), Some(&Value::String("Error".to_owned())));
@@ -123,7 +123,7 @@ async fn builtin_filesystem_download_handler_surfaces_concurrent_limit_as_error_
 
     // First event: download-progress "Started" for the first file.
     let open_event = receiver.recv().await.ok_or("missing open event")?;
-    let OperatorMessage::AgentResponse(open_message) = open_event else {
+    let AppEvent::AgentResponse(open_message) = open_event else {
         panic!("expected AgentResponse for first download open");
     };
     assert_eq!(
@@ -133,7 +133,7 @@ async fn builtin_filesystem_download_handler_surfaces_concurrent_limit_as_error_
 
     // Second event: error event for the concurrent-limit rejection.
     let error_event = receiver.recv().await.ok_or("missing error event")?;
-    let OperatorMessage::AgentResponse(error_message) = error_event else {
+    let AppEvent::AgentResponse(error_message) = error_event else {
         panic!("expected AgentResponse error event for concurrent-limit rejection");
     };
     assert_eq!(error_message.info.extra.get("Type"), Some(&Value::String("Error".to_owned())));
@@ -194,7 +194,7 @@ async fn builtin_beacon_file_callbacks_surface_concurrent_limit_as_error_event()
 
     // First event: download-progress "Started" for the first file.
     let open_event = receiver.recv().await.ok_or("missing beacon open event")?;
-    let OperatorMessage::AgentResponse(open_message) = open_event else {
+    let AppEvent::AgentResponse(open_message) = open_event else {
         panic!("expected AgentResponse for first beacon file open");
     };
     assert_eq!(
@@ -204,7 +204,7 @@ async fn builtin_beacon_file_callbacks_surface_concurrent_limit_as_error_event()
 
     // Second event: error event for the concurrent-limit rejection.
     let error_event = receiver.recv().await.ok_or("missing error event")?;
-    let OperatorMessage::AgentResponse(error_message) = error_event else {
+    let AppEvent::AgentResponse(error_message) = error_event else {
         panic!("expected AgentResponse error event for concurrent-limit rejection");
     };
     assert_eq!(error_message.info.extra.get("Type"), Some(&Value::String("Error".to_owned())));
@@ -267,7 +267,7 @@ async fn with_builtin_handlers_and_max_download_bytes_happy_path()
     let loot_event = receiver.recv().await.ok_or("missing loot event")?;
     let _done_event = receiver.recv().await.ok_or("missing completion event")?;
 
-    let OperatorMessage::AgentResponse(loot_message) = loot_event else {
+    let AppEvent::AgentResponse(loot_message) = loot_event else {
         panic!("expected loot event");
     };
     assert_eq!(
@@ -337,7 +337,7 @@ async fn with_builtin_handlers_and_max_download_bytes_ceiling_exceeded()
     // Drain: open event, then error event for the oversized chunk.
     let _open_event = receiver.recv().await.ok_or("missing open event")?;
     let error_event = receiver.recv().await.ok_or("missing error event")?;
-    let OperatorMessage::AgentResponse(error_msg) = error_event else {
+    let AppEvent::AgentResponse(error_msg) = error_event else {
         panic!("expected AgentResponse error event");
     };
     assert_eq!(error_msg.info.extra.get("Type"), Some(&Value::String("Error".to_owned())));
@@ -393,7 +393,7 @@ async fn with_builtin_handlers_and_max_download_bytes_zero_ceiling()
     // Drain: open event, then error event.
     let _open_event = receiver.recv().await.ok_or("missing open event")?;
     let error_event = receiver.recv().await.ok_or("missing error event")?;
-    let OperatorMessage::AgentResponse(error_msg) = error_event else {
+    let AppEvent::AgentResponse(error_msg) = error_event else {
         panic!("expected AgentResponse error event");
     };
     assert_eq!(error_msg.info.extra.get("Type"), Some(&Value::String("Error".to_owned())));

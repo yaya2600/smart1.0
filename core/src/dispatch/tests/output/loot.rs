@@ -38,7 +38,7 @@ async fn builtin_command_output_handler_captures_credentials_and_broadcasts_loot
     let second = receiver.recv().await.ok_or("missing loot event")?;
     let third = receiver.recv().await.ok_or("missing credential event")?;
 
-    let OperatorMessage::AgentResponse(output_message) = first else {
+    let AppEvent::AgentResponse(output_message) = first else {
         panic!("expected command output response");
     };
     assert_eq!(output_message.info.command_line.as_deref(), Some("sekurlsa::logonpasswords"));
@@ -49,7 +49,7 @@ async fn builtin_command_output_handler_captures_credentials_and_broadcasts_loot
     assert_eq!(output_message.info.extra.get("RequestID"), Some(&Value::String("66".to_owned())));
     assert_eq!(output_message.info.extra.get("TaskID"), Some(&Value::String("66".to_owned())));
 
-    let OperatorMessage::AgentResponse(loot_message) = second else {
+    let AppEvent::AgentResponse(loot_message) = second else {
         panic!("expected loot-new response");
     };
     assert_eq!(
@@ -61,7 +61,7 @@ async fn builtin_command_output_handler_captures_credentials_and_broadcasts_loot
         Some(&Value::String("operator".to_owned()))
     );
 
-    let OperatorMessage::CredentialsAdd(credentials) = third else {
+    let AppEvent::CredentialsAdd(credentials) = third else {
         panic!("expected credentials event");
     };
     assert_eq!(
@@ -243,13 +243,13 @@ async fn builtin_beacon_output_and_error_callbacks_persist_response_history()
     let first = receiver.recv().await.ok_or("missing beacon output event")?;
     let second = receiver.recv().await.ok_or("missing beacon error event")?;
 
-    let OperatorMessage::AgentResponse(first_message) = first else {
+    let AppEvent::AgentResponse(first_message) = first else {
         panic!("expected beacon output response");
     };
     assert_eq!(first_message.info.command_line.as_deref(), Some("inline-execute seatbelt"));
     assert_eq!(first_message.info.extra.get("Type"), Some(&Value::String("Good".to_owned())));
 
-    let OperatorMessage::AgentResponse(second_message) = second else {
+    let AppEvent::AgentResponse(second_message) = second else {
         panic!("expected beacon error response");
     };
     assert_eq!(second_message.info.extra.get("Type"), Some(&Value::String("Error".to_owned())));
@@ -306,14 +306,14 @@ async fn builtin_screenshot_handler_persists_loot_and_broadcasts_misc_fields()
 
     let loot_event = receiver.recv().await.ok_or_else(|| "loot event missing".to_owned())?;
     let event = receiver.recv().await.ok_or_else(|| "screenshot response missing".to_owned())?;
-    let OperatorMessage::AgentResponse(loot_message) = loot_event else {
+    let AppEvent::AgentResponse(loot_message) = loot_event else {
         panic!("expected screenshot loot event");
     };
     assert_eq!(
         loot_message.info.extra.get("MiscType"),
         Some(&Value::String("loot-new".to_owned()))
     );
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected screenshot agent response event");
     };
     assert_eq!(message.info.extra.get("MiscType"), Some(&Value::String("screenshot".to_owned())));

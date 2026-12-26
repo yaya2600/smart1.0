@@ -32,7 +32,7 @@ async fn builtin_filesystem_dir_list_only_broadcasts_paths()
     dispatcher.dispatch(0xF500_0010, u32::from(DemonCommand::CommandFs), 0xB0, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing dir list event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse for dir list_only");
     };
     assert_eq!(
@@ -89,7 +89,7 @@ async fn builtin_filesystem_dir_normal_mode_broadcasts_formatted_listing()
     dispatcher.dispatch(0xF500_0011, u32::from(DemonCommand::CommandFs), 0xB1, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing dir normal event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse for dir normal mode");
     };
     let output = &msg.info.output;
@@ -139,7 +139,7 @@ async fn builtin_filesystem_dir_explorer_mode_broadcasts_structured_json()
     dispatcher.dispatch(0xF500_0012, u32::from(DemonCommand::CommandFs), 0xB2, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing dir explorer event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse for dir explorer");
     };
     assert_eq!(msg.info.extra.get("MiscType"), Some(&Value::String("FileExplorer".to_owned())));
@@ -176,7 +176,7 @@ async fn builtin_filesystem_dir_failure_broadcasts_not_found()
     dispatcher.dispatch(0xF500_0013, u32::from(DemonCommand::CommandFs), 0xB3, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing dir failure event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse for dir failure");
     };
     assert_eq!(

@@ -109,7 +109,7 @@ fn sanitize_path_for_name(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use red_cell_common::operator::OperatorMessage;
+    use red_cell_common::app_event::AppEvent;
     use serde_json::Value;
     use zeroize::Zeroizing;
 
@@ -217,7 +217,7 @@ mod tests {
 
         // First event: loot-new
         let msg1 = rx.recv().await.expect("loot-new event");
-        let OperatorMessage::AgentResponse(resp1) = &msg1 else {
+        let AppEvent::AgentResponse(resp1) = &msg1 else {
             panic!("expected AgentResponse (loot-new)");
         };
         assert_eq!(resp1.info.extra.get("MiscType").and_then(Value::as_str), Some("loot-new"));
@@ -225,7 +225,7 @@ mod tests {
 
         // Second event: harvest summary
         let msg2 = rx.recv().await.expect("summary event");
-        let OperatorMessage::AgentResponse(resp2) = &msg2 else {
+        let AppEvent::AgentResponse(resp2) = &msg2 else {
             panic!("expected AgentResponse (summary)");
         };
         assert_eq!(resp2.info.extra.get("Type").and_then(Value::as_str), Some("Good"));
@@ -262,7 +262,7 @@ mod tests {
         let _loot2 = rx.recv().await.expect("loot-new #2");
         let summary = rx.recv().await.expect("summary");
 
-        let OperatorMessage::AgentResponse(s) = &summary else {
+        let AppEvent::AgentResponse(s) = &summary else {
             panic!("expected AgentResponse (summary)");
         };
         assert_eq!(s.info.extra.get("HarvestCount").and_then(Value::as_str), Some("2"));
@@ -286,7 +286,7 @@ mod tests {
             .expect("handler must succeed");
 
         let msg = rx.recv().await.expect("info event");
-        let OperatorMessage::AgentResponse(resp) = &msg else {
+        let AppEvent::AgentResponse(resp) = &msg else {
             panic!("expected AgentResponse");
         };
         assert_eq!(resp.info.extra.get("Type").and_then(Value::as_str), Some("Info"));
@@ -313,13 +313,13 @@ mod tests {
 
         // One loot-new (shadow only, credentials skipped) + summary.
         let loot_msg = rx.recv().await.expect("loot-new event");
-        let OperatorMessage::AgentResponse(l) = &loot_msg else {
+        let AppEvent::AgentResponse(l) = &loot_msg else {
             panic!("expected AgentResponse");
         };
         assert_eq!(l.info.extra.get("LootKind").and_then(Value::as_str), Some("shadow"));
 
         let summary = rx.recv().await.expect("summary event");
-        let OperatorMessage::AgentResponse(s) = &summary else {
+        let AppEvent::AgentResponse(s) = &summary else {
             panic!("expected AgentResponse");
         };
         assert_eq!(s.info.extra.get("HarvestCount").and_then(Value::as_str), Some("1"));

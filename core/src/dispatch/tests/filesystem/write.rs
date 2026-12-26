@@ -19,7 +19,7 @@ async fn builtin_filesystem_upload_broadcasts_info() -> Result<(), Box<dyn std::
     dispatcher.dispatch(0xF500_0001, u32::from(DemonCommand::CommandFs), 0xA1, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing upload event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse for upload");
     };
     assert_eq!(
@@ -47,7 +47,7 @@ async fn builtin_filesystem_cd_broadcasts_changed_directory()
     dispatcher.dispatch(0xF500_0002, u32::from(DemonCommand::CommandFs), 0xA2, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing cd event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse for cd");
     };
     assert_eq!(
@@ -76,7 +76,7 @@ async fn builtin_filesystem_remove_file_broadcasts_info() -> Result<(), Box<dyn 
     dispatcher.dispatch(0xF500_0003, u32::from(DemonCommand::CommandFs), 0xA3, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing remove event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse for remove");
     };
     assert_eq!(
@@ -105,7 +105,7 @@ async fn builtin_filesystem_remove_directory_broadcasts_info()
     dispatcher.dispatch(0xF500_0004, u32::from(DemonCommand::CommandFs), 0xA4, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing remove dir event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse for remove dir");
     };
     assert_eq!(
@@ -131,7 +131,7 @@ async fn builtin_filesystem_mkdir_broadcasts_info() -> Result<(), Box<dyn std::e
     dispatcher.dispatch(0xF500_0005, u32::from(DemonCommand::CommandFs), 0xA5, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing mkdir event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse for mkdir");
     };
     assert_eq!(
@@ -160,7 +160,7 @@ async fn builtin_filesystem_copy_success_broadcasts_good() -> Result<(), Box<dyn
     dispatcher.dispatch(0xF500_0006, u32::from(DemonCommand::CommandFs), 0xA6, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing copy event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse for copy");
     };
     assert_eq!(
@@ -192,7 +192,7 @@ async fn builtin_filesystem_copy_failure_broadcasts_error() -> Result<(), Box<dy
     dispatcher.dispatch(0xF500_0007, u32::from(DemonCommand::CommandFs), 0xA7, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing copy failure event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse for copy failure");
     };
     assert_eq!(
@@ -222,7 +222,7 @@ async fn builtin_filesystem_move_success_broadcasts_good() -> Result<(), Box<dyn
     dispatcher.dispatch(0xF500_0008, u32::from(DemonCommand::CommandFs), 0xA8, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing move event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse for move");
     };
     assert_eq!(
@@ -254,7 +254,7 @@ async fn builtin_filesystem_move_failure_broadcasts_error() -> Result<(), Box<dy
     dispatcher.dispatch(0xF500_0009, u32::from(DemonCommand::CommandFs), 0xA9, &payload).await?;
 
     let event = receiver.recv().await.ok_or("missing move failure event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         panic!("expected AgentResponse for move failure");
     };
     assert_eq!(

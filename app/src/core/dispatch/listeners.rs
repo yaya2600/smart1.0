@@ -18,7 +18,7 @@
 use std::path::Path;
 
 use red_cell_common::ListenerConfig;
-use red_cell_common::operator::OperatorMessage;
+use red_cell_common::app_event::AppEvent;
 use serde::Serialize;
 use serde_json::{Value, json};
 use smartlink_core::ai::tools::runtime::ListenerAction;
@@ -459,8 +459,8 @@ async fn export_tls_cert_json(core: &Core, params: &Value) -> Result<Value, Tool
 /// 广播是旁路观察：没有订阅者（窗口未打开）或订阅落后都不影响命令本身，
 /// 已经生效的 listener 变更不能被 UI 状态拖累。返回的接收者数量只用于
 /// 调试日志诊断，调用点不依赖它。
-fn broadcast_listener(core: &Core, message: OperatorMessage) {
-    let receivers = core.bus.broadcast(message);
+fn broadcast_listener(core: &Core, event: AppEvent) {
+    let receivers = core.bus.broadcast(event);
     tracing::debug!(receivers, "listener 生命周期事件已广播");
 }
 

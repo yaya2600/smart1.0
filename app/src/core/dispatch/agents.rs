@@ -13,8 +13,9 @@
 use std::time::Duration;
 
 use red_cell_common::AgentRecord;
+use red_cell_common::app_event::{AppEvent, EventMeta, EventPayload};
 use red_cell_common::demon::{COMMAND_PROC_CREATE_ID, DemonCommand};
-use red_cell_common::operator::{AgentTaskInfo, EventCode, FlatInfo, Message, MessageHead};
+use red_cell_common::operator::{AgentTaskInfo, FlatInfo};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use smartlink_core::ai::tools::runtime::AgentKillMode;
@@ -296,16 +297,11 @@ fn demon_id_hex(agent_id: u32) -> String {
 /// 构造操作台 agent 任务消息头。
 ///
 /// 事件族固定为 `Session`（操作台会话事件），子事件由广播时的
-/// `OperatorMessage::AgentTask` 决定；时间戳走进程内统一时钟；单用户模式
+/// `AppEvent::AgentTask` 决定；时间戳走进程内统一时钟；单用户模式
 /// 没有一次性消息，`OneTime` 留空。`User` 会被 `execute_agent_task` 用
 /// 调用方传入的 actor 覆盖，这里先写入同一个值保持自洽。
-fn task_head() -> MessageHead {
-    MessageHead {
-        event: EventCode::Session,
-        user: LOCAL_ACTOR.to_owned(),
-        timestamp: now_rfc3339(),
-        one_time: String::new(),
-    }
+fn task_meta() -> EventMeta {
+    EventMeta::new(LOCAL_ACTOR, now_rfc3339())
 }
 
 /// 解析外部传入的 agent 标识；失败统一映射成参数错误。
@@ -324,7 +320,7 @@ async fn enqueue_task(core: &Core, info: AgentTaskInfo) -> Result<usize, ToolErr
         &core.sockets,
         &core.bus,
         LOCAL_ACTOR,
-        Message { head: task_head(), info },
+        EventPayload::new(task_meta(), info),
     )
     .await
     .map_err(|error| ToolError::api(AGENT_TASK_FAILED, error.to_string()))
@@ -444,10 +440,7 @@ async fn enqueue_raw_command_via_http(
         command_id: command_id.to_string(),
         ..AgentTaskInfo::default()
     };
-    core.bus.broadcast(red_cell_common::operator::OperatorMessage::AgentTask(Message {
-        head: task_head(),
-        info,
-    }));
+    core.bus.broadcast(AppEvent::AgentTask(EventPayload::new(task_meta(), info)));
 
     info!(
         agent_id = %demon_id_hex(parsed_agent_id),
@@ -481,15 +474,20 @@ async fn enqueue_kill(core: &Core, agent_id: u32) -> Result<(String, usize), Too
 ///
 /// 复用 `handle_agent_remove`：它内部会走 `AgentRegistry::remove`（清链路、
 /// 清请求上下文、删内存项与数据库行、跑清理钩子），再清 socket 中继并广播
-/// `OperatorMessage::AgentRemove`，不重复实现一遍生命周期。
+/// `AppEvent::AgentRemove`，不重复实现一遍生命周期。
 async fn remove_agent(core: &Core, hex_id: &str) -> Result<(), ToolError> {
     let mut info = FlatInfo::default();
     info.fields.insert(AGENT_ID_FIELD.to_owned(), Value::String(hex_id.to_owned()));
     info.fields.insert(DEMON_ID_FIELD.to_owned(), Value::String(hex_id.to_owned()));
 
-    handle_agent_remove(&core.agents, &core.sockets, &core.bus, Message { head: task_head(), info })
-        .await
-        .map_err(|error| ToolError::api(AGENT_REMOVE_FAILED, error.to_string()))
+    handle_agent_remove(
+        &core.agents,
+        &core.sockets,
+        &core.bus,
+        EventPayload::new(task_meta(), info),
+    )
+    .await
+    .map_err(|error| ToolError::api(AGENT_REMOVE_FAILED, error.to_string()))
 }
 
 /// 把强类型结果序列化成会话命令要求的 JSON；失败只可能来自结构实现错误。

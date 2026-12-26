@@ -1,6 +1,8 @@
 //! Shared types and protocol primitives for SmartLink.
 
 pub mod agent_protocol;
+#[cfg(feature = "operator")]
+pub mod app_event;
 pub mod callback_seq;
 pub mod clipboard;
 #[cfg(feature = "config")]

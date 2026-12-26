@@ -81,12 +81,12 @@ async fn config_kill_date_broadcasts_mark_and_response() {
 
     // First broadcast: AgentUpdate (mark event)
     let msg1 = rx.recv().await.expect("should receive agent update");
-    assert!(matches!(msg1, OperatorMessage::AgentUpdate(_)), "expected AgentUpdate, got {msg1:?}");
+    assert!(matches!(msg1, AppEvent::AgentUpdate(_)), "expected AgentUpdate, got {msg1:?}");
 
     // Second broadcast: AgentResponse
     drop(events);
     let msg2 = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg2 else {
+    let AppEvent::AgentResponse(resp) = &msg2 else {
         panic!("expected AgentResponse, got {msg2:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -146,11 +146,11 @@ async fn config_working_hours_broadcasts_mark_and_response() {
         .expect("handler must succeed");
 
     let msg1 = rx.recv().await.expect("should receive agent update");
-    assert!(matches!(msg1, OperatorMessage::AgentUpdate(_)), "expected AgentUpdate, got {msg1:?}");
+    assert!(matches!(msg1, AppEvent::AgentUpdate(_)), "expected AgentUpdate, got {msg1:?}");
 
     drop(events);
     let msg2 = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg2 else {
+    let AppEvent::AgentResponse(resp) = &msg2 else {
         panic!("expected AgentResponse, got {msg2:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -172,7 +172,7 @@ async fn config_memory_alloc_formats_message_correctly() {
 
     // MemoryAlloc only broadcasts a response, no AgentUpdate.
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -251,7 +251,7 @@ async fn config_memory_execute_formats_message_correctly() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -274,7 +274,7 @@ async fn config_inject_spawn64_formats_message_correctly() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -294,7 +294,7 @@ async fn config_inject_spawn32_formats_message_correctly() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -315,7 +315,7 @@ async fn config_spf_thread_start_formats_message_correctly() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -338,7 +338,7 @@ async fn config_sleep_technique_formats_message_correctly() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -358,7 +358,7 @@ async fn config_coffee_veh_true_formats_message_correctly() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -378,7 +378,7 @@ async fn config_coffee_veh_false_formats_message_correctly() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -398,7 +398,7 @@ async fn config_coffee_threaded_formats_message_correctly() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -418,7 +418,7 @@ async fn config_inject_technique_formats_message_correctly() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -439,7 +439,7 @@ async fn config_inject_spoof_addr_formats_message_correctly() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -462,7 +462,7 @@ async fn config_implant_verbose_true_formats_message_correctly() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -482,7 +482,7 @@ async fn config_implant_verbose_false_formats_message_correctly() {
     assert_eq!(result.expect("must succeed"), None);
 
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");

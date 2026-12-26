@@ -4,7 +4,7 @@
 //! foreign-key satisfaction, and small dispatch-and-assert wrappers used by
 //! both the download and directory test files.
 
-use red_cell_common::operator::OperatorMessage;
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::{AgentEncryptionInfo, AgentRecord};
 use tokio::time::{Duration, timeout};
 use zeroize::Zeroizing;
@@ -101,7 +101,7 @@ pub(in crate::dispatch::filesystem) async fn call_and_recv(
     payload: &[u8],
     agent_id: u32,
     request_id: u32,
-) -> OperatorMessage {
+) -> AppEvent {
     let (registry, db, events, downloads) = dir_test_deps_for(agent_id).await;
     let mut rx = events.subscribe();
     handle_filesystem_callback(&registry, &db, &events, &downloads, agent_id, request_id, payload)

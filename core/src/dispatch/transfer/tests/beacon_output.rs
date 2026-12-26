@@ -2,9 +2,9 @@
 //! Output/OutputUtf8/OutputOem/ErrorMessage text branches and the
 //! File/FileWrite/FileClose transfer state machine.
 
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH};
 use red_cell_common::demon::DemonCallback;
-use red_cell_common::operator::OperatorMessage;
 use zeroize::Zeroizing;
 
 use super::super::super::{CommandDispatchError, DownloadTracker};
@@ -176,7 +176,7 @@ async fn beacon_output_callback_persists_credential_loot() -> Result<(), Box<dyn
     // First event: AgentResponse carrying the captured output.
     let first_event = receiver.recv().await.ok_or("expected AgentResponse event for output")?;
     assert!(
-        matches!(first_event, OperatorMessage::AgentResponse(_)),
+        matches!(first_event, AppEvent::AgentResponse(_)),
         "first event should be AgentResponse; got: {first_event:?}"
     );
 
@@ -219,7 +219,7 @@ async fn beacon_output_utf8_broadcasts_and_persists() -> Result<(), Box<dyn std:
     assert_eq!(result, None);
 
     let event = receiver.recv().await.ok_or("expected AgentResponse event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         return Err("expected AgentResponse".into());
     };
     assert!(
@@ -264,7 +264,7 @@ async fn beacon_output_oem_broadcasts_and_persists() -> Result<(), Box<dyn std::
     assert_eq!(result, None);
 
     let event = receiver.recv().await.ok_or("expected AgentResponse event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         return Err("expected AgentResponse".into());
     };
     assert!(
@@ -308,7 +308,7 @@ async fn beacon_output_utf8_persists_credential_loot() -> Result<(), Box<dyn std
     // First event: AgentResponse carrying the captured output.
     let first_event = receiver.recv().await.ok_or("expected AgentResponse event for output")?;
     assert!(
-        matches!(first_event, OperatorMessage::AgentResponse(_)),
+        matches!(first_event, AppEvent::AgentResponse(_)),
         "first event should be AgentResponse; got: {first_event:?}"
     );
 
@@ -354,7 +354,7 @@ async fn beacon_output_oem_persists_credential_loot() -> Result<(), Box<dyn std:
     // First event: AgentResponse carrying the captured output.
     let first_event = receiver.recv().await.ok_or("expected AgentResponse event for output")?;
     assert!(
-        matches!(first_event, OperatorMessage::AgentResponse(_)),
+        matches!(first_event, AppEvent::AgentResponse(_)),
         "first event should be AgentResponse; got: {first_event:?}"
     );
 
@@ -396,7 +396,7 @@ async fn beacon_error_message_broadcasts_error_kind() -> Result<(), Box<dyn std:
     assert_eq!(result, None);
 
     let event = receiver.recv().await.ok_or("expected AgentResponse event")?;
-    let OperatorMessage::AgentResponse(msg) = event else {
+    let AppEvent::AgentResponse(msg) = event else {
         return Err("expected AgentResponse".into());
     };
     // ErrorMessage branch sets kind = "Error"
@@ -443,7 +443,7 @@ async fn beacon_file_transfer_full_sequence() -> Result<(), Box<dyn std::error::
 
     // Should emit a download-progress "Started" event.
     let event = receiver.recv().await.ok_or("expected progress event after File open")?;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         return Err("expected AgentResponse for File open".into());
     };
     let misc_type = msg.info.extra.get("MiscType").and_then(|v| v.as_str()).unwrap_or("");
@@ -468,7 +468,7 @@ async fn beacon_file_transfer_full_sequence() -> Result<(), Box<dyn std::error::
     .await?;
 
     let event = receiver.recv().await.ok_or("expected progress event after FileWrite A")?;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         return Err("expected AgentResponse for FileWrite A".into());
     };
     let misc_type = msg.info.extra.get("MiscType").and_then(|v| v.as_str()).unwrap_or("");
@@ -484,7 +484,7 @@ async fn beacon_file_transfer_full_sequence() -> Result<(), Box<dyn std::error::
     .await?;
 
     let event = receiver.recv().await.ok_or("expected progress event after FileWrite B")?;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         return Err("expected AgentResponse for FileWrite B".into());
     };
     let misc_type = msg.info.extra.get("MiscType").and_then(|v| v.as_str()).unwrap_or("");
@@ -499,14 +499,14 @@ async fn beacon_file_transfer_full_sequence() -> Result<(), Box<dyn std::error::
 
     // FileClose emits loot_new_event first, then download_complete_event.
     let event = receiver.recv().await.ok_or("expected loot-new event after FileClose")?;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         return Err("expected AgentResponse for loot-new".into());
     };
     let misc_type = msg.info.extra.get("MiscType").and_then(|v| v.as_str()).unwrap_or("");
     assert_eq!(misc_type, "loot-new", "first FileClose event should be loot-new; got: {misc_type}");
 
     let event = receiver.recv().await.ok_or("expected download-complete event after FileClose")?;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         return Err("expected AgentResponse for download-complete".into());
     };
     let misc_type = msg.info.extra.get("MiscType").and_then(|v| v.as_str()).unwrap_or("");

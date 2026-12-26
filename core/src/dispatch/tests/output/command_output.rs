@@ -51,7 +51,7 @@ async fn command_output_happy_path_broadcasts_and_persists() {
 
     // First broadcast: AgentResponse with correct message format.
     let msg = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg else {
+    let AppEvent::AgentResponse(resp) = &msg else {
         panic!("expected AgentResponse, got {msg:?}");
     };
     let message = resp.info.extra.get("Message").and_then(Value::as_str).unwrap_or("");
@@ -91,7 +91,7 @@ async fn command_output_empty_output_broadcasts_and_persists_with_synthetic_task
 
     let msg = rx.recv().await.expect("should receive agent response");
     assert!(
-        matches!(msg, OperatorMessage::AgentResponse(_)),
+        matches!(msg, AppEvent::AgentResponse(_)),
         "expected AgentResponse for empty output so exec_wait can correlate"
     );
 

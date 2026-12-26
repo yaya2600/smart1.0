@@ -6,8 +6,8 @@
 
 use std::time::Duration;
 
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::{DemonFilesystemCommand, DemonTransferCommand};
-use red_cell_common::operator::OperatorMessage;
 
 use super::super::{DownloadState, DownloadTracker};
 use super::common::{add_u32, sample_agent_info, test_iv, test_key};
@@ -146,7 +146,7 @@ async fn transfer_list_over_kcp_reaches_native_handler() {
     dispatch_kcp_message(Some(&plane), AGENT_ID, &channel_message(2530, &body)).await;
 
     let event = receiver.recv().await.expect("List 回执应通过事件总线广播");
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("应为 AgentResponse，实际 {event:?}");
     };
     // 回执里的 RequestID 是十六进制文本，链路层固定填 0。
@@ -205,7 +205,7 @@ async fn transfer_list_over_kcp_v2_carries_request_id() {
         .await;
 
     let event = receiver.recv().await.expect("List 回执应通过事件总线广播");
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("应为 AgentResponse，实际 {event:?}");
     };
     let expected = format!("{request_id:X}");
@@ -231,7 +231,7 @@ async fn memfile_over_kcp_broadcasts_registration_result() {
     dispatch_kcp_message(Some(&plane), AGENT_ID, &channel_message(2560, &body)).await;
 
     let event = receiver.recv().await.expect("memfile 回执应通过事件总线广播");
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("应为 AgentResponse，实际 {event:?}");
     };
     let extra = &message.info.extra;
@@ -314,7 +314,7 @@ async fn fs_download_over_kcp_runs_open_write_close() {
     let mut states = Vec::new();
     let mut finished = false;
     while let Ok(Some(event)) = tokio::time::timeout(NO_EVENT_WINDOW, receiver.recv()).await {
-        let OperatorMessage::AgentResponse(message) = event else {
+        let AppEvent::AgentResponse(message) = event else {
             continue;
         };
         if let Some(state) = message.info.extra.get("State").and_then(|value| value.as_str()) {

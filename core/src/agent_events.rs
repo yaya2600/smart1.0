@@ -1,10 +1,8 @@
 //! Shared builders for Havoc-compatible operator agent events.
 
 use red_cell_common::AgentRecord;
-use red_cell_common::operator::{
-    AgentInfo as OperatorAgentInfo, AgentPivotsInfo, AgentUpdateInfo, EventCode, Message,
-    MessageHead, OperatorMessage,
-};
+use red_cell_common::app_event::{AppEvent, EventMeta, EventPayload};
+use red_cell_common::operator::{AgentInfo as OperatorAgentInfo, AgentPivotsInfo, AgentUpdateInfo};
 use serde_json::Value;
 
 use crate::agents::PivotInfo;
@@ -16,16 +14,11 @@ pub fn agent_new_event(
     agent: &AgentRecord,
     pivots: &PivotInfo,
     sockets: AgentSocketSnapshot,
-) -> OperatorMessage {
-    OperatorMessage::AgentNew(Box::new(Message {
-        head: MessageHead {
-            event: EventCode::Session,
-            user: "teamserver".to_owned(),
-            timestamp: agent.last_call_in.clone(),
-            one_time: "true".to_owned(),
-        },
-        info: operator_agent_info(listener_name, magic_value, agent, pivots, sockets),
-    }))
+) -> AppEvent {
+    AppEvent::AgentNew(Box::new(EventPayload::new(
+        EventMeta::teamserver(agent.last_call_in.clone()).with_one_time(),
+        operator_agent_info(listener_name, magic_value, agent, pivots, sockets),
+    )))
 }
 
 /// Builds an operator event for an agent re-registration (existing session reconnecting).
@@ -35,29 +28,19 @@ pub fn agent_reregistered_event(
     agent: &AgentRecord,
     pivots: &PivotInfo,
     sockets: AgentSocketSnapshot,
-) -> OperatorMessage {
-    OperatorMessage::AgentReregistered(Box::new(Message {
-        head: MessageHead {
-            event: EventCode::Session,
-            user: "teamserver".to_owned(),
-            timestamp: agent.last_call_in.clone(),
-            one_time: "true".to_owned(),
-        },
-        info: operator_agent_info(listener_name, magic_value, agent, pivots, sockets),
-    }))
+) -> AppEvent {
+    AppEvent::AgentReregistered(Box::new(EventPayload::new(
+        EventMeta::teamserver(agent.last_call_in.clone()).with_one_time(),
+        operator_agent_info(listener_name, magic_value, agent, pivots, sockets),
+    )))
 }
 
-pub fn agent_mark_event(agent: &AgentRecord) -> OperatorMessage {
+pub fn agent_mark_event(agent: &AgentRecord) -> AppEvent {
     let marked = if agent.active { "Alive" } else { "Dead" };
-    OperatorMessage::AgentUpdate(Message {
-        head: MessageHead {
-            event: EventCode::Session,
-            user: "teamserver".to_owned(),
-            timestamp: agent.last_call_in.clone(),
-            one_time: String::new(),
-        },
-        info: AgentUpdateInfo { agent_id: agent.name_id(), marked: marked.to_owned() },
-    })
+    AppEvent::AgentUpdate(EventPayload::new(
+        EventMeta::teamserver(agent.last_call_in.clone()),
+        AgentUpdateInfo { agent_id: agent.name_id(), marked: marked.to_owned() },
+    ))
 }
 
 pub fn operator_agent_info(
@@ -113,7 +96,7 @@ mod tests {
     use super::{agent_mark_event, agent_new_event, agent_reregistered_event, operator_agent_info};
     use crate::agents::PivotInfo;
     use crate::sockets::AgentSocketSnapshot;
-    use red_cell_common::operator::OperatorMessage;
+    use red_cell_common::app_event::AppEvent;
     use red_cell_common::{AgentEncryptionInfo, AgentRecord};
     use zeroize::Zeroizing;
 
@@ -212,10 +195,10 @@ mod tests {
             AgentSocketSnapshot::default(),
         );
 
-        let OperatorMessage::AgentNew(message) = event else {
+        let AppEvent::AgentNew(message) = event else {
             panic!("expected AgentNew event");
         };
-        assert_eq!(message.head.timestamp, agent.last_call_in);
+        assert_eq!(message.meta.timestamp, agent.last_call_in);
         assert_eq!(message.info.listener, "http-main");
         assert_eq!(message.info.name_id, "11121314");
         assert_eq!(message.info.pivots.parent.as_deref(), Some("01020304"));
@@ -235,17 +218,17 @@ mod tests {
             AgentSocketSnapshot::default(),
         );
 
-        let OperatorMessage::AgentReregistered(message) = event else {
+        let AppEvent::AgentReregistered(message) = &event else {
             panic!("expected AgentReregistered event");
         };
-        assert_eq!(message.head.timestamp, agent.last_call_in);
+        assert_eq!(message.meta.timestamp, agent.last_call_in);
         assert_eq!(
-            message.head.event,
-            red_cell_common::operator::EventCode::Session,
+            serde_json::to_value(&event).expect("serialize")["Head"]["Event"],
+            7,
             "agent_reregistered_event must use EventCode::Session"
         );
-        assert_eq!(message.head.user, "teamserver");
-        assert_eq!(message.head.one_time, "true");
+        assert_eq!(message.meta.user, "teamserver");
+        assert_eq!(message.meta.one_time, "true");
         assert_eq!(message.info.listener, "http-main");
         assert_eq!(message.info.name_id, "11121314");
         assert_eq!(message.info.pivots.parent.as_deref(), Some("01020304"));
@@ -276,10 +259,10 @@ mod tests {
 
         let event = agent_mark_event(&agent);
 
-        let OperatorMessage::AgentUpdate(message) = event else {
+        let AppEvent::AgentUpdate(message) = event else {
             panic!("expected AgentUpdate event");
         };
-        assert_eq!(message.head.timestamp, agent.last_call_in);
+        assert_eq!(message.meta.timestamp, agent.last_call_in);
         assert_eq!(message.info.agent_id, "11121314");
         assert_eq!(message.info.marked, "Dead");
     }
@@ -290,10 +273,10 @@ mod tests {
 
         let event = agent_mark_event(&agent);
 
-        let OperatorMessage::AgentUpdate(message) = event else {
+        let AppEvent::AgentUpdate(message) = event else {
             panic!("expected AgentUpdate event");
         };
-        assert_eq!(message.head.timestamp, agent.last_call_in);
+        assert_eq!(message.meta.timestamp, agent.last_call_in);
         assert_eq!(message.info.agent_id, "11121314");
         assert_eq!(message.info.marked, "Alive");
     }
@@ -479,20 +462,20 @@ mod tests {
         let event =
             agent_new_event("http", 0xDEAD_BEEF, &agent, &pivots, AgentSocketSnapshot::default());
 
-        let OperatorMessage::AgentNew(message) = event else {
+        let AppEvent::AgentNew(message) = &event else {
             panic!("expected AgentNew event");
         };
         assert_eq!(
-            message.head.event,
-            red_cell_common::operator::EventCode::Session,
+            serde_json::to_value(&event).expect("serialize")["Head"]["Event"],
+            7,
             "agent_new_event must use EventCode::Session"
         );
         assert_eq!(
-            message.head.user, "teamserver",
+            message.meta.user, "teamserver",
             "agent_new_event must set user to 'teamserver'"
         );
-        assert_eq!(message.head.one_time, "true", "agent_new_event must set one_time to 'true'");
-        assert_eq!(message.head.timestamp, agent.last_call_in);
+        assert_eq!(message.meta.one_time, "true", "agent_new_event must set one_time to 'true'");
+        assert_eq!(message.meta.timestamp, agent.last_call_in);
     }
 
     #[test]
@@ -501,24 +484,24 @@ mod tests {
 
         let event = agent_mark_event(&agent);
 
-        let OperatorMessage::AgentUpdate(message) = event else {
+        let AppEvent::AgentUpdate(message) = &event else {
             panic!("expected AgentUpdate event");
         };
         assert_eq!(
-            message.head.event,
-            red_cell_common::operator::EventCode::Session,
+            serde_json::to_value(&event).expect("serialize")["Head"]["Event"],
+            7,
             "agent_mark_event must use EventCode::Session"
         );
         assert_eq!(
-            message.head.user, "teamserver",
+            message.meta.user, "teamserver",
             "agent_mark_event must set user to 'teamserver'"
         );
         assert!(
-            message.head.one_time.is_empty(),
+            message.meta.one_time.is_empty(),
             "agent_mark_event must leave one_time empty, got: {:?}",
-            message.head.one_time
+            message.meta.one_time
         );
-        assert_eq!(message.head.timestamp, agent.last_call_in);
+        assert_eq!(message.meta.timestamp, agent.last_call_in);
     }
 
     #[test]
@@ -529,7 +512,7 @@ mod tests {
         let event =
             agent_new_event("http", 0xDEAD_BEEF, &agent, &pivots, AgentSocketSnapshot::default());
 
-        let OperatorMessage::AgentNew(message) = event else {
+        let AppEvent::AgentNew(message) = event else {
             panic!("expected AgentNew event");
         };
         assert_eq!(
@@ -554,7 +537,7 @@ mod tests {
         let event =
             agent_new_event("http", 0xDEAD_BEEF, &agent, &pivots, AgentSocketSnapshot::default());
 
-        let OperatorMessage::AgentNew(message) = event else {
+        let AppEvent::AgentNew(message) = event else {
             panic!("expected AgentNew event");
         };
         assert_eq!(
@@ -605,7 +588,7 @@ mod tests {
 
         let event = agent_mark_event(&agent);
 
-        let OperatorMessage::AgentUpdate(message) = event else {
+        let AppEvent::AgentUpdate(message) = event else {
             panic!("expected AgentUpdate event");
         };
 

@@ -35,13 +35,13 @@ async fn sleep_callback_broadcasts_agent_update_and_response() {
 
     // First broadcast: AgentUpdate (mark event)
     let msg1 = rx.recv().await.expect("should receive agent update");
-    assert!(matches!(msg1, OperatorMessage::AgentUpdate(_)), "expected AgentUpdate, got {msg1:?}");
+    assert!(matches!(msg1, AppEvent::AgentUpdate(_)), "expected AgentUpdate, got {msg1:?}");
 
     // Second broadcast: AgentResponse
     // Drop the event bus so recv returns None after the last queued message.
     drop(events);
     let msg2 = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg2 else {
+    let AppEvent::AgentResponse(resp) = &msg2 else {
         panic!("expected AgentResponse, got {msg2:?}");
     };
     assert_eq!(resp.info.demon_id, format!("{AGENT_ID:08X}"));
@@ -168,12 +168,12 @@ async fn exit_callback_broadcasts_mark_and_response() {
 
     // First broadcast: AgentUpdate (mark event)
     let msg1 = rx.recv().await.expect("should receive agent update");
-    assert!(matches!(msg1, OperatorMessage::AgentUpdate(_)), "expected AgentUpdate, got {msg1:?}");
+    assert!(matches!(msg1, AppEvent::AgentUpdate(_)), "expected AgentUpdate, got {msg1:?}");
 
     // Second broadcast: AgentResponse
     drop(events);
     let msg2 = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg2 else {
+    let AppEvent::AgentResponse(resp) = &msg2 else {
         panic!("expected AgentResponse, got {msg2:?}");
     };
     let kind = resp.info.extra.get("Type").and_then(Value::as_str);
@@ -226,12 +226,12 @@ async fn kill_date_callback_broadcasts_mark_and_response() {
 
     // First broadcast: AgentUpdate (mark event)
     let msg1 = rx.recv().await.expect("should receive agent update");
-    assert!(matches!(msg1, OperatorMessage::AgentUpdate(_)), "expected AgentUpdate, got {msg1:?}");
+    assert!(matches!(msg1, AppEvent::AgentUpdate(_)), "expected AgentUpdate, got {msg1:?}");
 
     // Second broadcast: AgentResponse
     drop(events);
     let msg2 = rx.recv().await.expect("should receive agent response");
-    let OperatorMessage::AgentResponse(resp) = &msg2 else {
+    let AppEvent::AgentResponse(resp) = &msg2 else {
         panic!("expected AgentResponse, got {msg2:?}");
     };
     let kind = resp.info.extra.get("Type").and_then(Value::as_str);

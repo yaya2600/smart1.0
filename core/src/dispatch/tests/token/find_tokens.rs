@@ -26,7 +26,7 @@ async fn token_find_tokens_callback_formats_table() -> Result<(), Box<dyn std::e
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 25, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token find response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert!(message.info.output.contains("LAB\\admin"));
@@ -51,7 +51,7 @@ async fn token_find_tokens_callback_failure() -> Result<(), Box<dyn std::error::
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 26, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token find failure response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let msg = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -76,7 +76,7 @@ async fn token_find_tokens_zero_count_returns_no_tokens() -> Result<(), Box<dyn 
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 53, &payload).await?;
 
     let event = receiver.recv().await.ok_or("find tokens zero count response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Info"));
@@ -107,7 +107,7 @@ async fn token_find_tokens_impersonation_type_with_delegation()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 54, &payload).await?;
 
     let event = receiver.recv().await.ok_or("find tokens impersonation response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Info"));
@@ -137,7 +137,7 @@ async fn token_find_tokens_failure_emits_error_type() -> Result<(), Box<dyn std:
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 55, &payload).await?;
 
     let event = receiver.recv().await.ok_or("find tokens failure response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Error"));
@@ -193,7 +193,7 @@ async fn token_find_tokens_integrity_levels_formatted_correctly()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 57, &payload).await?;
 
     let event = receiver.recv().await.ok_or("find tokens integrity response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let output = &message.info.output;

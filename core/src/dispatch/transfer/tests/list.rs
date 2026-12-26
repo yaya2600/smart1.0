@@ -1,7 +1,7 @@
 //! Tests for `DemonTransferCommand::List` and the shared formatting helpers.
 
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::DemonTransferCommand;
-use red_cell_common::operator::OperatorMessage;
 
 use super::super::super::{CommandDispatchError, DownloadState, DownloadTracker};
 use super::super::handle_transfer_callback;
@@ -52,7 +52,7 @@ async fn transfer_callback_list_shows_active_download() -> Result<(), Box<dyn st
     assert_eq!(result, None, "transfer List handler must not produce a reply packet");
 
     let event = receiver.recv().await.ok_or("expected AgentResponse event after List")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         return Err("expected AgentResponse event".into());
     };
     assert!(

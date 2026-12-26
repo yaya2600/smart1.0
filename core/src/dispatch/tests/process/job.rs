@@ -24,7 +24,7 @@ async fn builtin_job_and_package_dropped_handlers_broadcast_agent_responses()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandJob), 30, &job_payload).await?;
 
     let event = receiver.recv().await.ok_or("job response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -40,7 +40,7 @@ async fn builtin_job_and_package_dropped_handlers_broadcast_agent_responses()
         .await?;
 
     let event = receiver.recv().await.ok_or("package dropped response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type"), Some(&Value::String("Error".to_owned())));
@@ -86,7 +86,7 @@ async fn handle_job_list_with_entries_broadcasts_formatted_table()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandJob), 40, &payload).await?;
 
     let event = receiver.recv().await.ok_or("job list response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Message"), Some(&Value::String("Job list:".to_owned())));
@@ -127,7 +127,7 @@ async fn handle_job_list_with_zero_rows_still_broadcasts_header()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandJob), 41, &payload).await?;
 
     let event = receiver.recv().await.ok_or("job list empty response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let output = &message.info.output;
@@ -161,7 +161,7 @@ async fn handle_job_list_unknown_type_and_state_shows_unknown_label()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandJob), 42, &payload).await?;
 
     let event = receiver.recv().await.ok_or("job list response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let output = &message.info.output;
@@ -231,7 +231,7 @@ async fn handle_job_suspend_success_and_failure_broadcasts_correct_messages()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandJob), 42, &payload).await?;
 
     let event = receiver.recv().await.ok_or("suspend success response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -248,7 +248,7 @@ async fn handle_job_suspend_success_and_failure_broadcasts_correct_messages()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandJob), 43, &payload).await?;
 
     let event = receiver.recv().await.ok_or("suspend failure response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -281,7 +281,7 @@ async fn handle_job_killremove_success_and_failure_broadcasts_correct_messages()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandJob), 44, &payload).await?;
 
     let event = receiver.recv().await.ok_or("killremove success response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -298,7 +298,7 @@ async fn handle_job_killremove_success_and_failure_broadcasts_correct_messages()
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandJob), 45, &payload).await?;
 
     let event = receiver.recv().await.ok_or("killremove failure response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -326,7 +326,7 @@ async fn handle_job_died_broadcasts_info_event() -> Result<(), Box<dyn std::erro
     let result = timeout(Duration::from_millis(200), receiver.recv()).await;
     let event =
         result.expect("Died subcommand must broadcast an info event").ok_or("channel closed")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     assert_eq!(message.info.extra.get("Type"), Some(&Value::String("Info".to_owned())));

@@ -10,12 +10,12 @@ use super::super::{CommandDispatchError, CommandDispatcher};
 use crate::dispatch::util::CallbackParser;
 use crate::dispatch::{BuiltinDispatchContext, DownloadTracker};
 use crate::{AgentRegistry, Database, DemonCallbackPackage, EventBus, Job, SocketRelayManager};
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH, encrypt_agent_data};
 use red_cell_common::demon::{
     DEMON_MAGIC_VALUE, DemonCommand, DemonEnvelope, DemonPivotCommand, DemonProtocolError,
     MIN_ENVELOPE_SIZE,
 };
-use red_cell_common::operator::OperatorMessage;
 use serde_json::Value;
 use tokio::time::{Duration, timeout};
 use zeroize::Zeroizing;

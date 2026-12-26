@@ -8,9 +8,8 @@ use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use red_cell_common::operator::{
-    BuildPayloadMessageInfo, EventCode, Message, MessageHead, OperatorMessage,
-};
+use red_cell_common::app_event::{AppEvent, EventMeta, EventPayload};
+use red_cell_common::operator::BuildPayloadMessageInfo;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use smartlink_core::PayloadBuilderService;
@@ -331,21 +330,13 @@ async fn build(core: &Core, params: &Value) -> Result<Value, ToolError> {
 /// 载荷构建事件发送方标签，供事件流与前端识别。
 const PAYLOAD_EVENT_USER: &str = "payload";
 
-/// 向进程内事件总线广播载荷状态变更（EventCode::Gate），供前端即时刷新构建状态与列表。
+/// 向进程内事件总线广播载荷状态变更（旧信封 EventCode::Gate），供前端即时刷新构建状态与列表。
 fn emit_payload_event(bus: &EventBus, status: &str, job_id: &str) {
-    let message = OperatorMessage::BuildPayloadMessage(Message {
-        head: MessageHead {
-            event: EventCode::Gate,
-            user: PAYLOAD_EVENT_USER.to_owned(),
-            timestamp: now_rfc3339(),
-            one_time: String::new(),
-        },
-        info: BuildPayloadMessageInfo {
-            message_type: status.to_owned(),
-            message: job_id.to_owned(),
-        },
-    });
-    bus.broadcast(message);
+    let event = AppEvent::BuildPayloadMessage(EventPayload::new(
+        EventMeta::new(PAYLOAD_EVENT_USER, now_rfc3339()),
+        BuildPayloadMessageInfo { message_type: status.to_owned(), message: job_id.to_owned() },
+    ));
+    bus.broadcast(event);
 }
 
 /// 后台执行编译并落库；所有失败只写 error 字段，绝不 panic。
@@ -1131,10 +1122,13 @@ mod tests {
         let mut rx = bus.subscribe();
         emit_payload_event(&bus, "done", "job-99");
         let received = rx.recv().await.expect("must receive payload build event");
-        match received {
-            OperatorMessage::BuildPayloadMessage(msg) => {
-                assert_eq!(msg.head.event, EventCode::Gate);
-                assert_eq!(msg.head.user, PAYLOAD_EVENT_USER);
+        match &received {
+            AppEvent::BuildPayloadMessage(msg) => {
+                assert_eq!(
+                    serde_json::to_value(&received).expect("serialize")["Head"]["Event"],
+                    json!(5)
+                );
+                assert_eq!(msg.meta.user, PAYLOAD_EVENT_USER);
                 assert_eq!(msg.info.message_type, "done");
                 assert_eq!(msg.info.message, "job-99");
             }

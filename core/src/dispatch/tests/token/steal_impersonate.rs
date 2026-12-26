@@ -21,7 +21,7 @@ async fn token_steal_callback_broadcasts_success_event() -> Result<(), Box<dyn s
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 10, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token steal response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let msg = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -50,7 +50,7 @@ async fn token_impersonate_success_emits_good_response() -> Result<(), Box<dyn s
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 40, &payload).await?;
 
     let event = receiver.recv().await.ok_or("impersonate success response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Good"));
@@ -78,7 +78,7 @@ async fn token_impersonate_failure_emits_error_response() -> Result<(), Box<dyn 
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 41, &payload).await?;
 
     let event = receiver.recv().await.ok_or("impersonate failure response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Error"));

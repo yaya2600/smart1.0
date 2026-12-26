@@ -32,11 +32,11 @@ async fn builtin_sleep_ppid_and_assembly_handlers_update_state_and_broadcast()
         .await?;
 
     let event = receiver.recv().await.ok_or("sleep agent update missing")?;
-    let OperatorMessage::AgentUpdate(_) = event else {
+    let AppEvent::AgentUpdate(_) = event else {
         panic!("expected agent update event");
     };
     let event = receiver.recv().await.ok_or("sleep response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -54,11 +54,11 @@ async fn builtin_sleep_ppid_and_assembly_handlers_update_state_and_broadcast()
         .await?;
 
     let event = receiver.recv().await.ok_or("ppid agent update missing")?;
-    let OperatorMessage::AgentUpdate(_) = event else {
+    let AppEvent::AgentUpdate(_) = event else {
         panic!("expected agent update event");
     };
     let event = receiver.recv().await.ok_or("ppid response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -80,7 +80,7 @@ async fn builtin_sleep_ppid_and_assembly_handlers_update_state_and_broadcast()
         .await?;
 
     let event = receiver.recv().await.ok_or("assembly response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -101,7 +101,7 @@ async fn builtin_sleep_ppid_and_assembly_handlers_update_state_and_broadcast()
         .await?;
 
     let event = receiver.recv().await.ok_or("assembly versions response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -139,7 +139,7 @@ async fn inline_execute_bof_output_broadcasts_agent_response()
         .dispatch(0xB0B1B2B3, u32::from(DemonCommand::CommandInlineExecute), 1, &payload)
         .await?;
     let event = receiver.recv().await.ok_or("bof output response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type"), Some(&Value::String("Good".to_owned())));
@@ -155,7 +155,7 @@ async fn inline_execute_bof_output_broadcasts_agent_response()
         .dispatch(0xB0B1B2B3, u32::from(DemonCommand::CommandInlineExecute), 2, &ran_ok)
         .await?;
     let event = receiver.recv().await.ok_or("bof ran-ok response missing")?;
-    let OperatorMessage::AgentResponse(ok_message) = event else {
+    let AppEvent::AgentResponse(ok_message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -170,7 +170,7 @@ async fn inline_execute_bof_output_broadcasts_agent_response()
     add_u64(&mut exc, 0x0000_7FF7_DEAD_BEEF_u64);
     dispatcher.dispatch(0xB0B1B2B3, u32::from(DemonCommand::CommandInlineExecute), 3, &exc).await?;
     let event = receiver.recv().await.ok_or("bof exception response missing")?;
-    let OperatorMessage::AgentResponse(exc_message) = event else {
+    let AppEvent::AgentResponse(exc_message) = event else {
         panic!("expected agent response event");
     };
     assert!(
@@ -190,7 +190,7 @@ async fn inline_execute_bof_output_broadcasts_agent_response()
     add_bytes(&mut sym, b"kernel32.VirtualAllocEx");
     dispatcher.dispatch(0xB0B1B2B3, u32::from(DemonCommand::CommandInlineExecute), 4, &sym).await?;
     let event = receiver.recv().await.ok_or("bof symbol-not-found response missing")?;
-    let OperatorMessage::AgentResponse(sym_message) = event else {
+    let AppEvent::AgentResponse(sym_message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -205,7 +205,7 @@ async fn inline_execute_bof_output_broadcasts_agent_response()
         .dispatch(0xB0B1B2B3, u32::from(DemonCommand::CommandInlineExecute), 5, &no_run)
         .await?;
     let event = receiver.recv().await.ok_or("bof could-not-run response missing")?;
-    let OperatorMessage::AgentResponse(no_run_message) = event else {
+    let AppEvent::AgentResponse(no_run_message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(
@@ -221,7 +221,7 @@ async fn inline_execute_bof_output_broadcasts_agent_response()
         .dispatch(0xB0B1B2B3, u32::from(DemonCommand::CommandInlineExecute), 6, &err_output)
         .await?;
     let event = receiver.recv().await.ok_or("bof error-output response missing")?;
-    let OperatorMessage::AgentResponse(err_message) = event else {
+    let AppEvent::AgentResponse(err_message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(err_message.info.extra.get("Type"), Some(&Value::String("Error".to_owned())));

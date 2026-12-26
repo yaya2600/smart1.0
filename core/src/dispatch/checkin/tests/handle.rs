@@ -135,7 +135,7 @@ async fn handle_checkin_truncated_payload_does_not_mutate_agent()
 #[tokio::test]
 async fn handle_checkin_valid_payload_updates_all_metadata_and_broadcasts_alive()
 -> Result<(), Box<dyn std::error::Error>> {
-    use red_cell_common::operator::OperatorMessage;
+    use red_cell_common::app_event::AppEvent;
 
     let key = test_key(0xAA);
     let iv = test_iv(0xBB);
@@ -182,7 +182,7 @@ async fn handle_checkin_valid_payload_updates_all_metadata_and_broadcasts_alive(
     // Verify the broadcast event is an AgentUpdate with "Alive".
     let event = rx.recv().await.ok_or("should have received a broadcast event")?;
     match event {
-        OperatorMessage::AgentUpdate(msg) => {
+        AppEvent::AgentUpdate(msg) => {
             assert_eq!(msg.info.agent_id, format!("{agent_id:08X}"));
             assert_eq!(msg.info.marked, "Alive");
         }
@@ -278,7 +278,7 @@ async fn handle_checkin_weak_aes_iv_rejects_and_does_not_mutate()
 #[tokio::test]
 async fn handle_checkin_empty_payload_still_broadcasts_alive()
 -> Result<(), Box<dyn std::error::Error>> {
-    use red_cell_common::operator::OperatorMessage;
+    use red_cell_common::app_event::AppEvent;
 
     let key = test_key(0xAA);
     let iv = test_iv(0xBB);
@@ -295,7 +295,7 @@ async fn handle_checkin_empty_payload_still_broadcasts_alive()
 
     let event = rx.recv().await.ok_or("should have received a broadcast")?;
     match event {
-        OperatorMessage::AgentUpdate(msg) => {
+        AppEvent::AgentUpdate(msg) => {
             assert_eq!(msg.info.agent_id, format!("{agent_id:08X}"));
             assert_eq!(msg.info.marked, "Alive");
         }

@@ -7,8 +7,9 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use red_cell_common::app_event::{AppEvent, EventMeta, EventPayload};
 use red_cell_common::demon::DemonCommand;
-use red_cell_common::operator::{AgentTaskInfo, EventCode, Message, MessageHead};
+use red_cell_common::operator::AgentTaskInfo;
 use serde_json::{Value, json};
 use smartlink_core::ai::types::ToolError;
 use smartlink_core::database::{TransferFilter, TransferRecord, TransferStatus};
@@ -47,16 +48,11 @@ const DEMON_ID_HEX_WIDTH: usize = 8;
 /// 构造操作台 agent 任务消息头。
 ///
 /// 事件族固定为 `Session`（操作台会话事件），子事件由广播时的
-/// `OperatorMessage::AgentTask` 决定；时间戳走进程内统一时钟；单用户模式
+/// `AppEvent::AgentTask` 决定；时间戳走进程内统一时钟；单用户模式
 /// 没有一次性消息，`OneTime` 留空。`User` 会被 `execute_agent_task`
 /// 用调用方传入的 actor 覆盖，这里先写入同一个值保持自洽。
-fn task_head() -> MessageHead {
-    MessageHead {
-        event: EventCode::Session,
-        user: LOCAL_ACTOR.to_owned(),
-        timestamp: now_rfc3339(),
-        one_time: String::new(),
-    }
+fn task_meta() -> EventMeta {
+    EventMeta::new(LOCAL_ACTOR, now_rfc3339())
 }
 
 /// 把一条 agent 任务交给 core 编码并入队，返回实际入队的 job 数量。
@@ -69,7 +65,7 @@ async fn enqueue_task(core: &Core, info: AgentTaskInfo) -> Result<usize, ToolErr
         &core.sockets,
         &core.bus,
         LOCAL_ACTOR,
-        Message { head: task_head(), info },
+        EventPayload::new(task_meta(), info),
     )
     .await
     .map_err(|error| ToolError::api(AGENT_TASK_FAILED, error.to_string()))
@@ -126,10 +122,7 @@ pub(crate) async fn upload_bytes(
         sub_command: Some(UPLOAD_SUB_COMMAND.to_owned()),
         ..AgentTaskInfo::default()
     };
-    core.bus.broadcast(red_cell_common::operator::OperatorMessage::AgentTask(Message {
-        head: task_head(),
-        info: task,
-    }));
+    core.bus.broadcast(AppEvent::AgentTask(EventPayload::new(task_meta(), task)));
 
     info!(
         agent_id = %agent_id,

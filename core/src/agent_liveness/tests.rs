@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use red_cell_common::AgentEncryptionInfo;
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::config::Profile;
-use red_cell_common::operator::OperatorMessage;
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
@@ -153,7 +153,7 @@ async fn spawn_agent_liveness_monitor_marks_stale_agents_dead_and_emits_side_eff
         message: "missing dead-agent event".to_owned(),
     })?;
 
-    let OperatorMessage::AgentUpdate(message) = event else {
+    let AppEvent::AgentUpdate(message) = event else {
         return Err(TeamserverError::InvalidPersistedValue {
             field: "operator_event",
             message: "expected AgentUpdate event".to_owned(),
@@ -233,7 +233,7 @@ async fn sweep_marks_stale_agents_dead_broadcasts_and_cleans_relay_state()
         field: "operator_event",
         message: "missing dead-agent event".to_owned(),
     })?;
-    let OperatorMessage::AgentUpdate(message) = event else {
+    let AppEvent::AgentUpdate(message) = event else {
         return Err(TeamserverError::InvalidPersistedValue {
             field: "operator_event",
             message: "expected AgentUpdate event".to_owned(),

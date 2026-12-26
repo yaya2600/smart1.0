@@ -19,7 +19,7 @@ async fn token_make_callback_success_and_empty() -> Result<(), Box<dyn std::erro
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 16, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token make response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let msg = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -31,7 +31,7 @@ async fn token_make_callback_success_and_empty() -> Result<(), Box<dyn std::erro
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 17, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token make failure response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let msg = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -55,7 +55,7 @@ async fn token_getuid_callback_elevated_and_normal() -> Result<(), Box<dyn std::
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 18, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token getuid response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let msg = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -69,7 +69,7 @@ async fn token_getuid_callback_elevated_and_normal() -> Result<(), Box<dyn std::
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 19, &payload).await?;
 
     let event = receiver.recv().await.ok_or("token getuid normal response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     let msg = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -93,7 +93,7 @@ async fn token_make_success_emits_good_type() -> Result<(), Box<dyn std::error::
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 42, &payload).await?;
 
     let event = receiver.recv().await.ok_or("make success response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Good"));
@@ -117,7 +117,7 @@ async fn token_make_empty_payload_emits_error_type() -> Result<(), Box<dyn std::
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 43, &payload).await?;
 
     let event = receiver.recv().await.ok_or("make failure response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Error"));
@@ -145,7 +145,7 @@ async fn token_getuid_elevated_emits_admin_suffix() -> Result<(), Box<dyn std::e
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 44, &payload).await?;
 
     let event = receiver.recv().await.ok_or("getuid elevated response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Good"));
@@ -162,7 +162,7 @@ async fn token_getuid_elevated_emits_admin_suffix() -> Result<(), Box<dyn std::e
     dispatcher.dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandToken), 45, &payload).await?;
 
     let event = receiver.recv().await.ok_or("getuid normal response missing")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         panic!("expected agent response event");
     };
     assert_eq!(message.info.extra.get("Type").and_then(|v| v.as_str()), Some("Good"));

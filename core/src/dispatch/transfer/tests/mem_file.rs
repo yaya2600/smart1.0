@@ -1,6 +1,6 @@
 //! Tests for the `CommandMemFile` and `CommandPackageDropped` callbacks.
 
-use red_cell_common::operator::OperatorMessage;
+use red_cell_common::app_event::AppEvent;
 
 use super::super::super::CommandDispatchError;
 use super::super::{handle_mem_file_callback, handle_package_dropped_callback};
@@ -37,7 +37,7 @@ async fn mem_file_callback_broadcasts_response_event() -> Result<(), Box<dyn std
 
     let event =
         receiver.recv().await.ok_or("expected AgentResponse event after mem-file callback")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         return Err("expected AgentResponse event".into());
     };
     let kind = message.info.extra.get("Type").and_then(|v| v.as_str()).unwrap_or("");
@@ -75,7 +75,7 @@ async fn mem_file_callback_failure_broadcasts_error_event() -> Result<(), Box<dy
         .recv()
         .await
         .ok_or("expected AgentResponse event after mem-file failure callback")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         return Err("expected AgentResponse event".into());
     };
     let kind = message.info.extra.get("Type").and_then(|v| v.as_str()).unwrap_or("");
@@ -113,7 +113,7 @@ async fn package_dropped_callback_broadcasts_error_event() -> Result<(), Box<dyn
         .recv()
         .await
         .ok_or("expected AgentResponse event after package-dropped callback")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         return Err("expected AgentResponse event".into());
     };
     let msg_text = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -146,7 +146,7 @@ async fn mem_file_callback_with_trailing_bytes_still_succeeds()
     assert_eq!(result, None, "handler must not produce a reply even with trailing bytes");
 
     let event = receiver.recv().await.ok_or("expected event")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         return Err("expected AgentResponse event".into());
     };
     let kind = message.info.extra.get("Type").and_then(|v| v.as_str()).unwrap_or("");
@@ -174,7 +174,7 @@ async fn mem_file_callback_u32_max_id_formats_hex_correctly()
     assert_eq!(result, None);
 
     let event = receiver.recv().await.ok_or("expected event")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         return Err("expected AgentResponse event".into());
     };
     let msg_text = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -202,7 +202,7 @@ async fn mem_file_callback_zero_id_success() -> Result<(), Box<dyn std::error::E
     assert_eq!(result, None);
 
     let event = receiver.recv().await.ok_or("expected event")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         return Err("expected AgentResponse event".into());
     };
     let kind = message.info.extra.get("Type").and_then(|v| v.as_str()).unwrap_or("");
@@ -229,7 +229,7 @@ async fn package_dropped_callback_type_is_error() -> Result<(), Box<dyn std::err
     assert_eq!(result, None);
 
     let event = receiver.recv().await.ok_or("expected event")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         return Err("expected AgentResponse event".into());
     };
     let kind = message.info.extra.get("Type").and_then(|v| v.as_str()).unwrap_or("");
@@ -260,7 +260,7 @@ async fn package_dropped_callback_equal_lengths() -> Result<(), Box<dyn std::err
     assert_eq!(result, None);
 
     let event = receiver.recv().await.ok_or("expected event")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         return Err("expected AgentResponse event".into());
     };
     let msg_text = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -285,7 +285,7 @@ async fn package_dropped_callback_u32_max_values() -> Result<(), Box<dyn std::er
     assert_eq!(result, None);
 
     let event = receiver.recv().await.ok_or("expected event")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         return Err("expected AgentResponse event".into());
     };
     let msg_text = message.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -316,7 +316,7 @@ async fn package_dropped_callback_with_trailing_bytes_still_succeeds()
     assert_eq!(result, None, "handler must not produce a reply even with trailing bytes");
 
     let event = receiver.recv().await.ok_or("expected event")?;
-    let OperatorMessage::AgentResponse(message) = event else {
+    let AppEvent::AgentResponse(message) = event else {
         return Err("expected AgentResponse event".into());
     };
     let kind = message.info.extra.get("Type").and_then(|v| v.as_str()).unwrap_or("");

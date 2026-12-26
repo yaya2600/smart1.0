@@ -17,10 +17,10 @@ use super::super::{
     looks_like_credential_line, looks_like_inline_secret, looks_like_pwdump_hash, loot_context,
 };
 use crate::{AgentRegistry, Database, EventBus, Job, SocketRelayManager, TeamserverError};
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::{
     DemonCallback, DemonCallbackError, DemonCommand, DemonConfigKey, DemonInfoClass,
 };
-use red_cell_common::operator::OperatorMessage;
 use serde_json::Value;
 use zeroize::Zeroizing;
 

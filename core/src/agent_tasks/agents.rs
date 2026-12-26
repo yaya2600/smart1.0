@@ -4,8 +4,9 @@
 //! WebSocket 会话、操作员上下文与消息清洗层；业务逻辑（job 编码、入队、
 //! socket 中继分派）保持原样，仅供 master 单进程直接调用。
 
+use red_cell_common::app_event::{AppEvent, EventPayload};
 use red_cell_common::demon::DemonCommand;
-use red_cell_common::operator::{AgentTaskInfo, FlatInfo, Message, OperatorMessage};
+use red_cell_common::operator::{AgentTaskInfo, FlatInfo};
 
 use crate::agent_tasks::command_enc::{
     build_jobs, flat_info_string, note_from_task, parse_agent_id, required_string, socket_command,
@@ -25,25 +26,25 @@ pub async fn execute_agent_task(
     sockets: &SocketRelayManager,
     events: &EventBus,
     actor: &str,
-    mut message: Message<AgentTaskInfo>,
+    mut event: EventPayload<AgentTaskInfo>,
 ) -> Result<usize, AgentCommandError> {
-    message.head.user = actor.to_owned();
-    let agent_id = parse_agent_id(&message.info.demon_id)?;
+    event.meta.user = actor.to_owned();
+    let agent_id = parse_agent_id(&event.info.demon_id)?;
     let _agent =
         registry.get(agent_id).await.ok_or(crate::TeamserverError::AgentNotFound { agent_id })?;
 
-    let queued_jobs = if let Some(note) = note_from_task(&message.info)? {
+    let queued_jobs = if let Some(note) = note_from_task(&event.info)? {
         registry.set_note(agent_id, note).await?;
         0
     } else if let Some(result) =
-        handle_teamserver_socket_task(sockets, agent_id, &message.info).await?
+        handle_teamserver_socket_task(sockets, agent_id, &event.info).await?
     {
         // socket 中继（socks add/list/kill/clear）不走 agent job 队列，
         // 结果直接以团队日志形式回显给操作台。
         broadcast_teamserver_line(events, actor, &result);
         0
     } else {
-        let jobs = build_jobs(&message.info, actor)?;
+        let jobs = build_jobs(&event.info, actor)?;
         // 2590 的 stop/start 会让 agent 重建推流器、帧序号从 0 重新开始。
         // 在命令入队时复位重组器，保证新流第一帧不会被陈旧序号检查丢掉；
         // 启停都复位是幂等的，也能覆盖 agent 已自行停流后 UI 再点启动的情况。
@@ -73,7 +74,7 @@ pub async fn execute_agent_task(
         queued_jobs
     };
 
-    events.broadcast(OperatorMessage::AgentTask(message));
+    events.broadcast(AppEvent::AgentTask(event));
     Ok(queued_jobs)
 }
 
@@ -82,9 +83,9 @@ pub async fn handle_agent_remove(
     registry: &AgentRegistry,
     sockets: &SocketRelayManager,
     events: &EventBus,
-    message: Message<FlatInfo>,
+    event: EventPayload<FlatInfo>,
 ) -> Result<(), AgentCommandError> {
-    let Some(agent_id) = flat_info_string(&message.info, &["AgentID", "DemonID"]) else {
+    let Some(agent_id) = flat_info_string(&event.info, &["AgentID", "DemonID"]) else {
         return Err(AgentCommandError::InvalidRemovePayload);
     };
     let agent_id = parse_agent_id(&agent_id)?;
@@ -92,7 +93,7 @@ pub async fn handle_agent_remove(
     match registry.remove(agent_id).await {
         Ok(_) => {
             sockets.remove_agent(agent_id).await;
-            events.broadcast(OperatorMessage::AgentRemove(message));
+            events.broadcast(AppEvent::AgentRemove(event));
         }
         Err(error) => {
             return Err(error.into());

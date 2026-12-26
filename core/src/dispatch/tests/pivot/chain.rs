@@ -31,7 +31,7 @@ async fn pivot_disconnect_success_cascades_to_grandchild() -> Result<(), Box<dyn
     let mut marked_agents = Vec::new();
     for _ in 0..2 {
         let event = rx.recv().await.expect("should receive mark event");
-        let OperatorMessage::AgentUpdate(update) = &event else {
+        let AppEvent::AgentUpdate(update) = &event else {
             panic!("expected AgentUpdate, got {event:?}");
         };
         assert_eq!(update.info.marked, "Dead");

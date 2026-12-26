@@ -3,8 +3,8 @@
 //! Covers the Upload happy path, zero-size edge case, and truncated-payload
 //! rejection.
 
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::DemonFilesystemCommand;
-use red_cell_common::operator::OperatorMessage;
 
 use super::super::CommandDispatchError;
 
@@ -21,7 +21,7 @@ fn build_upload_payload(size: u32, path: &str) -> Vec<u8> {
 #[tokio::test]
 async fn upload_callback_emits_info_with_size_and_path() {
     let event = call_and_recv(&build_upload_payload(4096, "C:\\Temp\\payload.bin"), 0xA1, 10).await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");
@@ -52,7 +52,7 @@ async fn upload_truncated_payload_empty_returns_error() {
 #[tokio::test]
 async fn upload_zero_size_broadcasts_event() {
     let event = call_and_recv(&build_upload_payload(0, "C:\\empty.bin"), 0xF4, 104).await;
-    let OperatorMessage::AgentResponse(msg) = &event else {
+    let AppEvent::AgentResponse(msg) = &event else {
         panic!("expected AgentResponse, got {event:?}");
     };
     let message = msg.info.extra.get("Message").and_then(|v| v.as_str()).unwrap_or("");

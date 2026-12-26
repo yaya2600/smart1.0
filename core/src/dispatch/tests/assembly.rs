@@ -16,8 +16,8 @@ use super::super::context::{
     DOTNET_INFO_NET_VERSION, DOTNET_INFO_PATCHED,
 };
 use crate::EventBus;
+use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::DemonCommand;
-use red_cell_common::operator::OperatorMessage;
 
 const AGENT_ID: u32 = 0xCAFE_BABE;
 const REQUEST_ID: u32 = 42;
@@ -96,7 +96,7 @@ async fn inline_execute_bof_callback_error_broadcasts_error_event() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             let extra = &resp.info.extra;
             assert_eq!(
                 extra.get("Type"),
@@ -156,7 +156,7 @@ async fn inline_execute_bof_ran_ok_broadcasts_event() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             let extra = &resp.info.extra;
             assert_eq!(
                 extra.get("Type"),
@@ -195,7 +195,7 @@ async fn inline_execute_bof_exception_broadcasts_hex_codes() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             let extra = &resp.info.extra;
             assert_eq!(
                 extra.get("Type"),
@@ -259,7 +259,7 @@ async fn inline_execute_bof_symbol_not_found_broadcasts_symbol_name() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             let extra = &resp.info.extra;
             assert_eq!(
                 extra.get("Type"),
@@ -317,7 +317,7 @@ async fn inline_execute_bof_could_not_run_broadcasts_error() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             let extra = &resp.info.extra;
             assert_eq!(
                 extra.get("Type"),
@@ -388,7 +388,7 @@ async fn assembly_inline_execute_patched_broadcasts_info() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             let extra = &resp.info.extra;
             assert_eq!(extra.get("Type"), Some(&serde_json::Value::String("Info".to_owned())),);
             let message = extra.get("Message").expect("unwrap").as_str().expect("unwrap");
@@ -415,7 +415,7 @@ async fn assembly_inline_execute_net_version_broadcasts_clr_version() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             let extra = &resp.info.extra;
             assert_eq!(extra.get("Type"), Some(&serde_json::Value::String("Info".to_owned())),);
             let message = extra.get("Message").expect("unwrap").as_str().expect("unwrap");
@@ -442,7 +442,7 @@ async fn assembly_inline_execute_entrypoint_executed_broadcasts_thread_id() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             let extra = &resp.info.extra;
             assert_eq!(extra.get("Type"), Some(&serde_json::Value::String("Good".to_owned())),);
             let message = extra.get("Message").expect("unwrap").as_str().expect("unwrap");
@@ -490,7 +490,7 @@ async fn assembly_inline_execute_finished_broadcasts_good() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             let extra = &resp.info.extra;
             assert_eq!(extra.get("Type"), Some(&serde_json::Value::String("Good".to_owned())),);
             let message = extra.get("Message").expect("unwrap").as_str().expect("unwrap");
@@ -516,7 +516,7 @@ async fn assembly_inline_execute_failed_broadcasts_error() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             let extra = &resp.info.extra;
             assert_eq!(extra.get("Type"), Some(&serde_json::Value::String("Error".to_owned())),);
             let message = extra.get("Message").expect("unwrap").as_str().expect("unwrap");
@@ -553,7 +553,7 @@ async fn ps_import_with_output_broadcasts_message() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             let extra = &resp.info.extra;
             assert_eq!(extra.get("Type"), Some(&serde_json::Value::String("Good".to_owned())));
             let message = extra.get("Message").expect("unwrap").as_str().expect("unwrap");
@@ -578,7 +578,7 @@ async fn ps_import_empty_output_broadcasts_default_message() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             let extra = &resp.info.extra;
             assert_eq!(extra.get("Type"), Some(&serde_json::Value::String("Good".to_owned())));
             let message = extra.get("Message").expect("unwrap").as_str().expect("unwrap");
@@ -603,7 +603,7 @@ async fn list_versions_empty_payload_broadcasts_empty_output() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             assert!(
                 resp.info.output.is_empty(),
                 "expected empty output for zero versions, got {:?}",
@@ -665,7 +665,7 @@ async fn list_versions_valid_single_version_broadcasts_output() {
 
     let msg = receiver.recv().await.expect("should receive broadcast");
     match msg {
-        OperatorMessage::AgentResponse(resp) => {
+        AppEvent::AgentResponse(resp) => {
             assert!(
                 resp.info.output.contains("v4.0.30319"),
                 "expected output to contain version string, got {:?}",
