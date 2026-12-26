@@ -10,7 +10,8 @@
 > - ✅ Phase 2（核心项）：DXGI 零帧看门狗、SQLite 历史表滚动裁剪、停机构建取消树、Specter 残留单测修复、KCP 判死前 flush
 > - ✅ Phase 4 前置：IPv6 harness 支持 + 场景 39 纯 `[::1]` 回连/屏幕 UDP（DXGI 与 WGC 均 PASS）
 > - ✅ Phase 5 部分：深色主题与设置页切换、icons.tsx 未用图标清理
-> - ⏳ 剩余：Phase 3（伪 REST 强类型化、拆 `core` 巨石）、Phase 4（Native v3 AEAD/去 legacy CTR、KCP 与屏幕解耦、Specter 句柄 RAII、Phantom 屏幕流对齐）、Phase 5（FileBrowser/SftpBrowser 合并、CSS 收口、30 分钟长跑 + 10 分钟 M1 验收）、release 重编
+> - ✅ Phase 3 部分：Tauri 命令侧 agents/payload/loot/listeners/remote/server/files 全部改为 `Core` 强类型方法直调，删除 `session_command` 字符串路由助手；Specter screen 三处资源泄漏（MFTEnumEx COM、MF 锁、GDI HGDI_ERROR）已修
+> - ⏳ 剩余：Phase 3（AI 工具侧 `CoreCommand::SessionCommand` JSON 适配去重、`OperatorMessage` 信封替换、拆 `core` 巨石）、Phase 4（Native v3 AEAD/去 legacy CTR、KCP 与屏幕解耦、Phantom 屏幕流对齐）、Phase 5（FileBrowser/SftpBrowser 合并、CSS 收口、30 分钟长跑 + 10 分钟 M1 验收）、release 重编
 
 ---
 
