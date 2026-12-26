@@ -6,13 +6,18 @@
 //!
 //! 删除只清理 `<数据库目录>/loot` 内的文件；记录里的存储路径若指向别处
 //! （手工导入、旧版本迁移），只删库不删盘，避免误删用户文件。
+//!
+//! 业务读写收口在 `Core` 的强类型方法（[`Core::loot_delete`]、
+//! [`Core::loot_query_ordered`]、[`Core::loot_save_many_to_download`]），
+//! JSON 路由与 Tauri 命令只负责参数解析与结果序列化。
 
 use std::path::Path;
 
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 use smartlink_core::ai::types::ToolError;
-use smartlink_core::database::LootOrder;
 use smartlink_core::database::loot_ops::query_ordered;
+use smartlink_core::database::{LootFilter, LootOrder};
 
 use super::{Core, loot};
 
@@ -21,6 +26,57 @@ const DEFAULT_ORDER_TOKEN: &str = "id_desc";
 
 /// 排序参数不认识时的提示文案里列出的合法取值。
 const ORDER_TOKENS_HINT: &str = "id_desc / captured_desc / captured_asc";
+
+/// 删除回执；序列化形状与旧 `loot.delete` 回包一致。
+#[derive(Debug, Serialize)]
+pub struct LootDeleteResult {
+    /// 是否已删除；成功路径恒为 true。
+    pub deleted: bool,
+    /// 被删除条目的主键。
+    pub id: i64,
+}
+
+/// 带排序口径的分页结果；序列化形状与旧 `loot.query` 回包一致。
+#[derive(Debug, Serialize)]
+pub struct LootOrderedPage {
+    /// 满足过滤条件的总条数。
+    pub total: i64,
+    /// 实际采用的每页条数（已夹紧）。
+    pub limit: u32,
+    /// 本页跳过的条数。
+    pub offset: u32,
+    /// 回包带回的规范排序 token，供前端原样回传。
+    pub order: &'static str,
+    /// 当前页条目，按指定排序口径排列。
+    pub items: Vec<loot::LootListItem>,
+}
+
+/// 批量另存成功的单条记录。
+#[derive(Debug, Serialize)]
+pub struct LootSavedEntry {
+    /// loot 主键。
+    pub id: i64,
+    /// 落盘后的绝对路径。
+    pub path: String,
+}
+
+/// 批量另存失败的单条记录。
+#[derive(Debug, Serialize)]
+pub struct LootFailedEntry {
+    /// loot 主键。
+    pub id: i64,
+    /// 可直接展示给用户的中文错误原因。
+    pub error: String,
+}
+
+/// 批量另存回执：成败分表，逐条失败不影响其余条目。
+#[derive(Debug, Serialize)]
+pub struct LootSaveManyResult {
+    /// 已成功落盘的条目。
+    pub saved: Vec<LootSavedEntry>,
+    /// 失败的条目与原因。
+    pub failed: Vec<LootFailedEntry>,
+}
 
 /// `loot.delete` / `loot.query` 的分发入口；命令名不匹配时返回 `None`。
 pub(super) async fn handle(
@@ -54,32 +110,6 @@ fn order_token(order: LootOrder) -> &'static str {
     }
 }
 
-/// 删除一条抓取记录。
-///
-/// 先 `get` 拿存储路径再删行：行删掉之后路径就取不到了。
-/// 记录不存在时返回 `NOT_FOUND`，与 `loot.show` 的判定口径一致。
-async fn delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
-    let id = loot::parse_loot_id(params)?;
-    let repository = core.db.loot();
-
-    let record = repository
-        .get(id)
-        .await
-        .map_err(|error| ToolError::api("DB_ERROR", format!("读取 loot {id} 失败：{error}")))?
-        .ok_or_else(|| ToolError::not_found(format!("loot {id} 不存在")))?;
-
-    repository
-        .delete(id)
-        .await
-        .map_err(|error| ToolError::api("DB_ERROR", format!("删除 loot {id} 失败：{error}")))?;
-
-    // 落盘文件清理是附赠动作：失败只告警，不回滚已经成功的删库。
-    remove_storage_file(core, record.storage_path.as_deref()).await;
-
-    tracing::info!(loot_id = id, "抓取记录已删除");
-    Ok(json!({ "deleted": true, "id": id }))
-}
-
 /// 清理落盘产物：只删产物目录内的路径，任何失败都不影响删除结果。
 async fn remove_storage_file(core: &Core, storage_path: Option<&str>) {
     let Some(raw) = storage_path else {
@@ -105,41 +135,141 @@ async fn remove_storage_file(core: &Core, storage_path: Option<&str>) {
     }
 }
 
-/// 按指定排序口径分页查询抓取结果。
-///
-/// 回包形状在 `loot.list` 的基础上多一个 `order` 字段，其余字段逐项对齐，
-/// 前端可以复用同一套解析逻辑。
+/// 删除一条抓取记录（JSON 入口：解析 id 后调用强类型服务）。
+async fn delete(core: &Core, params: &Value) -> Result<Value, ToolError> {
+    let id = loot::parse_loot_id(params)?;
+    let result = core.loot_delete(id).await?;
+    loot::to_json_value(&result)
+}
+
+/// 按指定排序口径分页查询抓取结果（JSON 入口：解析参数后调用强类型服务）。
 async fn query(core: &Core, params: &Value) -> Result<Value, ToolError> {
     let order = resolve_order(params)?;
     let filter = loot::build_loot_filter(params)?;
-    let (limit, offset) = loot::page_window(params);
+    let page = core
+        .loot_query_ordered(
+            &filter,
+            order,
+            loot::param_opt_u32(params, "limit"),
+            loot::param_opt_u32(params, "offset"),
+        )
+        .await?;
+    loot::to_json_value(&page)
+}
 
-    let total = core
-        .db
-        .loot()
-        .count_filtered(&filter)
-        .await
-        .map_err(|error| ToolError::api("DB_ERROR", format!("统计 loot 失败：{error}")))?;
-    let records =
-        query_ordered(core.db.pool(), &filter, order, i64::from(limit), i64::from(offset))
+impl Core {
+    /// 解析排序参数：缺省与纯空白回落主键倒序，无法识别时报参数错误。
+    ///
+    /// 与 JSON 入口的 `resolve_order` 分开：前端会先把空白串删掉，直接调用方
+    /// 传空串则视为未指定；JSON 路由保持历史口径，把空白串当非法值报错。
+    pub fn parse_loot_order(raw: Option<&str>) -> Result<LootOrder, ToolError> {
+        let token =
+            raw.map(str::trim).filter(|value| !value.is_empty()).unwrap_or(DEFAULT_ORDER_TOKEN);
+        LootOrder::parse(token).ok_or_else(|| {
+            ToolError::invalid(format!("`order` 只接受 {ORDER_TOKENS_HINT}，收到 `{token}`"))
+        })
+    }
+
+    /// 删除一条抓取记录。
+    ///
+    /// 先 `get` 拿存储路径再删行：行删掉之后路径就取不到了。
+    /// 记录不存在时返回 `NOT_FOUND`，与 `loot.show` 的判定口径一致。
+    pub async fn loot_delete(&self, id: i64) -> Result<LootDeleteResult, ToolError> {
+        let repository = self.db.loot();
+
+        let record = repository
+            .get(id)
             .await
-            .map_err(|error| ToolError::api("DB_ERROR", format!("查询 loot 失败：{error}")))?;
+            .map_err(|error| ToolError::api("DB_ERROR", format!("读取 loot {id} 失败：{error}")))?
+            .ok_or_else(|| ToolError::not_found(format!("loot {id} 不存在")))?;
 
-    let items: Vec<Value> = records.iter().map(loot::summarize).collect();
-    Ok(json!({
-        "total": total,
-        "limit": limit,
-        "offset": offset,
-        "order": order_token(order),
-        "items": items,
-    }))
+        repository
+            .delete(id)
+            .await
+            .map_err(|error| ToolError::api("DB_ERROR", format!("删除 loot {id} 失败：{error}")))?;
+
+        // 落盘文件清理是附赠动作：失败只告警，不回滚已经成功的删库。
+        remove_storage_file(self, record.storage_path.as_deref()).await;
+
+        tracing::info!(loot_id = id, "抓取记录已删除");
+        Ok(LootDeleteResult { deleted: true, id })
+    }
+
+    /// 按指定排序口径分页查询抓取结果。
+    pub async fn loot_query_ordered(
+        &self,
+        filter: &LootFilter,
+        order: LootOrder,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<LootOrderedPage, ToolError> {
+        let (limit, offset) = loot::normalize_page_window(limit, offset);
+
+        let total = self
+            .db
+            .loot()
+            .count_filtered(filter)
+            .await
+            .map_err(|error| ToolError::api("DB_ERROR", format!("统计 loot 失败：{error}")))?;
+        let records =
+            query_ordered(self.db.pool(), filter, order, i64::from(limit), i64::from(offset))
+                .await
+                .map_err(|error| ToolError::api("DB_ERROR", format!("查询 loot 失败：{error}")))?;
+
+        Ok(LootOrderedPage {
+            total,
+            limit,
+            offset,
+            order: order_token(order),
+            items: records.iter().map(loot::summarize).collect(),
+        })
+    }
+
+    /// 批量把选中的 loot 落盘到指定下载目录。
+    ///
+    /// `names` 与 `ids` 按下标对齐；越界或缺失的位置回落到默认文件名。
+    /// 失败项按条目独立回报，不阻断其余条目。
+    pub async fn loot_save_many_to_download(
+        &self,
+        ids: &[i64],
+        names: Option<&[String]>,
+        dir: &Path,
+    ) -> LootSaveManyResult {
+        let mut saved = Vec::with_capacity(ids.len());
+        let mut failed = Vec::new();
+
+        for (index, id) in ids.iter().copied().enumerate() {
+            let name = name_at(names, index);
+            match loot::save_loot_file_checked(self, id, dir, name.as_deref()).await {
+                Ok((target, size_bytes)) => {
+                    tracing::info!(
+                        loot_id = id,
+                        size_bytes,
+                        path = %target.display(),
+                        "loot 已保存到本地"
+                    );
+                    saved.push(LootSavedEntry { id, path: target.display().to_string() });
+                }
+                // 失败项保留带错误码前缀的完整文案，前端直接进 Toast 的 warn 文案。
+                Err(error) => failed.push(LootFailedEntry { id, error: error.to_string() }),
+            }
+        }
+
+        LootSaveManyResult { saved, failed }
+    }
+}
+
+/// 按下标取文件名：缺失、越界都回 `None`，由落盘逻辑用默认名兜底。
+fn name_at(names: Option<&[String]>, index: usize) -> Option<String> {
+    names.and_then(|list| list.get(index)).cloned()
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use smartlink_core::database::LootFilter;
 
-    use super::{DEFAULT_ORDER_TOKEN, LootOrder, order_token, resolve_order};
+    use super::{Core, DEFAULT_ORDER_TOKEN, LootOrder, name_at, order_token, resolve_order};
 
     /// 缺省、显式取值与大小写容错：解析结果必须与常量表一一对应。
     #[test]
@@ -174,5 +304,54 @@ mod tests {
             let parsed = LootOrder::parse(token).expect("token must parse");
             assert_eq!(order_token(parsed), token);
         }
+    }
+
+    /// 强类型排序解析：缺省与空白走默认，非法值报兼容文案。
+    #[test]
+    fn parse_loot_order_defaults_blank_and_rejects_unknown() {
+        assert_eq!(Core::parse_loot_order(None).unwrap(), LootOrder::IdDesc);
+        assert_eq!(Core::parse_loot_order(Some("  ")).unwrap(), LootOrder::IdDesc);
+        assert_eq!(
+            Core::parse_loot_order(Some(" captured_asc ")).unwrap(),
+            LootOrder::CapturedAtAsc
+        );
+
+        let error = Core::parse_loot_order(Some("captured")).unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGS");
+        assert!(error.message.contains("captured"));
+    }
+
+    /// 文件名按选择顺序对齐；越界或整组缺失都回 None。
+    #[test]
+    fn name_at_aligns_with_selection_order() {
+        let names = vec!["a.bin".to_owned(), "b.bin".to_owned()];
+        assert_eq!(name_at(Some(&names), 0).as_deref(), Some("a.bin"));
+        assert_eq!(name_at(Some(&names), 1).as_deref(), Some("b.bin"));
+        assert!(name_at(Some(&names), 2).is_none());
+        assert!(name_at(None, 0).is_none());
+    }
+
+    /// 空库上的强类型排序查询返回兼容分页信封并带回规范排序 token。
+    #[tokio::test]
+    async fn loot_query_ordered_returns_empty_page_with_order_token() {
+        let core = Core::new_for_test().await;
+        let page = core
+            .loot_query_ordered(&LootFilter::default(), LootOrder::CapturedAtAsc, Some(10), None)
+            .await
+            .expect("空库排序查询必须成功");
+        assert_eq!(page.total, 0);
+        assert_eq!(page.limit, 10);
+        assert_eq!(page.offset, 0);
+        assert_eq!(page.order, "captured_asc");
+        assert!(page.items.is_empty());
+    }
+
+    /// 空选择批量另存直接返回空表，不触碰目录。
+    #[tokio::test]
+    async fn loot_save_many_empty_selection_returns_empty_result() {
+        let core = Core::new_for_test().await;
+        let result = core.loot_save_many_to_download(&[], None, std::path::Path::new(".")).await;
+        assert!(result.saved.is_empty());
+        assert!(result.failed.is_empty());
     }
 }
