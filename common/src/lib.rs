@@ -24,6 +24,7 @@ pub mod payload_manifest;
 pub mod screen;
 #[cfg(feature = "tls")]
 pub mod tls;
+pub mod tool_error;
 pub mod transport;
 
 // 领域模型只在服务端编译；agent 侧用 default-features = false 关掉这些模块，

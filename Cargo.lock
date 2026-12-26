@@ -6259,6 +6259,7 @@ dependencies = [
  "sha2 0.10.9",
  "smartlink-database",
  "smartlink-events",
+ "smartlink-image",
  "smartlink-logging",
  "smartlink-payload",
  "socket2",
@@ -6330,6 +6331,14 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "smartlink-image"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "red-cell-common",
 ]
 
 [[package]]

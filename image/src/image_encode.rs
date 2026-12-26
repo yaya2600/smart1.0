@@ -11,7 +11,7 @@ use image::{DynamicImage, ExtendedColorType, ImageFormat as ContainerFormat, Rgb
 
 use crate::image_format::ImageFormat;
 
-use crate::ai::types::ToolError;
+use red_cell_common::tool_error::ToolError;
 
 /// 默认缩放系数：0.45，来自 V1 计划 §6.4 的 token 预算。
 ///

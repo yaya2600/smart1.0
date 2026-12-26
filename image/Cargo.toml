@@ -1,0 +1,15 @@
+[package]
+name = "smartlink-image"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "SmartLink shared image format detection and JPEG/PNG encoding helpers"
+
+[lints]
+workspace = true
+
+[dependencies]
+red-cell-common = { path = "../common" }
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
