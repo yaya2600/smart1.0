@@ -10,6 +10,9 @@
  * Compiled for Linux with GCC — no Windows.h / MinGW required.
  */
 
+#ifndef _CRT_RAND_S
+#define _CRT_RAND_S
+#endif
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -85,13 +88,25 @@ static void CHECK_BYTES(const uint8_t *a, const uint8_t *b, size_t n, const char
     }
 }
 
-/* Simple CSPRNG using /dev/urandom for the test */
+/* Simple CSPRNG for the test: rand_s on Windows, /dev/urandom elsewhere. */
 static ei_bool test_rng(ei_u8 *buf, ei_size_t len) {
+#ifdef _WIN32
+    ei_size_t i = 0;
+    while (i < len) {
+        unsigned int value = 0;
+        if (rand_s(&value) != 0) return EI_FALSE;
+        for (int b = 0; b < 4 && i < len; b++, i++) {
+            buf[i] = (ei_u8)(value >> (8 * b));
+        }
+    }
+    return EI_TRUE;
+#else
     FILE *f = fopen("/dev/urandom", "rb");
     if (!f) return EI_FALSE;
     size_t r = fread(buf, 1, len, f);
     fclose(f);
     return (r == len) ? EI_TRUE : EI_FALSE;
+#endif
 }
 
 /* ── Test 1: SHA-256 known-answer test ───────────────────────────────────── */
@@ -402,7 +417,7 @@ static void test_ecdh_full_protocol(void) {
     size_t sess_pkt_max = 16 + payload_len + 16;
     uint8_t *sess_pkt = malloc(sess_pkt_max);
     size_t   sess_pkt_len = sess_pkt_max;
-    uint32_t sess_seq = 1;
+    uint64_t sess_seq = 1;
 
     ei_bool ok_sess = ecdh_build_session_packet(
         agent_session_key, out_agent_id, sess_seq,
