@@ -50,14 +50,6 @@ pub struct ListenerInfo {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// `{ "Name": ... }` payload.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NameInfo {
-    /// The named object identifier.
-    #[serde(rename = "Name")]
-    pub name: String,
-}
-
 /// Listener mark payload.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListenerMarkInfo {
@@ -78,4 +70,39 @@ pub struct ListenerErrorInfo {
     /// Listener name.
     #[serde(rename = "Name")]
     pub name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// `ListenerInfo` 的扩展字段通过 `#[serde(flatten)]` 与命名字段并列落在顶层。
+    #[test]
+    fn listener_info_extra_fields_round_trip() {
+        let info = ListenerInfo {
+            name: Some("smb-pivot".to_owned()),
+            protocol: Some("Smb".to_owned()),
+            extra: BTreeMap::from([
+                ("CustomField".to_owned(), json!("custom_value")),
+                ("PipeName".to_owned(), json!("\\\\.\\pipe\\demon")),
+            ]),
+            ..ListenerInfo::default()
+        };
+
+        let value = serde_json::to_value(&info).expect("序列化");
+        assert_eq!(value["CustomField"], json!("custom_value"));
+        assert_eq!(value["PipeName"], json!("\\\\.\\pipe\\demon"));
+        assert_eq!(value["Name"], json!("smb-pivot"));
+        assert_eq!(value["Protocol"], json!("Smb"));
+        assert!(value.get("Status").is_none(), "None 字段必须省略");
+
+        let decoded: ListenerInfo = serde_json::from_value(value).expect("反序列化");
+        assert_eq!(decoded.name, Some("smb-pivot".to_owned()));
+        assert_eq!(decoded.protocol, Some("Smb".to_owned()));
+        assert_eq!(decoded.extra.get("CustomField"), Some(&json!("custom_value")));
+        assert!(!decoded.extra.contains_key("Name"));
+        assert!(!decoded.extra.contains_key("Protocol"));
+    }
 }

@@ -151,3 +151,105 @@ pub struct AgentUpdateInfo {
     #[serde(rename = "Marked")]
     pub marked: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    #[test]
+    fn agent_info_null_value_fields_round_trip() {
+        let info = AgentInfo {
+            name_id: "ABCD1234".to_owned(),
+            sleep_delay: Value::Null,
+            sleep_jitter: Value::Null,
+            kill_date: Value::Null,
+            working_hours: Value::Null,
+            ..AgentInfo::default()
+        };
+
+        let encoded = serde_json::to_value(&info).expect("序列化");
+        // 四个 Value::Null 字段必须原样出现在线上，空 Note 字段按旧协议省略。
+        assert_eq!(encoded["SleepDelay"], Value::Null);
+        assert_eq!(encoded["SleepJitter"], Value::Null);
+        assert_eq!(encoded["KillDate"], Value::Null);
+        assert_eq!(encoded["WorkingHours"], Value::Null);
+        assert!(encoded.get("Note").is_none(), "空 Note 必须省略");
+
+        let decoded: AgentInfo = serde_json::from_value(encoded).expect("反序列化");
+        assert_eq!(decoded, info);
+    }
+
+    #[test]
+    fn agent_info_minimal_fields_defaults_optional() {
+        let value = json!({
+            "Active": "",
+            "BackgroundCheck": false,
+            "DomainName": "",
+            "Elevated": false,
+            "InternalIP": "",
+            "ExternalIP": "",
+            "FirstCallIn": "",
+            "LastCallIn": "",
+            "Hostname": "",
+            "Listener": "",
+            "MagicValue": "",
+            "NameID": "",
+            "OSArch": "",
+            "OSBuild": "",
+            "OSVersion": "",
+            "Pivots": {},
+            "ProcessArch": "",
+            "ProcessName": "",
+            "ProcessPID": "",
+            "ProcessPPID": "",
+            "ProcessPath": "",
+            "Reason": "",
+            "SleepDelay": null,
+            "SleepJitter": null,
+            "KillDate": null,
+            "WorkingHours": null,
+            "TaskedOnce": false,
+            "Username": "",
+            "PivotParent": ""
+            // PortFwds、Note、SocksCli、SocksCliMtx、SocksSvr 故意缺失，走 serde 默认值。
+        });
+
+        let info: AgentInfo = serde_json::from_value(value).expect("反序列化");
+        assert_eq!(info.port_fwds, Vec::<String>::new());
+        assert_eq!(info.note, "");
+        assert_eq!(info.socks_cli, Vec::<String>::new());
+        assert_eq!(info.socks_cli_mtx, None);
+        assert_eq!(info.socks_svr, Vec::<String>::new());
+        assert_eq!(info.sleep_delay, Value::Null);
+        assert_eq!(info.kill_date, Value::Null);
+    }
+
+    #[test]
+    fn agent_info_empty_object_fails_deserialization() {
+        let error = serde_json::from_value::<AgentInfo>(json!({}))
+            .expect_err("空 Info 对象必须失败：AgentInfo 必填字段未提供默认值");
+        assert!(!error.to_string().is_empty());
+    }
+
+    #[test]
+    fn agent_response_info_none_command_line_skipped() {
+        let info = AgentResponseInfo {
+            demon_id: "DEAD0001".to_owned(),
+            command_id: "10".to_owned(),
+            output: "data".to_owned(),
+            command_line: None,
+            extra: BTreeMap::new(),
+        };
+
+        let encoded = serde_json::to_value(&info).expect("序列化");
+        let object = encoded.as_object().expect("必须是对象");
+        assert!(!object.contains_key("CommandLine"), "None 时必须省略 CommandLine");
+
+        let decoded: AgentResponseInfo = serde_json::from_value(encoded).expect("反序列化");
+        assert_eq!(decoded, info);
+    }
+}

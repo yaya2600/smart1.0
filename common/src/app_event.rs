@@ -1,9 +1,9 @@
 //! 进程内运行期事件模型。
 //!
-//! [`AppEvent`] 取代旧 `OperatorMessage` 线协议信封，内部只携带强类型 `info`
+//! [`AppEvent`] 取代旧的线协议消息信封，内部只携带强类型 `info`
 //! 载荷与最小来源元数据 [`EventMeta`]，不再保存 `EventCode`。前端仍然依赖旧
 //! Havoc JSON 形状（`{ Head: { Event, User, Time, OneTime }, Body: { SubEvent, Info } }`），
-//! 因此这里只为 [`AppEvent`] 实现一份与旧 `OperatorMessage` 逐字段等价的
+//! 因此这里只为 [`AppEvent`] 实现一份与旧线协议逐字段等价的
 //! `Serialize`，序列化时按事件变体还原事件族与子事件编码。
 
 use serde::{Serialize, Serializer};
@@ -342,193 +342,224 @@ mod tests {
 
     use super::{AppEvent, EventMeta, EventPayload};
     use crate::operator::{
-        AgentResponseInfo, AgentUpdateInfo, BuildPayloadMessageInfo, DatabaseStatusInfo, EventCode,
-        FlatInfo, ListenerErrorInfo, ListenerInfo, ListenerMarkInfo, Message, MessageHead,
-        NameInfo, OperatorMessage, TeamserverLogInfo,
+        AgentInfo, AgentResponseInfo, AgentTaskInfo, AgentUpdateInfo, BuildPayloadMessageInfo,
+        DatabaseStatusInfo, FlatInfo, ListenerErrorInfo, ListenerInfo, ListenerMarkInfo, NameInfo,
+        TeamserverLogInfo,
     };
 
-    /// 构造与旧 `OperatorMessage` 对等的旧信封头部，用于逐字段比对序列化结果。
-    fn legacy_head(event: EventCode, user: &str, time: &str, one_time: &str) -> MessageHead {
-        MessageHead {
-            event,
-            user: user.to_owned(),
-            timestamp: time.to_owned(),
-            one_time: one_time.to_owned(),
-        }
-    }
-
-    /// 把 `AppEvent` 与旧 `OperatorMessage` 的序列化结果逐字段比较。
-    fn assert_same_wire(new: &AppEvent, legacy: &OperatorMessage) {
-        let new_value = serde_json::to_value(new).expect("AppEvent 序列化必须成功");
-        let old_value = serde_json::to_value(legacy).expect("旧 OperatorMessage 序列化必须成功");
-        assert_eq!(new_value, old_value);
-    }
-
     #[test]
-    fn agent_events_serialize_identically_to_legacy_envelope() {
-        let update_info =
-            AgentUpdateInfo { agent_id: "00000001".to_owned(), marked: "Dead".to_owned() };
-        assert_same_wire(
-            &AppEvent::AgentUpdate(EventPayload::new(
-                EventMeta::teamserver("2026-03-09T18:46:00Z"),
-                update_info.clone(),
-            )),
-            &OperatorMessage::AgentUpdate(Message {
-                head: legacy_head(EventCode::Session, "teamserver", "2026-03-09T18:46:00Z", ""),
-                info: update_info,
-            }),
+    fn session_events_serialize_to_legacy_wire_shape() {
+        let update = AppEvent::AgentUpdate(EventPayload::new(
+            EventMeta::teamserver("2026-03-09T18:46:00Z"),
+            AgentUpdateInfo { agent_id: "00000001".to_owned(), marked: "Dead".to_owned() },
+        ));
+        assert_eq!(
+            serde_json::to_value(&update).expect("序列化"),
+            json!({
+                "Head": { "Event": 0x7, "User": "teamserver", "Time": "2026-03-09T18:46:00Z" },
+                "Body": { "SubEvent": 0x5, "Info": { "AgentID": "00000001", "Marked": "Dead" } }
+            })
         );
 
-        let response_info = AgentResponseInfo {
-            demon_id: "00000001".to_owned(),
-            command_id: "7".to_owned(),
-            output: "aGVsbG8=".to_owned(),
-            command_line: Some("whoami".to_owned()),
-            extra: BTreeMap::from([("TaskID".to_owned(), json!("T-1"))]),
-        };
-        assert_same_wire(
-            &AppEvent::AgentResponse(EventPayload::new(
-                EventMeta::teamserver("2026-03-09T18:46:01Z"),
-                response_info.clone(),
-            )),
-            &OperatorMessage::AgentResponse(Message {
-                head: legacy_head(EventCode::Session, "teamserver", "2026-03-09T18:46:01Z", ""),
-                info: response_info,
-            }),
+        let response = AppEvent::AgentResponse(EventPayload::new(
+            EventMeta::teamserver("2026-03-09T18:46:01Z"),
+            AgentResponseInfo {
+                demon_id: "00000001".to_owned(),
+                command_id: "7".to_owned(),
+                output: "aGVsbG8=".to_owned(),
+                command_line: Some("whoami".to_owned()),
+                extra: BTreeMap::from([("TaskID".to_owned(), json!("T-1"))]),
+            },
+        ));
+        assert_eq!(
+            serde_json::to_value(&response).expect("序列化"),
+            json!({
+                "Head": { "Event": 0x7, "User": "teamserver", "Time": "2026-03-09T18:46:01Z" },
+                "Body": {
+                    "SubEvent": 0x4,
+                    "Info": {
+                        "DemonID": "00000001",
+                        "CommandID": "7",
+                        "Output": "aGVsbG8=",
+                        "CommandLine": "whoami",
+                        "TaskID": "T-1"
+                    }
+                }
+            })
         );
 
-        let remove_info =
-            FlatInfo { fields: BTreeMap::from([("AgentID".to_owned(), json!("00000001"))]) };
-        assert_same_wire(
-            &AppEvent::AgentRemove(EventPayload::new(
-                EventMeta::new("operator", "2026-03-09T18:46:02Z"),
-                remove_info.clone(),
-            )),
-            &OperatorMessage::AgentRemove(Message {
-                head: legacy_head(EventCode::Session, "operator", "2026-03-09T18:46:02Z", ""),
-                info: remove_info,
-            }),
+        let remove = AppEvent::AgentRemove(EventPayload::new(
+            EventMeta::new("operator", "2026-03-09T18:46:02Z"),
+            FlatInfo { fields: BTreeMap::from([("AgentID".to_owned(), json!("00000001"))]) },
+        ));
+        assert_eq!(
+            serde_json::to_value(&remove).expect("序列化"),
+            json!({
+                "Head": { "Event": 0x7, "User": "operator", "Time": "2026-03-09T18:46:02Z" },
+                "Body": { "SubEvent": 0x2, "Info": { "AgentID": "00000001" } }
+            })
+        );
+
+        let task = AppEvent::AgentTask(EventPayload::new(
+            EventMeta::new("operator", "2026-03-09T18:46:03Z"),
+            AgentTaskInfo {
+                task_id: "T-1".to_owned(),
+                command_line: "whoami".to_owned(),
+                demon_id: "00000001".to_owned(),
+                command_id: "7".to_owned(),
+                ..AgentTaskInfo::default()
+            },
+        ));
+        assert_eq!(
+            serde_json::to_value(&task).expect("序列化"),
+            json!({
+                "Head": { "Event": 0x7, "User": "operator", "Time": "2026-03-09T18:46:03Z" },
+                "Body": {
+                    "SubEvent": 0x3,
+                    "Info": {
+                        "TaskID": "T-1",
+                        "CommandLine": "whoami",
+                        "DemonID": "00000001",
+                        "CommandID": "7"
+                    }
+                }
+            })
         );
     }
 
     #[test]
     fn agent_new_and_reregistered_keep_one_time_flag() {
-        let info =
-            crate::operator::AgentInfo { name_id: "11121314".to_owned(), ..Default::default() };
+        let info = AgentInfo { name_id: "11121314".to_owned(), ..Default::default() };
         let payload = || {
             EventPayload::new(
                 EventMeta::teamserver("2026-03-09T18:46:00Z").with_one_time(),
                 info.clone(),
             )
         };
-        let legacy = || {
-            OperatorMessage::AgentNew(Box::new(Message {
-                head: legacy_head(EventCode::Session, "teamserver", "2026-03-09T18:46:00Z", "true"),
-                info: info.clone(),
-            }))
-        };
-        let new_value =
-            serde_json::to_value(AppEvent::AgentNew(Box::new(payload()))).expect("serialize");
-        let old_value = serde_json::to_value(legacy()).expect("serialize");
-        assert_eq!(new_value, old_value);
-        assert_eq!(new_value["Head"]["OneTime"], json!("true"));
+
+        let new_event = AppEvent::AgentNew(Box::new(payload()));
+        let value = serde_json::to_value(&new_event).expect("序列化");
+        assert_eq!(
+            value["Head"],
+            json!({
+                "Event": 0x7,
+                "User": "teamserver",
+                "Time": "2026-03-09T18:46:00Z",
+                "OneTime": "true"
+            })
+        );
+        assert_eq!(value["Body"]["SubEvent"], json!(0x1));
+        assert_eq!(value["Body"]["Info"]["NameID"], json!("11121314"));
+        assert!(value["Body"]["Info"].get("Note").is_none(), "空的 Note 字段必须按旧协议省略");
 
         let reregistered = AppEvent::AgentReregistered(Box::new(payload()));
-        let value = serde_json::to_value(&reregistered).expect("serialize");
+        let value = serde_json::to_value(&reregistered).expect("序列化");
         assert_eq!(value["Head"]["Event"], json!(0x7));
         assert_eq!(value["Body"]["SubEvent"], json!(0x6));
         assert_eq!(value["Head"]["OneTime"], json!("true"));
     }
 
     #[test]
-    fn listener_and_payload_and_teamserver_events_match_legacy_wire() {
+    fn listener_events_serialize_to_legacy_wire_shape() {
         let listener = ListenerInfo {
             name: Some("http".to_owned()),
             protocol: Some("Http".to_owned()),
             ..Default::default()
         };
-        assert_same_wire(
-            &AppEvent::ListenerNew(EventPayload::new(
-                EventMeta::new("operator", ""),
-                listener.clone(),
-            )),
-            &OperatorMessage::ListenerNew(Message {
-                head: legacy_head(EventCode::Listener, "operator", "", ""),
-                info: listener,
-            }),
-        );
-        assert_same_wire(
-            &AppEvent::ListenerMark(EventPayload::new(
-                EventMeta::new("operator", ""),
-                ListenerMarkInfo { name: "http".to_owned(), mark: "Online".to_owned() },
-            )),
-            &OperatorMessage::ListenerMark(Message {
-                head: legacy_head(EventCode::Listener, "operator", "", ""),
-                info: ListenerMarkInfo { name: "http".to_owned(), mark: "Online".to_owned() },
-            }),
-        );
-        assert_same_wire(
-            &AppEvent::ListenerRemove(EventPayload::new(
-                EventMeta::new("operator", ""),
-                NameInfo { name: "http".to_owned() },
-            )),
-            &OperatorMessage::ListenerRemove(Message {
-                head: legacy_head(EventCode::Listener, "operator", "", ""),
-                info: NameInfo { name: "http".to_owned() },
-            }),
-        );
-        assert_same_wire(
-            &AppEvent::ListenerError(EventPayload::new(
-                EventMeta::new("operator", ""),
-                ListenerErrorInfo { error: "bind failed".to_owned(), name: "http".to_owned() },
-            )),
-            &OperatorMessage::ListenerError(Message {
-                head: legacy_head(EventCode::Listener, "operator", "", ""),
-                info: ListenerErrorInfo {
-                    error: "bind failed".to_owned(),
-                    name: "http".to_owned(),
-                },
-            }),
+        let new_event = AppEvent::ListenerNew(EventPayload::new(
+            EventMeta::new("operator", ""),
+            listener.clone(),
+        ));
+        // Time 为空串时沿用旧协议省略该字段。
+        assert_eq!(
+            serde_json::to_value(&new_event).expect("序列化"),
+            json!({
+                "Head": { "Event": 0x2, "User": "operator" },
+                "Body": { "SubEvent": 0x1, "Info": { "Name": "http", "Protocol": "Http" } }
+            })
         );
 
+        let edit =
+            AppEvent::ListenerEdit(EventPayload::new(EventMeta::new("operator", ""), listener));
+        assert_eq!(serde_json::to_value(&edit).expect("序列化")["Body"]["SubEvent"], json!(0x2));
+
+        let remove = AppEvent::ListenerRemove(EventPayload::new(
+            EventMeta::new("operator", ""),
+            NameInfo { name: "http".to_owned() },
+        ));
+        assert_eq!(
+            serde_json::to_value(&remove).expect("序列化"),
+            json!({
+                "Head": { "Event": 0x2, "User": "operator" },
+                "Body": { "SubEvent": 0x3, "Info": { "Name": "http" } }
+            })
+        );
+
+        let mark = AppEvent::ListenerMark(EventPayload::new(
+            EventMeta::new("operator", ""),
+            ListenerMarkInfo { name: "http".to_owned(), mark: "Online".to_owned() },
+        ));
+        assert_eq!(
+            serde_json::to_value(&mark).expect("序列化"),
+            json!({
+                "Head": { "Event": 0x2, "User": "operator" },
+                "Body": { "SubEvent": 0x4, "Info": { "Name": "http", "Mark": "Online" } }
+            })
+        );
+
+        let error = AppEvent::ListenerError(EventPayload::new(
+            EventMeta::new("operator", ""),
+            ListenerErrorInfo { error: "bind failed".to_owned(), name: "http".to_owned() },
+        ));
+        assert_eq!(
+            serde_json::to_value(&error).expect("序列化"),
+            json!({
+                "Head": { "Event": 0x2, "User": "operator" },
+                "Body": { "SubEvent": 0x5, "Info": { "Error": "bind failed", "Name": "http" } }
+            })
+        );
+    }
+
+    #[test]
+    fn payload_log_and_credentials_events_serialize_to_legacy_wire_shape() {
         let build = BuildPayloadMessageInfo {
             message_type: "done".to_owned(),
             message: "job-1".to_owned(),
         };
-        assert_same_wire(
-            &AppEvent::BuildPayloadMessage(EventPayload::new(
-                EventMeta::new("payload", "1700000000"),
-                build.clone(),
-            )),
-            &OperatorMessage::BuildPayloadMessage(Message {
-                head: legacy_head(EventCode::Gate, "payload", "1700000000", ""),
-                info: build,
-            }),
+        let build_event = AppEvent::BuildPayloadMessage(EventPayload::new(
+            EventMeta::new("payload", "1700000000"),
+            build,
+        ));
+        assert_eq!(
+            serde_json::to_value(&build_event).expect("序列化"),
+            json!({
+                "Head": { "Event": 0x5, "User": "payload", "Time": "1700000000" },
+                "Body": { "SubEvent": 0x2, "Info": { "MessageType": "done", "Message": "job-1" } }
+            })
         );
 
-        let log = TeamserverLogInfo { text: "started".to_owned() };
-        assert_same_wire(
-            &AppEvent::TeamserverLog(EventPayload::new(
-                EventMeta::new("teamserver", "12345"),
-                log.clone(),
-            )),
-            &OperatorMessage::TeamserverLog(Message {
-                head: legacy_head(EventCode::Teamserver, "teamserver", "12345", ""),
-                info: log,
-            }),
+        let log = AppEvent::TeamserverLog(EventPayload::new(
+            EventMeta::new("teamserver", "12345"),
+            TeamserverLogInfo { text: "started".to_owned() },
+        ));
+        assert_eq!(
+            serde_json::to_value(&log).expect("序列化"),
+            json!({
+                "Head": { "Event": 0x10, "User": "teamserver", "Time": "12345" },
+                "Body": { "SubEvent": 0x1, "Info": { "Text": "started" } }
+            })
         );
 
-        let credentials =
-            FlatInfo { fields: BTreeMap::from([("Username".to_owned(), json!("neo"))]) };
-        assert_same_wire(
-            &AppEvent::CredentialsAdd(EventPayload::new(
-                EventMeta::teamserver("1700000000"),
-                credentials.clone(),
-            )),
-            &OperatorMessage::CredentialsAdd(Message {
-                head: legacy_head(EventCode::Credentials, "teamserver", "1700000000", ""),
-                info: credentials,
-            }),
+        let credentials = AppEvent::CredentialsAdd(EventPayload::new(
+            EventMeta::teamserver("1700000000"),
+            FlatInfo { fields: BTreeMap::from([("Username".to_owned(), json!("neo"))]) },
+        ));
+        assert_eq!(
+            serde_json::to_value(&credentials).expect("序列化"),
+            json!({
+                "Head": { "Event": 0x3, "User": "teamserver", "Time": "1700000000" },
+                "Body": { "SubEvent": 0x1, "Info": { "Username": "neo" } }
+            })
         );
     }
 
@@ -538,14 +569,16 @@ mod tests {
             message: "database connectivity restored".to_owned(),
             consecutive_failures: 0,
         };
-        let value =
-            serde_json::to_value(AppEvent::DatabaseRecovered(EventPayload::plain(status.clone())))
-                .expect("serialize");
+        let value = serde_json::to_value(AppEvent::DatabaseRecovered(EventPayload::plain(status)))
+            .expect("序列化");
         assert_eq!(
             value,
             json!({
                 "Head": { "Event": 0x10 },
-                "Body": { "SubEvent": 0x4, "Info": { "Message": "database connectivity restored", "ConsecutiveFailures": 0 } }
+                "Body": {
+                    "SubEvent": 0x4,
+                    "Info": { "Message": "database connectivity restored", "ConsecutiveFailures": 0 }
+                }
             })
         );
 
@@ -553,9 +586,16 @@ mod tests {
             message: "failed".to_owned(),
             consecutive_failures: 3,
         }));
-        let value = serde_json::to_value(&degraded).expect("serialize");
-        assert_eq!(value["Head"]["Event"], json!(0x10));
-        assert_eq!(value["Body"]["SubEvent"], json!(0x3));
+        assert_eq!(
+            serde_json::to_value(&degraded).expect("序列化"),
+            json!({
+                "Head": { "Event": 0x10 },
+                "Body": {
+                    "SubEvent": 0x3,
+                    "Info": { "Message": "failed", "ConsecutiveFailures": 3 }
+                }
+            })
+        );
     }
 
     #[test]
