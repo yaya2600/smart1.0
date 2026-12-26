@@ -5,12 +5,9 @@
 //! 判断一个数据报是不是 KCP、把微秒换算成 KCP 需要的毫秒、给 KCP 提供一条
 //! 进程级单调时间轴。会话状态、socket 收发都不在这里。
 //!
-//! 判别不能只看首字节：屏幕 lane 的关键帧请求（`IdrRequest`）首字节同样是
-//! `0x02`，只看首字节会把屏幕控制包吞进 KCP 分支。因此这里要求「首字节是
-//! KCP 标识」**且**「剩余字节能解出一个合法 KCP 段头」。合法屏幕包挡在
-//! 这道门外的原因有两个：18 字节头减掉标识只剩 17 字节，不足 24 字节段头；
-//! 即使凑够长度，段头命令字位置正好落在屏幕头的 `reserved` 低字节上
-//! （发送端恒写 0），命令字不在 81..=84 里。
+//! Native Wire v3 的 KCP 载荷已整体加密，分流只按单字节通道标识判断；
+//! 该标识取 `0x04`，与屏幕数据报类型（`0x00..=0x03`）互不重叠。段头是否
+//! 合法、认证是否通过交给 `KcpSession::on_datagram` 处理。
 //!
 //! 与 core 侧 `screen_udp_kcp_lane.rs` 的差别只有一处：[`elapsed_ms`]。
 //! core 的屏幕循环自带 `ScreenClock`，KCP 时间可以从它换算；agent 侧还有
@@ -23,8 +20,7 @@
 //! 一次屏幕 lane 包（保活即可），文件传输才有归宿。这是接入顺序问题，
 //! 不是协议错误，记录在 PLAN 的「已知限制」里。
 
-use red_cell_common::transport::kcp::{KCP_SEGMENT_HEADER_LEN, KcpSegment};
-use red_cell_common::transport::{TRANSPORT_LANE_KCP, TRANSPORT_LANE_TAG_LEN};
+use red_cell_common::transport::TRANSPORT_LANE_KCP;
 
 /// 进程级 KCP 时间轴原点。
 ///
@@ -41,16 +37,6 @@ pub(crate) fn try_take_kcp(datagram: &[u8]) -> Option<&[u8]> {
     if datagram.first().copied() != Some(TRANSPORT_LANE_KCP) {
         return None;
     }
-    if datagram.len() < TRANSPORT_LANE_TAG_LEN {
-        return None;
-    }
-    let body = &datagram[TRANSPORT_LANE_TAG_LEN..];
-    if body.len() < KCP_SEGMENT_HEADER_LEN {
-        return None;
-    }
-    // 解码成功才算 KCP：屏幕 IdrRequest 也以 0x02 开头，但在上面两条判断
-    // （长度不足 / 命令字为 0）处已被挡住，不会误吞屏幕控制包。
-    KcpSegment::decode(body).ok()?;
     Some(datagram)
 }
 
@@ -76,65 +62,24 @@ pub(crate) fn elapsed_ms() -> u32 {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use red_cell_common::transport::kcp::KcpCommand;
+    use red_cell_common::transport::TRANSPORT_LANE_KCP;
 
-    /// 段头里的连接号；测试只关心收发两侧一致，不关心它怎么派生。
-    const CONV: u32 = 0x0A0B_0C0D;
-
-    /// 组一个完整数据报：通道标识 + 段头 + 载荷。
-    fn kcp_datagram(cmd: KcpCommand, payload: &[u8]) -> Vec<u8> {
-        let mut bytes = vec![TRANSPORT_LANE_KCP];
-        let segment = KcpSegment { conv: CONV, cmd, frg: 0, wnd: 128, ts: 0, sn: 0, una: 0 };
-        segment.encode(payload, &mut bytes).unwrap();
-        bytes
-    }
-
-    /// 合法 KCP 段必须被认出来，且返回的是含通道标识的整包。
+    /// 带 KCP 通道标识的数据报必须命中并原样返回。
     #[test]
-    fn push_segment_is_recognised_as_kcp() {
-        let datagram = kcp_datagram(KcpCommand::Push, b"hello");
-        let taken = try_take_kcp(&datagram).expect("合法 KCP 段必须命中");
+    fn kcp_tagged_datagram_is_recognised() {
+        let datagram = vec![TRANSPORT_LANE_KCP; 64];
+        let taken = try_take_kcp(&datagram).expect("带 KCP 标识的数据报必须命中");
         assert_eq!(taken, datagram.as_slice(), "必须返回整包，不能剥掉通道标识");
     }
 
-    /// 屏幕 lane 的数据包首字节是 0，不能进 KCP 分支。
+    /// 四种屏幕数据报类型都不能被 KCP 分流吞掉。
     #[test]
-    fn screen_data_datagram_is_not_kcp() {
-        let mut datagram = vec![0u8; 64];
-        datagram[0] = 0;
-        assert!(try_take_kcp(&datagram).is_none());
-    }
-
-    /// 屏幕 IdrRequest 同样是 0x02 开头，必须留在屏幕 lane。
-    #[test]
-    fn screen_idr_request_is_not_kcp() {
-        let mut datagram = vec![0u8; 18];
-        datagram[0] = 2;
-        assert!(try_take_kcp(&datagram).is_none(), "18 字节 IdrRequest 不得被 KCP 吞掉");
-    }
-
-    /// 首字节对、但不够一个段头，按屏幕包处理。
-    #[test]
-    fn short_kcp_tagged_datagram_is_rejected() {
-        let datagram = vec![TRANSPORT_LANE_KCP; 1 + KCP_SEGMENT_HEADER_LEN - 1];
-        assert!(try_take_kcp(&datagram).is_none());
-    }
-
-    /// 首字节对、长度够，但命令字非法（这里是 0），仍按屏幕包处理。
-    #[test]
-    fn unknown_command_is_rejected() {
-        let mut datagram = vec![0u8; 1 + KCP_SEGMENT_HEADER_LEN];
-        datagram[0] = TRANSPORT_LANE_KCP;
-        assert!(try_take_kcp(&datagram).is_none());
-    }
-
-    /// 声明的载荷长度超过实际字节数，解码失败，不算 KCP。
-    #[test]
-    fn truncated_payload_is_rejected() {
-        let mut datagram = kcp_datagram(KcpCommand::Push, b"ok");
-        // 段头从下标 1 开始；载荷长度字段在段头偏移 20，即整包 21..25。
-        datagram[21..25].copy_from_slice(&200u32.to_le_bytes());
-        assert!(try_take_kcp(&datagram).is_none());
+    fn screen_datagram_types_are_not_kcp() {
+        for screen_type in 0u8..=3 {
+            let mut datagram = vec![0u8; 64];
+            datagram[0] = screen_type;
+            assert!(try_take_kcp(&datagram).is_none(), "屏幕类型 {screen_type} 不得被 KCP 吞掉");
+        }
     }
 
     /// 微秒转毫秒：截断小数部分，超上限饱和。

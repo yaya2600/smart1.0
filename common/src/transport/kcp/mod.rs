@@ -1,8 +1,9 @@
 //! KCP 可靠传输的纯状态机实现。
 //!
-//! KCP 只解决「可靠 + 有序 + 重传」，不做加密与握手：握手沿用 Demon 现有
-//! ECDH / INIT 流程，加密沿用会话密钥。本模块先落地段头编解码与参数表，
-//! ARQ 引擎（发送 / 接收队列、超时重传、单拍推进）随后按子模块接入。
+//! KCP 只解决「可靠 + 有序 + 重传」；握手沿用 ECDH / INIT 流程，线上载荷
+//! 由 [`KcpSession`] 用会话密钥派生的 AES-256-GCM 密钥封装（Native Wire v3）。
+//! 本模块先落地段头编解码与参数表，ARQ 引擎（发送 / 接收队列、超时重传、
+//! 单拍推进）随后按子模块接入。
 //!
 //! 参数取 PLAN 11.55 的起步值：tick 10 ms，窗口 128。KCP 自身不控带宽，
 //! 丢包时会持续重传，因此调用方必须每 tick 设发送上限，否则会把同一
@@ -17,6 +18,8 @@ mod arq_recv;
 mod arq_window;
 // 会话装配层：把发送侧与接收侧拼成能直接读写 UDP 数据报的门面。
 pub mod segment;
+// KCP 数据报的 AES-256-GCM 封装（Native Wire v3）。
+mod secure;
 mod session;
 
 pub use arq::{
@@ -26,6 +29,7 @@ pub use arq::{
 pub use arq_flush::{KCP_MAX_SEGMENTS_PER_TICK, KCP_RTO_BACKOFF_MULT, KcpOutbound};
 pub use arq_recv::{KcpRecvBuffer, KcpRecvEntry, KcpRecvOutcome};
 pub use arq_window::KCP_WND_PROBE_INTERVAL_MS;
+pub(crate) use secure::KcpCrypto;
 pub use segment::{KCP_SEGMENT_HEADER_LEN, KcpCommand, KcpSegment, KcpSegmentError};
 pub use session::KcpSession;
 
@@ -48,11 +52,21 @@ mod tests;
 /// PPPoE（1492）与隧道封装的路径 MTU 陷阱。这个 MTU 含通道标识与段头。
 pub const KCP_MTU_BYTES: usize = 1200;
 
+/// AES-256-GCM nonce 长度，单位字节。
+pub const KCP_NONCE_LEN: usize = 12;
+
+/// AES-256-GCM 认证标签长度，单位字节。
+pub const KCP_AUTH_TAG_LEN: usize = 16;
+
+/// 单条 KCP 数据报的加密封装开销（nonce + tag），单位字节。
+pub const KCP_CRYPTO_OVERHEAD: usize = KCP_NONCE_LEN + KCP_AUTH_TAG_LEN;
+
 /// 单段能携带的最大用户数据，单位字节。
 ///
-/// 由 MTU 减掉通道标识和段头得到：1200 - 1 - 24 = 1175。
+/// 由 MTU 减掉通道标识、段头与 AEAD 封装开销得到：
+/// 1200 - 1 - 24 - 12 - 16 = 1147。加密后整条数据报仍不超过 [`KCP_MTU_BYTES`]。
 pub const KCP_MSS_BYTES: usize =
-    KCP_MTU_BYTES - super::TRANSPORT_LANE_TAG_LEN - KCP_SEGMENT_HEADER_LEN;
+    KCP_MTU_BYTES - super::TRANSPORT_LANE_TAG_LEN - KCP_SEGMENT_HEADER_LEN - KCP_CRYPTO_OVERHEAD;
 
 /// 默认发送窗口，单位段。
 pub const KCP_SND_WND: u16 = 128;

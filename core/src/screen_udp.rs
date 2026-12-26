@@ -430,7 +430,7 @@ mod tests {
     use red_cell_common::screen::transport::poll_cycle;
     use red_cell_common::screen::udp_header::{ScreenUdpDatagramType, ScreenUdpHeader};
     use red_cell_common::transport::TRANSPORT_LANE_KCP;
-    use red_cell_common::transport::kcp::{KCP_RCV_WND, KcpCommand, KcpSegment, derive_conv};
+    use red_cell_common::transport::kcp::{KcpSession, derive_conv};
     use tokio::sync::mpsc;
 
     /// 测试 agent 编号，取一个不会和「表满」测试里的 1..=256 撞上的值。
@@ -875,23 +875,13 @@ mod tests {
         assert_eq!(entry.idr_backoff_until_us, 0, "操作员请求后应解除自动退避");
     }
 
-    /// 组一个带通道标识的 KCP 数据报。
+    /// 用真实客户端会话组一条加密 KCP Push 数据报。
     ///
-    /// conv 必须与 `KcpSession::from_session_id(&TEST_KEY)` 派生出的值一致，
-    /// 否则会话把它当别的连接静默丢掉，测试会误判成「没接线」。
-    fn kcp_datagram(cmd: KcpCommand, sn: u32, payload: &[u8]) -> Vec<u8> {
-        let mut bytes = vec![TRANSPORT_LANE_KCP];
-        let segment = KcpSegment {
-            conv: derive_conv(&TEST_KEY),
-            cmd,
-            frg: 0,
-            wnd: KCP_RCV_WND,
-            ts: 0,
-            sn,
-            una: 0,
-        };
-        segment.encode(payload, &mut bytes).unwrap();
-        bytes
+    /// 会话密钥与服务器条目一致，客户端会话会派生相同的 conv 与 AEAD 密钥。
+    fn kcp_datagram(payload: &[u8]) -> Vec<u8> {
+        let mut client = KcpSession::from_session_id(&TEST_KEY);
+        assert_eq!(client.send(payload, 0), payload.len());
+        client.tick(0).into_iter().next().expect("入队消息必须产出数据报")
     }
 
     /// 屏幕 lane 注册过的 peer 发来 KCP 段：按 peer 建会话、回 ACK，并续命。
@@ -907,7 +897,7 @@ mod tests {
         assert!(entries.contains_key(&AGENT_ID));
 
         let later = T0_US + 5_000;
-        let datagram = kcp_datagram(KcpCommand::Push, 0, b"file-chunk");
+        let datagram = kcp_datagram(b"file-chunk");
         handle_datagram(&mut entries, &keys, &hub, None, &datagram, peer(), later).await;
 
         let entry = entries.get_mut(&AGENT_ID).unwrap();
@@ -930,7 +920,7 @@ mod tests {
         let hub = FrameSink::new();
         let keys = keys_for(AGENT_ID, &TEST_KEY);
         let mut entries = HashMap::new();
-        let datagram = kcp_datagram(KcpCommand::Push, 0, b"orphan");
+        let datagram = kcp_datagram(b"orphan");
         handle_datagram(&mut entries, &keys, &hub, None, &datagram, peer(), T0_US).await;
         assert!(entries.is_empty(), "未知 peer 的 KCP 段不得凭空建表项");
     }
@@ -972,7 +962,7 @@ mod tests {
         entry.session_key.clear();
         entries.insert(AGENT_ID, entry);
 
-        let datagram = kcp_datagram(KcpCommand::Push, 0, b"no-key");
+        let datagram = kcp_datagram(b"no-key");
         handle_datagram(&mut entries, &keys, &hub, None, &datagram, peer(), T0_US + 1_000).await;
 
         let entry = entries.get(&AGENT_ID).unwrap();
@@ -988,7 +978,7 @@ mod tests {
         let mut entries = HashMap::new();
         entries.insert(AGENT_ID, new_entry(AGENT_ID, T0_US));
 
-        let datagram = kcp_datagram(KcpCommand::Push, 0, b"cached-key");
+        let datagram = kcp_datagram(b"cached-key");
         handle_datagram(&mut entries, &keys, &hub, None, &datagram, peer(), T0_US + 1_000).await;
 
         let entry = entries.get(&AGENT_ID).unwrap();
@@ -1083,25 +1073,16 @@ mod tests {
         let mut entries = HashMap::new();
         entries.insert(AGENT_ID, new_entry(AGENT_ID, T0_US));
 
-        let conv = derive_conv(&TEST_KEY).wrapping_add(1);
-        assert_ne!(conv, derive_conv(&TEST_KEY));
-        let mut datagram = vec![TRANSPORT_LANE_KCP];
-        let segment = KcpSegment {
-            conv,
-            cmd: KcpCommand::Push,
-            frg: 0,
-            wnd: KCP_RCV_WND,
-            ts: 0,
-            sn: 0,
-            una: 0,
-        };
-        segment.encode(b"wrong-conv", &mut datagram).unwrap();
+        let wrong_key = [0x99u8; 32];
+        let mut client = KcpSession::from_session_id(&wrong_key);
+        assert_eq!(client.send(b"wrong-conv", 0), 10);
+        let datagram = client.tick(0).into_iter().next().expect("应产出数据报");
 
         handle_datagram(&mut entries, &keys, &hub, None, &datagram, peer(), T0_US).await;
 
         let entry = entries.get(&AGENT_ID).unwrap();
-        assert!(entry.kcp.is_some(), "段头合法时会先建会话，conv 由会话自己比对");
-        assert!(entry.kcp_outbox.is_empty(), "conv 不匹配的段不得回 ACK");
+        assert!(entry.kcp.is_some(), "带 KCP 标识的数据报会先建会话");
+        assert!(entry.kcp_outbox.is_empty(), "密钥不匹配的段不得回 ACK");
     }
 
     /// 空闲回收时 KCP 会话跟着条目一起释放。

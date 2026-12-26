@@ -5,9 +5,10 @@
 //! 或接收侧；一个 tick 出去时先同步本端窗口，再把发送侧的待发段编码成带通道
 //! 标识的完整数据报。
 //!
-//! 数据报格式与 mux 对齐：[`TRANSPORT_LANE_KCP`] 一字节 + 段头 + 载荷，总长不超
-//! [`super::KCP_MTU_BYTES`]。因此 [`KcpSession`] 的输入输出都是「可以直接交给
-//! socket」的字节，调用方不需要再拼标识。
+//! 数据报格式与 mux 对齐：[`TRANSPORT_LANE_KCP`] 一字节 + 加密封装（nonce +
+//! 密文段 + 16 字节标签），总长不超 [`super::KCP_MTU_BYTES`]。生产路径通过
+//! [`KcpSession::from_session_id`] 构造，自动用会话密钥派生 AES-256-GCM 密钥；
+//! 只有单元测试会走 [`KcpSession::new_plaintext`] 的明文路径。
 //!
 //! 这里仍然不碰 socket、不读系统时钟：时间戳由调用方传入，单测可以把一整个
 //! 往返压进几微秒。
@@ -17,7 +18,7 @@ use super::arq::KcpSender;
 use super::arq_flush::KcpOutbound;
 use super::arq_recv::{KcpRecvBuffer, KcpRecvOutcome};
 use super::segment::{KCP_SEGMENT_HEADER_LEN, KcpCommand, KcpSegment};
-use super::{KCP_RCV_WND, derive_conv};
+use super::{KCP_RCV_WND, KcpCrypto, derive_conv};
 
 /// 一条 KCP 连接的收发状态。
 pub struct KcpSession {
@@ -31,21 +32,50 @@ pub struct KcpSession {
     /// [`KcpCommand::WindowSize`]；它不是本端当前真实容量（真实值看
     /// [`KcpRecvBuffer::recv_wnd`]）。
     pub advertised_rcv_wnd: u16,
+    /// 数据面 AEAD 密钥；`None` 仅用于单测的明文会话。
+    crypto: Option<KcpCrypto>,
 }
 
 impl KcpSession {
-    /// 按连接号新建会话，收发两侧都必须用同一个 conv。
-    pub fn new(conv: u32) -> Self {
+    /// 按连接号新建明文会话；仅供本模块单元测试使用。
+    pub(crate) fn new_plaintext(conv: u32) -> Self {
         Self {
             sender: KcpSender::new(conv),
             receiver: KcpRecvBuffer::new(conv),
             advertised_rcv_wnd: KCP_RCV_WND,
+            crypto: None,
         }
     }
 
-    /// 按会话标识新建：conv 走 [`derive_conv`]，与握手侧派生出同一个值。
+    /// 按会话标识新建加密会话：conv 走 [`derive_conv`]，数据面密钥由同一
+    /// 会话标识经 HKDF-SHA256 派生，收发两侧传入同一会话密钥即可互通。
     pub fn from_session_id(session_id: &[u8]) -> Self {
-        Self::new(derive_conv(session_id))
+        Self {
+            sender: KcpSender::new(derive_conv(session_id)),
+            receiver: KcpRecvBuffer::new(derive_conv(session_id)),
+            advertised_rcv_wnd: KCP_RCV_WND,
+            crypto: Some(KcpCrypto::derive(session_id)),
+        }
+    }
+
+    /// 把一段已编码的 KCP 段封装成可直接发送的数据报。
+    fn wrap_body(&self, body: Vec<u8>) -> Option<Vec<u8>> {
+        match &self.crypto {
+            Some(crypto) => crypto.seal(&body),
+            None => {
+                let mut datagram = Vec::with_capacity(TRANSPORT_LANE_TAG_LEN + body.len());
+                datagram.push(TRANSPORT_LANE_KCP);
+                datagram.extend_from_slice(&body);
+                Some(datagram)
+            }
+        }
+    }
+
+    /// 编码一个段并按当前会话模式封装成数据报；载荷超限或 RNG 失败返回 `None`。
+    fn encode_datagram(&self, segment: &KcpSegment, payload: &[u8]) -> Option<Vec<u8>> {
+        let mut body = Vec::with_capacity(KCP_SEGMENT_HEADER_LEN + payload.len());
+        segment.encode(payload, &mut body).ok()?;
+        self.wrap_body(body)
     }
 
     /// 连接号，日志与抓包对拍时用。
@@ -96,7 +126,7 @@ impl KcpSession {
                 sn: 0,
                 una: 0,
             };
-            if let Some(bytes) = encode_segment(&size, &[]) {
+            if let Some(bytes) = self.encode_datagram(&size, &[]) {
                 datagrams.push(bytes);
                 announced = true;
             }
@@ -105,7 +135,11 @@ impl KcpSession {
             // Push 段头或刚补的窗口通告都把 `current` 带出去了，记账同步。
             self.advertised_rcv_wnd = current;
         }
-        datagrams.extend(outbound.iter().filter_map(encode_outbound));
+        datagrams.extend(
+            outbound
+                .iter()
+                .filter_map(|outbound| self.encode_datagram(&outbound.segment, &outbound.payload)),
+        );
         datagrams
     }
 
@@ -134,7 +168,18 @@ impl KcpSession {
             return replies;
         }
 
-        let mut rest = &datagram[TRANSPORT_LANE_TAG_LEN..];
+        // 加密会话先认证解密；失败时静默丢弃，不产生任何回包。
+        let opened = match &self.crypto {
+            Some(crypto) => match crypto.open(datagram) {
+                Some(body) => Some(body),
+                None => return replies,
+            },
+            None => None,
+        };
+        let mut rest: &[u8] = match &opened {
+            Some(body) => body.as_slice(),
+            None => &datagram[TRANSPORT_LANE_TAG_LEN..],
+        };
         let mut need_ack = false;
         let mut need_window_size = false;
 
@@ -178,7 +223,7 @@ impl KcpSession {
 
         if need_ack {
             let ack = self.receiver.build_ack(self.sender.snd_una, now_ms);
-            if let Some(bytes) = encode_segment(&ack, &[]) {
+            if let Some(bytes) = self.encode_datagram(&ack, &[]) {
                 // ACK 段头带着本次通告的窗口，记账后 tick 不必再补一条。
                 self.advertised_rcv_wnd = ack.wnd;
                 replies.push(bytes);
@@ -196,7 +241,7 @@ impl KcpSession {
                 sn: 0,
                 una: 0,
             };
-            if let Some(bytes) = encode_segment(&size, &[]) {
+            if let Some(bytes) = self.encode_datagram(&size, &[]) {
                 self.advertised_rcv_wnd = wnd;
                 replies.push(bytes);
             }
@@ -213,18 +258,4 @@ impl KcpSession {
     pub fn available_window(&self) -> usize {
         self.sender.available_window()
     }
-}
-
-/// 把一个待发段编码成完整数据报：通道标识 + 段头 + 载荷。
-fn encode_outbound(outbound: &KcpOutbound) -> Option<Vec<u8>> {
-    encode_segment(&outbound.segment, &outbound.payload)
-}
-
-/// 编码单个段；载荷超过 MSS 时返回 `None`（正常路径不可能触发）。
-fn encode_segment(segment: &KcpSegment, payload: &[u8]) -> Option<Vec<u8>> {
-    let mut bytes =
-        Vec::with_capacity(TRANSPORT_LANE_TAG_LEN + KCP_SEGMENT_HEADER_LEN + payload.len());
-    bytes.push(TRANSPORT_LANE_KCP);
-    segment.encode(payload, &mut bytes).ok()?;
-    Some(bytes)
 }

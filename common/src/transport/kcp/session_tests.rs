@@ -28,7 +28,7 @@ fn header_only(segment: &KcpSegment) -> Vec<u8> {
 
 #[test]
 fn send_splits_into_mss_chunks_and_tags_each_datagram() {
-    let mut session = KcpSession::new(7);
+    let mut session = KcpSession::new_plaintext(7);
     let data = sample_bytes(2 * KCP_MSS_BYTES + 17);
 
     assert_eq!(session.send(&data, 0), data.len());
@@ -53,7 +53,7 @@ fn send_splits_into_mss_chunks_and_tags_each_datagram() {
 
 #[test]
 fn send_rejects_whole_message_when_window_cannot_hold_it() {
-    let mut session = KcpSession::new(1);
+    let mut session = KcpSession::new_plaintext(1);
     let oversized = vec![0u8; KCP_MSS_BYTES * 130];
 
     let accepted = session.send(&oversized, 0);
@@ -64,7 +64,7 @@ fn send_rejects_whole_message_when_window_cannot_hold_it() {
 
 #[test]
 fn send_accepts_message_that_exactly_fills_window() {
-    let mut session = KcpSession::new(1);
+    let mut session = KcpSession::new_plaintext(1);
     let exact = vec![0u8; KCP_MSS_BYTES * 128];
 
     assert_eq!(session.send(&exact, 0), exact.len(), "恰好填满窗口时必须整条接收");
@@ -74,8 +74,8 @@ fn send_accepts_message_that_exactly_fills_window() {
 
 #[test]
 fn roundtrip_reassembles_message_and_ack_unblocks_sender() {
-    let mut sender = KcpSession::new(42);
-    let mut receiver = KcpSession::new(42);
+    let mut sender = KcpSession::new_plaintext(42);
+    let mut receiver = KcpSession::new_plaintext(42);
     let data = sample_bytes(2 * KCP_MSS_BYTES + 17);
 
     sender.send(&data, 0);
@@ -96,8 +96,8 @@ fn roundtrip_reassembles_message_and_ack_unblocks_sender() {
 
 #[test]
 fn wrong_lane_tag_is_dropped_without_state_change() {
-    let mut sender = KcpSession::new(9);
-    let mut receiver = KcpSession::new(9);
+    let mut sender = KcpSession::new_plaintext(9);
+    let mut receiver = KcpSession::new_plaintext(9);
     sender.send(&sample_bytes(KCP_MSS_BYTES), 0);
     let mut datagram = sender.tick(0).remove(0);
 
@@ -108,8 +108,8 @@ fn wrong_lane_tag_is_dropped_without_state_change() {
 
 #[test]
 fn wrong_conv_is_dropped() {
-    let mut sender = KcpSession::new(1);
-    let mut receiver = KcpSession::new(2);
+    let mut sender = KcpSession::new_plaintext(1);
+    let mut receiver = KcpSession::new_plaintext(2);
     sender.send(&sample_bytes(KCP_MSS_BYTES), 0);
 
     let datagram = sender.tick(0).remove(0);
@@ -119,7 +119,7 @@ fn wrong_conv_is_dropped() {
 
 #[test]
 fn malformed_datagrams_are_dropped_without_panic() {
-    let mut session = KcpSession::new(3);
+    let mut session = KcpSession::new_plaintext(3);
 
     // 只有标识；标识 + 半个段头；段头完整但命令字未定义。
     assert!(session.on_datagram(&[TRANSPORT_LANE_KCP], 0).is_empty());
@@ -140,8 +140,8 @@ fn malformed_datagrams_are_dropped_without_panic() {
 
 #[test]
 fn single_push_yields_ack_carrying_current_window() {
-    let mut sender = KcpSession::new(5);
-    let mut receiver = KcpSession::new(5);
+    let mut sender = KcpSession::new_plaintext(5);
+    let mut receiver = KcpSession::new_plaintext(5);
     sender.send(&sample_bytes(KCP_MSS_BYTES), 0);
 
     let replies = receiver.on_datagram(&sender.tick(0).remove(0), 7);
@@ -156,8 +156,8 @@ fn single_push_yields_ack_carrying_current_window() {
 
 #[test]
 fn batched_pushes_return_one_ack_for_last_contiguous_segment() {
-    let mut sender = KcpSession::new(11);
-    let mut receiver = KcpSession::new(11);
+    let mut sender = KcpSession::new_plaintext(11);
+    let mut receiver = KcpSession::new_plaintext(11);
     sender.send(&vec![0u8; 3 * KCP_MSS_BYTES], 0);
 
     let datagrams = sender.tick(0);
@@ -176,8 +176,8 @@ fn batched_pushes_return_one_ack_for_last_contiguous_segment() {
 
 #[test]
 fn window_ask_is_answered_with_window_size() {
-    let mut sender = KcpSession::new(13);
-    let mut receiver = KcpSession::new(13);
+    let mut sender = KcpSession::new_plaintext(13);
+    let mut receiver = KcpSession::new_plaintext(13);
     sender.send(&vec![0u8; 3 * KCP_MSS_BYTES], 0);
     for datagram in sender.tick(0) {
         receiver.on_datagram(&datagram, 1);
@@ -196,8 +196,8 @@ fn window_ask_is_answered_with_window_size() {
 
 #[test]
 fn tick_syncs_local_receive_window_from_buffer() {
-    let mut sender = KcpSession::new(17);
-    let mut receiver = KcpSession::new(17);
+    let mut sender = KcpSession::new_plaintext(17);
+    let mut receiver = KcpSession::new_plaintext(17);
     sender.send(&vec![0u8; 5 * KCP_MSS_BYTES], 0);
     for datagram in sender.tick(0) {
         receiver.on_datagram(&datagram, 1);
@@ -210,8 +210,8 @@ fn tick_syncs_local_receive_window_from_buffer() {
 
 #[test]
 fn recv_refreshes_window_after_message_is_taken() {
-    let mut sender = KcpSession::new(19);
-    let mut receiver = KcpSession::new(19);
+    let mut sender = KcpSession::new_plaintext(19);
+    let mut receiver = KcpSession::new_plaintext(19);
     let data = vec![0u8; 2 * KCP_MSS_BYTES];
     sender.send(&data, 0);
     for datagram in sender.tick(0) {
@@ -226,8 +226,8 @@ fn recv_refreshes_window_after_message_is_taken() {
 
 #[test]
 fn full_receive_buffer_advertises_zero_window() {
-    let mut sender = KcpSession::new(23);
-    let mut receiver = KcpSession::new(23);
+    let mut sender = KcpSession::new_plaintext(23);
+    let mut receiver = KcpSession::new_plaintext(23);
     sender.send(&vec![0u8; KCP_MSS_BYTES * 128], 0);
 
     // 单拍上限 64 段，两次 tick 才能把 128 段全部送出。
@@ -248,8 +248,8 @@ fn full_receive_buffer_advertises_zero_window() {
 
 #[test]
 fn tick_announces_restored_window_after_message_is_taken() {
-    let mut sender = KcpSession::new(29);
-    let mut receiver = KcpSession::new(29);
+    let mut sender = KcpSession::new_plaintext(29);
+    let mut receiver = KcpSession::new_plaintext(29);
     let data = vec![0u8; KCP_MSS_BYTES * 128];
     sender.send(&data, 0);
 
@@ -270,8 +270,8 @@ fn tick_announces_restored_window_after_message_is_taken() {
 
 #[test]
 fn peer_learns_restored_window_from_tick_announcement() {
-    let mut sender = KcpSession::new(31);
-    let mut receiver = KcpSession::new(31);
+    let mut sender = KcpSession::new_plaintext(31);
+    let mut receiver = KcpSession::new_plaintext(31);
     let data = vec![0u8; KCP_MSS_BYTES * 128];
     sender.send(&data, 0);
 

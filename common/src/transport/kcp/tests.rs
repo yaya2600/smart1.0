@@ -4,7 +4,7 @@
 //! 涉及时钟或发送队列的断言留给后续 ARQ 模块自己的测试。
 
 use super::segment::{KCP_SEGMENT_HEADER_LEN, KcpCommand, KcpSegment, KcpSegmentError};
-use super::{KCP_MSS_BYTES, KCP_MTU_BYTES, derive_conv};
+use super::{KCP_CRYPTO_OVERHEAD, KCP_MSS_BYTES, KCP_MTU_BYTES, derive_conv};
 use crate::transport::{
     TRANSPORT_LANE_KCP, TRANSPORT_LANE_SCREEN, TRANSPORT_LANE_TAG_LEN, is_known_lane,
 };
@@ -91,10 +91,58 @@ fn encode_rejects_oversize_payload() {
 }
 
 #[test]
-fn header_plus_tag_plus_mss_equals_mtu() {
-    assert_eq!(KCP_MSS_BYTES + TRANSPORT_LANE_TAG_LEN + KCP_SEGMENT_HEADER_LEN, KCP_MTU_BYTES);
-    // 1175 = 1200 - 1 - 24，与屏幕 lane 的载荷上限同源，改动会被这里挡住。
-    assert_eq!(KCP_MSS_BYTES, 1175);
+fn header_plus_tag_plus_crypto_plus_mss_equals_mtu() {
+    assert_eq!(
+        KCP_MSS_BYTES + TRANSPORT_LANE_TAG_LEN + KCP_SEGMENT_HEADER_LEN + KCP_CRYPTO_OVERHEAD,
+        KCP_MTU_BYTES
+    );
+    // 1147 = 1200 - 1 - 24 - 28，为 GCM nonce 与标签留出空间，改动会被这里挡住。
+    assert_eq!(KCP_MSS_BYTES, 1147);
+}
+
+#[test]
+fn encrypted_roundtrip_hides_plaintext_and_fits_mtu() {
+    use super::KcpSession;
+
+    let key = [0x5Au8; 32];
+    let mut sender = KcpSession::from_session_id(&key);
+    let mut receiver = KcpSession::from_session_id(&key);
+    let marker = b"smartlink-secret-chunk";
+    let payload = vec![0x41u8; KCP_MSS_BYTES];
+
+    assert_eq!(sender.send(&payload, 0), payload.len());
+    let datagrams = sender.tick(0);
+    assert_eq!(datagrams.len(), 1);
+    assert!(datagrams[0].len() <= KCP_MTU_BYTES, "加密后整包不得超过 MTU");
+    assert_eq!(datagrams[0][0], TRANSPORT_LANE_KCP);
+    assert!(
+        !datagrams[0].windows(marker.len()).any(|window| window == marker),
+        "线上数据报不得泄露明文"
+    );
+
+    let replies = receiver.on_datagram(&datagrams[0], 5);
+    assert_eq!(replies.len(), 1, "加密 Push 段到达后应回 ACK");
+    for reply in &replies {
+        assert!(reply.len() <= KCP_MTU_BYTES);
+    }
+    assert_eq!(receiver.recv(), Some(payload));
+}
+
+#[test]
+fn encrypted_datagram_rejects_wrong_key_and_tampering() {
+    use super::KcpSession;
+
+    let mut sender = KcpSession::from_session_id(b"session-a");
+    let mut receiver = KcpSession::from_session_id(b"session-a");
+    let mut stranger = KcpSession::from_session_id(b"session-b");
+    sender.send(b"secret", 0);
+    let mut datagram = sender.tick(0).remove(0);
+
+    assert!(stranger.on_datagram(&datagram, 0).is_empty());
+    let last = datagram.len() - 1;
+    datagram[last] ^= 0x01;
+    assert!(receiver.on_datagram(&datagram, 0).is_empty());
+    assert_eq!(receiver.recv(), None);
 }
 
 #[test]

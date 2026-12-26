@@ -375,8 +375,6 @@ fn stash(chan_id: u32, payload: Vec<u8>) {
 mod tests {
     use super::*;
 
-    /// 测试用连接号；收发两侧一致即可。
-    const CONV: u32 = 0x0102_0304;
     /// 测试用通道号。
     const CHAN: u32 = 7;
 
@@ -388,7 +386,7 @@ mod tests {
 
     /// 装一个空会话，返回句柄供用例检查内部状态。
     fn install_session() -> Arc<Mutex<KcpSession>> {
-        let session = Arc::new(Mutex::new(KcpSession::new(CONV)));
+        let session = Arc::new(Mutex::new(KcpSession::from_session_id(b"specter-bof-test")));
         install(Some(Arc::clone(&session)));
         session
     }
