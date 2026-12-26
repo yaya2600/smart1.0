@@ -9,7 +9,7 @@
 //!
 //! ```text
 //! 帧字节 → FEC 编码（单块动态扩片；超大帧切成多个 224+31 片的 FEC 块）
-//!        → 逐片 AES-256-CTR 封装（全局 frag_idx 保证 nonce 唯一）
+//!        → 逐片 AES-256-GCM 封装（头作 AAD，全局 frag_idx 保证 nonce 唯一）
 //!        → 重传环形缓冲（存已封好的完整数据报）→ 发件箱
 //! ```
 //!
@@ -48,7 +48,7 @@
 //!
 //! 每片数据报的 CTR 计数器是 `(frame_seq << 16) | frag_idx`。`frame_seq` 是
 //! u32，一条会话最多能发 2^32 帧；序号用尽后**不能回绕到 0**，否则会与
-//! 历史 nonce 复用，AES-256-CTR 的机密性随即失效。因此最后一帧（序号
+//! 历史 nonce 复用，AES-256-GCM 的机密性随即失效。因此最后一帧（序号
 //! `u32::MAX`）发完后，`send_frame` 会拒绝后续发送并返回
 //! [`ChannelError::SequenceExhausted`]；调用方必须重新握手换密钥并调用
 //! [`ScreenChannel::reset`] 才能继续。
@@ -184,7 +184,7 @@ pub enum ChannelError {
     /// 本方向帧序号已用尽 u32 空间，必须重新握手换密钥才能继续发送。
     ///
     /// nonce 由 `(frame_seq << 16) | frag_idx` 组成，序号回绕会与历史 nonce
-    /// 复用并破坏 AES-256-CTR 机密性，因此这里宁可停发并向上报错。
+    /// 复用并破坏 AES-256-GCM 机密性，因此这里宁可停发并向上报错。
     #[error("screen send sequence exhausted; rekey required before sending more frames")]
     SequenceExhausted,
 }
@@ -825,7 +825,10 @@ impl ScreenChannel {
         actions.push(ChannelAction::FrameDropped { frame_seq, missing });
     }
 
-    /// 处理对端 NACK：从环形缓冲取原包，只改重传标志位。
+    /// 处理对端 NACK：从环形缓冲取原包，解密后改重传标志位再重新封装。
+    ///
+    /// AEAD 把头也纳入认证范围，不能像 CTR 时代那样直接原地翻 flags 位：
+    /// 必须解开旧包、改头、重封，接收端才能通过认证。
     fn handle_nack(&mut self, header: &ScreenUdpHeader, payload: &[u8], now_us: u64) {
         let (_round, missing) = match parse_nack(payload) {
             Some(parsed) => parsed,
@@ -841,10 +844,14 @@ impl ScreenChannel {
                 // 请求的帧已经滑出重传窗口，放弃这一片；对端最终会走 IDR。
                 continue;
             };
-            let mut datagram = stored.to_vec();
-            if let Some(flags) = datagram.get_mut(1) {
-                *flags |= SCREEN_UDP_FLAG_RETRANSMIT;
-            }
+            let Ok((mut stored_header, stored_payload)) = self.key.open(stored) else {
+                self.stats.datagrams_rejected += 1;
+                continue;
+            };
+            stored_header.flags |= SCREEN_UDP_FLAG_RETRANSMIT;
+            let Ok(datagram) = self.key.seal(&stored_header, &stored_payload) else {
+                continue;
+            };
             self.outbox.push_back(datagram);
             queued += 1;
         }
@@ -1387,17 +1394,21 @@ mod tests {
         assert_eq!(round, 1);
         assert_eq!(missing, vec![0, 4, 9]);
 
-        // 发送端按 NACK 从环形缓冲取原包，只改重传标志位。
+        // 发送端按 NACK 从环形缓冲取原包，解密后改重传标志位再重封。
         let now = T0 + SCREEN_FRAME_DECODE_DEADLINE_US;
         assert!(sender.on_datagram(&nacks[0], now).is_empty());
         let retransmits = sender.poll_outgoing();
         assert_eq!(retransmits.len(), 3);
         for (slot, datagram) in retransmits.iter().enumerate() {
             let index = lost[slot];
-            assert!(peek_header(datagram).is_retransmit());
+            let retransmit_header = peek_header(datagram);
+            assert!(retransmit_header.is_retransmit());
             assert_eq!(datagram[1], originals[index][1] | SCREEN_UDP_FLAG_RETRANSMIT);
-            assert_eq!(&datagram[..1], &originals[index][..1]);
-            assert_eq!(&datagram[2..], &originals[index][2..]);
+            let (original_header, original_payload) = key.open(&originals[index]).unwrap();
+            let (_, retransmit_payload) = key.open(datagram).unwrap();
+            assert_eq!(original_header.frame_seq, retransmit_header.frame_seq);
+            assert_eq!(original_header.frag_idx, retransmit_header.frag_idx);
+            assert_eq!(original_payload, retransmit_payload);
         }
         assert_eq!(sender.stats().retransmits_sent, 3);
 
@@ -1829,14 +1840,19 @@ mod tests {
         let mut sender = make_channel();
         let mut receiver = make_channel();
         let seq = sender.send_frame(&frame, false, T0).unwrap();
-        let mut datagrams = sender.poll_outgoing();
+        let datagrams = sender.poll_outgoing();
         assert_eq!(datagrams.len(), 13);
-        for datagram in &mut datagrams {
-            // 只清高 5 位，低三位的 IDR / 末片 / 重传标志原样保留。
-            datagram[1] &= 0b0000_0111;
-            let header = peek_header(datagram);
-            assert_eq!(header.parity(), 0);
-        }
+        let key = ScreenKey::derive(&session_key(), AGENT_ID).unwrap();
+        let datagrams: Vec<Vec<u8>> = datagrams
+            .iter()
+            .map(|datagram| {
+                let (mut header, payload) = key.open(datagram).unwrap();
+                // 只清高 5 位，低三位的 IDR / 末片 / 重传标志原样保留。
+                header.flags &= 0b0000_0111;
+                assert_eq!(header.parity(), 0);
+                key.seal(&header, &payload).unwrap()
+            })
+            .collect();
 
         let mut actions = Vec::new();
         for datagram in &datagrams {
@@ -1977,13 +1993,18 @@ mod tests {
         let mut sender = make_channel();
         let mut receiver = make_channel();
         sender.send_frame(&frame, true, T0).expect("旧格式等价大帧应能编码");
-        let mut datagrams = sender.poll_outgoing();
+        let datagrams = sender.poll_outgoing();
         assert_eq!(datagrams.len(), 3 * FEC_MULTI_BLOCK_TOTAL_SHARDS);
-        for datagram in &mut datagrams {
-            datagram[16..18].copy_from_slice(&[0, 0]);
-            let header = peek_header(datagram);
-            assert_eq!(header.multi_block_tail_profile(), None);
-        }
+        let key = ScreenKey::derive(&session_key(), AGENT_ID).unwrap();
+        let datagrams: Vec<Vec<u8>> = datagrams
+            .iter()
+            .map(|datagram| {
+                let (mut header, payload) = key.open(datagram).unwrap();
+                header.reserved2 = 0;
+                assert_eq!(header.multi_block_tail_profile(), None);
+                key.seal(&header, &payload).unwrap()
+            })
+            .collect();
         let mut actions = Vec::new();
         for datagram in &datagrams {
             actions.extend(receiver.on_datagram(datagram, T0));

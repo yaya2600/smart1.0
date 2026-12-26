@@ -1,12 +1,16 @@
-//! SmartLink 屏幕 UDP 载荷加密（AES-256-CTR）。
+//! SmartLink 屏幕 UDP 载荷加密（Native Wire v3：AES-256-GCM）。
 //!
-//! 设计文档：`docs/PLAN-SMARTLINK-V1.md` §4.2 / §7.1（U6）。
+//! 设计文档：`docs/refactor/PLAN-V3-LEAN-STABLE.md` Phase 4。
 //!
-//! ## 分工：头明文，载荷密文
+//! ## 分工：头明文（AAD），载荷密文
 //!
 //! 包头 18 字节**必须明文**：接收端拿到一个数据报时，得先读 `agent_id`
 //! 才能从密钥表里找到该 agent 的会话密钥，才有能力解密载荷。这是协议
 //! 约束，不是漏加密。
+//!
+//! Native Wire v3 把整条 18 字节头作为 GCM 的 AAD，载荷后附 16 字节认证
+//! 标签：任何对头字段（类型、agent_id、frame_seq、分片下标等）或密文的
+//! 篡改都会在解密时直接被拒绝，不会再把乱码交给重组层。
 //!
 //! 只有载荷被加密，包括 FEC 生成的冗余片 —— 冗余片同样是画面数据，
 //! 不加密等于把 H.264 切片直接摆在链路上。
@@ -23,49 +27,39 @@
 //! ) -> 32 字节
 //! ```
 //!
-//! - `salt` 是固定字符串，作用是把这条子密钥与 DEMON 主会话密钥隔开：
-//!   即使有人拿到屏幕密文，也不能直接用来推主会话的 keystream。
+//! - `salt` 是固定字符串，作用是把这条子密钥与主会话密钥隔开：
+//!   即使有人拿到屏幕密文，也不能直接用来推主会话的密钥。
 //! - `info` 里带 `agent_id`，保证同一份会话密钥在不同 agent 上派生出不同
 //!   的屏幕密钥，密钥表按 `agent_id` 存取不会串台。
 //!
-//! ## 计数器：一包一个，不重叠
+//! ## 随机数（Nonce）：一包一个，不重叠
 //!
-//! 每条数据报用 128 位初始向量，高 64 位恒 0，低 64 位放
-//! `ctr_nonce_typed(type, frame_seq, frag_idx)`
-//! `= (frame_seq << 18) | (type << 16) | frag_idx`，`block_offset` 固定 0。
+//! 每条数据报用 96 位 GCM nonce，由 `(datagram_type, frame_seq, frag_idx)`
+//! 确定性构造：`frame_seq(4B) || type(1B) || frag_idx(2B) || 0(5B)`。
+//! 「一帧的每一片」与「不同帧的同一片号」都落在不同 nonce 上，收发两侧
+//! 都能从明文头独立算出，不需要在包外再传随机数。
 //!
-//! 「一帧的每一片」与「不同帧的同一片号」都落在不同计数器上，CTR
-//! keystream 天然不重叠，不需要再维护一个全局递增的 block offset。
-//!
-//! 计数器里带数据报类型是必须的：keepalive / IDR 请求 / NACK 与数据帧
+//! nonce 里带数据报类型是必须的：keepalive / IDR 请求 / NACK 与数据帧
 //! 共用同一套发送序号，不带类型就会让「序号 N 的控制包」与「序号 N
-//! 数据帧的第 0 片」共用 IV，构成 CTR keystream 复用。类型在包头里是
-//! 明文，收发两侧都能独立解析，所以线上格式不受影响。
+//! 数据帧的第 0 片」共用 nonce，破坏 GCM 的 nonce 唯一性。
 //!
 //! 前提是调用方保证 **`frame_seq` 在同一密钥寿命内单调递增、不回绕**；
 //! 回绕到 0 之前必须先换密钥。分片下标的合法性由
 //! [`ScreenUdpHeader::write_to`] / [`ScreenUdpHeader::parse`] 统一拦截，
-//! 真正走到本模块时一定已合法，所以 [`packet_iv`] 只做纯字节计算；
+//! 真正走到本模块时一定已合法，所以 [`packet_nonce`] 只做纯字节计算；
 //! 单调性本模块无法自证，只能写进文档与调用点注释。
-//!
-//! ## 为什么不做 AEAD
-//!
-//! 决策见 §4.2：省 16 字节/包。代价是没有完整性校验：被篡改的密文会解出
-//! 乱码，交给重组层 / H.264 解码器丢弃。对屏幕推流可接受——攻击者最多让
-//! 某一帧花屏，拿不到明文，也无法伪造出可解码的画面。
 
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Key, Nonce};
 use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::crypto::{
-    AGENT_IV_LENGTH, AGENT_KEY_LENGTH, CryptoError, decrypt_agent_data_at_offset,
-    encrypt_agent_data_at_offset,
-};
+use crate::crypto::AGENT_KEY_LENGTH;
 
 use super::udp_header::{
-    SCREEN_UDP_HEADER_LEN, SCREEN_UDP_MAX_PAYLOAD, ScreenUdpDatagramType, ScreenUdpHeader,
-    ScreenUdpHeaderError, ctr_nonce_typed,
+    SCREEN_UDP_AUTH_TAG_LEN, SCREEN_UDP_HEADER_LEN, SCREEN_UDP_MAX_PAYLOAD, ScreenUdpDatagramType,
+    ScreenUdpHeader, ScreenUdpHeaderError,
 };
 
 /// 屏幕通道子密钥长度，单位字节。
@@ -74,8 +68,8 @@ use super::udp_header::{
 /// 下面有编译期断言，任何一方改动都会在构建时报错。
 pub const SCREEN_KEY_LEN: usize = 32;
 
-/// CTR 初始向量长度，单位字节（等于 AES 分组长度 16）。
-pub const SCREEN_IV_LEN: usize = AGENT_IV_LENGTH;
+/// GCM nonce 长度，单位字节（96 位）。
+pub const SCREEN_NONCE_LEN: usize = 12;
 
 /// HKDF salt：屏幕通道子密钥的域分隔字符串。
 ///
@@ -90,7 +84,7 @@ const _: () = assert!(SCREEN_KEY_LEN == AGENT_KEY_LENGTH);
 
 /// 一条屏幕通道的子密钥。
 ///
-/// 由 per-agent 会话密钥派生，只用于 UDP 屏幕载荷的 AES-256-CTR 加解密。
+/// 由 per-agent 会话密钥派生，只用于 UDP 屏幕载荷的 AES-256-GCM 加解密。
 ///
 /// - [`Drop`] 时自动清零，避免密钥残留在栈或堆上。
 /// - [`std::fmt::Debug`] 只打印 `ScreenKey(<redacted>)`，防止误把密钥
@@ -104,7 +98,7 @@ pub struct ScreenKey {
 impl ScreenKey {
     /// 从 agent 会话密钥与 `agent_id` 派生屏幕通道子密钥。
     ///
-    /// `session_key` 必须是 32 字节（DEMON 主会话密钥的长度）；长度不对
+    /// `session_key` 必须是 32 字节（主会话密钥的长度）；长度不对
     /// 直接报错，避免把口令、IV 之类的短材料误当密钥用。
     pub fn derive(session_key: &[u8], agent_id: u32) -> Result<Self, ScreenCryptoError> {
         if session_key.len() != AGENT_KEY_LENGTH {
@@ -124,9 +118,9 @@ impl ScreenKey {
         Ok(Self { bytes })
     }
 
-    /// 加密一条数据报：写包头 + 加密载荷，返回可直接交给 UDP 发送的字节。
+    /// 加密一条数据报：写包头 + AES-256-GCM 加密载荷（头作为 AAD）并附认证标签。
     ///
-    /// 载荷上限由 [`SCREEN_UDP_MAX_PAYLOAD`] 控制（1200 字节），超过就报错：
+    /// 载荷上限由 [`SCREEN_UDP_MAX_PAYLOAD`] 控制（1200 字节明文），超过就报错：
     /// 让调用方在切分片阶段就纠正，而不是发出一个必然被对端丢弃的包。
     pub fn seal(
         &self,
@@ -145,10 +139,13 @@ impl ScreenKey {
         let mut header_bytes = [0u8; SCREEN_UDP_HEADER_LEN];
         header.write_to(&mut header_bytes)?;
 
-        // IV 由 (类型, frame_seq, frag_idx) 决定，收发两侧都能从头里独立
+        // nonce 由 (类型, frame_seq, frag_idx) 决定，收发两侧都能从头里独立
         // 算出来，不需要在包外再传任何随机数。
-        let iv = packet_iv(header.datagram_type, header.frame_seq, header.frag_idx);
-        let ciphertext = encrypt_agent_data_at_offset(&self.bytes, &iv, 0, payload)?;
+        let nonce_bytes = packet_nonce(header.datagram_type, header.frame_seq, header.frag_idx);
+        let cipher = self.cipher();
+        let ciphertext = cipher
+            .encrypt(Nonce::from_slice(&nonce_bytes), Payload { msg: payload, aad: &header_bytes })
+            .map_err(|_| ScreenCryptoError::Encrypt)?;
 
         let mut datagram = Vec::with_capacity(SCREEN_UDP_HEADER_LEN + ciphertext.len());
         datagram.extend_from_slice(&header_bytes);
@@ -156,19 +153,38 @@ impl ScreenKey {
         Ok(datagram)
     }
 
-    /// 解密一条数据报，返回解析好的包头与明文载荷。
+    /// 解密并认证一条数据报，返回解析好的包头与明文载荷。
     ///
     /// 顺序固定为「先解析头，再解密」：头是明文，解析失败（截断、类型未知、
     /// 分片越界）时不必浪费一次 AES 运算。
     ///
     /// 错误只代表「这个包不可用」，调用方应丢包并计入协议错误，不要重试；
-    /// 真正的重传由 NACK / IDR 请求那套机制负责。
+    /// 真正的重传由 NACK / IDR 请求那套机制负责。头字段或密文被篡改时
+    /// 返回 [`ScreenCryptoError::Authentication`]，不会产出任何明文。
     pub fn open(&self, datagram: &[u8]) -> Result<(ScreenUdpHeader, Vec<u8>), ScreenCryptoError> {
         let (header, payload) = ScreenUdpHeader::parse(datagram)?;
-        // 类型从明文头里读，与发送端 seal 时用的是同一个值，因此 IV 必然一致。
-        let iv = packet_iv(header.datagram_type, header.frame_seq, header.frag_idx);
-        let plaintext = decrypt_agent_data_at_offset(&self.bytes, &iv, 0, payload)?;
+        if payload.len() < SCREEN_UDP_AUTH_TAG_LEN {
+            return Err(ScreenCryptoError::Authentication);
+        }
+        // 类型从明文头里读，与发送端 seal 时用的是同一个值，因此 nonce 必然一致。
+        let nonce_bytes = packet_nonce(header.datagram_type, header.frame_seq, header.frag_idx);
+        let cipher = self.cipher();
+        let plaintext = cipher
+            .decrypt(
+                Nonce::from_slice(&nonce_bytes),
+                Payload {
+                    msg: payload,
+                    // 整条明文头作为 AAD：任何头字段被改动都会认证失败。
+                    aad: &datagram[..SCREEN_UDP_HEADER_LEN],
+                },
+            )
+            .map_err(|_| ScreenCryptoError::Authentication)?;
         Ok((header, plaintext))
+    }
+
+    /// 用本密钥构造 AES-256-GCM 实例；长度由类型固定，不可能失败。
+    fn cipher(&self) -> Aes256Gcm {
+        Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&self.bytes))
     }
 }
 
@@ -179,20 +195,30 @@ impl std::fmt::Debug for ScreenKey {
     }
 }
 
-/// 计算某个数据报的 CTR 初始向量。
+/// 计算某个数据报的 96 位 GCM nonce。
 ///
-/// 128 位 IV 的高 64 位恒 0，低 64 位是
-/// [`ctr_nonce_typed`] 的大端字节序。这样 `block_offset` 永远是 0，
-/// 计数器唯一性由 `(数据报类型, frame_seq, frag_idx)` 三者共同保证。
-pub const fn packet_iv(
+/// 布局：`frame_seq(4B 大端) || type(1B) || frag_idx(2B 大端) || 0(5B)`。
+/// 对同一密钥，`(frame_seq, type, frag_idx)` 三元组唯一即可保证 nonce 不重复。
+pub const fn packet_nonce(
     datagram_type: ScreenUdpDatagramType,
     frame_seq: u32,
     frag_idx: u16,
-) -> [u8; SCREEN_IV_LEN] {
-    let nonce = ctr_nonce_typed(datagram_type, frame_seq, frag_idx).to_be_bytes();
+) -> [u8; SCREEN_NONCE_LEN] {
+    let frame = frame_seq.to_be_bytes();
+    let frag = frag_idx.to_be_bytes();
     [
-        0, 0, 0, 0, 0, 0, 0, 0, nonce[0], nonce[1], nonce[2], nonce[3], nonce[4], nonce[5],
-        nonce[6], nonce[7],
+        frame[0],
+        frame[1],
+        frame[2],
+        frame[3],
+        datagram_type.to_wire(),
+        frag[0],
+        frag[1],
+        0,
+        0,
+        0,
+        0,
+        0,
     ]
 }
 
@@ -221,9 +247,12 @@ pub enum ScreenCryptoError {
     /// HKDF expand 失败；正常参数下不会发生，属于编程错误。
     #[error("screen key derivation failed: HKDF expand rejected output length")]
     HkdfExpand,
-    /// 底层 AES-CTR 报错（密钥/IV 长度或计数器溢出）。
-    #[error("screen payload cipher failed: {0}")]
-    Cipher(#[from] CryptoError),
+    /// AES-256-GCM 加密失败（仅长度溢出时可能出现，1200 字节上限下不会发生）。
+    #[error("screen payload encryption failed")]
+    Encrypt,
+    /// AES-256-GCM 认证失败：密钥不匹配，或头/密文被篡改。
+    #[error("screen payload authentication failed")]
+    Authentication,
 }
 
 #[cfg(test)]
@@ -258,23 +287,20 @@ mod tests {
     }
 
     #[test]
-    fn packet_iv_places_nonce_in_low_64_bits() {
-        // nonce = (0x0102_0304 << 18) | (0 << 16) | 0x0506 = 0x0408_0C10_0506，
-        // 按 u64 大端铺满低 8 字节；高 8 字节必须全 0。
-        let iv = packet_iv(ScreenUdpDatagramType::Data, 0x0102_0304, 0x0506);
-        assert_eq!(&iv[..8], &[0u8; 8]);
-        assert_eq!(&iv[8..], &[0x00, 0x00, 0x04, 0x08, 0x0C, 0x10, 0x05, 0x06]);
+    fn packet_nonce_encodes_frame_type_and_fragment() {
+        let nonce = packet_nonce(ScreenUdpDatagramType::Data, 0x0102_0304, 0x0506);
+        assert_eq!(nonce, [0x01, 0x02, 0x03, 0x04, 0, 0x05, 0x06, 0, 0, 0, 0, 0]);
     }
 
     #[test]
-    fn packet_iv_changes_with_frame_and_fragment() {
-        let base = packet_iv(ScreenUdpDatagramType::Data, 7, 0);
-        assert_ne!(base, packet_iv(ScreenUdpDatagramType::Data, 8, 0));
-        assert_ne!(base, packet_iv(ScreenUdpDatagramType::Data, 7, 1));
+    fn packet_nonce_changes_with_frame_and_fragment() {
+        let base = packet_nonce(ScreenUdpDatagramType::Data, 7, 0);
+        assert_ne!(base, packet_nonce(ScreenUdpDatagramType::Data, 8, 0));
+        assert_ne!(base, packet_nonce(ScreenUdpDatagramType::Data, 7, 1));
         // (frame_seq, frag_idx) 在类型固定时仍是双射，跨帧同片号必然不同。
         assert_ne!(
-            packet_iv(ScreenUdpDatagramType::Data, 1, 0),
-            packet_iv(ScreenUdpDatagramType::Data, 0, 1)
+            packet_nonce(ScreenUdpDatagramType::Data, 1, 0),
+            packet_nonce(ScreenUdpDatagramType::Data, 0, 1)
         );
     }
 
@@ -309,7 +335,7 @@ mod tests {
         let payload = b"smartlink-screen-frame";
 
         let datagram = key.seal(&header, payload).unwrap();
-        assert_eq!(datagram.len(), SCREEN_UDP_HEADER_LEN + payload.len());
+        assert_eq!(datagram.len(), SCREEN_UDP_HEADER_LEN + payload.len() + SCREEN_UDP_AUTH_TAG_LEN);
 
         let (opened_header, opened_payload) = key.open(&datagram).unwrap();
         assert_eq!(opened_header, header);
@@ -323,8 +349,8 @@ mod tests {
             ScreenUdpHeader::new(ScreenUdpDatagramType::KeepAlive, 0, AGENT_ID, 9001, 0, 1);
 
         let datagram = key.seal(&header, &[]).unwrap();
-        // 空载荷只产生包头，没有任何密文字节。
-        assert_eq!(datagram.len(), SCREEN_UDP_HEADER_LEN);
+        // 空载荷只产生包头 + 16 字节认证标签。
+        assert_eq!(datagram.len(), SCREEN_UDP_HEADER_LEN + SCREEN_UDP_AUTH_TAG_LEN);
 
         let (opened_header, opened_payload) = key.open(&datagram).unwrap();
         assert_eq!(opened_header, header);
@@ -338,7 +364,10 @@ mod tests {
         let payload: Vec<u8> = (0..SCREEN_UDP_MAX_PAYLOAD).map(|i| (i % 251) as u8).collect();
 
         let datagram = key.seal(&header, &payload).unwrap();
-        assert_eq!(datagram.len(), SCREEN_UDP_HEADER_LEN + SCREEN_UDP_MAX_PAYLOAD);
+        assert_eq!(
+            datagram.len(),
+            SCREEN_UDP_HEADER_LEN + SCREEN_UDP_MAX_PAYLOAD + SCREEN_UDP_AUTH_TAG_LEN
+        );
 
         let (_, opened) = key.open(&datagram).unwrap();
         assert_eq!(opened, payload);
@@ -371,16 +400,44 @@ mod tests {
     }
 
     #[test]
-    fn wrong_key_produces_garbage_but_does_not_panic() {
+    fn wrong_key_is_rejected_by_authentication() {
         let sender = key();
         let receiver = ScreenKey::derive(&SESSION_KEY, AGENT_ID + 1).unwrap();
         let payload = b"screen-frame-secret";
 
         let datagram = sender.seal(&data_header(5, 0, 1), payload).unwrap();
-        let (_, opened) = receiver.open(&datagram).unwrap();
+        let err = receiver.open(&datagram).unwrap_err();
+        assert!(matches!(err, ScreenCryptoError::Authentication));
+    }
 
-        assert_eq!(opened.len(), payload.len());
-        assert_ne!(opened, payload);
+    #[test]
+    fn tampered_ciphertext_is_rejected() {
+        let key = key();
+        let mut datagram = key.seal(&data_header(6, 0, 1), b"screen-frame").unwrap();
+        let last = datagram.len() - 1;
+        datagram[last] ^= 0x01;
+
+        let err = key.open(&datagram).unwrap_err();
+        assert!(matches!(err, ScreenCryptoError::Authentication));
+    }
+
+    #[test]
+    fn tampered_header_is_rejected_by_aad() {
+        let key = key();
+        let mut datagram = key.seal(&data_header(7, 0, 1), b"screen-frame").unwrap();
+        // 修改 flags 字节（仍在合法掩码内的位），头解析通过但 AAD 已变化。
+        datagram[1] ^= SCREEN_UDP_FLAG_LAST_FRAG;
+
+        let err = key.open(&datagram).unwrap_err();
+        assert!(matches!(err, ScreenCryptoError::Authentication));
+    }
+
+    #[test]
+    fn truncated_tag_is_rejected() {
+        let key = key();
+        let datagram = key.seal(&data_header(8, 0, 1), b"x").unwrap();
+        let err = key.open(&datagram[..datagram.len() - 1]).unwrap_err();
+        assert!(matches!(err, ScreenCryptoError::Authentication));
     }
 
     #[test]
@@ -449,15 +506,15 @@ mod tests {
     }
 
     #[test]
-    fn packet_iv_grid_is_pairwise_unique() {
+    fn packet_nonce_grid_is_pairwise_unique() {
         use std::collections::HashSet;
-        // 类型固定时 (frame_seq, frag_idx) 是双射，任意两对组合都不允许撞 IV。
+        // 类型固定时 (frame_seq, frag_idx) 是双射，任意两对组合都不允许撞 nonce。
         let mut seen = HashSet::new();
         for frame_seq in 0..64u32 {
             for frag_idx in 0..64u16 {
                 assert!(
-                    seen.insert(packet_iv(ScreenUdpDatagramType::Data, frame_seq, frag_idx)),
-                    "IV 重复: {frame_seq}/{frag_idx}"
+                    seen.insert(packet_nonce(ScreenUdpDatagramType::Data, frame_seq, frag_idx)),
+                    "nonce 重复: {frame_seq}/{frag_idx}"
                 );
             }
         }
@@ -465,19 +522,18 @@ mod tests {
     }
 
     #[test]
-    fn packet_iv_at_u32_max_and_zero_differ() {
-        let last = packet_iv(ScreenUdpDatagramType::Data, u32::MAX, 0);
-        let first = packet_iv(ScreenUdpDatagramType::Data, 0, 0);
+    fn packet_nonce_at_u32_max_and_zero_differ() {
+        let last = packet_nonce(ScreenUdpDatagramType::Data, u32::MAX, 0);
+        let first = packet_nonce(ScreenUdpDatagramType::Data, 0, 0);
         assert_ne!(last, first);
-        assert_eq!(last.len(), SCREEN_IV_LEN);
-        assert_eq!(first.len(), SCREEN_IV_LEN);
+        assert_eq!(last.len(), SCREEN_NONCE_LEN);
+        assert_eq!(first.len(), SCREEN_NONCE_LEN);
     }
 
     #[test]
-    fn packet_iv_accepts_max_fragment_without_assertion() {
-        // 疑似缺陷钉住：文档要求 debug 构建断言 frag_idx < 65536，
-        // 但本模块没有任何 debug_assert；u16::MAX 会正常返回 IV。
-        let iv = packet_iv(ScreenUdpDatagramType::Data, 0, u16::MAX);
-        assert_eq!(&iv[8..], &[0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF]);
+    fn packet_nonce_accepts_max_fragment_without_assertion() {
+        // frag_idx 是 u16，u16::MAX 也应有确定的 nonce 编码。
+        let nonce = packet_nonce(ScreenUdpDatagramType::Data, 0, u16::MAX);
+        assert_eq!(nonce, [0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 0, 0]);
     }
 }
