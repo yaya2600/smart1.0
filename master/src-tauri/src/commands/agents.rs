@@ -1,43 +1,22 @@
 //! agent 域命令：列表、详情、下发、注销。
 //!
-//! 本层只做参数折叠：Tauri 的 camelCase 入参 → [`CoreCommand`]，
-//! 再把 [`ToolError`] 转成前端可读字符串。注册表查询、任务入队、
-//! Demon 线格式全部由 `smartlink-app` 的 dispatch 层负责，这里不复制规则。
+//! 本层只做前端参数折叠与键名映射，随后直接调用 `Core` 上的强类型 agent
+//! Service；注册表查询、任务入队、Demon 线格式全部留在 `smartlink-app` 的
+//! dispatch 层，这里不复制任何规则。
 
 use std::sync::Arc;
 
-use serde_json::{Map, Value};
+use serde::Serialize;
+use serde_json::Value;
 use smartlink_app::Core;
-use smartlink_core::ai::tools::runtime::{AgentKillMode, CoreCommand};
+use smartlink_core::ai::tools::runtime::AgentKillMode;
 use smartlink_core::ai::types::ToolError;
 use tauri::State;
 
-use super::{dispatcher, to_command_error};
+use super::to_command_error;
 
-/// 会话命令名：把完整任务体原样入队（保留 Command / SubCommand / Arguments）。
-const SESSION_AGENT_TASK: &str = "agent.task";
-
-/// 会话命令名：按游标读取 agent 已落库的输出。
-const SESSION_AGENT_OUTPUT: &str = "agent.output";
-
-/// `agent.output` 的 agent 标识参数名。
-const OUTPUT_KEY_ID: &str = "id";
-
-/// `agent.output` 的增量游标参数名；缺省表示从头全量读取。
-const OUTPUT_KEY_SINCE: &str = "since";
-
-/// 任务体字段：agent 的 8 位大写十六进制 ID。
-const TASK_KEY_DEMON_ID: &str = "DemonID";
-/// 任务体字段：Demon 命令 ID 的十进制字符串。
-const TASK_KEY_COMMAND_ID: &str = "CommandID";
-/// 任务体字段：命令行回显文本。
-const TASK_KEY_COMMAND_LINE: &str = "CommandLine";
-/// 任务体字段：子命令名（例如 `create`）。
-const TASK_KEY_SUB_COMMAND: &str = "SubCommand";
-/// 任务体字段：结构化参数（JSON 字符串，按命令类型解释）。
-const TASK_KEY_ARGUMENTS: &str = "Arguments";
-/// 任务体字段：proc create 的参数键，落在 `AgentTaskInfo::extra` 里。
-const TASK_KEY_ARGS: &str = "Args";
+/// 强类型结果序列化失败时使用的错误码，与 app 派发层口径一致。
+const SERIALIZE_FAILED: &str = "SERIALIZE_FAILED";
 
 /// 原始二进制命令请求头：目标 agent ID（8 位十六进制）。
 const HEADER_AGENT_ID: &str = "x-agent-id";
@@ -53,21 +32,27 @@ const KILL_MODE_FORCE: &str = "force";
 /// 注销模式字符串：不下命令，只删记录（离线收尸）。
 const KILL_MODE_DEREGISTER: &str = "deregister";
 
+/// 把强类型 Service 的返回值序列化成前端可读的 JSON。
+fn command_json<T: Serialize>(value: &T) -> Result<Value, String> {
+    serde_json::to_value(value)
+        .map_err(|error| to_command_error(ToolError::api(SERIALIZE_FAILED, error.to_string())))
+}
+
 /// 会话列表。
 ///
 /// 前端可能仍按旧 REST 的习惯传分页 / 过滤键；本命令忽略它们，
-/// 直接返回 dispatch 层的裸数组（每项 `[AgentRecord, listener, kind]`）。
+/// 直接返回 `Core::agent_list` 的裸数组（每项 `[AgentRecord, listener, kind]`）。
 #[tauri::command]
 pub async fn agent_list(state: State<'_, Arc<Core>>) -> Result<Value, String> {
-    let dispatch = dispatcher(state.inner());
-    dispatch.dispatch(CoreCommand::AgentList).await.map_err(to_command_error)
+    let entries = state.inner().agent_list().await.map_err(to_command_error)?;
+    command_json(&entries)
 }
 
 /// 会话详情：返回完整 `AgentRecord` 序列化结果。
 #[tauri::command]
 pub async fn agent_show(state: State<'_, Arc<Core>>, agent_id: String) -> Result<Value, String> {
-    let dispatch = dispatcher(state.inner());
-    dispatch.dispatch(CoreCommand::AgentShow { agent_id }).await.map_err(to_command_error)
+    let record = state.inner().agent_show(&agent_id).await.map_err(to_command_error)?;
+    command_json(&record)
 }
 
 /// 注销会话。
@@ -82,17 +67,17 @@ pub async fn agent_kill(
     force: Option<bool>,
 ) -> Result<Value, String> {
     let mode = parse_kill_mode(mode.as_deref(), force).map_err(to_command_error)?;
-    let dispatch = dispatcher(state.inner());
-    dispatch.dispatch(CoreCommand::AgentKill { agent_id, mode }).await.map_err(to_command_error)
+    let result = state.inner().agent_kill(&agent_id, mode).await.map_err(to_command_error)?;
+    command_json(&result)
 }
 
 /// 下发命令。
 ///
 /// 两条路径：
-/// 1. 只给命令行 → [`CoreCommand::AgentExec`]，由 core 组装进程执行任务；
+/// 1. 只给命令行 → `Core::agent_exec`，由 core 组装进程执行任务；
 /// 2. 同时给了 `commandId` 与任一扩展键（`subCommand` / `arguments` / `args`）→
-///    走 `agent.task` 会话命令，用于文件浏览、进程列表等结构化文本命令；
-///    原始二进制载荷命令（2590/2600/2610/3000/3010）请走 `agent_send_raw`。
+///    组装完整任务体后走 `Core::agent_task`，用于文件浏览、进程列表等结构化
+///    文本命令；原始二进制载荷命令（2590/2600/2610/3000/3010）请走 `agent_send_raw`。
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn agent_exec(
@@ -106,41 +91,37 @@ pub async fn agent_exec(
     arguments: Option<Value>,
     args: Option<Value>,
 ) -> Result<Value, String> {
-    let dispatch = dispatcher(state.inner());
     // 空白 commandId 视为未给：前端表单常把空串原样传下来。
     let command_id = command_id.filter(|id| !id.trim().is_empty());
     let has_extended = sub_command.is_some() || arguments.is_some() || args.is_some();
+    let core = state.inner();
 
     if has_extended && let Some(command_id) = command_id.as_deref() {
-        let mut body = Map::new();
-        body.insert(TASK_KEY_DEMON_ID.to_owned(), Value::String(agent_id));
-        body.insert(TASK_KEY_COMMAND_ID.to_owned(), Value::String(command_id.to_owned()));
-        body.insert(TASK_KEY_COMMAND_LINE.to_owned(), Value::String(command));
-        if let Some(value) = sub_command {
-            body.insert(TASK_KEY_SUB_COMMAND.to_owned(), Value::String(value));
-        }
-        if let Some(value) = arguments {
-            body.insert(TASK_KEY_ARGUMENTS.to_owned(), value);
-        }
-        if let Some(value) = args {
-            body.insert(TASK_KEY_ARGS.to_owned(), value);
-        }
-        let command = CoreCommand::SessionCommand {
-            command: SESSION_AGENT_TASK.to_owned(),
-            params: Value::Object(body),
-        };
-        return dispatch.dispatch(command).await.map_err(to_command_error);
+        let info = Core::build_agent_exec_task_info(
+            &agent_id,
+            &command,
+            command_id,
+            sub_command,
+            arguments,
+            args,
+        )
+        .map_err(to_command_error)?;
+        let result = core.agent_task(info).await.map_err(to_command_error)?;
+        return command_json(&result);
     }
 
-    let command = CoreCommand::AgentExec {
-        agent_id,
-        command,
-        command_id,
-        wait: wait.unwrap_or(false),
-        // 0 表示未指定，core 回落到默认 30 秒；显式值按 [1, 300] 秒归一。
-        timeout_secs: timeout_secs.unwrap_or(0),
-    };
-    dispatch.dispatch(command).await.map_err(to_command_error)
+    let result = core
+        .agent_exec(
+            &agent_id,
+            &command,
+            command_id.as_deref(),
+            wait.unwrap_or(false),
+            // 0 表示未指定，core 回落到默认 30 秒；显式值按 [1, 300] 秒归一。
+            timeout_secs.unwrap_or(0),
+        )
+        .await
+        .map_err(to_command_error)?;
+    command_json(&result)
 }
 
 /// 下发原始二进制载荷命令（Tauri 2 `ipc::Request` 原始体，零 Base64）。
@@ -173,10 +154,12 @@ pub async fn agent_send_raw(
         }
     };
 
-    state
-        .enqueue_raw_agent_command(&agent_id, command_id, &command_line, payload)
+    let result = state
+        .inner()
+        .agent_send_raw(&agent_id, command_id, &command_line, payload)
         .await
-        .map_err(to_command_error)
+        .map_err(to_command_error)?;
+    command_json(&result)
 }
 
 /// 下发完整任务体。
@@ -189,9 +172,9 @@ pub async fn agent_task(state: State<'_, Arc<Core>>, body: Value) -> Result<Valu
     if !body.is_object() {
         return Err(to_command_error(ToolError::invalid("agent_task 的 body 必须是 JSON 对象")));
     }
-    let command =
-        CoreCommand::SessionCommand { command: SESSION_AGENT_TASK.to_owned(), params: body };
-    dispatcher(state.inner()).dispatch(command).await.map_err(to_command_error)
+    let info = Core::parse_agent_task_info(&body).map_err(to_command_error)?;
+    let result = state.inner().agent_task(info).await.map_err(to_command_error)?;
+    command_json(&result)
 }
 
 /// 按游标读取 agent 输出。
@@ -204,16 +187,8 @@ pub async fn agent_output(
     id: String,
     since: Option<i64>,
 ) -> Result<Value, String> {
-    let mut params = Map::new();
-    params.insert(OUTPUT_KEY_ID.to_owned(), Value::String(id));
-    if let Some(since) = since {
-        params.insert(OUTPUT_KEY_SINCE.to_owned(), Value::Number(since.into()));
-    }
-    let command = CoreCommand::SessionCommand {
-        command: SESSION_AGENT_OUTPUT.to_owned(),
-        params: Value::Object(params),
-    };
-    dispatcher(state.inner()).dispatch(command).await.map_err(to_command_error)
+    let page = state.inner().agent_output(&id, since).await.map_err(to_command_error)?;
+    command_json(&page)
 }
 
 /// 解析注销模式：显式 `mode` 优先，其次 `force`，都没有时优雅终止。
