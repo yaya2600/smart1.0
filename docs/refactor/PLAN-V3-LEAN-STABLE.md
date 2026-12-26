@@ -27,6 +27,7 @@
 > - ✅ Phase 4 切片 6：KCP Native v3 帧加入明文 `agent_id`（AAD 认证），core 支持无屏幕首包时按 `agent_id` 冷启动 KCP 条目；Specter 按需建独立 UDP/KCP 通道
 > - ✅ Phase 4 切片 7：新增 KCP 下行通道 2606 `ControlWake`，core 在屏幕流任务入队后唤醒睡眠中的 agent；Specter 收到后立刻拉取 HTTP 任务，首帧不再干等完整休眠
 > - ✅ Phase 4 切片 8：Phantom `local_ip()` 增加 IPv6 回退，IPv6-only Linux 节点不再上报 `127.0.0.1`
+> - ✅ Phase 4 切片 9：KCP 独立实时通道静默建链 + `ControlWake` 首帧唤醒联调通过；黑盒场景 37（损伤链路 32.63 fps / 10s 断链恢复 47.07 fps）、38（WebView 首帧 559ms / 二次首帧 392ms）、39（纯 IPv6 中继双向转发）全部 PASS；Archon ECDH C 测试在 MSVC 下 38/38 通过
 > - ⏳ 剩余：Phase 4（SMB pivot 子代理仍用经典 Demon 信封，后续迁移 Native v3 后即可删除 `core/src/demon` 解析器；Archon C legacy 宏/CTR 清理；Phantom `2590` 屏幕流与 KCP）、Phase 5（CSS 收口、真机跑满 30 分钟长跑 + 10 分钟 M1 验收归档、release 重编）
 
 ---
