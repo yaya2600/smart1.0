@@ -1,0 +1,23 @@
+[package]
+name = "smartlink-logging"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "SmartLink rolling file logging and tracing initialization"
+
+[lints]
+workspace = true
+
+[dependencies]
+red-cell-common = { path = "../common" }
+thiserror = "2.0"
+time = { version = "0.3", features = ["formatting", "macros", "local-offset"] }
+tokio = { version = "1.45", features = ["sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json", "registry"] }
+
+[dev-dependencies]
+serde_json = "1.0"
+tempfile = "3.20"

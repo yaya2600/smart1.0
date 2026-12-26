@@ -15,6 +15,8 @@ workspace = true
 red-cell-common = { path = "../common" }
 # AI 纯逻辑层（provider / prompt / 解析）。
 ai-core = { path = "../ai-core" }
+# 滚动文件日志与 tracing 初始化。
+smartlink-logging = { path = "../logging" }
 # AI provider 的流式 HTTP 客户端；rustls+ring 静态 TLS，不引入 OpenSSL。
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 # 消费 reqwest 的字节流（StreamExt::next）。

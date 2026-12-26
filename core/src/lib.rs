@@ -21,7 +21,7 @@ pub mod events;
 pub mod frame_sink;
 pub mod image_encode;
 pub mod image_format;
-pub mod logging;
+pub use smartlink_logging as logging;
 pub mod payload_builder;
 pub mod platform;
 pub mod preflight;

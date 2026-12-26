@@ -58,7 +58,7 @@ mod tests {
         // 清掉父进程继承的 RUST_LOG：这些用例验证的是 profile 里的过滤器和文件格式，
         // 被外层环境变量覆盖后就测不到目标配置了。
         command.env_remove("RUST_LOG");
-        command.arg("--exact").arg("logging::tests::subprocess_entrypoint").arg("--nocapture");
+        command.arg("--exact").arg("tests::subprocess_entrypoint").arg("--nocapture");
         command.env(SUBPROCESS_TEST_ENV, case);
         for (key, value) in envs {
             command.env(key, value);

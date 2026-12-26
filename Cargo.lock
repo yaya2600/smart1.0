@@ -6257,6 +6257,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "smartlink-logging",
  "socket2",
  "sqlx",
  "subtle",
@@ -6294,6 +6295,20 @@ dependencies = [
  "tokio",
  "tracing",
  "zeroize",
+]
+
+[[package]]
+name = "smartlink-logging"
+version = "0.1.0"
+dependencies = [
+ "red-cell-common",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
