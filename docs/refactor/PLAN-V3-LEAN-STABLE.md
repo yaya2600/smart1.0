@@ -17,7 +17,9 @@
 > - ✅ Phase 3c 续：`core` 再拆出 `smartlink-events`（19 测）、`smartlink-database`（155 测，43 个迁移随迁）、`smartlink-image`（12 测）与 `smartlink-remote`（134 测，SSH/SFTP/RDP/目标簿/保险箱），`ToolError` 下沉 common；core 直接依赖已同步清理；core 从 12 万行降至约 8.7 万行
 > - ✅ Phase 3c 续：拆出 `smartlink-shutdown`（11 测）与 `smartlink-ai`（321 测），core 兼容重导出；`core/tests/remote_input_encoding.rs` 迁入 remote；core 清理 AI/HTTP 等无用依赖，核心 crate 从 12 万行降至约 **5.9 万行**（AI 27.5k、remote 11.9k、payload 11.5k、database 8.1k 均已独立）
 > - ✅ Phase 3 完成：`smartlink_api` 50 条白名单命令全部强类型化为 `CoreCommand` 变体，`SessionCommand` 与 `app::core::dispatch::session()` 字符串分发链已删除；Phase 3（事件去信封、Tauri/AI 强类型直调、core 拆 crate）整体收官
-> - ⏳ 剩余：Phase 4（Native v3 AEAD/去 legacy CTR、KCP 与屏幕解耦、Phantom 屏幕流对齐）、Phase 5（FileBrowser/SftpBrowser 合并、CSS 收口、30 分钟长跑 + 10 分钟 M1 验收）、release 重编
+> - ✅ Phase 4 切片 1：屏幕 UDP 载荷由 AES-256-CTR 切换为 Native Wire v3 AES-256-GCM（18 字节头作 AAD、16 字节认证标签、确定性 nonce；重传改头后重新封装）
+> - ✅ Phase 4 切片 2：KCP 数据面由明文切换为 AES-256-GCM（会话密钥 HKDF 派生子密钥、随机 nonce、通道标识改为 `0x04` 消除与屏幕 `IdrRequest` 冲突）
+> - ⏳ 剩余：Phase 4（控制通道 Native v3 AEAD/去 legacy CTR、`legacy_mode`/`legacy_loop.rs` 与 `core/src/demon` 兼容层删除、KCP 与屏幕解耦、Phantom 屏幕流对齐）、Phase 5（FileBrowser/SftpBrowser 合并、CSS 收口、30 分钟长跑 + 10 分钟 M1 验收）、release 重编
 
 ---
 
