@@ -136,8 +136,8 @@
   .sidebar {
     position: fixed;
     left: 0;
-    top: 52px;
-    bottom: 30px;
+    top: var(--titlebar-h);
+    bottom: var(--statusbar-h);
     z-index: 70;
     width: var(--sidebar-w);
     padding: 14px 12px 12px;

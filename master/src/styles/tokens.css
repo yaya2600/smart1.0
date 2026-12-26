@@ -83,13 +83,15 @@
   --red-soft: #fdecec;
   --red-line: #f0caca; /* 错误提示描边 */
   --shadow-1: 0 1px 2px rgba(15, 35, 70, 0.06), 0 0 0 1px rgba(15, 35, 70, 0.02);
-  --shadow-brand: 0 2px 8px rgba(13, 27, 47, 0.18); /* 标题栏品牌方块投影 */
+  --shadow-brand: 0 2px 6px rgba(31, 111, 217, 0.24); /* 标题栏品牌徽标轻投影 */
   --shadow-2: 0 12px 32px rgba(21, 45, 84, 0.09);
   --shadow-pop: 0 18px 48px rgba(12, 30, 60, 0.18);
   --r-sm: 8px;
   --r-md: 10px;
   --r-lg: 14px;
-  --sidebar-w: 120px;
+  --titlebar-h: 42px;
+  --statusbar-h: 26px;
+  --sidebar-w: 132px;
   /* 字号刻度：正文 12~13，辅助 11，标题 15~20；禁止再出现 10px 以下的正文 */
   --fs-2xs: 11px;
   --fs-xs: 12px;

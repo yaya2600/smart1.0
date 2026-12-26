@@ -5,9 +5,9 @@
 import { useSyncExternalStore } from "react";
 import type { Window as TauriWindow } from "@tauri-apps/api/window";
 import {
+  IconAi,
   IconBrandMark,
   IconMenu,
-  IconSparkle,
   IconVolume,
   IconVolumeMuted,
   IconWinClose,
@@ -101,29 +101,32 @@ export function Titlebar({
       </div>
 
       <div className="titlebar-actions">
-        {/* 远程声音静音：与 AI 键、窗口三键同宽同高，只换图标与字色，不铺底色 */}
-        <button
-          type="button"
-          className={audioMuted ? "win-btn audio-toggle is-muted" : "win-btn audio-toggle"}
-          aria-label={audioMuted ? "取消静音" : "静音远程声音"}
-          aria-pressed={audioMuted}
-          title={audioMuted ? "取消静音" : "静音远程声音"}
-          onClick={toggleAudioMuted}
-        >
-          {audioMuted ? <IconVolumeMuted className="i-18" /> : <IconVolume className="i-18" />}
-        </button>
-        {/* AI 开合：放在三键左侧，展开高亮；收起后面板不渲染、不占宽 */}
-        <button
-          type="button"
-          className={aiOpen ? "win-btn ai-toggle is-on" : "win-btn ai-toggle"}
-          aria-label={aiOpen ? "收起智能助手" : "展开智能助手"}
-          aria-pressed={aiOpen}
-          title={aiOpen ? "收起智能助手" : "展开智能助手"}
-          onClick={onToggleAi}
-        >
-          <IconSparkle className="i-18" />
-        </button>
-        {/* Windows 三键：关闭键 hover 必需变红（原型 .win-btn.close:hover） */}
+        {/* 应用级功能键：与系统窗口三键以细竖线分区，避免混为一排 */}
+        <div className="titlebar-tools">
+          <button
+            type="button"
+            className={audioMuted ? "titlebar-tool-btn audio-toggle is-muted" : "titlebar-tool-btn audio-toggle"}
+            aria-label={audioMuted ? "取消静音" : "静音远程声音"}
+            aria-pressed={audioMuted}
+            title={audioMuted ? "取消静音" : "静音远程声音"}
+            onClick={toggleAudioMuted}
+          >
+            {audioMuted ? <IconVolumeMuted className="i-16" /> : <IconVolume className="i-16" />}
+          </button>
+          <button
+            type="button"
+            className={aiOpen ? "titlebar-ai-btn is-on" : "titlebar-ai-btn"}
+            aria-label={aiOpen ? "收起智能助手" : "展开智能助手"}
+            aria-pressed={aiOpen}
+            title={aiOpen ? "收起智能助手（Ctrl+J）" : "展开智能助手（Ctrl+J）"}
+            onClick={onToggleAi}
+          >
+            <IconAi className="i-14 titlebar-ai-icon" />
+            <span className="titlebar-ai-label">AI</span>
+          </button>
+        </div>
+        <span className="titlebar-divider" aria-hidden="true" />
+        {/* Windows 三键：关闭键 hover 变红 */}
         <div className="win-controls">
           <button className="win-btn min" id="winMin" aria-label="最小化窗口" onClick={minimize}>
             <IconWinMin className="i-14" />

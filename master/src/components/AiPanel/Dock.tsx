@@ -5,7 +5,7 @@
 //! - 概览/记忆页签：品牌图标 +「智能助手」+ 模型设置 / 全屏 / 收起。
 
 import {
-  IconBrandMark,
+  IconAi,
   IconMenu,
   IconPlus,
   IconRefresh,
@@ -82,7 +82,7 @@ export function Dock(props: DockProps) {
             <IconMenu className="i-14" />
           </Button>
         ) : (
-          <IconBrandMark style={{ width: 14, height: 14, borderRadius: 4, flexShrink: 0 }} />
+          <IconAi className="i-14 shrink-0 text-primary" />
         )}
 
         <div

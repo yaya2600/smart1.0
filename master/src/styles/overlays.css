@@ -457,7 +457,7 @@
 /* 默认隐藏：只有 820px 以下的浮层态才由媒体查询打开；宽屏残留打开态时不会挡住主内容 */
 .nav-scrim {
   position: fixed;
-  inset: 52px 0 30px 0;
+  inset: var(--titlebar-h) 0 var(--statusbar-h) 0;
   z-index: 65;
   background: var(--scrim-strong);
   display: none;

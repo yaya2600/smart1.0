@@ -13,6 +13,7 @@ import {
   KeyRound,
   Maximize2,
   Minimize2,
+  Monitor,
   MousePointer2,
   RotateCw,
 } from "lucide-react";
@@ -24,7 +25,6 @@ import {
 } from "../../lib/screenStreamCommand";
 import { Button } from "../../components/ui/button";
 import { ActionMenu, ToolbarSelect } from "../../components/ui/toolbar";
-import { IconMonitor } from "../../components/icons";
 
 /** 快捷组合键预设（编码为 2600 键盘按下/抬起序列）。 */
 export interface ScreenShortcutPreset {
@@ -224,7 +224,7 @@ export function ScreenHeader({
     <div className="panel-head">
       <div className="panel-title-group">
         <span className="panel-title">
-          <IconMonitor className="i-14" /> 桌面监控
+          <Monitor className="size-3.5 text-text-2" strokeWidth={1.8} aria-hidden="true" /> 桌面监控
         </span>
         <span className={`screen-status ${tone.tone}`}>{tone.text}</span>
         {controlling ? (
@@ -241,7 +241,12 @@ export function ScreenHeader({
       <div className="panel-actions">
         <Button
           size="sm"
-          variant={controlling ? "danger-soft" : "soft"}
+          variant={controlling ? "danger-soft" : "ghost"}
+          className={
+            controlling
+              ? undefined
+              : "border-line-strong bg-surface font-medium hover:border-[var(--line-hover-strong)] hover:bg-surface-2"
+          }
           type="button"
           disabled={!targetCanControl}
           onClick={onToggleControl}

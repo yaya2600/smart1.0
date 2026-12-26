@@ -18,5 +18,8 @@ declare const __BUILD_STAMP__: string;
 export const APP_BUILD_STAMP =
   typeof __BUILD_STAMP__ === "string" ? __BUILD_STAMP__ : "dev";
 
-/** 界面展示用的版本号（含产品名与构建时间），用于状态栏与关于页。 */
+/** 界面展示用的版本号（含产品名与构建时间），用于关于页与悬停提示。 */
 export const APP_DISPLAY_VERSION = `SmartLink V${APP_SEMVER} · ${APP_BUILD_STAMP}`;
+
+/** 状态栏精简版本号（仅语义版本），构建时间放 tooltip 避免占宽。 */
+export const APP_SHORT_VERSION = `v${APP_SEMVER}`;

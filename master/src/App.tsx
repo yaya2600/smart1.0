@@ -5,6 +5,7 @@
 // 注意：状态栏与抽屉都在 .app 内部、位于 .shell 之后（原型顺序）。
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { Cast, Monitor, Radio } from "lucide-react";
 import { Titlebar } from "./components/Titlebar";
 import { SvgBrandDefs } from "./components/icons";
 import { Sidebar } from "./components/Sidebar";
@@ -18,7 +19,7 @@ const Logs = lazy(() => import("./pages/Logs").then((m) => ({ default: m.Logs })
 const Loot = lazy(() => import("./pages/Loot").then((m) => ({ default: m.Loot })));
 const SettingsPage = lazy(() => import("./pages/settings"));
 import { useServerStatus, type ServerStatus } from "./lib/useServerStatus";
-import { APP_DISPLAY_VERSION } from "./lib/version";
+import { APP_DISPLAY_VERSION, APP_SHORT_VERSION } from "./lib/version";
 import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
 import { loadAiPanelState, saveAiPanelState } from "./lib/panel";
 import { WORKBENCH_FOCUS_EVENT } from "./lib/toolJumpTarget";
@@ -56,67 +57,85 @@ function loadCollapsed(): boolean {
 }
 
 /**
- * 全局状态栏：左侧是本机 Core 的实时运行信息，右侧是「运行日志」入口与版本号。
- * 数据全部取 useServerStatus 的健康快照，不额外发请求；位于 .app 最外层底部，高 30px。
- *
- * 为什么计数要区分「未知」：快照初始值就是 0，断线后还会保留上一轮数字。
- * 直接把 0 画出来等于把「没拿到」讲成「零个」，所以未连上时统一显示破折号。
+ * 全局状态栏：左侧为本机 Core 健康圆点 + 可点击的在线数 / 监听器快捷入口 + 屏幕 UDP 端口，
+ * 右侧展示精简版本号（悬停可见完整构建时间戳）。高 26px，浅灰底色与主内容区拉开层次。
  */
-function StatusBar({ status, onOpenLogs }: { status: ServerStatus; onOpenLogs: () => void }) {
-  // 只有健康检查成功时计数才可信（见上方注释）
+function StatusBar({
+  status,
+  onNavigate,
+}: {
+  status: ServerStatus;
+  onNavigate: (key: string) => void;
+}) {
   const countsKnown = status.connected === true;
-  // 计数文案：未知显示 —；已知时 0 也是真实值，照实显示
   const agentCountText = countsKnown ? String(status.agentsActive) : "—";
   const listenerCountText = countsKnown ? `${status.listenersRunning}/${status.listenersTotal}` : "—";
 
-  // 连接态：三种取值必须可区分，避免把「探测中」误读成「未连接」
   let connectionText: string;
   let connectionTitle: string;
+  let connectionStateClass: string;
   if (status.connected === true) {
     connectionText = "Core 已连接";
     connectionTitle = "本机 Core 健康检查正常，每 8 秒自动刷新";
+    connectionStateClass = "statusbar-item is-online";
   } else if (status.connected === false) {
     connectionText = "Core 未连接";
     connectionTitle = status.error ? `本机 Core 健康检查失败：${status.error}` : "本机 Core 健康检查失败";
+    connectionStateClass = "statusbar-item is-offline";
   } else {
     connectionText = "Core 探测中";
     connectionTitle = "本机 Core 尚未返回首次健康检查结果";
+    connectionStateClass = "statusbar-item is-probing";
   }
 
   return (
     <footer className="statusbar">
       <div className="statusbar-left">
-        <span
-          className={status.connected === true ? "statusbar-item is-online" : "statusbar-item"}
-          title={connectionTitle}
-        >
+        <span className={connectionStateClass} title={connectionTitle}>
+          <span className="statusbar-dot" aria-hidden="true" />
           {connectionText}
         </span>
-        <span className="statusbar-item" title="在线 agent 数（最近心跳未超时）">
+        <span className="statusbar-sep" aria-hidden="true" />
+        <button
+          type="button"
+          className="statusbar-btn"
+          title="在线 agent 数（点击切到会话总览）"
+          onClick={() => onNavigate("overview")}
+        >
+          <Monitor className="statusbar-icon size-3" aria-hidden="true" />
           在线 <span className="mono">{agentCountText}</span>
-        </span>
-        <span className="statusbar-item" title="运行中的监听器数 / 监听器总数">
+        </button>
+        <span className="statusbar-sep" aria-hidden="true" />
+        <button
+          type="button"
+          className="statusbar-btn"
+          title="运行中的监听器数 / 总数（点击切到监听管理）"
+          onClick={() => onNavigate("listener")}
+        >
+          <Radio className="statusbar-icon size-3" aria-hidden="true" />
           监听 <span className="mono">{listenerCountText}</span>
-        </span>
-        {/* 端口为 null 表示核心未通告屏幕通道：整项不渲染，绝不写 0 */}
+        </button>
         {status.screenUdpPort !== null ? (
-          <span
-            className="statusbar-item"
-            title={
-              status.screenUdpHost
-                ? `屏幕流 UDP 通道 ${status.screenUdpHost}:${status.screenUdpPort}`
-                : `屏幕流 UDP 通道端口 ${status.screenUdpPort}`
-            }
-          >
-            屏幕 <span className="mono">{status.screenUdpPort}</span>
-          </span>
+          <>
+            <span className="statusbar-sep" aria-hidden="true" />
+            <span
+              className="statusbar-item"
+              title={
+                status.screenUdpHost
+                  ? `屏幕流 UDP 通道 ${status.screenUdpHost}:${status.screenUdpPort}`
+                  : `屏幕流 UDP 通道端口 ${status.screenUdpPort}`
+              }
+            >
+              <Cast className="statusbar-icon size-3" aria-hidden="true" />
+              屏幕 <span className="mono">{status.screenUdpPort}</span>
+            </span>
+          </>
         ) : null}
       </div>
       <div className="status-right">
-        <button type="button" className="statusbar-link" aria-label="打开运行日志" onClick={onOpenLogs}>
-          运行日志
-        </button>
-        <span className="mono">{APP_DISPLAY_VERSION}</span>
+        <span className="statusbar-version" title={APP_DISPLAY_VERSION}>
+          {APP_SHORT_VERSION}
+        </span>
       </div>
     </footer>
   );
@@ -296,7 +315,7 @@ function AppShell() {
           }}
         />
       </div>
-      <StatusBar status={status} onOpenLogs={() => handleNavigate("logs")} />
+      <StatusBar status={status} onNavigate={handleNavigate} />
       {/* 窄屏侧栏浮层的遮罩，仅在 820px 以下由 CSS 显示 */}
       {mobileOpen ? (
         <div className="nav-scrim" aria-hidden="true" onClick={() => setMobileOpen(false)} />

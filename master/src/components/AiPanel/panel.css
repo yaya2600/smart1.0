@@ -40,11 +40,11 @@
   background: var(--accent-line);
 }
 
-/* 全屏态覆盖标题栏与状态栏之间的整个区域；两处高度与 index.css 保持一致。 */
+/* 全屏态覆盖标题栏与状态栏之间的整个区域；与全局布局 token 保持一致。 */
 .ai-panel-fullscreen {
   position: fixed;
-  top: 52px;
-  bottom: 30px;
+  top: var(--titlebar-h);
+  bottom: var(--statusbar-h);
   left: 0;
   right: 0;
   z-index: 65;

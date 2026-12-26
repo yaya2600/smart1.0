@@ -10,7 +10,16 @@ import {
   formatBitrateCompact,
   formatEncodeCompact,
   formatEncodeDetail,
+  resolveScreenMetricTones,
+  type ScreenMetricTone,
 } from "../../lib/screenFooterFormat";
+
+/** 把指标语义色档位转成附加类名。 */
+function metricToneClass(tone: ScreenMetricTone): string {
+  if (tone === "danger") return "workbench-metric is-danger";
+  if (tone === "warn") return "workbench-metric is-warn";
+  return "workbench-metric";
+}
 
 /** 底栏入参；字段与舞台无耦合，全部来自屏幕流 hook 的返回值。 */
 export interface ScreenFooterProps {
@@ -60,9 +69,15 @@ export function ScreenFooterInline({
     firstFrameText === "--"
       ? "尚未收到首帧；首帧上屏后显示从进入桌面页到上屏的耗时"
       : `从进入桌面页到首帧上屏耗时 ${firstFrameText}${codec ? ` · 解码 ${decodeText}（${codec}）` : ""}`;
+  const tones = resolveScreenMetricTones({
+    encoderMode,
+    rttMs: udpMetrics?.udpActive ? udpMetrics.rttMs : null,
+    droppedFrames: stats.droppedFrames,
+    frozenEpisodes: stats.frozenEpisodes,
+  });
   return (
     <span className="workbench-status-metrics tabular-nums">
-      <span className="workbench-metric" title={encodeTitle} aria-label={encodeTitle}>
+      <span className={metricToneClass(tones.encode)} title={encodeTitle} aria-label={encodeTitle}>
         <span className="mono">{encodeCompact}</span>
       </span>
       <span className="status-sep" aria-hidden="true" />
@@ -70,7 +85,7 @@ export function ScreenFooterInline({
         <span className="mono">{resolutionText}</span>
       </span>
       <span className="status-sep" aria-hidden="true" />
-      <span className="workbench-metric" title={latencyTitle}>
+      <span className={metricToneClass(tones.latency)} title={latencyTitle}>
         延迟 <span className="mono">{latencyText}</span>
       </span>
       <span className="status-sep" aria-hidden="true" />
@@ -82,7 +97,7 @@ export function ScreenFooterInline({
         <span className="mono">{bitrateText}</span>
       </span>
       <span className="status-sep" aria-hidden="true" />
-      <span className="workbench-metric" title={dropTitle} aria-label={dropTitle}>
+      <span className={metricToneClass(tones.drop)} title={dropTitle} aria-label={dropTitle}>
         丢帧 <span className="mono">{stats.droppedFrames}</span>
         {stats.frozenEpisodes > 0 ? (
           <span className="screen-foot-weak"> / 冻 {stats.frozenEpisodes}</span>

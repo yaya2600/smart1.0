@@ -6,6 +6,31 @@ import { formatCodecLabel } from "./screenDecoder.ts";
 /** 码率大于等于 1000 kbit/s 时切换为 Mbps 展示的阈值。 */
 const BITRATE_MBPS_THRESHOLD_KBPS = 1000;
 
+/** 屏幕底栏指标语义色档位。 */
+export type ScreenMetricTone = "normal" | "warn" | "danger";
+
+/** 往返延迟告警阈值（毫秒）：150ms 开始进入明显操作迟滞，300ms 标红提醒。 */
+const LATENCY_WARN_MS = 150;
+const LATENCY_DANGER_MS = 300;
+
+/** 计算屏幕底栏关键指标的语义色（编码模式、延迟、丢帧/冻结）。 */
+export function resolveScreenMetricTones(input: {
+  encoderMode?: EncodeBackendMode;
+  rttMs?: number | null;
+  droppedFrames: number;
+  frozenEpisodes: number;
+}): { encode: ScreenMetricTone; latency: ScreenMetricTone; drop: ScreenMetricTone } {
+  const encode: ScreenMetricTone = input.encoderMode === "software" ? "warn" : "normal";
+  let latency: ScreenMetricTone = "normal";
+  if (typeof input.rttMs === "number" && Number.isFinite(input.rttMs)) {
+    if (input.rttMs >= LATENCY_DANGER_MS) latency = "danger";
+    else if (input.rttMs >= LATENCY_WARN_MS) latency = "warn";
+  }
+  const drop: ScreenMetricTone =
+    input.droppedFrames > 0 || input.frozenEpisodes > 0 ? "danger" : "normal";
+  return { encode, latency, drop };
+}
+
 /** 把码率（kbit/s）压缩为易读短文案：9785 → `9.8 Mbps`，480 → `480 kbps`。 */
 export function formatBitrateCompact(bitrateKbps: number): string {
   if (!Number.isFinite(bitrateKbps) || bitrateKbps <= 0) return "0 kbps";

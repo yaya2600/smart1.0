@@ -235,11 +235,18 @@
 .workbench-status-metrics {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* 工作台底栏指标间的细竖分隔线 */
+.status-sep {
+  width: 1px;
+  height: 11px;
+  background: var(--line-strong);
+  flex: none;
 }
 .workbench-metric {
   flex: none;
@@ -248,6 +255,16 @@
 .workbench-status-metrics .mono {
   color: var(--text);
   font-variant-numeric: tabular-nums;
+}
+.workbench-metric.is-warn,
+.workbench-metric.is-warn .mono {
+  color: var(--amber);
+  font-weight: 500;
+}
+.workbench-metric.is-danger,
+.workbench-metric.is-danger .mono {
+  color: var(--red);
+  font-weight: 600;
 }
 .workbench-status-address {
   flex: none;
@@ -273,11 +290,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* 全屏：抬成覆盖内容区的整窗层，上下让出 52px 标题栏与 30px 状态栏 */
+/* 全屏：抬成覆盖内容区的整窗层，上下让出全局标题栏与状态栏 */
 .overview-split.is-full {
   position: fixed;
-  top: 52px;
-  bottom: 30px;
+  top: var(--titlebar-h);
+  bottom: var(--statusbar-h);
   left: 0;
   right: 0;
   z-index: 75;

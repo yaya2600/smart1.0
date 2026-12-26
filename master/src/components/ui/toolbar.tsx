@@ -49,7 +49,7 @@ export function ToolbarSelect({
     <Select value={value} onValueChange={onChange} disabled={disabled}>
       <SelectTrigger
         className={[
-          "h-7 w-auto min-w-[84px] max-w-[220px] shrink-0 rounded-sm px-2 text-[12px] shadow-none",
+          "h-7 w-auto min-w-[84px] max-w-[220px] shrink-0 rounded-sm border-line-strong bg-surface px-2 text-[12px] text-text-2 shadow-none hover:border-[var(--line-hover-strong)] hover:bg-surface-2 hover:text-text",
           className ?? "",
         ]
           .join(" ")
@@ -159,7 +159,14 @@ export function ActionMenu({
         aria-expanded={open}
         aria-label={ariaLabel}
         title={title ?? ariaLabel}
-        className={className}
+        className={[
+          variant === "ghost"
+            ? "border-line-strong bg-surface font-medium hover:border-[var(--line-hover-strong)] hover:bg-surface-2"
+            : "",
+          className ?? "",
+        ]
+          .join(" ")
+          .trim()}
         onClick={() => setOpen((value) => !value)}
       >
         {icon}
@@ -171,7 +178,7 @@ export function ActionMenu({
           role="menu"
           aria-label={ariaLabel}
           className={[
-            "absolute top-full z-[80] mt-1 min-w-[176px] rounded-md border border-[var(--border)] bg-[var(--panel)] p-1 shadow-lg",
+            "absolute top-full z-[80] mt-1 min-w-[176px] rounded-md border border-line-strong bg-surface p-1 shadow-[var(--shadow-pop)]",
             align === "right" ? "right-0" : "left-0",
           ].join(" ")}
         >

@@ -105,11 +105,11 @@ svg {
 
 .titlebar {
   flex: none;
-  height: 52px;
+  height: var(--titlebar-h);
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding-left: 16px;
+  gap: 12px;
+  padding-left: 12px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
   position: relative;
@@ -118,14 +118,14 @@ svg {
 .brand {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 9px;
   flex: none;
 }
 .brand-mark {
-  width: 32px;
-  height: 32px;
+  width: 26px;
+  height: 26px;
   flex: none;
-  border-radius: 8px;
+  border-radius: 7px;
   box-shadow: var(--shadow-brand);
 }
 .brand-text {
@@ -141,18 +141,18 @@ svg {
 .brand-name {
   display: inline-flex;
   align-items: baseline;
-  gap: 4px;
+  gap: 0;
   font-family: var(--display);
-  font-size: 15px;
-  font-weight: 650;
+  font-size: 14.5px;
+  font-weight: 700;
   line-height: 1.15;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
   color: var(--navy);
 }
 .brand-accent {
   color: var(--accent);
-  font-weight: 750;
-  letter-spacing: 0;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
 .dot {
   width: 7px;
@@ -172,17 +172,100 @@ svg {
   display: flex;
   align-items: center;
   height: 100%;
-  /* 五键（静音 + AI + 最小化 + 最大化 + 关闭）紧排成一条 5x44 的控制带，键与键之间不留沟 */
   gap: 0;
+}
+/* 应用级动作区（静音 + AI 胶囊）：独立于系统窗口三键，居中对齐留出呼吸感 */
+.titlebar-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 10px;
+}
+.titlebar-tool-btn {
+  width: 28px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--icon-quiet);
+  transition:
+    background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
+}
+.titlebar-tool-btn:hover {
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--text);
+}
+.titlebar-tool-btn.audio-toggle.is-muted {
+  background: var(--amber-soft);
+  border-color: var(--amber-line-2);
+  color: var(--amber);
+}
+.titlebar-tool-btn.audio-toggle.is-muted:hover {
+  background: var(--amber-soft-2);
+  color: var(--amber);
+}
+/* 标题栏 AI 胶囊入口：收起态克制浅灰，展开态品牌蓝高亮，一眼可辨 */
+.titlebar-ai-btn {
+  height: 26px;
+  padding: 0 9px 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  transition:
+    background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
+}
+.titlebar-ai-btn .titlebar-ai-icon {
+  color: var(--accent);
+}
+.titlebar-ai-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-strong);
+}
+.titlebar-ai-btn.is-on {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-strong);
+  box-shadow: 0 1px 3px var(--accent-tint);
+}
+.titlebar-ai-btn.is-on:hover {
+  background: var(--blue-soft-2);
+  border-color: var(--accent);
+}
+.titlebar-ai-label {
+  letter-spacing: 0.02em;
+}
+/* 应用功能区与系统窗口控制三键之间的细竖分隔线 */
+.titlebar-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--line-strong);
+  flex: none;
+  margin-right: 4px;
 }
 .win-controls {
   display: flex;
   align-self: stretch;
-  /* 与左侧静音键、AI 键零间隙，所有控件共用一条水平节奏 */
   margin-left: 0;
 }
 .win-btn {
-  width: 44px;
+  width: 42px;
   height: 100%;
   display: grid;
   place-items: center;
@@ -200,43 +283,6 @@ svg {
 .win-btn.close:hover {
   background: var(--titlebar-close);
   color: var(--on-accent);
-}
-/* 标题栏智能助手开关：静默态与窗口三键同灰阶（var(--icon-quiet)），开启态才用强调色 */
-.win-btn.ai-toggle {
-  color: var(--icon-quiet);
-}
-/* 开启态只换字色，不铺底色：各键保持同一平面，避免标题栏出现一块蓝底 */
-.win-btn.ai-toggle.is-on {
-  color: var(--accent);
-}
-/* AI 键悬停/按压同样不铺底色：只把图标从静默灰提到正文色，避免标题栏出现第四种体量 */
-.win-btn.ai-toggle:hover,
-.win-btn.ai-toggle:active {
-  background: transparent;
-  color: var(--text);
-}
-/* 开启态悬停只加深蓝，不回到灰，避免「开着却像关着」 */
-.win-btn.ai-toggle.is-on:hover,
-.win-btn.ai-toggle.is-on:active {
-  background: transparent;
-  color: var(--accent-strong);
-}/* 标题栏远程声音开关：静默态与窗口三键同灰阶，静音时只换字色，不铺底色 */
-.win-btn.audio-toggle {
-  color: var(--icon-quiet);
-}
-/* 静音是「注意」而非「开启」，用 --amber 标出，避免与 AI 键的蓝色开启态混淆 */
-.win-btn.audio-toggle.is-muted {
-  color: var(--amber);
-}
-.win-btn.audio-toggle:hover,
-.win-btn.audio-toggle:active {
-  background: transparent;
-  color: var(--text);
-}
-.win-btn.audio-toggle.is-muted:hover,
-.win-btn.audio-toggle.is-muted:active {
-  background: transparent;
-  color: var(--amber);
 }
 .nav-toggle {
   display: none;
@@ -280,8 +326,7 @@ svg {
   min-height: 0;
   background: var(--surface);
   border-right: 1px solid var(--line);
-  /* 用户要求展开态也压到 120px：6px 内边距刚好容下图标 + 徽章 */
-  padding: 10px 6px 8px;
+  padding: 8px 8px 8px;
   display: flex;
   flex-direction: column;
   overflow-y: auto;
@@ -293,23 +338,23 @@ svg {
 .nav {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-top: 6px;
+  gap: 3px;
+  margin-top: 2px;
 }
 
 .nav-item {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
   width: 100%;
-  height: 36px;
-  padding: 0 6px;
+  height: 34px;
+  padding: 0 9px;
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
   color: var(--text-2);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   text-align: left;
   text-decoration: none;

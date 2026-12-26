@@ -4,34 +4,35 @@
 // 运行日志回到一级菜单。顺序与文案固定。
 // 导航项不显示任何计数徽章：条数只在页面内看，侧栏保持干净的六个入口。
 import {
-  IconChevrons,
-  IconCode,
-  IconGrid,
-  IconKey,
-  IconList,
-  IconMonitor,
-  IconRadar,
-  IconSliders,
-} from "./icons";
+  ChevronsLeft,
+  ChevronsRight,
+  Code2,
+  KeyRound,
+  Monitor,
+  Radio,
+  ScrollText,
+  SlidersHorizontal,
+  type LucideIcon,
+} from "lucide-react";
 
-/** 路由项：icon 为 React 组件，label 为界面文案。 */
+/** 路由项：icon 为统一 Lucide 图标组件，label 为界面文案。 */
 interface NavEntry {
   /** 唯一路由键，用于高亮与占位页标题 */
   key: string;
   /** 导航文案（统一四字） */
   label: string;
   /** 图标组件 */
-  icon: typeof IconGrid;
+  icon: LucideIcon;
 }
 
 /** 6 个主导航项：顺序即界面按钮顺序；不放任何计数徽章。 */
 const PRIMARY_NAV: NavEntry[] = [
-  { key: "overview", label: "会话总览", icon: IconMonitor },
-  { key: "listener", label: "监听管理", icon: IconRadar },
-  { key: "payload", label: "载荷生成", icon: IconCode },
-  { key: "loot", label: "抓取结果", icon: IconKey },
-  { key: "logs", label: "运行日志", icon: IconList },
-  { key: "settings", label: "系统设置", icon: IconSliders },
+  { key: "overview", label: "会话总览", icon: Monitor },
+  { key: "listener", label: "监听管理", icon: Radio },
+  { key: "payload", label: "载荷生成", icon: Code2 },
+  { key: "loot", label: "抓取结果", icon: KeyRound },
+  { key: "logs", label: "运行日志", icon: ScrollText },
+  { key: "settings", label: "系统设置", icon: SlidersHorizontal },
 ];
 
 /**
@@ -73,7 +74,7 @@ export function Sidebar({
           onCloseMobile();
         }}
       >
-        <Icon className="i-19 nav-icon" />
+        <Icon className="nav-icon size-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
         <span className="nav-text">{entry.label}</span>
       </button>
     );
@@ -95,7 +96,11 @@ export function Sidebar({
           title={collapsed ? "展开导航" : "收起导航"}
           onClick={onToggleCollapse}
         >
-          <IconChevrons className="i-19 nav-icon" />
+          {collapsed ? (
+            <ChevronsRight className="nav-icon size-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+          ) : (
+            <ChevronsLeft className="nav-icon size-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+          )}
           <span className="nav-text">{collapsed ? "展开导航" : "收起导航"}</span>
         </button>
       </div>
