@@ -103,16 +103,22 @@ pub(crate) fn enumerate_encoders(flags: MFT_ENUM_FLAG) -> Result<Vec<IMFActivate
     }
 
     let mut encoders = Vec::with_capacity(count as usize);
-    if !raw_list.is_null() && count > 0 {
-        // SAFETY: 按文档，MFTEnumEx 成功时返回 count 个连续元素。
-        let slice = unsafe { std::slice::from_raw_parts(raw_list, count as usize) };
-        for item in slice {
-            // 克隆 COM 引用，数组本身马上释放。
-            if let Some(activate) = item.as_ref() {
-                encoders.push(activate.clone());
+    if !raw_list.is_null() {
+        if count > 0 {
+            // SAFETY: 按文档，MFTEnumEx 成功时返回 count 个连续元素。
+            let slice = unsafe { std::slice::from_raw_parts(raw_list, count as usize) };
+            for item in slice {
+                // SAFETY: 用 ptr::read 把数组元素的所有权直接移入 Vec。原实现先
+                // clone 再只释放数组外壳，数组自带的 COM 引用永远无人 Release，
+                // 每次枚举都会泄漏候选编码器的 IMFActivate。
+                let activate = unsafe { std::ptr::read(item) };
+                if let Some(activate) = activate {
+                    encoders.push(activate);
+                }
             }
         }
-        // SAFETY: 数组由 MF 用 CoTaskMemAlloc 分配，必须用 CoTaskMemFree 释放。
+        // SAFETY: 数组由 MF 用 CoTaskMemAlloc 分配，即使 count 为 0 也必须释放；
+        // 元素所有权已通过 ptr::read 移走，这里只释放数组内存本身。
         unsafe { CoTaskMemFree(Some(raw_list as *const core::ffi::c_void)) };
     }
 

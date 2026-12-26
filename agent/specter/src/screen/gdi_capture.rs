@@ -37,6 +37,18 @@ const BYTES_PER_PIXEL: usize = 4;
 /// NV12 的色度平面按 2×2 采样，宽高必须 ≥ 2 且为偶数；小于这个值没有可编码的画面。
 const MIN_CAPTURE_EDGE: u32 = 2;
 
+/// `SelectObject` 失败时返回的哨兵句柄 `(HGDIOBJ)-1`。
+///
+/// windows crate 未导出 `HGDI_ERROR` 常量；选择非区域 GDI 对象失败时返回该值，
+/// NULL 只在区域对象场景出现。两者都必须判为失败，否则会把 -1 当成上一个
+/// GDI 对象保存，导致位图未真正选入 DC 或旧位图无法删除而泄漏。
+const HGDI_ERROR_HANDLE: isize = -1;
+
+/// 判断 `SelectObject` 是否失败（NULL 或 `HGDI_ERROR`）。
+fn select_object_failed(handle: HGDIOBJ) -> bool {
+    handle.0.is_null() || handle.0 as isize == HGDI_ERROR_HANDLE
+}
+
 /// GDI 采集错误。
 #[derive(Debug, thiserror::Error)]
 pub enum GdiCaptureError {
@@ -171,7 +183,7 @@ impl GdiCapture {
 
             let original_bitmap = SelectObject(mem_dc, HGDIOBJ(bitmap.0));
             ReleaseDC(None, screen_dc);
-            if original_bitmap.0.is_null() {
+            if select_object_failed(original_bitmap) {
                 // 选入失败时位图仍归本函数所有，必须自己删掉，不能泄漏 GDI 对象。
                 let _ = DeleteObject(HGDIOBJ(bitmap.0));
                 let _ = DeleteDC(mem_dc);
@@ -290,7 +302,7 @@ impl GdiCapture {
             }
             let selected = SelectObject(self.mem_dc, HGDIOBJ(bitmap.0));
             ReleaseDC(None, screen_dc);
-            if selected.0.is_null() {
+            if select_object_failed(selected) {
                 let _ = DeleteObject(HGDIOBJ(bitmap.0));
                 return Err(GdiCaptureError::ObjectCreation {
                     stage: "SelectObject",
@@ -394,5 +406,13 @@ mod tests {
     fn pixel_buffer_len_matches_bgra() {
         assert_eq!(pixel_buffer_len(2, 2), 16);
         assert_eq!(pixel_buffer_len(1280, 800), 1280 * 800 * 4);
+    }
+
+    /// `SelectObject` 的失败哨兵（NULL 与 HGDI_ERROR）都必须识别为失败。
+    #[test]
+    fn select_object_failure_detects_null_and_hgdi_error() {
+        assert!(select_object_failed(HGDIOBJ(std::ptr::null_mut())));
+        assert!(select_object_failed(HGDIOBJ(HGDI_ERROR_HANDLE as *mut c_void)));
+        assert!(!select_object_failed(HGDIOBJ(1 as *mut c_void)));
     }
 }

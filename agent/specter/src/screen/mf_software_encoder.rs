@@ -605,11 +605,15 @@ impl MfSoftwareH264Encoder {
         }
 
         // SAFETY: 目标缓冲区已确认至少一帧 NV12 字节数，源切片长度已校验。
-        unsafe {
+        let copy_result = unsafe {
             std::ptr::copy_nonoverlapping(nv12.as_ptr(), destination, nv12.len());
-            buffer.SetCurrentLength(self.readback.buffer_size())?;
-            buffer.Unlock()?;
-        }
+            buffer.SetCurrentLength(self.readback.buffer_size())
+        };
+        // SAFETY: Lock 成功后无论 SetCurrentLength 是否失败都必须配对 Unlock，
+        // 不能用 `?` 提前返回把 MF 缓冲区永久留在锁定状态。
+        let unlock_result = unsafe { buffer.Unlock() };
+        copy_result?;
+        unlock_result?;
 
         self.submit_cached_input(timestamp_100ns)
     }
