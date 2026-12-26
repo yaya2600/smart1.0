@@ -87,6 +87,12 @@ const VACUUM_FREELIST_RATIO: f64 = 0.25;
 /// 触发 VACUUM 的最小页数。几页的小库即使一半是空闲页也没必要整库重写。
 const VACUUM_MIN_PAGES: i64 = 2048;
 
+/// Agent 命令回执默认保留的最大条数。
+pub const DEFAULT_AGENT_RESPONSE_LIMIT: i64 = 50_000;
+
+/// AI run 事件默认保留的最大条数。
+pub const DEFAULT_AI_RUN_EVENT_LIMIT: i64 = 50_000;
+
 /// Connection pool and repository factory for the teamserver database.
 #[derive(Clone, Debug)]
 pub struct Database {
@@ -325,6 +331,51 @@ impl Database {
     #[must_use]
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// 启动期滚动裁剪只增不删的历史表（命令回执 / AI run 事件）。
+    ///
+    /// 任何一步失败都只告警不阻断启动；裁剪上限按条数控制，避免长跑数月后
+    /// 数据库无限膨胀拖慢查询与启动 VACUUM。
+    pub async fn prune_history(&self) {
+        match self
+            .prune_history_with_limits(DEFAULT_AGENT_RESPONSE_LIMIT, DEFAULT_AI_RUN_EVENT_LIMIT)
+            .await
+        {
+            Ok(removed) if removed > 0 => {
+                tracing::info!(removed, "启动期历史表裁剪完成");
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "启动期历史表裁剪失败，继续启动"),
+        }
+    }
+
+    /// 按条数上限裁剪冷历史表，返回删除行数总和。
+    ///
+    /// 保留每张表最新 `limit` 行；`limit` 为 0 时清空该表。拆成可注入参数
+    /// 便于单测用小上限覆盖。
+    pub async fn prune_history_with_limits(
+        &self,
+        response_limit: i64,
+        event_limit: i64,
+    ) -> Result<u64, TeamserverError> {
+        let responses = sqlx::query(
+            "DELETE FROM ts_agent_responses WHERE id NOT IN \
+             (SELECT id FROM ts_agent_responses ORDER BY id DESC LIMIT ?)",
+        )
+        .bind(response_limit.max(0))
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        let events = sqlx::query(
+            "DELETE FROM ts_ai_run_events WHERE rowid NOT IN \
+             (SELECT rowid FROM ts_ai_run_events ORDER BY rowid DESC LIMIT ?)",
+        )
+        .bind(event_limit.max(0))
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(responses.saturating_add(events))
     }
 
     /// 库文件碎片过多时执行一次 `VACUUM`，把被删数据占用的空间还给磁盘。
@@ -604,6 +655,54 @@ mod tests {
             Database::connect_with_persisted_master_key(&path, None).await.expect("second open");
         assert_eq!(origin, MasterKeyOrigin::Database);
         assert_eq!(again.master_key().as_bytes(), legacy.as_bytes());
+    }
+
+    /// 历史表裁剪：只保留每张表最新的 limit 行，旧行按 id 从旧到新清理。
+    #[tokio::test]
+    async fn prune_history_keeps_newest_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::connect(dir.path().join("prune.sqlite")).await.expect("connect");
+        sqlx::query(
+            "INSERT INTO ts_agents (agent_id, active, reason, aes_key, aes_iv, hostname, username, domain_name, external_ip, internal_ip, process_name, base_address, process_pid, process_tid, process_ppid, process_arch, elevated, os_version, os_arch, sleep_delay, sleep_jitter, first_call_in, last_call_in) VALUES (1, 1, '', 'a', 'b', 'h', 'u', 'd', '1.1.1.1', '1.1.1.1', 'p', 0, 1, 1, 1, 'x64', 0, 'win', 'x64', 5, 0, 'now', 'now')",
+        )
+        .execute(db.pool())
+        .await
+        .expect("insert agent");
+        for index in 0..5_i64 {
+            sqlx::query(
+                "INSERT INTO ts_agent_responses (agent_id, command_id, request_id, response_type, message, output, received_at) VALUES (1, 1, 1, 'test', 'm', ?, '2026-01-01T00:00:00Z')",
+            )
+            .bind(format!("out-{index}"))
+            .execute(db.pool())
+            .await
+            .expect("insert response");
+            sqlx::query(
+                "INSERT INTO ts_ai_run_events (run_id, seq, body_json) VALUES (?, ?, '{}')",
+            )
+            .bind("run-test")
+            .bind(index)
+            .execute(db.pool())
+            .await
+            .expect("insert event");
+        }
+        let removed = db.prune_history_with_limits(2, 2).await.expect("prune");
+        assert_eq!(removed, 6, "5-2 response + 5-2 event rows removed");
+        let responses_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ts_agent_responses")
+            .fetch_one(db.pool())
+            .await
+            .expect("count");
+        let events_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ts_ai_run_events")
+            .fetch_one(db.pool())
+            .await
+            .expect("count");
+        assert_eq!(responses_left, 2);
+        assert_eq!(events_left, 2);
+        let newest_output: String =
+            sqlx::query_scalar("SELECT output FROM ts_agent_responses ORDER BY id DESC LIMIT 1")
+                .fetch_one(db.pool())
+                .await
+                .expect("newest response");
+        assert_eq!(newest_output, "out-4");
     }
 
     /// 全新数据库：现场生成密钥并写入 `ts_settings`，来源标记为 `Generated`。

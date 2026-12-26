@@ -57,6 +57,10 @@ pub(super) async fn open(_profile: &Profile, database_path: &Path) -> Result<Dat
     // 放在业务启动前跑，此时本库还没人写产物，扫描结果不会和构建并发打架。
     sweep_orphan_artifacts(&database).await;
 
+    // 审计日志 / 命令回执 / AI run 事件只增不删，启动期先按条数上限滚动裁剪，
+    // 再交给 VACUUM 按碎片率回收磁盘，避免长跑数月后库无限膨胀。
+    database.prune_history().await;
+
     // 上次运行删掉的产物与清空的 BLOB 只会变成空闲页，文件不会自动缩小。
     // 这里按碎片率决定是否整库重写一次，避免库体积越用越大。
     database.vacuum_if_fragmented().await;

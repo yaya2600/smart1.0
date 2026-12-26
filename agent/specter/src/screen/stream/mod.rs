@@ -55,6 +55,12 @@ const STATS_LOG_INTERVAL: Duration = Duration::from_secs(5);
 /// 保证停流、背压与关键帧请求都能及时得到处理；低帧率场景由外层补睡。
 pub const MAX_ACQUIRE_WAIT_MS: u32 = 100;
 
+/// DXGI 连续只返回「无变化」且尚未产出首帧时的自动降级等待，单位秒。
+///
+/// 实机出现过 DuplicateOutput 成功但 AcquireNextFrame 持续 WAIT_TIMEOUT、
+/// 同刻 WGC 正常出帧的情况；超过该阈值改走 WGC/GDI，避免远程黑屏卡死。
+const DXGI_NO_FRAME_FALLBACK_DELAY: Duration = Duration::from_secs(4);
+
 /// 关键帧请求的最长等待时间，单位微秒（2 秒）。
 ///
 /// 编码器可能因为驱动兼容性问题忽略 `request_keyframe`。若不设时限，
@@ -165,6 +171,8 @@ pub struct ScreenStreamer {
     rebuild_backoff: RebuildBackoff,
     /// 上一次尝试从 DXGI 降级到 WGC/GDI 的时刻；`None` 表示尚未尝试。
     last_dxgi_fallback_at: Option<Instant>,
+    /// 尚未抓到首帧时连续收到 NoChange 的起点；抓到首帧或降级后清空。
+    dxgi_no_frame_since: Option<Instant>,
     /// 桌面会话状态看门狗；RDP 断开/恢复时触发采集管线重建。
     session_watch: SessionWatch,
     /// 会话恢复后是否还需要重建采集管线（重建失败时保持为 true 重试）。
@@ -406,6 +414,7 @@ impl ScreenStreamer {
             idle_reused: 0,
             rebuild_backoff: RebuildBackoff::with_defaults(),
             last_dxgi_fallback_at: None,
+            dxgi_no_frame_since: None,
             session_watch: SessionWatch::new(),
             pending_resume_rebuild: false,
             last_resume_rebuild_at: None,
@@ -857,6 +866,7 @@ impl ScreenStreamer {
                 let captured = match outcome {
                     CaptureOutcome::Frame(frame) => {
                         self.captured_frames = self.captured_frames.saturating_add(1);
+                        self.dxgi_no_frame_since = None;
                         // 真正抓到画面才算恢复，重绑成功本身不能清零退避。
                         self.rebuild_backoff.record_success();
                         frame
@@ -865,6 +875,36 @@ impl ScreenStreamer {
                         self.no_change_calls = self.no_change_calls.saturating_add(1);
                         // 能正常返回「无变化」说明复制会话是活的，同样算恢复。
                         self.rebuild_backoff.record_success();
+                        // 运行期零帧看门狗：尚未出首帧却持续无变化时自动降级到 WGC/GDI。
+                        if self.captured_frames == 0 {
+                            let now = Instant::now();
+                            let since = *self.dxgi_no_frame_since.get_or_insert(now);
+                            let fallback_due = self
+                                .last_dxgi_fallback_at
+                                .map(|at| now.saturating_duration_since(at) >= crate::screen::stream::recovery::DXGI_FALLBACK_RETRY_INTERVAL)
+                                .unwrap_or(true);
+                            if now.saturating_duration_since(since) >= DXGI_NO_FRAME_FALLBACK_DELAY
+                                && fallback_due
+                            {
+                                self.last_dxgi_fallback_at = Some(now);
+                                self.dxgi_no_frame_since = Some(now);
+                                match self.rebuild_pipeline_avoiding_dxgi() {
+                                    Ok(()) => {
+                                        info!(
+                                            capture = self.capture.kind(),
+                                            "DXGI 连续无新帧且未出首帧，已自动降级到备用采集后端"
+                                        );
+                                        return Ok(());
+                                    }
+                                    Err(error) => {
+                                        warn!(
+                                            %error,
+                                            "DXGI 无新帧自动降级失败，继续使用 DXGI 重试"
+                                        );
+                                    }
+                                }
+                            }
+                        }
                         // 桌面没变化：复用上一张画面，避免编码器和接收端一起「冻住」。
                         return self.submit_idle_frame();
                     }

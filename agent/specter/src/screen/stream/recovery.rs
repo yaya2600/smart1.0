@@ -71,7 +71,7 @@ const DXGI_FALLBACK_AFTER_FAILURES: u32 = 3;
 ///
 /// WGC 也可能初始化失败；限制重试间隔，避免每次退避都创建一套
 /// D3D11 设备与编码器，把显存和句柄耗光。
-const DXGI_FALLBACK_RETRY_INTERVAL: Duration = Duration::from_secs(30);
+pub(super) const DXGI_FALLBACK_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 
 /// 会话恢复后重建采集管线的失败重试间隔，单位秒。
 ///
