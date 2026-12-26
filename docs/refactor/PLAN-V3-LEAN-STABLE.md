@@ -19,7 +19,9 @@
 > - ✅ Phase 3 完成：`smartlink_api` 50 条白名单命令全部强类型化为 `CoreCommand` 变体，`SessionCommand` 与 `app::core::dispatch::session()` 字符串分发链已删除；Phase 3（事件去信封、Tauri/AI 强类型直调、core 拆 crate）整体收官
 > - ✅ Phase 4 切片 1：屏幕 UDP 载荷由 AES-256-CTR 切换为 Native Wire v3 AES-256-GCM（18 字节头作 AAD、16 字节认证标签、确定性 nonce；重传改头后重新封装）
 > - ✅ Phase 4 切片 2：KCP 数据面由明文切换为 AES-256-GCM（会话密钥 HKDF 派生子密钥、随机 nonce、通道标识改为 `0x04` 消除与屏幕 `IdrRequest` 冲突）
-> - ⏳ 剩余：Phase 4（控制通道 Native v3 AEAD/去 legacy CTR、`legacy_mode`/`legacy_loop.rs` 与 `core/src/demon` 兼容层删除、KCP 与屏幕解耦、Phantom 屏幕流对齐）、Phase 5（FileBrowser/SftpBrowser 合并、CSS 收口、30 分钟长跑 + 10 分钟 M1 验收）、release 重编
+> - ✅ Phase 5 切片 1：`FileBrowser.tsx` 与 `SftpBrowser.tsx` 合并为统一双栏视图 + Agent FS / SFTP 双适配器，前端 461 测通过
+> - ✅ Phase 5 切片 2：新增 `soak_test.py`（30 分钟长跑采样/趋势报告）与 `m1_acceptance.py`（10 分钟 M1 验收入口），automatic-test 590 测通过并完成短时真机 smoke
+> - ⏳ 剩余：Phase 4（控制通道 Native v3 AEAD/去 legacy CTR、`legacy_mode`/`legacy_loop.rs` 与 `core/src/demon` 兼容层删除、KCP 与屏幕解耦、Phantom 屏幕流对齐）、Phase 5（CSS 收口、真机跑满 30 分钟长跑 + 10 分钟 M1 验收归档、release 重编）
 
 ---
 
