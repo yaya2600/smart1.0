@@ -104,6 +104,10 @@ impl PivotState {
                 self.handle_smb_command(rest);
                 None
             }
+            DemonPivotCommand::SmbConnectAck => {
+                self.handle_smb_connect_ack(rest);
+                None
+            }
         }
     }
 
@@ -291,6 +295,57 @@ impl PivotState {
         write_u32_le(&mut out, success);
         write_u32_le(&mut out, agent_id);
         Response { command_id: u32::from(DemonCommand::CommandPivot), request_id: 0, payload: out }
+    }
+
+    /// `DEMON_PIVOT_SMB_CONNECT_ACK (13)` — 服务端完成子代理 ECDH 注册后，
+    /// 父代理更新管道对应的正式 agent_id 并把注册响应写回子代理。
+    ///
+    /// Incoming args (LE): `[temp_id: u32][data: bytes]`，其中 `data` 为
+    /// `[child_agent_id: u32 LE][len: u32 LE][native frame]`，直接写回管道。
+    fn handle_smb_connect_ack(&mut self, rest: &[u8]) {
+        let mut offset = 0;
+        let temp_id = match parse_u32_le(rest, &mut offset) {
+            Ok(v) => v,
+            Err(e) => {
+                warn!("Pivot::SmbConnectAck: failed to parse temp_id: {e}");
+                return;
+            }
+        };
+        let data = match parse_bytes_le(&rest[offset..], &mut 0) {
+            Ok(v) => v,
+            Err(e) => {
+                warn!("Pivot::SmbConnectAck: failed to parse data: {e}");
+                return;
+            }
+        };
+        if data.len() < 4 {
+            warn!("Pivot::SmbConnectAck: data too short for child agent id");
+            return;
+        }
+        let child_id = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+        let Some(mut entry) = self.pivots.remove(&temp_id) else {
+            warn!(
+                temp_id = format_args!("0x{temp_id:08X}"),
+                "Pivot::SmbConnectAck: temporary pivot entry not found"
+            );
+            return;
+        };
+        let handle = entry.handle;
+        entry.demon_id = child_id;
+        if let Some(previous) = self.pivots.insert(child_id, entry) {
+            warn!(
+                agent_id = format_args!("0x{child_id:08X}"),
+                "Pivot::SmbConnectAck: replacing existing pivot entry"
+            );
+            pipe_io::pipe_close(previous.handle);
+        }
+        if let Err(e) = pipe_io::pipe_write(handle, &data) {
+            warn!(
+                agent_id = format_args!("0x{child_id:08X}"),
+                error = %e,
+                "Pivot::SmbConnectAck: failed to write handshake ack"
+            );
+        }
     }
 
     /// `DEMON_PIVOT_SMB_COMMAND (12)` — forward a job to a child agent.
@@ -483,6 +538,36 @@ mod tests {
         assert_eq!(subcmd, u32::from(DemonPivotCommand::SmbDisconnect));
         let success = parse_u32_le(&resp.payload, &mut off).unwrap();
         assert_eq!(success, 1); // removed
+        assert!(!state.has_active_pivots());
+    }
+
+    #[test]
+    fn handle_smb_connect_ack_remaps_temp_id_to_child_id() {
+        let mut state = PivotState::new();
+        state.test_insert_stub_pivot(0x1111_2222);
+
+        let mut payload = Vec::new();
+        write_u32_le(&mut payload, u32::from(DemonPivotCommand::SmbConnectAck));
+        write_u32_le(&mut payload, 0x1111_2222); // temp id
+        let mut data = Vec::new();
+        write_u32_le(&mut data, 0x3333_4444); // child id
+        write_bytes_le(&mut data, &[0xAA, 0xBB]);
+        write_bytes_le(&mut payload, &data);
+
+        assert!(state.handle_command(&payload).is_none());
+        assert!(!state.pivots.contains_key(&0x1111_2222));
+        let entry = state.pivots.get(&0x3333_4444).expect("child id entry must exist");
+        assert_eq!(entry.demon_id, 0x3333_4444);
+    }
+
+    #[test]
+    fn handle_smb_connect_ack_missing_temp_id_is_noop() {
+        let mut state = PivotState::new();
+        let mut payload = Vec::new();
+        write_u32_le(&mut payload, u32::from(DemonPivotCommand::SmbConnectAck));
+        write_u32_le(&mut payload, 0xDEAD);
+        write_bytes_le(&mut payload, &0x1234_5678u32.to_le_bytes());
+        assert!(state.handle_command(&payload).is_none());
         assert!(!state.has_active_pivots());
     }
 

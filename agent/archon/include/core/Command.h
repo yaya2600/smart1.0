@@ -107,6 +107,7 @@
 #define DEMON_PIVOT_SMB_CONNECT              10
 #define DEMON_PIVOT_SMB_DISCONNECT           11
 #define DEMON_PIVOT_SMB_COMMAND              12
+#define DEMON_PIVOT_SMB_CONNECT_ACK          13
 
 #define DEMON_INFO_MEM_ALLOC                 10
 #define DEMON_INFO_MEM_EXEC                  11

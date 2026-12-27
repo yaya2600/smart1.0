@@ -333,13 +333,6 @@ BOOL PackageTransmitAll(
     PPACKAGE Entry   = NULL;
     PPACKAGE Prev    = NULL;
 
-#if TRANSPORT_SMB
-    // SMB pivots don't need to send DEMON_COMMAND_GET_JOB
-    // so if we don't having nothing to send, simply exit
-    if ( ! Instance->Packages )
-        return TRUE;
-#endif
-
     /* ECDH session path: build a DemonMessage (all fields little-endian) from the
      * queued packages, seal it as an ECDH session packet, and decrypt the response.
      * This path completely replaces the AES-CTR GET_JOB path when ECDH is active. */

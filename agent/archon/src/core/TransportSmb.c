@@ -7,6 +7,31 @@
 
 BOOL SmbSend( PBUFFER Send )
 {
+    PUINT8  Frame      = NULL;
+    SIZE_T  FrameLen   = 0;
+    UINT32  PayloadLen = 0;
+    BUFFER  Framed     = { 0 };
+    BOOL    Success    = FALSE;
+
+    if ( ! Send || ! Send->Buffer || Send->Length > 0xFFFFFFFFu )
+        return FALSE;
+
+    PayloadLen = (UINT32)Send->Length;
+    FrameLen   = Send->Length + sizeof( UINT32 );
+    Frame      = (PUINT8)Instance->Win32.LocalAlloc( LPTR, FrameLen );
+    if ( ! Frame )
+        return FALSE;
+
+    /* SMB 管道帧：4 字节大端负载长度 + Native v3 帧；父代理 PivotPush 依赖该前缀切包。 */
+    Frame[ 0 ] = (UINT8)( PayloadLen >> 24 );
+    Frame[ 1 ] = (UINT8)( PayloadLen >> 16 );
+    Frame[ 2 ] = (UINT8)( PayloadLen >>  8 );
+    Frame[ 3 ] = (UINT8)( PayloadLen       );
+    MemCopy( Frame + sizeof( UINT32 ), Send->Buffer, Send->Length );
+
+    Framed.Buffer = Frame;
+    Framed.Length = FrameLen;
+
     if ( ! Instance->Config.Transport.Handle )
     {
         SMB_PIPE_SEC_ATTR   SmbSecAttr   = { 0 };
@@ -29,19 +54,22 @@ BOOL SmbSend( PBUFFER Send )
         SmbSecurityAttrFree( &SmbSecAttr );
 
         if ( ! Instance->Config.Transport.Handle )
+        {
+            Instance->Win32.LocalFree( Frame );
             return FALSE;
+        }
 
         if ( ! Instance->Win32.ConnectNamedPipe( Instance->Config.Transport.Handle, NULL ) )
         {
             SysNtClose( Instance->Config.Transport.Handle );
+            Instance->Config.Transport.Handle = NULL;
+            Instance->Win32.LocalFree( Frame );
             return FALSE;
         }
-
-        /* Send the message/package we want to send to the new client... */
-        return PipeWrite( Instance->Config.Transport.Handle, Send );
     }
 
-    if ( ! PipeWrite( Instance->Config.Transport.Handle, Send ) )
+    Success = PipeWrite( Instance->Config.Transport.Handle, &Framed );
+    if ( ! Success )
     {
         PRINTF( "WriteFile Failed:[%d]\n", NtGetLastError() );
 
@@ -55,85 +83,85 @@ BOOL SmbSend( PBUFFER Send )
             }
 
             Instance->Session.Connected = FALSE;
-            return FALSE;
         }
     }
 
-    return TRUE;
+    Instance->Win32.LocalFree( Frame );
+    return Success;
 }
 
 BOOL SmbRecv( PBUFFER Resp )
 {
-    DWORD BytesSize   = 0;
-    DWORD DemonId     = 0;
-    DWORD PackageSize = 0;
+    DWORD  BytesSize   = 0;
+    DWORD  ReadBytes   = 0;
+    UINT8 *Message     = NULL;
+    UINT32 DemonId     = 0;
+    UINT32 PackageSize = 0;
 
-    if ( Instance->Win32.PeekNamedPipe( Instance->Config.Transport.Handle, NULL, 0, NULL, &BytesSize, NULL ) )
+    Resp->Buffer = NULL;
+    Resp->Length = 0;
+
+    if ( ! Instance->Config.Transport.Handle )
+        return FALSE;
+
+    if ( ! Instance->Win32.PeekNamedPipe( Instance->Config.Transport.Handle, NULL, 0, NULL, &BytesSize, NULL ) )
     {
-        if ( BytesSize > sizeof( UINT32 ) + sizeof( UINT32 ) )
-        {
-            if ( ! Instance->Win32.ReadFile( Instance->Config.Transport.Handle, &DemonId, sizeof( UINT32 ), &BytesSize, NULL ) && NtGetLastError() != ERROR_MORE_DATA )
-            {
-                PRINTF( "Failed to read the DemonId from pipe, error: %d\n", NtGetLastError() )
-                Resp->Buffer = NULL;
-                Resp->Length = 0;
-                Instance->Session.Connected = FALSE;
-                return FALSE;
-            }
-
-            if ( Instance->Session.AgentID != DemonId )
-            {
-                PRINTF( "The message doesn't have the correct DemonId: %x\n", DemonId )
-                Resp->Buffer = NULL;
-                Resp->Length = 0;
-                Instance->Session.Connected = FALSE;
-                return FALSE;
-            }
-
-            if ( ! Instance->Win32.ReadFile( Instance->Config.Transport.Handle, &PackageSize, sizeof( UINT32 ), &BytesSize, NULL ) && NtGetLastError() != ERROR_MORE_DATA )
-            {
-                PRINTF( "Failed to read the PackageSize from pipe, error: %d\n", NtGetLastError() )
-                Resp->Buffer = NULL;
-                Resp->Length = 0;
-                Instance->Session.Connected = FALSE;
-                return FALSE;
-            }
-
-            Resp->Buffer = Instance->Win32.LocalAlloc( LPTR, PackageSize );
-            Resp->Length = PackageSize;
-
-            if ( ! PipeRead( Instance->Config.Transport.Handle, Resp ) )
-            {
-                PRINTF( "PipeRead failed with to read 0x%x bytes from pipe\n", Resp->Length )
-                if ( Resp->Buffer )
-                {
-                    Instance->Win32.LocalFree( Resp->Buffer );
-                    Resp->Buffer = NULL;
-                }
-
-                Resp->Length = 0;
-                Instance->Session.Connected = FALSE;
-                return FALSE;
-            }
-            //PRINTF("successfully read 0x%x bytes from pipe\n", PackageSize)
-        }
-        else if ( BytesSize > 0 )
-        {
-            PRINTF( "Data in the pipe is too small: 0x%x\n", BytesSize )
-        }
-        else
-        {
-            // nothing to read
-        }
-    }
-    else
-    {
-        /* We disconnected */
         PRINTF( "PeekNamedPipe failed with %d\n", NtGetLastError() )
         Instance->Session.Connected = FALSE;
         return FALSE;
     }
 
+    /* 尚无响应：返回 TRUE + 空缓冲，由 TransportSend 的等待循环继续轮询。 */
+    if ( BytesSize == 0 )
+        return TRUE;
+
+    if ( BytesSize <= sizeof( UINT32 ) * 2 )
+    {
+        PRINTF( "Data in the pipe is too small: 0x%x\n", BytesSize )
+        return TRUE;
+    }
+
+    Message = (UINT8 *)Instance->Win32.LocalAlloc( LPTR, BytesSize );
+    if ( ! Message )
+        return FALSE;
+
+    if ( ! Instance->Win32.ReadFile( Instance->Config.Transport.Handle, Message, BytesSize, &ReadBytes, NULL ) )
+    {
+        PRINTF( "ReadFile failed to read pipe message, error: %d\n", NtGetLastError() )
+        Instance->Win32.LocalFree( Message );
+        Instance->Session.Connected = FALSE;
+        return FALSE;
+    }
+
+    /* 父代理写入的数据：[agent_id LE][package_size LE][Native v3 响应帧]。 */
+    MemCopy( &DemonId, Message, sizeof( DemonId ) );
+    MemCopy( &PackageSize, Message + sizeof( DemonId ), sizeof( PackageSize ) );
+
+    if ( Instance->Session.AgentID != DemonId )
+    {
+        PRINTF( "The message doesn't have the correct DemonId: %x\n", DemonId )
+        Instance->Win32.LocalFree( Message );
+        Instance->Session.Connected = FALSE;
+        return FALSE;
+    }
+
+    if ( PackageSize > ReadBytes - sizeof( UINT32 ) * 2 )
+    {
+        PRINTF( "Invalid package size from pipe: %u > %u\n", PackageSize, ReadBytes - 8 )
+        Instance->Win32.LocalFree( Message );
+        Instance->Session.Connected = FALSE;
+        return FALSE;
+    }
+
+    Resp->Buffer = Instance->Win32.LocalAlloc( LPTR, PackageSize );
+    if ( ! Resp->Buffer )
+    {
+        Instance->Win32.LocalFree( Message );
+        return FALSE;
+    }
+    Resp->Length = PackageSize;
+    MemCopy( Resp->Buffer, Message + sizeof( UINT32 ) * 2, PackageSize );
+    Instance->Win32.LocalFree( Message );
     return TRUE;
 }
 

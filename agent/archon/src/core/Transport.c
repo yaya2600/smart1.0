@@ -121,9 +121,29 @@ BOOL TransportSend( LPVOID Data, SIZE_T Size, PVOID* RecvData, PSIZE_T RecvSize 
 
 #ifdef TRANSPORT_SMB
 
+    /* SMB 子代理通过同一条命名管道同步收发 Native v3 帧：发完请求后等待父代理写回的响应。 */
     if ( SmbSend( &Send ) )
     {
-        return TRUE;
+        for ( ;; )
+        {
+            if ( ! SmbRecv( &Resp ) )
+                break;
+
+            if ( Resp.Buffer && Resp.Length > 0 )
+            {
+                if ( RecvData )
+                    *RecvData = Resp.Buffer;
+                else
+                    Instance->Win32.LocalFree( Resp.Buffer );
+
+                if ( RecvSize )
+                    *RecvSize = Resp.Length;
+
+                return TRUE;
+            }
+
+            SharedSleep( 10 );
+        }
     }
 
 #endif

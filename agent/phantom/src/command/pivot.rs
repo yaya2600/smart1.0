@@ -102,6 +102,33 @@ pub(super) fn execute_pivot(
             });
         }
 
+        DemonPivotCommand::SmbConnectAck => {
+            let temp_id = parser.uint32()?;
+            let data = parser.bytes()?;
+            if data.len() < 4 {
+                state.queue_callback(PendingCallback::Error {
+                    request_id,
+                    text: "[SMB] pivot handshake ack data too short".to_owned(),
+                });
+                return Ok(());
+            }
+            let child_id = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+            if let Some(mut pivot) = state.smb_pivots.remove(&temp_id) {
+                if let Err(e) = pivot_write_raw(&mut pivot.stream, &data) {
+                    state.queue_callback(PendingCallback::Error {
+                        request_id,
+                        text: format!("[SMB] pivot handshake ack write failed: {e}"),
+                    });
+                }
+                state.smb_pivots.insert(child_id, pivot);
+            } else {
+                state.queue_callback(PendingCallback::Error {
+                    request_id,
+                    text: format!("[SMB] pivot temp id {temp_id:08x} not found"),
+                });
+            }
+        }
+
         DemonPivotCommand::SmbCommand => {
             let agent_id = parser.uint32()?;
             let data = parser.bytes()?;
