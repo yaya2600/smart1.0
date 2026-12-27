@@ -669,7 +669,7 @@ async fn pivot_disconnect_failure_broadcasts_error_and_leaves_child_alive()
 #[tokio::test]
 async fn pivot_connect_failure_broadcasts_error_low_level() -> Result<(), Box<dyn std::error::Error>>
 {
-    let (_database, registry, events, _sockets, _downloads) = setup_dispatch_context().await;
+    let (database, registry, events, sockets, downloads) = setup_dispatch_context().await;
     let mut rx = events.subscribe();
 
     let parent_id: u32 = 0xFF00_0001;
@@ -682,12 +682,17 @@ async fn pivot_connect_failure_broadcasts_error_low_level() -> Result<(), Box<dy
     let mut parser = CallbackParser::new(&payload, u32::from(DemonCommand::CommandPivot));
 
     let result = handle_pivot_connect_callback(
-        &registry,
-        &events,
+        pivot_test_context(
+            &database,
+            &registry,
+            &events,
+            &sockets,
+            &downloads,
+            crate::DemonInitSecretConfig::None,
+        ),
         parent_id,
         REQUEST_ID,
         &mut parser,
-        crate::DemonInitSecretConfig::None,
     )
     .await;
     assert!(result.is_ok(), "failure path must return Ok(None): {result:?}");
@@ -710,7 +715,7 @@ async fn pivot_connect_failure_broadcasts_error_low_level() -> Result<(), Box<dy
 #[tokio::test]
 async fn pivot_connect_new_agent_with_invalid_init_returns_error()
 -> Result<(), Box<dyn std::error::Error>> {
-    let (_database, registry, events, _sockets, _downloads) = setup_dispatch_context().await;
+    let (database, registry, events, sockets, downloads) = setup_dispatch_context().await;
 
     let parent_id: u32 = 0xCC00_0001;
     let child_id: u32 = 0xCC00_0002;
@@ -723,12 +728,17 @@ async fn pivot_connect_new_agent_with_invalid_init_returns_error()
     let mut parser = CallbackParser::new(&payload, u32::from(DemonCommand::CommandPivot));
 
     let result = handle_pivot_connect_callback(
-        &registry,
-        &events,
+        pivot_test_context(
+            &database,
+            &registry,
+            &events,
+            &sockets,
+            &downloads,
+            crate::DemonInitSecretConfig::None,
+        ),
         parent_id,
         REQUEST_ID,
         &mut parser,
-        crate::DemonInitSecretConfig::None,
     )
     .await;
     assert!(result.is_err(), "invalid init metadata must return an error");
@@ -750,7 +760,7 @@ async fn pivot_connect_new_agent_with_invalid_init_returns_error()
 #[tokio::test]
 async fn pivot_connect_non_demon_init_inner_command_returns_error()
 -> Result<(), Box<dyn std::error::Error>> {
-    let (_database, registry, events, _sockets, _downloads) = setup_dispatch_context().await;
+    let (database, registry, events, sockets, downloads) = setup_dispatch_context().await;
     let mut rx = events.subscribe();
 
     let parent_id: u32 = 0xAA00_0001;
@@ -763,12 +773,17 @@ async fn pivot_connect_non_demon_init_inner_command_returns_error()
     let mut parser = CallbackParser::new(&payload, u32::from(DemonCommand::CommandPivot));
 
     let result = handle_pivot_connect_callback(
-        &registry,
-        &events,
+        pivot_test_context(
+            &database,
+            &registry,
+            &events,
+            &sockets,
+            &downloads,
+            crate::DemonInitSecretConfig::None,
+        ),
         parent_id,
         REQUEST_ID,
         &mut parser,
-        crate::DemonInitSecretConfig::None,
     )
     .await;
     assert!(result.is_err(), "non-DemonInit inner command must be rejected");

@@ -182,6 +182,8 @@ protocol_enum! {
         SmbConnect = 10,
         SmbDisconnect = 11,
         SmbCommand = 12,
+        /// Native Wire v3 SMB 握手完成：父代理把注册响应写回子代理管道。
+        SmbConnectAck = 13,
     }
 }
 

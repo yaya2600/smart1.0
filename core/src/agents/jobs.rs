@@ -67,7 +67,9 @@ impl AgentRegistry {
         };
         let request_key = (agent_id, job.request_id);
 
-        if let Some(parent_agent_id) = self.parent_of(agent_id).await {
+        if let Some(parent_agent_id) = self.parent_of(agent_id).await
+            && !self.is_ecdh_transport(agent_id).await
+        {
             let (queue_agent_id, pivot_job) =
                 self.build_pivot_job(parent_agent_id, agent_id, job).await?;
             let parent_entry = self

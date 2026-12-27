@@ -3,6 +3,7 @@
 mod basic;
 mod chain;
 mod error;
+mod native;
 
 use super::common::*;
 
@@ -124,6 +125,27 @@ pub(super) async fn setup_dispatch_context()
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let downloads = DownloadTracker::new(64 * 1024 * 1024);
     (database, registry, events, sockets, downloads)
+}
+
+/// 构造经典 pivot 处理器测试用的上下文；Native v3 测试可复用同一入口。
+pub(super) fn pivot_test_context<'a>(
+    database: &'a Database,
+    registry: &'a AgentRegistry,
+    events: &'a EventBus,
+    sockets: &'a SocketRelayManager,
+    downloads: &'a DownloadTracker,
+    init_secret_config: crate::DemonInitSecretConfig,
+) -> BuiltinDispatchContext<'a> {
+    BuiltinDispatchContext {
+        registry,
+        events,
+        database,
+        sockets,
+        downloads,
+        pivot_dispatch_depth: 0,
+        max_pivot_chain_depth: crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
+        init_secret_config,
+    }
 }
 
 /// Build a disconnect callback payload: success (u32 LE) + child_agent_id (u32 LE).

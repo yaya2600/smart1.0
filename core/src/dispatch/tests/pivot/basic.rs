@@ -723,7 +723,7 @@ async fn pivot_disconnect_success_marks_child_dead_and_broadcasts_events()
 #[tokio::test]
 async fn pivot_connect_reconnect_reuses_existing_agent_and_emits_mark_event()
 -> Result<(), Box<dyn std::error::Error>> {
-    let (_database, registry, events, _sockets, _downloads) = setup_dispatch_context().await;
+    let (database, registry, events, sockets, downloads) = setup_dispatch_context().await;
     let mut rx = events.subscribe();
 
     let parent_id: u32 = 0xDD00_0001;
@@ -745,12 +745,17 @@ async fn pivot_connect_reconnect_reuses_existing_agent_and_emits_mark_event()
     let mut parser = CallbackParser::new(&payload, u32::from(DemonCommand::CommandPivot));
 
     let result = handle_pivot_connect_callback(
-        &registry,
-        &events,
+        pivot_test_context(
+            &database,
+            &registry,
+            &events,
+            &sockets,
+            &downloads,
+            crate::DemonInitSecretConfig::None,
+        ),
         parent_id,
         REQUEST_ID,
         &mut parser,
-        crate::DemonInitSecretConfig::None,
     )
     .await;
     assert!(result.is_ok(), "reconnect must succeed: {result:?}");
@@ -786,7 +791,7 @@ async fn pivot_connect_reconnect_reuses_existing_agent_and_emits_mark_event()
 #[tokio::test]
 async fn pivot_connect_reconnect_active_agent_emits_mark_event()
 -> Result<(), Box<dyn std::error::Error>> {
-    let (_database, registry, events, _sockets, _downloads) = setup_dispatch_context().await;
+    let (database, registry, events, sockets, downloads) = setup_dispatch_context().await;
     let mut rx = events.subscribe();
 
     let parent_id: u32 = 0xEE00_0001;
@@ -801,12 +806,17 @@ async fn pivot_connect_reconnect_active_agent_emits_mark_event()
     let mut parser = CallbackParser::new(&payload, u32::from(DemonCommand::CommandPivot));
 
     let result = handle_pivot_connect_callback(
-        &registry,
-        &events,
+        pivot_test_context(
+            &database,
+            &registry,
+            &events,
+            &sockets,
+            &downloads,
+            crate::DemonInitSecretConfig::None,
+        ),
         parent_id,
         REQUEST_ID,
         &mut parser,
-        crate::DemonInitSecretConfig::None,
     )
     .await;
     assert!(result.is_ok(), "reconnect of active agent must succeed: {result:?}");
@@ -823,7 +833,7 @@ async fn pivot_connect_reconnect_active_agent_emits_mark_event()
 #[tokio::test]
 async fn pivot_connect_new_agent_registers_child_and_emits_agent_new()
 -> Result<(), Box<dyn std::error::Error>> {
-    let (_database, registry, events, _sockets, _downloads) = setup_dispatch_context().await;
+    let (database, registry, events, sockets, downloads) = setup_dispatch_context().await;
     let mut rx = events.subscribe();
 
     let parent_id: u32 = 0xAA00_0001;
@@ -840,12 +850,17 @@ async fn pivot_connect_new_agent_registers_child_and_emits_agent_new()
     let mut parser = CallbackParser::new(&payload, u32::from(DemonCommand::CommandPivot));
 
     let result = handle_pivot_connect_callback(
-        &registry,
-        &events,
+        pivot_test_context(
+            &database,
+            &registry,
+            &events,
+            &sockets,
+            &downloads,
+            crate::DemonInitSecretConfig::None,
+        ),
         parent_id,
         REQUEST_ID,
         &mut parser,
-        crate::DemonInitSecretConfig::None,
     )
     .await;
     assert!(result.is_ok(), "new-agent pivot connect must succeed: {result:?}");
@@ -880,7 +895,7 @@ async fn pivot_connect_new_agent_registers_child_and_emits_agent_new()
 #[tokio::test]
 async fn pivot_connect_new_agent_uses_parent_listener_name()
 -> Result<(), Box<dyn std::error::Error>> {
-    let (_database, registry, events, _sockets, _downloads) = setup_dispatch_context().await;
+    let (database, registry, events, sockets, downloads) = setup_dispatch_context().await;
     let _rx = events.subscribe();
 
     let parent_id: u32 = 0xBB00_0001;
@@ -895,12 +910,17 @@ async fn pivot_connect_new_agent_uses_parent_listener_name()
     let mut parser = CallbackParser::new(&payload, u32::from(DemonCommand::CommandPivot));
 
     let result = handle_pivot_connect_callback(
-        &registry,
-        &events,
+        pivot_test_context(
+            &database,
+            &registry,
+            &events,
+            &sockets,
+            &downloads,
+            crate::DemonInitSecretConfig::None,
+        ),
         parent_id,
         REQUEST_ID,
         &mut parser,
-        crate::DemonInitSecretConfig::None,
     )
     .await;
     assert!(result.is_ok(), "new-agent connect must succeed: {result:?}");
@@ -914,7 +934,7 @@ async fn pivot_connect_new_agent_uses_parent_listener_name()
 #[tokio::test]
 async fn pivot_connect_new_agent_applies_hkdf_when_init_secret_configured()
 -> Result<(), Box<dyn std::error::Error>> {
-    let (_database, registry, events, _sockets, _downloads) = setup_dispatch_context().await;
+    let (database, registry, events, sockets, downloads) = setup_dispatch_context().await;
     let _rx = events.subscribe();
 
     let parent_id: u32 = 0xCC00_0001;
@@ -930,12 +950,17 @@ async fn pivot_connect_new_agent_applies_hkdf_when_init_secret_configured()
 
     let server_secret = b"test-server-secret".to_vec();
     let result = handle_pivot_connect_callback(
-        &registry,
-        &events,
+        pivot_test_context(
+            &database,
+            &registry,
+            &events,
+            &sockets,
+            &downloads,
+            crate::DemonInitSecretConfig::Unversioned(Zeroizing::new(server_secret.clone())),
+        ),
         parent_id,
         REQUEST_ID,
         &mut parser,
-        crate::DemonInitSecretConfig::Unversioned(Zeroizing::new(server_secret.clone())),
     )
     .await;
     assert!(result.is_ok(), "pivot connect with init_secret must succeed: {result:?}");
