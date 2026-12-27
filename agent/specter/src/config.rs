@@ -26,11 +26,6 @@ pub enum AmsiEtwMode {
 pub struct SpecterConfig {
     /// Teamserver callback URL (e.g. `https://10.0.0.1:443/callback`).
     pub callback_url: String,
-    /// Optional HKDF init secret matching the listener's `init_secret` setting.
-    pub init_secret: Option<String>,
-    /// When set, the 1-byte secret version in `DEMON_INIT` for `InitSecrets = [...]`.
-    /// Requires [`Self::init_secret`].
-    pub init_secret_version: Option<u8>,
     /// PEM-encoded certificate to pin for TLS connections to the teamserver.
     ///
     /// When set, only the teamserver presenting this certificate (or one signed by it) is
@@ -113,8 +108,7 @@ impl SpecterConfig {
     /// Build a configuration from command-line arguments and environment variables.
     ///
     /// Environment variables are applied first and may be overridden by CLI flags:
-    /// `SPECTER_CALLBACK_URL`, `SPECTER_INIT_SECRET`, `SPECTER_INIT_SECRET_VERSION`,
-    /// `SPECTER_USER_AGENT`,
+    /// `SPECTER_CALLBACK_URL`, `SPECTER_LISTENER_PUB_KEY`, `SPECTER_USER_AGENT`,
     /// `SPECTER_SLEEP_DELAY_MS`, `SPECTER_SLEEP_JITTER`, `SPECTER_KILL_DATE`,
     /// and `SPECTER_WORKING_HOURS`.
     pub fn from_sources<I, S, J, K, V>(args: I, env: J) -> Result<Self, SpecterError>
@@ -137,12 +131,6 @@ impl SpecterConfig {
         if self.callback_url.is_empty() {
             return Err(SpecterError::InvalidConfig("callback_url must not be empty"));
         }
-        if matches!(self.init_secret.as_deref(), Some("")) {
-            return Err(SpecterError::InvalidConfig("init_secret must not be empty"));
-        }
-        if self.init_secret_version.is_some() && self.init_secret.is_none() {
-            return Err(SpecterError::InvalidConfig("init_secret_version requires init_secret"));
-        }
         if self.sleep_jitter > 100 {
             return Err(SpecterError::InvalidConfig("sleep_jitter must be 0–100"));
         }
@@ -155,8 +143,6 @@ impl SpecterConfig {
             "Usage: specter [options]\n\n",
             "Options:\n",
             "  --callback-url URL       Teamserver callback endpoint\n",
-            "  --init-secret SECRET     HKDF listener init secret\n",
-            "  --init-secret-version N  Secret version byte (0-255) for InitSecrets rotation\n",
             "  --listener-pub-key KEY   Base64 X25519 listener public key for ECDH transport\n",
             "  --user-agent VALUE       HTTP User-Agent header\n",
             "  --sleep-delay-ms N       Base sleep interval in milliseconds\n",
@@ -170,8 +156,7 @@ impl SpecterConfig {
             "  --screen-udp-port N      Screen UDP relay port (0 = unset, default 2601)\n",
             "  -h, --help               Show this help text\n\n",
             "Environment:\n",
-            "  SPECTER_CALLBACK_URL, SPECTER_INIT_SECRET, SPECTER_INIT_SECRET_VERSION,\n",
-            "  SPECTER_LISTENER_PUB_KEY, SPECTER_USER_AGENT,\n",
+            "  SPECTER_CALLBACK_URL, SPECTER_LISTENER_PUB_KEY, SPECTER_USER_AGENT,\n",
             "  SPECTER_SLEEP_DELAY_MS, SPECTER_SLEEP_JITTER, SPECTER_KILL_DATE,\n",
             "  SPECTER_WORKING_HOURS, SPECTER_PINNED_CERT_PEM,\n",
             "  SPECTER_DOH_DOMAIN, SPECTER_DOH_PROVIDER, SPECTER_AMSI_ETW,\n",
@@ -191,13 +176,6 @@ impl SpecterConfig {
             match key.to_str() {
                 Some("SPECTER_CALLBACK_URL") => {
                     self.callback_url = parse_os_string(value, "SPECTER_CALLBACK_URL")?;
-                }
-                Some("SPECTER_INIT_SECRET") => {
-                    self.init_secret = Some(parse_os_string(value, "SPECTER_INIT_SECRET")?);
-                }
-                Some("SPECTER_INIT_SECRET_VERSION") => {
-                    self.init_secret_version =
-                        Some(parse_os_value(&value, "SPECTER_INIT_SECRET_VERSION")?);
                 }
                 Some("SPECTER_USER_AGENT") => {
                     self.user_agent = parse_os_string(value, "SPECTER_USER_AGENT")?;
@@ -277,10 +255,6 @@ impl SpecterConfig {
 
             match flag {
                 "--callback-url" => self.callback_url = value,
-                "--init-secret" => self.init_secret = Some(value),
-                "--init-secret-version" => {
-                    self.init_secret_version = Some(parse_string_value(&value, flag)?);
-                }
                 "--user-agent" => self.user_agent = value,
                 "--sleep-delay-ms" => {
                     self.sleep_delay_ms = parse_string_value(&value, flag)?;
@@ -327,8 +301,6 @@ impl Default for SpecterConfig {
             callback_url: option_env!("SPECTER_CALLBACK_URL")
                 .map(str::to_string)
                 .unwrap_or_else(|| String::from("https://127.0.0.1:40056/")),
-            init_secret: option_env!("SPECTER_INIT_SECRET").map(str::to_string),
-            init_secret_version: parse_compile_env_u8(),
             // Baked in at compile time — set SPECTER_PINNED_CERT_PEM when building the implant.
             pinned_cert_pem: option_env!("SPECTER_PINNED_CERT_PEM").map(str::to_string),
             user_agent: option_env!("SPECTER_USER_AGENT").map(str::to_string).unwrap_or_else(|| {
@@ -369,14 +341,6 @@ impl Default for SpecterConfig {
                 .unwrap_or(0),
         }
     }
-}
-
-/// Parse a compile-time string env var into a value of type `T`, returning
-/// `None` when unset, empty, or unparseable — the last case falls back to
-/// the hard-coded default rather than failing the build.
-fn parse_compile_env_u8() -> Option<u8> {
-    option_env!("SPECTER_INIT_SECRET_VERSION")
-        .and_then(|v| if v.is_empty() { None } else { v.parse::<u8>().ok() })
 }
 
 fn parse_compile_env_u32(key: &str) -> Option<u32> {
@@ -501,12 +465,6 @@ mod tests {
     }
 
     #[test]
-    fn default_honors_compile_time_init_secret_env() {
-        let config = SpecterConfig::default();
-        assert_eq!(config.init_secret.as_deref(), option_env!("SPECTER_INIT_SECRET"));
-    }
-
-    #[test]
     fn default_honors_compile_time_listener_pub_key_env() {
         let config = SpecterConfig::default();
         assert_eq!(config.listener_pub_key.as_deref(), option_env!("SPECTER_LISTENER_PUB_KEY"));
@@ -525,19 +483,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_init_secret_is_invalid() {
-        let config = SpecterConfig { init_secret: Some(String::new()), ..Default::default() };
-        assert!(config.validate().is_err());
-    }
-
-    #[test]
-    fn init_secret_version_without_init_secret_is_invalid() {
-        let config =
-            SpecterConfig { init_secret: None, init_secret_version: Some(1), ..Default::default() };
-        assert!(config.validate().is_err());
-    }
-
-    #[test]
     fn from_sources_applies_environment_values() {
         let config = SpecterConfig::from_sources(
             ["specter"],
@@ -548,8 +493,6 @@ mod tests {
                 ("SPECTER_SLEEP_JITTER", "15"),
                 ("SPECTER_KILL_DATE", "1700000000"),
                 ("SPECTER_WORKING_HOURS", "255"),
-                ("SPECTER_INIT_SECRET", "sekrit"),
-                ("SPECTER_INIT_SECRET_VERSION", "2"),
             ],
         )
         .expect("config");
@@ -560,8 +503,6 @@ mod tests {
         assert_eq!(config.sleep_jitter, 15);
         assert_eq!(config.kill_date, Some(1_700_000_000));
         assert_eq!(config.working_hours, Some(255));
-        assert_eq!(config.init_secret.as_deref(), Some("sekrit"));
-        assert_eq!(config.init_secret_version, Some(2));
         assert!(config.pinned_cert_pem.is_none());
     }
 

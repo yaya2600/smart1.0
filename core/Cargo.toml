@@ -56,3 +56,5 @@ red-cell-common = { path = "../common", features = ["test-utils"] }
 temp-env = "0.3"
 # dispatch 测试用 anyhow::Result 简化错误传播。
 anyhow = "1"
+# 集成测试用临时 SQLite 目录验证持久化与重载。
+tempfile = "3"

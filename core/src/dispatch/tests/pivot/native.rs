@@ -77,14 +77,7 @@ async fn native_pivot_registers_child_and_roundtrips_job() -> Result<(), Box<dyn
     let raw_init = frame_prefix(&reg_packet);
     let temp_id = u32::from_be_bytes(raw_init[8..12].try_into().expect("temp id"));
 
-    let context = pivot_test_context(
-        &database,
-        &registry,
-        &events,
-        &sockets,
-        &downloads,
-        crate::DemonInitSecretConfig::None,
-    );
+    let context = pivot_test_context(&database, &registry, &events, &sockets, &downloads);
 
     // 父代理回调：SmbConnect + success + 原始子代理帧。
     let mut connect_payload = Vec::new();
@@ -173,5 +166,77 @@ async fn native_pivot_registers_child_and_roundtrips_job() -> Result<(), Box<dyn
     // 重放同一 seq 必须被拒绝。
     let replay = handle_pivot_callback(context, parent_id, REQUEST_ID, &poll_payload).await;
     assert!(replay.is_err(), "replayed seq must be rejected");
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_pivot_connect_rejects_truncated_frame() -> Result<(), Box<dyn std::error::Error>> {
+    let (database, registry, events, sockets, downloads) = setup_dispatch_context().await;
+    let parent_id = 0x7100_0001;
+    registry
+        .insert_with_listener(
+            sample_agent_info(parent_id, test_key(0x92), test_iv(0xA2)),
+            "http-main",
+        )
+        .await?;
+    let context = pivot_test_context(&database, &registry, &events, &sockets, &downloads);
+
+    let mut connect_payload = Vec::new();
+    connect_payload.extend_from_slice(&u32::from(DemonPivotCommand::SmbConnect).to_le_bytes());
+    connect_payload.extend_from_slice(&1_u32.to_le_bytes());
+    connect_payload.extend_from_slice(&length_prefixed_bytes(&[0x00, 0x00, 0x00, 0x10, 0x01]));
+
+    let result = handle_pivot_callback(context, parent_id, REQUEST_ID, &connect_payload).await;
+    assert!(result.is_err(), "truncated SMB frame must be rejected");
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_pivot_connect_rejects_bad_registration_packet()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (database, registry, events, sockets, downloads) = setup_dispatch_context().await;
+    let parent_id = 0x7200_0001;
+    registry
+        .insert_with_listener(
+            sample_agent_info(parent_id, test_key(0x93), test_iv(0xA3)),
+            "http-main",
+        )
+        .await?;
+    database.ecdh().get_or_create_keypair("http-main").await?;
+    let context = pivot_test_context(&database, &registry, &events, &sockets, &downloads);
+
+    let mut raw_init = vec![0u8; 64];
+    raw_init[..4].copy_from_slice(&60_u32.to_be_bytes());
+    let mut connect_payload = Vec::new();
+    connect_payload.extend_from_slice(&u32::from(DemonPivotCommand::SmbConnect).to_le_bytes());
+    connect_payload.extend_from_slice(&1_u32.to_le_bytes());
+    connect_payload.extend_from_slice(&length_prefixed_bytes(&raw_init));
+
+    let result = handle_pivot_callback(context, parent_id, REQUEST_ID, &connect_payload).await;
+    assert!(result.is_err(), "invalid ECDH registration packet must be rejected");
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_pivot_session_rejects_unlinked_child() -> Result<(), Box<dyn std::error::Error>> {
+    let (database, registry, events, sockets, downloads) = setup_dispatch_context().await;
+    let parent_id = 0x7300_0001;
+    let stranger_id = 0x7300_0002;
+    registry
+        .insert_with_listener(
+            sample_agent_info(parent_id, test_key(0x94), test_iv(0xA4)),
+            "http-main",
+        )
+        .await?;
+    let context = pivot_test_context(&database, &registry, &events, &sockets, &downloads);
+
+    let frame = seal_session_packet(&[0x55; 32], stranger_id, 1, &[])?;
+    let raw_frame = frame_prefix(&frame);
+    let mut poll_payload = Vec::new();
+    poll_payload.extend_from_slice(&u32::from(DemonPivotCommand::SmbCommand).to_le_bytes());
+    poll_payload.extend_from_slice(&length_prefixed_bytes(&raw_frame));
+
+    let result = handle_pivot_callback(context, parent_id, REQUEST_ID, &poll_payload).await;
+    assert!(result.is_err(), "unlinked child session must be rejected");
     Ok(())
 }
