@@ -29,7 +29,9 @@
 > - ✅ Phase 4 切片 8：Phantom `local_ip()` 增加 IPv6 回退，IPv6-only Linux 节点不再上报 `127.0.0.1`
 > - ✅ Phase 4 切片 9：KCP 独立实时通道静默建链 + `ControlWake` 首帧唤醒联调通过；黑盒场景 37（损伤链路 32.63 fps / 10s 断链恢复 47.07 fps）、38（WebView 首帧 559ms / 二次首帧 392ms）、39（纯 IPv6 中继双向转发）全部 PASS；Archon ECDH C 测试在 MSVC 下 38/38 通过
 > - ✅ 稳定性修复：MF 硬/软件编码器缓存首个关键帧 SPS/PPS 并自动补齐后续缺参数集的强制 IDR，修复切档/重建解码器后“关键帧里没有找到 SPS”
-> - ⏳ 剩余：Phase 4（SMB pivot 子代理仍用经典 Demon 信封，后续迁移 Native v3 后即可删除 `core/src/demon` 解析器；Archon C legacy 宏/CTR 清理；Phantom `2590` 屏幕流与 KCP）、Phase 5（CSS 收口、真机跑满 30 分钟长跑 + 10 分钟 M1 验收归档、release 重编）
+> - ✅ Phase 5 验收：10 分钟 M1 损伤链路自动验收完成归档（`automatic-test/runs/m1-acceptance-20261226`），平均 41.85 fps、PeerDead=0、注入丢包 11449，判定 PASS
+> - ✅ Phase 4 清理：删除 `common::agent_protocol` 中无生产调用方的 legacy init/回调构造器与 CTR 辅助函数
+> - ⏳ 剩余：Phase 4（SMB pivot 子代理仍用经典 Demon 信封，后续迁移 Native v3 后即可删除 `core/src/demon` 解析器；Archon C legacy 宏/CTR 清理；Phantom `2590` 屏幕流与 KCP）、Phase 5（CSS 收口、30 分钟长跑验收、release 重编）
 
 ---
 
