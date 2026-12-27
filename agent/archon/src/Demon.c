@@ -33,7 +33,6 @@
 #define INIT_LOG( msg ) do { } while (0)
 #endif
 
-#ifdef ARCHON_ECDH_MODE
 #include <bcrypt.h>
 
 /* CSPRNG using BCryptGenRandom (FIPS-compliant), NOT RtlRandomEx which is a PRNG. */
@@ -46,7 +45,6 @@ ei_bool ArchonEcdhRng(ei_u8 *buf, ei_size_t len) {
 /* X25519 listener public key compiled in — the teamserver injects ARCHON_LISTENER_PUBKEY
  * as a C array initializer (e.g. {0x12,0x34,...}). */
 const ei_u8 ArchonListenerKey[32] = ARCHON_LISTENER_PUBKEY;
-#endif
 
 /* Global Variables */
 SEC_DATA PINSTANCE Instance      = { 0 };
@@ -184,7 +182,6 @@ VOID DemonRoutine()
     }
 }
 
-#ifdef ARCHON_ECDH_MODE
 /*
  * 依据 Instance->MetaData 重新生成 ECDH 注册包。
  *
@@ -240,7 +237,6 @@ BOOL ArchonBuildRegistrationPacket( VOID )
 
     return Ok;
 }
-#endif
 
 /* Init metadata buffer/package. */
 VOID DemonMetaData( PPACKAGE* MetaData, BOOL Header )
@@ -432,13 +428,11 @@ VOID DemonMetaData( PPACKAGE* MetaData, BOOL Header )
 
     INIT_LOG( "DemonMetaData: metadata collected" );
 
-#ifdef ARCHON_ECDH_MODE
     INIT_LOG( "DemonMetaData: ECDH build enter" );
-    /* 生成注册包；失败时 RegPacket 为空，TransportInit 会退回旧路径。 */
+    /* 生成注册包；失败时 RegPacket 为空，TransportInit 会返回失败并在下一轮重试。 */
     if ( ! ArchonBuildRegistrationPacket( ) )
         INIT_LOG( "DemonMetaData: ECDH build failed" );
     INIT_LOG( "DemonMetaData: ECDH build done" );
-#endif
 }
 
 VOID DemonInit( PVOID ModuleInst, PKAYN_ARGS KArgs )

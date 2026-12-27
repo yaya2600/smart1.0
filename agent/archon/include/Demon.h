@@ -28,7 +28,6 @@
 #include <core/CoffeeLdr.h>
 #include <core/Memory.h>
 
-#ifdef ARCHON_ECDH_MODE
 #include <crypt/EcdhInit.h>
 /* CSPRNG adapter for ECDH operations (defined in Demon.c, uses BCryptGenRandom). */
 ei_bool ArchonEcdhRng(ei_u8 *buf, ei_size_t len);
@@ -36,7 +35,6 @@ ei_bool ArchonEcdhRng(ei_u8 *buf, ei_size_t len);
 BOOL ArchonBuildRegistrationPacket( VOID );
 /* 32-byte X25519 listener public key compiled into the binary. */
 extern const ei_u8 ArchonListenerKey[32];
-#endif
 
 #ifdef DEBUG
 #include <stdio.h>
@@ -198,8 +196,7 @@ typedef struct
 
     } Config ;
 
-#ifdef ARCHON_ECDH_MODE
-    /* ECDH key-exchange session state (non-legacy listeners only).
+    /* ECDH key-exchange session state (Native Wire v3 only).
      * Active is set TRUE after the registration response is validated;
      * until then the agent is in the unregistered state. */
     struct {
@@ -210,7 +207,6 @@ typedef struct
         SIZE_T RegPacketLen;      /* length of RegPacket in bytes         */
         UINT64 SeqNum;            /* monotonic packet counter for anti-replay */
     } ECDH;
-#endif
 
     // TODO: format everything by library. include syscalls too
     struct

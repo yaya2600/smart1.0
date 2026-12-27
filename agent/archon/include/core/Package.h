@@ -76,13 +76,6 @@ VOID PackageDestroy(
     PPACKAGE package
 );
 
-// PackageTransmit
-BOOL PackageTransmitNow(
-    PPACKAGE Package,
-    PVOID*   Response,
-    PSIZE_T  Size
-);
-
 // PackageQueue
 VOID PackageTransmit(
     IN PPACKAGE Package

@@ -150,20 +150,6 @@ VOID CommandDispatcher( VOID )
 
                     if ( TaskBufferSize != 0 ) {
                         ParserNew( &TaskParser, TaskBuffer, TaskBufferSize );
-#ifdef ARCHON_ECDH_MODE
-                        /* ECDH 会话下服务端下发的是明文任务载荷：teamserver 的
-                         * dispatch::dispatcher_runtime::handle_get_job 对
-                         * is_ecdh_transport 的 agent 直接返回 job.payload
-                         * （见 teamserver/src/agents/crypto.rs 中同处注释），
-                         * 外层 AES-256-GCM 已经提供机密性。
-                         * 这里再按 AES-CTR 解一次会把 MemFile 头解成随机值，
-                         * 随后 NewMemFile() 用巨大的 ReadSize 做 MemCopy 崩溃。
-                         * 只有传统 AES-CTR 传输（ECDH 未激活）才需要解密。 */
-                        if ( ! Instance->ECDH.Active )
-#endif
-                        {
-                            ParserDecrypt( &TaskParser, Instance->Config.AES.Key, Instance->Config.AES.IV );
-                        }
                     }
 
                     for ( UINT32 FunctionCounter = 0 ;; FunctionCounter++ ) {
@@ -186,7 +172,6 @@ VOID CommandDispatcher( VOID )
             ParserDestroy( &Parser );
             ParserDestroy( &TaskParser );
         }
-#ifdef ARCHON_ECDH_MODE
         else if ( Instance->ECDH.Active )
         {
             /* ECDH 会话模式下，“队列里没有待执行任务”是正常状态：
@@ -200,7 +185,6 @@ VOID CommandDispatcher( VOID )
             }
             DataBufferSize = 0;
         }
-#endif
         else
         {
 #ifdef TRANSPORT_HTTP
