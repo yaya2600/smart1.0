@@ -349,12 +349,6 @@
 }
 
 /* 系统信息：左侧固定标签列 + 右侧等宽路径值；长路径允许折行不溢出。 */
-.system-body {
-  padding: 14px 16px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
 .system-group {
   display: flex;
   flex-direction: column;

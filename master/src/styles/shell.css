@@ -75,9 +75,6 @@ svg {
   .i-18 {
     --od-icon-size: 18px;
   }
-  .i-19 {
-    --od-icon-size: 19px;
-  }
   .i-20 {
     --od-icon-size: 20px;
   }
@@ -303,15 +300,6 @@ svg {
 }
 .nav-collapse:hover {
   color: var(--text);
-}
-.nav-collapse .chev-right {
-  display: none;
-}
-.app.is-collapsed .nav-collapse .chev-left {
-  display: none;
-}
-.app.is-collapsed .nav-collapse .chev-right {
-  display: block;
 }
 
 /* ── shell：侧边导航 ─────────────────────────────────────────── */

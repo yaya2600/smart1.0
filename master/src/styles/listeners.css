@@ -30,13 +30,6 @@
   align-items: center;
   gap: 10px;
 }
-.listener-sync {
-  font-size: 12px;
-  line-height: 1;
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
 /* 刷新失败但仍展示旧数据时的顶部黄条（warn 语义，不阻断浏览） */
 .listener-alert {
   flex: none;
@@ -499,17 +492,6 @@
 }
 .process-table .col-user {
   width: 21%;
-}
-
-.action-btn:disabled {
-  cursor: default;
-  opacity: 0.55;
-}
-.action-note {
-  margin: 8px 0 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-3);
 }
 
 /* ── 结束会话：两种模式的差异说明 ───────────────────────────── */

@@ -275,75 +275,7 @@
 
 /* ── 导入载荷弹窗 ────────────────────────────────────────────── */
 /* 路径输入与「检查文件」同排：输入框吃掉剩余宽度，按钮保持内容宽度。 */
-.import-path-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.import-path-row input {
-  flex: 1;
-  width: auto;
-  min-width: 0;
-}
-.import-path-row .btn {
-  flex: none;
-  height: 36px;
-  white-space: nowrap;
-}
 
 /* 构建说明区：与表单字段同一张卡片语言，用等宽字体显示命令。 */
-.import-plan {
-  margin-top: 13px;
-  padding: 10px 11px;
-  border-radius: 9px;
-  border: 1px solid var(--line);
-  background: var(--surface-2);
-}
-.import-plan-title {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin: 0 0 7px;
-  font-size: 12px;
-  font-weight: 650;
-  color: var(--text-2);
-}
-.import-plan code {
-  display: block;
-  padding: 7px 8px;
-  border-radius: 6px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text);
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-.import-plan-path {
-  margin: 6px 0 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-3);
-  word-break: break-all;
-}
-.import-plan-warn {
-  margin: 7px 0 0;
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--text-3);
-}
 
 /* 行内错误提示：保存失败等非阻断错误，沿用告警底色但不阻断操作。 */
-.inline-error-note {
-  margin: 12px 20px 0;
-  padding: 9px 10px;
-  border: 1px solid var(--red-line);
-  border-radius: 8px;
-  background: var(--red-soft);
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--red-strong);
-  overflow-wrap: anywhere;
-}

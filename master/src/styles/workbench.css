@@ -536,7 +536,6 @@
 /* 内嵌面板去外壳：工作台已经提供边框与标题，内层不再画第二层卡片 */
 .workbench-body .term-panel,
 .workbench-body .screen-panel,
-.workbench-body .files-panel,
 .workbench-body .process-panel {
   border: 0;
   border-radius: 0;

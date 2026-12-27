@@ -30,13 +30,6 @@
   align-items: center;
   gap: 10px;
 }
-.payload-sync {
-  font-size: 12px;
-  line-height: 1;
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
 /* 刷新失败但仍展示旧数据时的顶部黄条，与监听页同款 */
 .payload-alert {
   flex: none;
