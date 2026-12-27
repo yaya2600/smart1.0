@@ -30,9 +30,6 @@ pub struct PayloadManifest {
     pub sleep_ms: Option<u64>,
     /// Jitter percentage (0–100).
     pub jitter: Option<u32>,
-    /// SHA-256 hash of the init secret (hex, truncated to 16 chars).
-    /// The actual secret is never exposed.
-    pub init_secret_hash: Option<String>,
     /// Kill date as RFC 3339 string, if configured.
     pub kill_date: Option<String>,
     /// Working hours bitmask, if configured.
@@ -90,15 +87,6 @@ pub fn encode_manifest(manifest: &PayloadManifest) -> Result<Vec<u8>, serde_json
     Ok(format!("\n{MANIFEST_MARKER}\n{json}\n").into_bytes())
 }
 
-/// Hash an init secret for safe inclusion in the manifest.
-///
-/// Returns the first 16 hex characters of the SHA-256 digest.
-pub fn hash_init_secret(secret: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(secret.as_bytes());
-    format!("{:x}", digest)[..16].to_owned()
-}
-
 /// Find the last occurrence of `needle` in `haystack`.
 fn find_last_occurrence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || needle.len() > haystack.len() {
@@ -122,7 +110,6 @@ mod tests {
             callback_url: None,
             sleep_ms: Some(5000),
             jitter: Some(20),
-            init_secret_hash: Some("abc123def4567890".to_owned()),
             kill_date: None,
             working_hours_mask: None,
             listener_name: "http1".to_owned(),
@@ -167,21 +154,6 @@ mod tests {
     }
 
     #[test]
-    fn hash_init_secret_deterministic() {
-        let h1 = hash_init_secret("my-secret-key");
-        let h2 = hash_init_secret("my-secret-key");
-        assert_eq!(h1, h2);
-        assert_eq!(h1.len(), 16);
-    }
-
-    #[test]
-    fn hash_init_secret_differs_for_different_inputs() {
-        let h1 = hash_init_secret("secret-a");
-        let h2 = hash_init_secret("secret-b");
-        assert_ne!(h1, h2);
-    }
-
-    #[test]
     fn round_trip_with_all_optional_fields() {
         let manifest = PayloadManifest {
             agent_type: "Phantom".to_owned(),
@@ -193,7 +165,6 @@ mod tests {
             callback_url: Some("https://10.0.0.1:8443/".to_owned()),
             sleep_ms: Some(10000),
             jitter: Some(50),
-            init_secret_hash: Some("0123456789abcdef".to_owned()),
             kill_date: Some("2027-01-01T00:00:00Z".to_owned()),
             working_hours_mask: Some(0x00FF_FF00),
             listener_name: "https-main".to_owned(),
@@ -220,7 +191,6 @@ mod tests {
             callback_url: None,
             sleep_ms: Some(2000),
             jitter: Some(10),
-            init_secret_hash: None,
             kill_date: None,
             working_hours_mask: None,
             listener_name: "https-main".to_owned(),

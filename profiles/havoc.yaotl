@@ -37,11 +37,6 @@ Demon {
     # 所以这里显式写死，避免「跟随 profile 默认」其实是裸奔。
     AmsiEtw = "hwbp"
 
-    # 固定 InitSecret：不设置时监听器每次启动随机生成，导致之前构建的
-    # 载荷握手解密失败（decrypted agent id does not match header）。
-    # 固定后载荷与监听器跨重启保持一致。仅开发环境使用固定值。
-    InitSecret = "smartlink-dev-0a4f8c2e9b7d4136a5e8c0f2d1b39a47"
-
     Injection {
         Spawn64 = "C:\\Windows\\System32\\notepad.exe"
         Spawn32 = "C:\\Windows\\SysWOW64\\notepad.exe"

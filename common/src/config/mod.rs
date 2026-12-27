@@ -21,7 +21,6 @@ pub use ai::{AiConfig, AiProviderConfig};
 pub use ai_budget::AiBudgetConfig;
 pub use demon::{
     BinaryConfig, DemonConfig, HeaderConfig, JobExecutionMode, ProcessInjectionConfig,
-    VersionedInitSecret,
 };
 #[cfg(any(test, feature = "test-utils"))]
 pub use escape::escape_hcl_string;

@@ -224,7 +224,6 @@ impl ListenerManager {
                     self.downloads.clone(),
                     self.shutdown.clone(),
                     self.max_pivot_chain_depth,
-                    self.init_secret_config(),
                     self.tls_configs.clone(),
                     self.watcher_handles.clone(),
                 )

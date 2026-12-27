@@ -1,9 +1,7 @@
 //! Shared test helpers, builders, and fixtures for dispatch tests.
 
 use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH};
-use red_cell_common::demon::{
-    DemonCallback, DemonCommand, DemonFilesystemCommand, DemonPivotCommand,
-};
+use red_cell_common::demon::{DemonCallback, DemonFilesystemCommand, DemonPivotCommand};
 use zeroize::Zeroizing;
 
 use crate::{AgentRegistry, Database};
@@ -283,13 +281,6 @@ pub(super) fn decode_pivot_payload(payload: &[u8]) -> Result<(u32, Vec<u8>), Str
     Ok((target_agent_id, inner.to_vec()))
 }
 
-pub(super) fn pivot_command_payload(inner_envelope: &[u8]) -> Vec<u8> {
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&u32::from(DemonPivotCommand::SmbCommand).to_le_bytes());
-    add_bytes(&mut payload, inner_envelope);
-    payload
-}
-
 // ---------------------------------------------------------------------------
 // Beacon file payload builders
 // ---------------------------------------------------------------------------
@@ -361,33 +352,3 @@ pub(super) fn filesystem_download_close(file_id: u32, reason: u32) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 // Callback envelope builder
 // ---------------------------------------------------------------------------
-
-/// Build a valid Demon callback envelope for `agent_id` containing a single callback
-/// package with the given `command_id`, `request_id`, and inner payload bytes.
-pub(super) fn valid_callback_envelope(
-    agent_id: u32,
-    key: &[u8; AGENT_KEY_LENGTH],
-    iv: &[u8; AGENT_IV_LENGTH],
-    command_id: u32,
-    request_id: u32,
-    inner_payload: &[u8],
-) -> Vec<u8> {
-    // The callback plaintext is: length-prefixed payload (BE) for the first package.
-    let mut plaintext = Vec::new();
-    plaintext.extend_from_slice(
-        &u32::try_from(inner_payload.len()).expect("test data fits in u32").to_be_bytes(),
-    );
-    plaintext.extend_from_slice(inner_payload);
-
-    let encrypted = red_cell_common::crypto::encrypt_agent_data(key, iv, &plaintext)
-        .expect("callback payload encryption should succeed");
-
-    let mut envelope_payload = Vec::new();
-    envelope_payload.extend_from_slice(&command_id.to_be_bytes());
-    envelope_payload.extend_from_slice(&request_id.to_be_bytes());
-    envelope_payload.extend_from_slice(&encrypted);
-
-    red_cell_common::demon::DemonEnvelope::new(agent_id, envelope_payload)
-        .unwrap_or_else(|error| panic!("failed to build callback envelope: {error}"))
-        .to_bytes()
-}

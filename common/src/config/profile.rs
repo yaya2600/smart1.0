@@ -197,51 +197,6 @@ impl Profile {
             }
         }
 
-        if let Some(secret) = &self.demon.init_secret {
-            if secret.is_empty() {
-                errors.push(
-                    "Demon.InitSecret must not be empty when specified — omit the field to disable HKDF derivation".to_owned(),
-                );
-            } else if secret.len() < 16 {
-                errors.push(format!(
-                    "Demon.InitSecret is {} byte(s); minimum is 16 bytes (128 bits) to provide useful HKDF salt entropy",
-                    secret.len()
-                ));
-            }
-        }
-
-        if self.demon.init_secret.is_some() && !self.demon.init_secrets.is_empty() {
-            errors.push(
-                "Demon.InitSecret and Demon.InitSecrets are mutually exclusive — \
-                 remove InitSecret and use InitSecrets for rotation support"
-                    .to_owned(),
-            );
-        }
-
-        {
-            let mut seen_versions = BTreeSet::new();
-            for entry in &self.demon.init_secrets {
-                if entry.secret.is_empty() {
-                    errors.push(format!(
-                        "Demon.InitSecrets[version={}].Secret must not be empty",
-                        entry.version
-                    ));
-                } else if entry.secret.len() < 16 {
-                    errors.push(format!(
-                        "Demon.InitSecrets[version={}].Secret is {} byte(s); minimum is 16 bytes (128 bits)",
-                        entry.version,
-                        entry.secret.len()
-                    ));
-                }
-                if !seen_versions.insert(entry.version) {
-                    errors.push(format!(
-                        "Demon.InitSecrets contains duplicate version {}",
-                        entry.version
-                    ));
-                }
-            }
-        }
-
         for peer in &self.demon.trusted_proxy_peers {
             let trimmed = peer.trim();
             if trimmed.is_empty() {

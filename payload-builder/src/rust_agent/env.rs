@@ -105,20 +105,6 @@ pub(super) fn rust_agent_env_vars(
         env_vars.push((format!("{env_prefix}_LISTENER_PUB_KEY"), encoded));
     }
 
-    // Teamserver-wide HKDF init secret.  `InitSecrets` (versioned) takes
-    // precedence over the deprecated single `InitSecret` field, mirroring the
-    // precedence established in `teamserver/src/main.rs`.  When multiple
-    // versions are configured we bake in the highest version number, since by
-    // operator convention new versions are appended.
-    if !demon.init_secrets.is_empty() {
-        if let Some(entry) = demon.init_secrets.iter().max_by_key(|v| v.version) {
-            env_vars.push((format!("{env_prefix}_INIT_SECRET"), entry.secret.to_string()));
-            env_vars.push((format!("{env_prefix}_INIT_SECRET_VERSION"), entry.version.to_string()));
-        }
-    } else if let Some(secret) = demon.init_secret.as_deref() {
-        env_vars.push((format!("{env_prefix}_INIT_SECRET"), secret.to_owned()));
-    }
-
     if let Some(sleep_s) = demon.sleep {
         let ms = sleep_s.saturating_mul(1000);
         env_vars.push((format!("{env_prefix}_SLEEP_DELAY_MS"), ms.to_string()));
@@ -198,8 +184,6 @@ mod tests {
             injection: None,
             dotnet_name_pipe: None,
             binary: None,
-            init_secret: None,
-            init_secrets: Vec::new(),
             trust_x_forwarded_for: false,
             trusted_proxy_peers: Vec::new(),
             heap_enc: true,
@@ -253,86 +237,6 @@ mod tests {
         let env = rust_agent_env_vars(&listener, "SPECTER", &demon, None, None)?;
 
         assert_eq!(find(&env, "SPECTER_LISTENER_PUB_KEY"), None);
-        Ok(())
-    }
-
-    #[test]
-    fn rust_agent_env_vars_bakes_unversioned_init_secret() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let listener = http_listener(None);
-        let mut demon = default_demon_config();
-        demon.init_secret = Some(zeroize::Zeroizing::new("unit-test-secret-16b".to_owned()));
-
-        let env = rust_agent_env_vars(&listener, "PHANTOM", &demon, None, None)?;
-
-        assert_eq!(find(&env, "PHANTOM_INIT_SECRET"), Some("unit-test-secret-16b".to_owned()));
-        // Unversioned mode must not emit a version byte.
-        assert_eq!(find(&env, "PHANTOM_INIT_SECRET_VERSION"), None);
-        Ok(())
-    }
-
-    #[test]
-    fn rust_agent_env_vars_bakes_highest_versioned_init_secret()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let listener = http_listener(None);
-        let mut demon = default_demon_config();
-        demon.init_secrets = vec![
-            red_cell_common::config::VersionedInitSecret {
-                version: 1,
-                secret: zeroize::Zeroizing::new("old-rotation-secret".to_owned()),
-            },
-            red_cell_common::config::VersionedInitSecret {
-                version: 3,
-                secret: zeroize::Zeroizing::new("new-rotation-secret".to_owned()),
-            },
-            red_cell_common::config::VersionedInitSecret {
-                version: 2,
-                secret: zeroize::Zeroizing::new("mid-rotation-secret".to_owned()),
-            },
-        ];
-
-        let env = rust_agent_env_vars(&listener, "SPECTER", &demon, None, None)?;
-
-        assert_eq!(find(&env, "SPECTER_INIT_SECRET"), Some("new-rotation-secret".to_owned()));
-        assert_eq!(find(&env, "SPECTER_INIT_SECRET_VERSION"), Some("3".to_owned()));
-        Ok(())
-    }
-
-    #[test]
-    fn rust_agent_env_vars_versioned_takes_precedence_over_unversioned()
-    -> Result<(), Box<dyn std::error::Error>> {
-        // If an operator mis-configures both fields (profile validation is
-        // supposed to reject this, but we should still be defensive in the
-        // build step), InitSecrets wins — matching the precedence applied in
-        // teamserver/src/main.rs.
-        let listener = http_listener(None);
-        let mut demon = default_demon_config();
-        demon.init_secret = Some(zeroize::Zeroizing::new("deprecated-single-secret".to_owned()));
-        demon.init_secrets = vec![red_cell_common::config::VersionedInitSecret {
-            version: 5,
-            secret: zeroize::Zeroizing::new("preferred-versioned-secret".to_owned()),
-        }];
-
-        let env = rust_agent_env_vars(&listener, "PHANTOM", &demon, None, None)?;
-
-        assert_eq!(
-            find(&env, "PHANTOM_INIT_SECRET"),
-            Some("preferred-versioned-secret".to_owned())
-        );
-        assert_eq!(find(&env, "PHANTOM_INIT_SECRET_VERSION"), Some("5".to_owned()));
-        Ok(())
-    }
-
-    #[test]
-    fn rust_agent_env_vars_omits_init_secret_when_unset() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let listener = http_listener(None);
-        let demon = default_demon_config();
-
-        let env = rust_agent_env_vars(&listener, "PHANTOM", &demon, None, None)?;
-
-        assert_eq!(find(&env, "PHANTOM_INIT_SECRET"), None);
-        assert_eq!(find(&env, "PHANTOM_INIT_SECRET_VERSION"), None);
         Ok(())
     }
 

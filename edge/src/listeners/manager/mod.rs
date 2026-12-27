@@ -20,7 +20,6 @@ use red_cell_common::tls::{load_tls_identity, validate_tls_not_expired};
 use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinHandle;
 use tracing::{instrument, warn};
-use zeroize::Zeroizing;
 
 use super::config::profile_listener_configs;
 use super::summary::ListenerSummary;
@@ -28,7 +27,6 @@ use crate::api_error::json_error_response;
 use smartlink_core::AgentRegistry;
 use smartlink_core::DEFAULT_MAX_DOWNLOAD_BYTES;
 use smartlink_core::Database;
-use smartlink_core::DemonInitSecretConfig;
 use smartlink_core::ListenerRepository;
 use smartlink_core::ShutdownController;
 use smartlink_core::SocketRelayManager;
@@ -130,16 +128,6 @@ pub struct ListenerManager {
     /// These tasks poll the cert file's mtime and call `reload_from_pem` automatically
     /// when the file changes.  They are aborted when the associated listener stops.
     pub(super) watcher_handles: Arc<RwLock<HashMap<String, JoinHandle<()>>>>,
-    /// Server-secret configuration for HKDF-based session key derivation.
-    ///
-    /// Passed to every [`DemonPacketParser`] spawned by this manager.
-    /// `None` → raw agent keys stored directly (Demon / legacy mode).
-    /// `Some((secrets, versioned))` where `versioned` distinguishes the
-    /// single-secret (unversioned) and multi-secret (versioned) modes.
-    ///
-    /// Stored as `(versioned: bool, secrets: Vec<(u8, Vec<u8>)>)` so the
-    /// manager can reconstruct the correct [`DemonInitSecretConfig`] variant.
-    pub(super) demon_init_secrets: Option<(bool, Vec<(u8, Vec<u8>)>)>,
     /// Maximum pivot-chain dispatch nesting depth passed to all dispatchers.
     ///
     /// Sourced from `TeamserverConfig.max_pivot_chain_depth`; defaults to
@@ -208,7 +196,6 @@ impl ListenerManager {
             operations: Arc::new(Mutex::new(())),
             tls_configs: Arc::new(RwLock::new(HashMap::new())),
             watcher_handles: Arc::new(RwLock::new(HashMap::new())),
-            demon_init_secrets: None,
             max_pivot_chain_depth: smartlink_core::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
         }
     }
@@ -244,52 +231,6 @@ impl ListenerManager {
     pub fn with_max_pivot_chain_depth(mut self, depth: usize) -> Self {
         self.max_pivot_chain_depth = depth;
         self
-    }
-
-    /// Set a single unversioned HKDF server secret for all listener packet parsers.
-    ///
-    /// This corresponds to `Demon { InitSecret = "..." }` in the profile.  No version
-    /// byte is expected in `DEMON_INIT` packets; use [`with_demon_init_secrets`] when
-    /// you need zero-downtime rotation support.
-    ///
-    /// Call this before any listeners are spawned.
-    #[must_use]
-    pub fn with_demon_init_secret(mut self, secret: Option<Vec<u8>>) -> Self {
-        self.demon_init_secrets = secret.map(|s| (false, vec![(0u8, s)]));
-        self
-    }
-
-    /// Set versioned HKDF server secrets for all listener packet parsers.
-    ///
-    /// This corresponds to `Demon { InitSecrets = [...] }` in the profile.  Agents
-    /// must emit a 1-byte version field in `DEMON_INIT`; the matching secret is
-    /// selected for HKDF derivation.
-    ///
-    /// Call this before any listeners are spawned.
-    #[must_use]
-    pub fn with_demon_init_secrets(mut self, secrets: Vec<(u8, Vec<u8>)>) -> Self {
-        if secrets.is_empty() {
-            self.demon_init_secrets = None;
-        } else {
-            self.demon_init_secrets = Some((true, secrets));
-        }
-        self
-    }
-
-    /// Build the [`DemonInitSecretConfig`] to pass to listener packet parsers.
-    pub(super) fn init_secret_config(&self) -> DemonInitSecretConfig {
-        match &self.demon_init_secrets {
-            None => DemonInitSecretConfig::None,
-            Some((false, secrets)) => {
-                // Unversioned single secret: stored as vec with one entry keyed by 0.
-                DemonInitSecretConfig::Unversioned(Zeroizing::new(
-                    secrets.first().map(|(_, s)| s.clone()).unwrap_or_default(),
-                ))
-            }
-            Some((true, secrets)) => DemonInitSecretConfig::Versioned(
-                secrets.iter().map(|(v, s)| (*v, Zeroizing::new(s.clone()))).collect(),
-            ),
-        }
     }
 
     /// Return the listener persistence repository used by the manager.

@@ -32,7 +32,7 @@ pub(super) async fn load_agents(
     .map_err(BootError::AgentRegistry)
 }
 
-/// 构造 listener 管理器：下载上限、Demon InitSecret 与各可选并发限制。
+/// 构造 listener 管理器：下载上限与各可选并发限制。
 ///
 /// 只构造不启动；`sync_profile` / `restore_running` 由 `mod.rs` 按原顺序调用。
 pub(super) fn build_listeners(
@@ -50,21 +50,7 @@ pub(super) fn build_listeners(
         profile.teamserver.max_download_bytes.unwrap_or(DEFAULT_MAX_DOWNLOAD_BYTES),
     );
 
-    // InitSecrets（带版本、支持轮换）优先于已废弃的单个 InitSecret；
-    // 两者同时设置会被 profile 校验拒绝。
-    let mut listeners = if !profile.demon.init_secrets.is_empty() {
-        let versioned: Vec<(u8, Vec<u8>)> = profile
-            .demon
-            .init_secrets
-            .iter()
-            .map(|entry| (entry.version, entry.secret.as_bytes().to_vec()))
-            .collect();
-        base_listeners.with_demon_init_secrets(versioned)
-    } else {
-        base_listeners.with_demon_init_secret(
-            profile.demon.init_secret.as_deref().map(|secret| secret.as_bytes().to_vec()),
-        )
-    };
+    let mut listeners = base_listeners;
 
     if let Some(limit) = profile.teamserver.max_concurrent_downloads_per_agent {
         listeners = listeners.with_max_concurrent_downloads_per_agent(limit);

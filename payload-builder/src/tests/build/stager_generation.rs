@@ -148,8 +148,6 @@ async fn build_stager_x86_uses_underscore_entry_point() -> Result<(), Box<dyn st
             injection: None,
             dotnet_name_pipe: None,
             binary: None,
-            init_secret: None,
-            init_secrets: Vec::new(),
             trust_x_forwarded_for: false,
             trusted_proxy_peers: Vec::new(),
             heap_enc: true,

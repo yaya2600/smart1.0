@@ -10,7 +10,6 @@ use thiserror::Error;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tracing::warn;
-use zeroize::Zeroizing;
 
 use crate::platform::{basename, os_version_label, process_arch_label, windows_arch_label};
 
@@ -22,18 +21,6 @@ pub const INIT_EXT_SEQ_PROTECTED: u32 = 1 << 1;
 
 /// 扩展标志：内层命令载荷使用大端编码（Archon 家族标记）。
 pub const INIT_EXT_ARCHON_BODY_BE: u32 = 1 << 2;
-
-/// 历史初始化密钥配置；Native Wire v3 已不使用 HKDF 初始化秘密，
-/// 但监听器配置与 dispatch 上下文仍保留该类型以维持配置兼容。
-#[derive(Clone, Debug)]
-pub enum DemonInitSecretConfig {
-    /// 无初始化秘密。
-    None,
-    /// 单个未版本化秘密。
-    Unversioned(Zeroizing<Vec<u8>>),
-    /// 多版本秘密列表。
-    Versioned(Vec<(u8, Zeroizing<Vec<u8>>)>),
-}
 
 /// 一条已解析的回调包。
 #[derive(Debug, Clone, PartialEq, Eq)]

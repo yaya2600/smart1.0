@@ -35,7 +35,7 @@ use std::sync::Arc;
 use red_cell_common::ListenerConfig;
 use red_cell_common::config::{BinaryConfig, DemonConfig, JobExecutionMode, Profile};
 use red_cell_common::operator::{BuildPayloadRequestInfo, CompilerDiagnostic};
-use red_cell_common::payload_manifest::{PayloadManifest, encode_manifest, hash_init_secret};
+use red_cell_common::payload_manifest::{PayloadManifest, encode_manifest};
 use tempfile::TempDir;
 use thiserror::Error;
 
@@ -775,8 +775,6 @@ impl PayloadBuilderService {
                     injection: None,
                     dotnet_name_pipe: None,
                     binary: None,
-                    init_secret: None,
-                    init_secrets: Vec::new(),
                     trust_x_forwarded_for: false,
                     trusted_proxy_peers: Vec::new(),
                     heap_enc: true,
@@ -848,16 +846,6 @@ fn build_manifest(
     // 复用 Rust agent 的构造逻辑，避免两处规则漂移。
     let callback_url = Some(rust_agent::url::rust_agent_callback_url(listener));
 
-    let init_secret_hash = if !demon.init_secrets.is_empty() {
-        demon
-            .init_secrets
-            .iter()
-            .max_by_key(|v| v.version)
-            .map(|entry| hash_init_secret(&entry.secret))
-    } else {
-        demon.init_secret.as_deref().map(|s| hash_init_secret(s))
-    };
-
     let sleep_ms = demon.sleep.map(|s| s.saturating_mul(1000));
     let jitter = demon.jitter.map(u32::from);
 
@@ -883,7 +871,6 @@ fn build_manifest(
         callback_url,
         sleep_ms,
         jitter,
-        init_secret_hash,
         kill_date,
         working_hours_mask,
         listener_name: listener.name().to_owned(),

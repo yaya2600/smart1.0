@@ -27,7 +27,6 @@ impl CommandDispatcher {
             downloads,
             pivot_dispatch_depth,
             max_pivot_chain_depth,
-            init_secret_config,
         } = dependencies;
 
         self.register_system_handlers(
@@ -58,7 +57,6 @@ impl CommandDispatcher {
             sockets,
             pivot_dispatch_depth,
             max_pivot_chain_depth,
-            init_secret_config,
         );
     }
 

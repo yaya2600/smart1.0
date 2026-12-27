@@ -179,7 +179,6 @@ async fn dispatch_builtin_packages_at_max_depth_returns_ok_none()
         downloads: &downloads,
         pivot_dispatch_depth: DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
         max_pivot_chain_depth: DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        init_secret_config: crate::DemonInitSecretConfig::None,
     };
 
     let packages = vec![DemonCallbackPackage {
@@ -227,7 +226,6 @@ async fn dispatch_builtin_packages_uses_configurable_depth_limit()
         downloads: &downloads,
         pivot_dispatch_depth: 3,
         max_pivot_chain_depth: 3,
-        init_secret_config: crate::DemonInitSecretConfig::None,
     };
 
     let packages = vec![DemonCallbackPackage {
@@ -309,14 +307,7 @@ async fn pivot_connect_failure_broadcasts_error_low_level() -> Result<(), Box<dy
     let mut parser = CallbackParser::new(&payload, u32::from(DemonCommand::CommandPivot));
 
     let result = handle_pivot_connect_callback(
-        pivot_test_context(
-            &database,
-            &registry,
-            &events,
-            &sockets,
-            &downloads,
-            crate::DemonInitSecretConfig::None,
-        ),
+        pivot_test_context(&database, &registry, &events, &sockets, &downloads),
         parent_id,
         REQUEST_ID,
         &mut parser,
@@ -353,7 +344,6 @@ async fn pivot_callback_unknown_subcommand_returns_invalid_callback_payload() {
         downloads: &downloads,
         pivot_dispatch_depth: 0,
         max_pivot_chain_depth: crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        init_secret_config: crate::DemonInitSecretConfig::None,
     };
 
     let result = handle_pivot_callback(context, AGENT_ID, REQUEST_ID, &payload).await;
@@ -375,7 +365,6 @@ async fn pivot_callback_empty_payload_returns_invalid_callback_payload() {
         downloads: &downloads,
         pivot_dispatch_depth: 0,
         max_pivot_chain_depth: crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        init_secret_config: crate::DemonInitSecretConfig::None,
     };
 
     let result = handle_pivot_callback(context, AGENT_ID, REQUEST_ID, &[]).await;
@@ -400,7 +389,6 @@ async fn pivot_callback_unknown_subcommand_does_not_broadcast_event() {
         downloads: &downloads,
         pivot_dispatch_depth: 0,
         max_pivot_chain_depth: crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        init_secret_config: crate::DemonInitSecretConfig::None,
     };
 
     let _result = handle_pivot_callback(context, AGENT_ID, REQUEST_ID, &payload).await;

@@ -11,14 +11,6 @@ pub(crate) fn deserialize_optional_zeroizing_string<'de, D: Deserializer<'de>>(
     Ok(opt.map(Zeroizing::new))
 }
 
-pub(crate) fn deserialize_zeroizing_string<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<zeroize::Zeroizing<String>, D::Error> {
-    use zeroize::Zeroizing;
-    let s = String::deserialize(deserializer)?;
-    Ok(Zeroizing::new(s))
-}
-
 pub(crate) fn default_true() -> bool {
     true
 }

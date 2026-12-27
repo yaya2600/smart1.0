@@ -6,9 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::DEFAULT_MAX_DOWNLOAD_BYTES;
-use crate::{
-    AgentRegistry, DemonCallbackPackage, DemonInitSecretConfig, EventBus, SocketRelayManager,
-};
+use crate::{AgentRegistry, DemonCallbackPackage, EventBus, SocketRelayManager};
 
 mod assembly;
 mod bof_chunks;

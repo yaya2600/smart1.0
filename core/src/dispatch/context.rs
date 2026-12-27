@@ -1,4 +1,4 @@
-use crate::{AgentRegistry, Database, DemonInitSecretConfig, EventBus, SocketRelayManager};
+use crate::{AgentRegistry, Database, EventBus, SocketRelayManager};
 
 use super::download::DownloadTracker;
 
@@ -28,10 +28,6 @@ pub(super) struct BuiltinDispatchContext<'a> {
     /// operators. Sourced from the profile `Teamserver.MaxPivotChainDepth`
     /// field; defaults to [`DEFAULT_MAX_PIVOT_CHAIN_DEPTH`] when absent.
     pub(super) max_pivot_chain_depth: usize,
-    /// HKDF init-secret configuration to enforce on pivot-child DEMON_INIT packets.
-    /// Mirrors the listener's `DemonInitSecretConfig` so SMB pivot registration is
-    /// subject to the same server-secret check as direct HTTP/DNS/SMB connections.
-    pub(super) init_secret_config: DemonInitSecretConfig,
 }
 
 /// 构建内置命令处理器所需的依赖集合（注册表、事件总线、数据库、socket 中继、下载追踪器及 pivot 限制）。
@@ -46,6 +42,4 @@ pub struct BuiltinHandlerDependencies {
     pub(super) pivot_dispatch_depth: usize,
     /// Configured maximum allowed pivot dispatch nesting depth.
     pub(super) max_pivot_chain_depth: usize,
-    /// HKDF init-secret configuration for pivot-child DEMON_INIT packets.
-    pub(super) init_secret_config: DemonInitSecretConfig,
 }

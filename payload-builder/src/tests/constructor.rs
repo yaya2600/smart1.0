@@ -39,8 +39,6 @@ fn constructor_test_profile(compiler_x64: &Path, compiler_x86: &Path, nasm: &Pat
             injection: None,
             dotnet_name_pipe: None,
             binary: None,
-            init_secret: None,
-            init_secrets: Vec::new(),
             trust_x_forwarded_for: false,
             trusted_proxy_peers: Vec::new(),
             heap_enc: true,

@@ -110,7 +110,6 @@ pub(super) fn pivot_test_context<'a>(
     events: &'a EventBus,
     sockets: &'a SocketRelayManager,
     downloads: &'a DownloadTracker,
-    init_secret_config: crate::DemonInitSecretConfig,
 ) -> BuiltinDispatchContext<'a> {
     BuiltinDispatchContext {
         registry,
@@ -120,7 +119,6 @@ pub(super) fn pivot_test_context<'a>(
         downloads,
         pivot_dispatch_depth: 0,
         max_pivot_chain_depth: crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        init_secret_config,
     }
 }
 

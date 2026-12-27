@@ -364,7 +364,6 @@ async fn dispatch_builtin_packages_with_command_output_emits_event()
         downloads: &downloads,
         pivot_dispatch_depth: 0,
         max_pivot_chain_depth: crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        init_secret_config: crate::DemonInitSecretConfig::None,
     };
 
     let packages = vec![DemonCallbackPackage {

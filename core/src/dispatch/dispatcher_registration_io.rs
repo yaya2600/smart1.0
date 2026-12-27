@@ -1,9 +1,9 @@
 use red_cell_common::demon::DemonCommand;
 
 use super::{
-    AgentRegistry, BuiltinDispatchContext, CommandDispatcher, DemonInitSecretConfig,
-    DownloadTracker, EventBus, SocketRelayManager, assembly, clipboard, filesystem, harvest,
-    kerberos, pivot, screen_input, screen_stream, screenshot, socket, transfer,
+    AgentRegistry, BuiltinDispatchContext, CommandDispatcher, DownloadTracker, EventBus,
+    SocketRelayManager, assembly, clipboard, filesystem, harvest, kerberos, pivot, screen_input,
+    screen_stream, screenshot, socket, transfer,
 };
 use crate::Database;
 
@@ -20,7 +20,6 @@ impl CommandDispatcher {
         sockets: SocketRelayManager,
         pivot_dispatch_depth: usize,
         max_pivot_chain_depth: usize,
-        init_secret_config: DemonInitSecretConfig,
     ) {
         let fs_registry = registry.clone();
         let fs_events = events.clone();
@@ -213,7 +212,6 @@ impl CommandDispatcher {
         let pivot_database = database.clone();
         let pivot_sockets = sockets.clone();
         let pivot_downloads = downloads.clone();
-        let pivot_init_secret_config = init_secret_config;
         self.register_handler(
             u32::from(DemonCommand::CommandPivot),
             move |agent_id, request_id, payload| {
@@ -222,7 +220,6 @@ impl CommandDispatcher {
                 let database = pivot_database.clone();
                 let sockets = pivot_sockets.clone();
                 let downloads = pivot_downloads.clone();
-                let init_secret_config = pivot_init_secret_config.clone();
                 Box::pin(async move {
                     let context = BuiltinDispatchContext {
                         registry: &registry,
@@ -232,7 +229,6 @@ impl CommandDispatcher {
                         downloads: &downloads,
                         pivot_dispatch_depth,
                         max_pivot_chain_depth,
-                        init_secret_config,
                     };
                     pivot::handle_pivot_callback(context, agent_id, request_id, &payload).await
                 })

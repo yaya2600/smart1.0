@@ -45,7 +45,6 @@ use red_cell_common::crypto::ecdh::ListenerKeypair;
 
 use smartlink_core::AgentRegistry;
 use smartlink_core::Database;
-use smartlink_core::DemonInitSecretConfig;
 use smartlink_core::ShutdownController;
 use smartlink_core::SocketRelayManager;
 use smartlink_core::dispatch::CommandDispatcher;
@@ -94,7 +93,6 @@ impl HttpListenerState {
         sockets: SocketRelayManager,
         downloads: DownloadTracker,
         shutdown: ShutdownController,
-        init_secret_config: DemonInitSecretConfig,
         max_pivot_chain_depth: usize,
         listener_keypair: Option<ListenerKeypair>,
     ) -> Result<Self, ListenerManagerError> {
@@ -130,7 +128,6 @@ impl HttpListenerState {
                 sockets,
                 downloads,
                 max_pivot_chain_depth,
-                init_secret_config,
             ),
             events,
             method,
@@ -191,7 +188,6 @@ pub(super) async fn spawn_http_listener_runtime(
     downloads: DownloadTracker,
     shutdown: ShutdownController,
     max_pivot_chain_depth: usize,
-    init_secret_config: DemonInitSecretConfig,
     tls_configs: Arc<RwLock<HashMap<String, RustlsConfig>>>,
     watcher_handles: Arc<RwLock<HashMap<String, JoinHandle<()>>>>,
 ) -> Result<HttpListenerRuntime, ListenerManagerError> {
@@ -219,7 +215,6 @@ pub(super) async fn spawn_http_listener_runtime(
         sockets,
         downloads,
         shutdown,
-        init_secret_config,
         max_pivot_chain_depth,
         listener_keypair,
     )?);

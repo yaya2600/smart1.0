@@ -311,7 +311,6 @@ async fn dispatch_builtin_packages_inner(
             downloads: context.downloads.clone(),
             pivot_dispatch_depth: context.pivot_dispatch_depth + 1,
             max_pivot_chain_depth: context.max_pivot_chain_depth,
-            init_secret_config: context.init_secret_config.clone(),
         },
         include_get_job,
     );

@@ -3,8 +3,7 @@ use std::sync::Arc;
 
 use super::{
     AgentRegistry, BuiltinHandlerDependencies, CommandDispatcher, DEFAULT_MAX_DOWNLOAD_BYTES,
-    DEFAULT_MAX_PIVOT_CHAIN_DEPTH, DemonInitSecretConfig, DownloadTracker, EventBus,
-    SocketRelayManager,
+    DEFAULT_MAX_PIVOT_CHAIN_DEPTH, DownloadTracker, EventBus, SocketRelayManager,
 };
 use crate::Database;
 
@@ -59,7 +58,6 @@ impl CommandDispatcher {
             sockets,
             DownloadTracker::from_max_download_bytes(max_download_bytes),
             DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-            DemonInitSecretConfig::None,
         )
     }
 
@@ -71,7 +69,6 @@ impl CommandDispatcher {
         sockets: SocketRelayManager,
         downloads: DownloadTracker,
         max_pivot_chain_depth: usize,
-        init_secret_config: DemonInitSecretConfig,
     ) -> Self {
         let mut dispatcher = Self::with_downloads(downloads);
         dispatcher.register_builtin_handlers(
@@ -83,7 +80,6 @@ impl CommandDispatcher {
                 downloads: dispatcher.downloads.clone(),
                 pivot_dispatch_depth: 0,
                 max_pivot_chain_depth,
-                init_secret_config,
             },
             true,
         );

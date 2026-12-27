@@ -35,8 +35,7 @@ pub mod upload_session;
 
 pub use agent_liveness::{AgentLivenessMonitor, spawn_agent_liveness_monitor};
 pub use agent_metadata::{
-    DemonCallbackPackage, DemonInitSecretConfig, INIT_EXT_ARCHON_BODY_BE, INIT_EXT_MONOTONIC_CTR,
-    INIT_EXT_SEQ_PROTECTED,
+    DemonCallbackPackage, INIT_EXT_ARCHON_BODY_BE, INIT_EXT_MONOTONIC_CTR, INIT_EXT_SEQ_PROTECTED,
 };
 pub use agent_tasks::{
     AgentCommandError, build_jobs, build_memfile_chunk_job, build_upload_final_job,
