@@ -10,8 +10,9 @@ public static class DisplayPowerKeepAwake {
     public static extern uint SetThreadExecutionState(uint esFlags);
 }
 "@
-# ES_CONTINUOUS(0x80000000) | ES_SYSTEM_REQUIRED(0x1) | ES_DISPLAY_REQUIRED(0x2)
-[void][DisplayPowerKeepAwake]::SetThreadExecutionState([uint32]0x80000003)
+# ES_CONTINUOUS(0x80000000) | ES_SYSTEM_REQUIRED(0x1) | ES_DISPLAY_REQUIRED(0x2) = 2147483651
+# PowerShell 把 0x80000003 解析为负 Int32，必须用正十进制字面量再转 UInt32。
+[void][DisplayPowerKeepAwake]::SetThreadExecutionState([uint32]2147483651)
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'DXGI Dynamic Smoke Test'
