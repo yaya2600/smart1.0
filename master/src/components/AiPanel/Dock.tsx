@@ -13,10 +13,11 @@ import {
   IconWinMax,
   IconWinMin,
 } from "../icons.tsx";
+import type { AiPanelTab } from "../../lib/panel";
 import { Button } from "../ui/button";
 
 /** 面板页签；顺序即渲染顺序。 */
-export type PanelTab = "chat" | "overview" | "memory";
+export type PanelTab = AiPanelTab;
 
 /** 页签展示文案；放在一处避免 Dock 与调用方各写一份。 */
 export const PANEL_TABS: { id: PanelTab; label: string }[] = [

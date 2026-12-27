@@ -31,6 +31,9 @@ export const AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED = 28;
 /** 活动条展开高度 160 px，能看到三四条工具调用。 */
 export const AI_PANEL_ACTIVITY_HEIGHT_EXPANDED = 160;
 
+/** 面板全屏态下的子页签。 */
+export type AiPanelTab = "chat" | "overview" | "memory";
+
 /** 面板状态；所有字段都可持久化。 */
 export interface AiPanelState {
   /** 是否展开；false 时面板整块不渲染、不占宽度。 */
@@ -41,6 +44,8 @@ export interface AiPanelState {
   width: number;
   /** 活动条高度，单位 px，只取收起 / 展开两档。 */
   activityHeight: number;
+  /** 上次停留的全屏子页签；重开面板/重启后恢复。 */
+  activeTab: AiPanelTab;
 }
 
 /** 首次启动的默认状态：默认收起（主工作区铺满），点标题栏星标或 Ctrl+J 随时展开。 */
@@ -49,6 +54,7 @@ export const AI_PANEL_DEFAULT_STATE: AiPanelState = {
   fullscreen: false,
   width: AI_PANEL_DEFAULT_WIDTH,
   activityHeight: AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED,
+  activeTab: "chat",
 };
 
 /** 把宽度夹进合法区间；非有限值回落默认宽度。 */
@@ -62,6 +68,11 @@ function normalizeActivityHeight(height: number): number {
   return height === AI_PANEL_ACTIVITY_HEIGHT_EXPANDED
     ? AI_PANEL_ACTIVITY_HEIGHT_EXPANDED
     : AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED;
+}
+
+/** 只接受已知页签名，其余一律回落到对话页。 */
+function normalizeActiveTab(tab: unknown): AiPanelTab {
+  return tab === "overview" || tab === "memory" ? tab : "chat";
 }
 
 /** 读面板状态；localStorage 缺失或内容损坏时回落默认值。 */
@@ -97,6 +108,7 @@ export function loadAiPanelState(): AiPanelState {
           ? parsed.activityHeight
           : AI_PANEL_ACTIVITY_HEIGHT_COLLAPSED,
       ),
+      activeTab: normalizeActiveTab(parsed.activeTab),
     };
   } catch {
     return { ...AI_PANEL_DEFAULT_STATE };
@@ -111,6 +123,7 @@ export function saveAiPanelState(patch: Partial<AiPanelState>): AiPanelState {
   };
   next.width = clampWidth(next.width);
   next.activityHeight = normalizeActivityHeight(next.activityHeight);
+  next.activeTab = normalizeActiveTab(next.activeTab);
   try {
     window.localStorage.setItem(AI_PANEL_STORAGE_KEY, JSON.stringify(next));
   } catch {

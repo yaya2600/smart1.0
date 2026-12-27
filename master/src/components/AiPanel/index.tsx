@@ -56,7 +56,6 @@ interface ResizeAnchor {
 export default function AiPanel({ open, onCollapse }: { open: boolean; onCollapse: () => void }) {
   // 初始值只从持久化状态读一次；之后任何变更都先落盘再更新内存。
   const [state, setState] = useState(loadAiPanelState);
-  const [activeTab, setActiveTab] = useState<PanelTab>("chat");
   const [chatSidebarOpen, setChatSidebarOpen] = useState(false);
   const [contextItems, setContextItems] = useState<AttachedContextItem[]>([]);
   // 订阅对话标题与刷新状态，供合并后的单行 Dock 直接展示。
@@ -155,7 +154,10 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
   }, [contextItems, dismissedFocusKey, focusKey, workbenchFocus]);
 
   // 非全屏只显示对话；全屏按页签切换。
-  const effectiveTab: PanelTab = state.fullscreen ? activeTab : "chat";
+  const effectiveTab: PanelTab = state.fullscreen ? state.activeTab : "chat";
+  const setActiveTab = (tab: PanelTab) => {
+    setState(saveAiPanelState({ activeTab: tab }));
+  };
   let tabContent;
   if (effectiveTab === "overview") {
     tabContent = <AiOverviewPanel />;
@@ -218,7 +220,7 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
 
       <Dock
         fullscreen={state.fullscreen}
-        activeTab={activeTab}
+        activeTab={state.activeTab}
         showChatActions={effectiveTab === "chat"}
         chatTitle={chatSnapshot.title}
         statusLoading={chatSnapshot.statusLoading}

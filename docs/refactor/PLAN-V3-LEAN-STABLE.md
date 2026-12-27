@@ -33,6 +33,7 @@
 > - ✅ Phase 4 清理：删除 `common::agent_protocol` 中无生产调用方的 legacy init/回调构造器与 CTR 辅助函数
 > - ✅ 长跑稳定性：修复无输入约 5 分钟自动息屏导致 DXGI 停帧（动态窗口保持显示器唤醒，修正 PowerShell UInt32 字面量），并修复保温恢复保留分辨率档位；10 分钟 M1 全程稳定出帧
 > - ✅ 发布回归：发布版 `SmartLink.exe` + `specter.exe` 下场景 30/31 PASS（场景 31 补齐 listener 公钥注入以适配强制 Native v3）；Archon C 移除 `ARCHON_ECDH_MODE` 条件编译与旧 `PackageTransmitNow` 即时发送路径，固定走 ECDH 注册/会话
+> - ✅ 体验/性能优化（2026-12-27）：屏幕通道新增 `pop_outgoing` 逐包弹出，Specter 发件箱冲刷不再每拍收集临时 `Vec`；AI 面板全屏页签持久化（重启恢复上次「对话/概览/长期记忆」）；前端 464 测、Rust common 屏幕通道 32 测、Specter screen 124 测通过；最新 release 体积 `SmartLink.exe` 26,882,560 B、`specter.exe` 4,159,488 B，发布版场景 30/31/37/38/39 全部 PASS
 > - ✅ Phase 5 长跑验收：发布版 `SmartLink.exe` 30 分钟屏幕长跑 PASS（`automatic-test/runs/soak-20261227-111520`），31 采样点、平均 56.10 fps、最低 52.45 fps、PeerDead=0；RSS 33.09→37.95 MB（+4.87 MB ≤64 MB）、句柄 375→366、GDI 15、USER 28→28、SQLite 有效回落；6 次周期断链恢复与 6 次视图开关全部 ok
 > - ✅ Phase 4 切片 10：SMB pivot 子代理迁移 Native Wire v3——core 经父代理管道解包子代理 ECDH 注册、生成注册响应并下发 `SmbConnectAck`（13）让父代理重映射管道 id；子代理会话帧走 Native v3 解密/序号防重放并在同一响应中加密返回任务；Archon/Specter/Phantom 父代理同步支持，Archon SMB 管道改为长度前缀同步收发
 > - ✅ Phase 4 清理：core 删除经典 `core/src/demon` 解析层（净删约 6000 行，含旧单测），改用精简 `agent_metadata` 只保留 ECDH 元数据解析；Archon 删除 AES-CTR 回退、`ParserDecrypt`、`Config.AES` 与 `AesCrypt` 实现

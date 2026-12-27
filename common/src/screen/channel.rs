@@ -735,6 +735,14 @@ impl ScreenChannel {
         self.outbox.drain(..count).collect()
     }
 
+    /// 弹出队首待发数据报；没有待发数据时返回 `None`。
+    ///
+    /// 热路径逐包发送时使用本方法，避免像 [`Self::poll_outgoing_up_to`] 那样
+    /// 每拍先收集成临时 `Vec` 再逐个消费。
+    pub fn pop_outgoing(&mut self) -> Option<Vec<u8>> {
+        self.outbox.pop_front()
+    }
+
     /// 距离下一次必须调用 `poll` 的建议时刻。
     ///
     /// 取「下一次心跳」与「重组轮询刻度」的较小值；`now_us + 5ms` 只是保守
@@ -1296,6 +1304,23 @@ mod tests {
             assert!(!header.is_retransmit());
             assert_eq!(header.is_last_fragment(), index == i_datagrams.len() - 1);
         }
+    }
+
+    #[test]
+    fn pop_outgoing_drains_datagrams_in_fifo_order() {
+        let mut channel = make_channel();
+        assert_eq!(channel.send_frame(&frame_of(2048, 0x10), false, T0).unwrap(), 0);
+        assert_eq!(channel.outbox_len(), 4);
+
+        let first = channel.pop_outgoing().expect("first datagram must be queued");
+        assert_eq!(peek_header(&first).frag_idx, 0);
+        let rest = channel.poll_outgoing();
+        assert_eq!(rest.len(), 3);
+        for (index, datagram) in rest.iter().enumerate() {
+            assert_eq!(peek_header(datagram).frag_idx, index as u16 + 1);
+        }
+        assert!(channel.pop_outgoing().is_none());
+        assert_eq!(channel.outbox_len(), 0);
     }
 
     #[test]

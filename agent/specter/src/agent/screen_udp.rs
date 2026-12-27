@@ -304,7 +304,10 @@ impl ScreenUdpTransport {
     /// 把屏幕通道发件箱最多 `budget` 个数据报发到 peer。
     fn flush_screen_outbox_budget(&mut self, budget: usize) {
         let peer = self.peer;
-        for datagram in self.channel.poll_outgoing_up_to(budget) {
+        for _ in 0..budget {
+            let Some(datagram) = self.channel.pop_outgoing() else {
+                break;
+            };
             if let Err(error) = self.socket.send_to(&datagram, peer) {
                 self.note_send_failure(&error, datagram.len());
             }
