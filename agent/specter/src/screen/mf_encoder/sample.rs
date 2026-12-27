@@ -62,24 +62,11 @@ pub(crate) fn packet_from_sample(
     let keyframe = clean_point || has_idr;
 
     // 关键帧必须能独立解码：有些驱动把 SPS/PPS 放在输出类型的
-    // MF_MT_MPEG_SEQUENCE_HEADER 里，不随每个 IDR 重复发送。
-    // 这里只补缺失的那一类参数集，避免重复发送已有内容。
+    // MF_MT_MPEG_SEQUENCE_HEADER 里，也有驱动只在首个 IDR 内联一次。
+    // 这里补上缓存里缺失的那一类参数集，避免后续强制关键帧缺 SPS。
     let mut data = data;
-    if keyframe && !sequence_header.is_empty() {
-        let (header_sps, header_pps) = extract_parameter_sets(sequence_header);
-        let missing_sps = !contains_nal(&data, NAL_TYPE_SPS);
-        let missing_pps = !contains_nal(&data, NAL_TYPE_PPS);
-        let mut prefix = Vec::new();
-        if missing_sps && let Some(sps) = header_sps {
-            prefix.extend_from_slice(&sps);
-        }
-        if missing_pps && let Some(pps) = header_pps {
-            prefix.extend_from_slice(&pps);
-        }
-        if !prefix.is_empty() {
-            prefix.extend_from_slice(&data);
-            data = prefix;
-        }
+    if keyframe {
+        ensure_parameter_sets(&mut data, sequence_header);
     }
 
     // 编码器预热阶段偶尔会吐出未初始化的垃圾样本（历史实测：整段除首字节
@@ -91,6 +78,38 @@ pub(crate) fn packet_from_sample(
     }
 
     Ok(PacketOutcome::Packet(EncodedPacket { data, timestamp_100ns, duration_100ns, keyframe }))
+}
+
+/// 在关键帧缺少 SPS/PPS 时，从 `sequence_header` 缓存补齐。
+pub(crate) fn ensure_parameter_sets(data: &mut Vec<u8>, sequence_header: &[u8]) {
+    if sequence_header.is_empty() {
+        return;
+    }
+    let (header_sps, header_pps) = extract_parameter_sets(sequence_header);
+    let missing_sps = !contains_nal(data, NAL_TYPE_SPS);
+    let missing_pps = !contains_nal(data, NAL_TYPE_PPS);
+    let mut prefix = Vec::new();
+    if missing_sps && let Some(sps) = header_sps {
+        prefix.extend_from_slice(&sps);
+    }
+    if missing_pps && let Some(pps) = header_pps {
+        prefix.extend_from_slice(&pps);
+    }
+    if !prefix.is_empty() {
+        prefix.extend_from_slice(data);
+        *data = prefix;
+    }
+}
+
+/// 从带 SPS/PPS 的关键帧更新缓存，供后续缺少参数集的关键帧补齐。
+pub(crate) fn remember_parameter_sets(sequence_header: &mut Vec<u8>, data: &[u8]) {
+    let (sps, pps) = extract_parameter_sets(data);
+    if let (Some(sps), Some(pps)) = (sps, pps) {
+        let mut combined = Vec::with_capacity(sps.len() + pps.len());
+        combined.extend_from_slice(&sps);
+        combined.extend_from_slice(&pps);
+        *sequence_header = combined;
+    }
 }
 
 /// 扫描 Annex-B 码流里的所有 NAL 单元。
@@ -265,5 +284,27 @@ mod tests {
     #[test]
     fn pack_pair_puts_high_word_first() {
         assert_eq!(pack_pair(1920, 1080), (1920u64 << 32) | 1080);
+    }
+
+    #[test]
+    fn remember_and_ensure_parameter_sets_roundtrip() {
+        let sps = [0u8, 0, 0, 1, 0x67, 0x64, 0x00, 0x28];
+        let pps = [0u8, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80];
+        let mut first = Vec::new();
+        first.extend_from_slice(&sps);
+        first.extend_from_slice(&pps);
+        first.extend_from_slice(&[0u8, 0, 0, 1, 0x65, 0x88]);
+        let mut cache = Vec::new();
+        remember_parameter_sets(&mut cache, &first);
+        assert!(contains_nal(&cache, NAL_TYPE_SPS));
+        assert!(contains_nal(&cache, NAL_TYPE_PPS));
+
+        let mut later = vec![0u8, 0, 0, 1, 0x65, 0x88, 0x99];
+        ensure_parameter_sets(&mut later, &cache);
+        assert!(contains_nal(&later, NAL_TYPE_SPS), "后续关键帧必须补上缓存的 SPS");
+        assert!(contains_nal(&later, NAL_TYPE_PPS), "后续关键帧必须补上缓存的 PPS");
+        let (got_sps, got_pps) = extract_parameter_sets(&later);
+        assert_eq!(got_sps.as_deref(), Some(&sps[..]));
+        assert_eq!(got_pps.as_deref(), Some(&pps[..]));
     }
 }

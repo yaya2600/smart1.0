@@ -43,12 +43,13 @@ pub(crate) use self::configure::{
     activate_name, enumerate_encoders, pack_pair, read_sequence_header, set_codec_u32,
     variant_bool, variant_u32,
 };
-pub(crate) use self::sample::packet_from_sample;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use self::sample::{
-    contains_nal, extract_parameter_sets, has_annex_b_start_code, nal_positions,
+    contains_nal, ensure_parameter_sets, extract_parameter_sets, has_annex_b_start_code,
+    nal_positions,
 };
+pub(crate) use self::sample::{packet_from_sample, remember_parameter_sets};
 
 /// Media Foundation 的时间单位是 100 纳秒，一秒等于 1000 万个单位。
 const TIME_UNITS_PER_SECOND: i64 = 10_000_000;
@@ -994,6 +995,11 @@ impl MfH264Encoder {
             }
         }
         let outcome = packet_from_sample(sample, &self.sequence_header, self.frame_duration_100ns)?;
+        if let PacketOutcome::Packet(packet) = &outcome
+            && packet.keyframe
+        {
+            remember_parameter_sets(&mut self.sequence_header, &packet.data);
+        }
         match &outcome {
             PacketOutcome::Packet(_) => {
                 self.packets_emitted += 1;

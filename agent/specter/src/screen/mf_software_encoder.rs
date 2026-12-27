@@ -52,7 +52,8 @@ use windows::core::Interface;
 use super::mf_encoder::{
     DEFAULT_GOP_SIZE, EncodedPacket, H264_PROFILE_HIGH, H264_PROFILE_MAIN, MfEncoderConfig,
     MfEncoderError, MfSession, PacketOutcome, activate_name, enumerate_encoders, pack_pair,
-    packet_from_sample, read_sequence_header, set_codec_u32, variant_bool, variant_u32,
+    packet_from_sample, read_sequence_header, remember_parameter_sets, set_codec_u32, variant_bool,
+    variant_u32,
 };
 
 /// NV12 平均每像素 1.5 字节：Y 平面全采样，UV 平面各半采样。
@@ -729,6 +730,7 @@ impl MfSoftwareH264Encoder {
                         PacketOutcome::Packet(packet) => {
                             self.packets_emitted += 1;
                             if packet.keyframe {
+                                remember_parameter_sets(&mut self.sequence_header, &packet.data);
                                 // 关键帧每 5 秒最多一条，debug 级足以复盘 IDR 节奏。
                                 tracing::debug!(
                                     bytes = packet.data.len(),
