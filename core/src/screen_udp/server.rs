@@ -46,6 +46,12 @@ pub(super) const SCREEN_UDP_ENTRY_IDLE_TIMEOUT_US: u64 = 60_000_000;
 /// 每 3 秒发 1 字节探针触发对端 KCP ACK，保证即使未开启键鼠控制也能实时显示 UDP 延迟。
 const SCREEN_UDP_RTT_PROBE_INTERVAL_US: u64 = 3_000_000;
 
+/// 定期输出完整 ChannelStats 快照的间隔（微秒）。
+///
+/// M1 验收脚本靠这些快照计算真实 FEC/NACK/丢帧率；仅在 DEBUG 日志里查看
+/// ChannelStats 会导致 release 日志缺指标，因此固定每 5 秒打一条 INFO。
+const SCREEN_UDP_CHANNEL_STATS_LOG_INTERVAL_US: u64 = 5_000_000;
+
 /// 屏幕 UDP 套接字目标内核收发缓冲大小（4 MiB）。
 ///
 /// Windows 默认 UDP 缓冲约 64 KiB，60/90 fps 关键帧瞬间发出 100+ 分片时
@@ -320,6 +326,26 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
 
                 // 同步通道遥测快照到 FrameSink，供前端底栏展示实时 RTT 与传输状态。
                 let ch_stats = entry.channel.stats();
+                if now_us.saturating_sub(entry.last_stats_log_us)
+                    >= SCREEN_UDP_CHANNEL_STATS_LOG_INTERVAL_US
+                {
+                    entry.last_stats_log_us = now_us;
+                    info!(
+                        %agent_id,
+                        datagrams_sent = ch_stats.datagrams_sent,
+                        datagrams_received = ch_stats.datagrams_received,
+                        datagrams_rejected = ch_stats.datagrams_rejected,
+                        frames_sent = ch_stats.frames_sent,
+                        frames_delivered = ch_stats.frames_delivered,
+                        frames_dropped = ch_stats.frames_dropped,
+                        fec_recoveries = ch_stats.fec_recoveries,
+                        nacks_sent = ch_stats.nacks_sent,
+                        retransmits_sent = ch_stats.retransmits_sent,
+                        idr_requests_received = ch_stats.idr_requests_received,
+                        idr_requests_sent = ch_stats.idr_requests_sent,
+                        "screen udp channel stats"
+                    );
+                }
                 let rtt_ms = entry.kcp.as_ref().map(KcpSession::srtt_ms).filter(|&ms| ms > 0);
                 hub.set_udp_metrics(
                     agent_id,
