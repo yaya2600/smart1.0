@@ -1,6 +1,18 @@
 ﻿Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
+# 长跑压测期间阻止 Windows 因无键盘鼠标输入而关闭显示器：显示器休眠后
+# DXGI Desktop Duplication 不再产生新帧，会让长跑/验收在约 5 分钟后误判卡流。
+Add-Type @"
+using System.Runtime.InteropServices;
+public static class DisplayPowerKeepAwake {
+    [DllImport("kernel32.dll")]
+    public static extern uint SetThreadExecutionState(uint esFlags);
+}
+"@
+# ES_CONTINUOUS(0x80000000) | ES_SYSTEM_REQUIRED(0x1) | ES_DISPLAY_REQUIRED(0x2)
+[void][DisplayPowerKeepAwake]::SetThreadExecutionState([uint32]0x80000003)
+
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'DXGI Dynamic Smoke Test'
 $form.Width = 1000

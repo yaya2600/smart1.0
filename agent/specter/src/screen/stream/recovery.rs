@@ -442,7 +442,14 @@ impl ScreenStreamer {
     /// 同时重置自适应评估基准，避免把整段空闲时间算成「画面活跃但零出帧」。
     pub fn reset_after_idle(&mut self) -> Result<(), ScreenStreamError> {
         let force_software = !self.encoder.is_hardware();
-        let rebuild_result = self.rebuild_pipeline_components(force_software);
+        let tier = self.current_resolution_tier;
+        // DXGI 走当前分辨率档位重建，保留自适应选择，避免保温恢复后突然跳回原生分辨率；
+        // WGC/GDI 本就是原尺寸 CPU 路径，沿用整链组件重建。
+        let rebuild_result = if matches!(self.capture, CaptureBackend::Dxgi(_)) {
+            self.rebuild_converter_at_resolution(tier)
+        } else {
+            self.rebuild_pipeline_components(force_software)
+        };
         if rebuild_result.is_err() {
             // 重建失败也至少复位本地队列/参考链并请求关键帧，继续尝试出图。
             self.reset_after_session_resume();
