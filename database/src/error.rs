@@ -81,9 +81,6 @@ pub enum TeamserverError {
         /// Actual buffer length in bytes.
         length: usize,
     },
-    /// Returned when an AES transport operation fails.
-    #[error("agent crypto error: {0}")]
-    Crypto(#[from] red_cell_common::crypto::CryptoError),
     /// Returned when at-rest column encryption or decryption fails.
     #[error("database column crypto error: {0}")]
     DbCrypto(#[from] crypto::DbCryptoError),

@@ -210,28 +210,3 @@ impl AgentRegistry {
         }
     }
 }
-
-pub(super) fn encode_pivot_job_payload(
-    target_agent_id: u32,
-    payload: &[u8],
-) -> Result<Vec<u8>, TeamserverError> {
-    let payload_len = u32::try_from(payload.len())
-        .map_err(|_| TeamserverError::PayloadTooLarge { length: payload.len() })?;
-
-    let mut inner = Vec::new();
-    inner.extend_from_slice(&target_agent_id.to_le_bytes());
-    inner.extend_from_slice(&payload_len.to_le_bytes());
-    inner.extend_from_slice(payload);
-
-    let inner_len = u32::try_from(inner.len())
-        .map_err(|_| TeamserverError::PayloadTooLarge { length: inner.len() })?;
-
-    let mut outer = Vec::new();
-    outer.extend_from_slice(
-        &u32::from(red_cell_common::demon::DemonPivotCommand::SmbCommand).to_le_bytes(),
-    );
-    outer.extend_from_slice(&target_agent_id.to_le_bytes());
-    outer.extend_from_slice(&inner_len.to_le_bytes());
-    outer.extend_from_slice(&inner);
-    Ok(outer)
-}

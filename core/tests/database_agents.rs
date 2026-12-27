@@ -1,6 +1,6 @@
 use serde_json::json;
 use smartlink_core::database::{
-    AgentResponseRecord, Database, DbMasterKey, LinkRecord, LootRecord, TeamserverError,
+    AgentResponseRecord, Database, LinkRecord, LootRecord, TeamserverError,
 };
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -45,21 +45,17 @@ async fn agent_repository_supports_crud_and_status_updates() -> Result<(), Teams
 }
 
 #[tokio::test]
-async fn agent_repository_persists_listener_note_and_ctr_state_across_reload()
+async fn agent_repository_persists_listener_note_and_state_across_reload()
 -> Result<(), TeamserverError> {
     let temp_dir = TempDir::new().expect("tempdir should be created");
     let database_path = temp_dir.path().join("agents.sqlite");
-    // Use a fixed key so the same key can decrypt at-rest data after the DB is closed
-    // and re-opened.  Database::connect() generates a random ephemeral key each time,
-    // which would make the reload step always fail decryption.
-    let master_key = DbMasterKey::from_bytes([0x42u8; 32]);
-    let database = Database::connect_with_master_key(&database_path, master_key).await?;
+    let database = Database::connect(&database_path).await?;
     let repository = database.agents();
     let mut first = sample_agent(0x00AB_CDEF);
     let second = sample_agent(0x00AB_CDF0);
 
     repository.create_with_listener(&first, "http-alpha").await?;
-    repository.create_with_listener_and_ctr_offset(&second, "http-bravo", 19).await?;
+    repository.create_with_listener(&second, "http-bravo").await?;
 
     first.note = "primary foothold".to_owned();
     first.reason = "interactive".to_owned();
@@ -67,13 +63,11 @@ async fn agent_repository_persists_listener_note_and_ctr_state_across_reload()
     first.last_call_in = "2026-03-10T08:15:00Z".to_owned();
     repository.update_with_listener(&first, "http-charlie").await?;
     repository.set_note(first.agent_id, &first.note).await?;
-    repository.set_ctr_block_offset(first.agent_id, 7).await?;
 
     let persisted_first =
         repository.get_persisted(first.agent_id).await?.expect("first agent should exist");
     assert_eq!(persisted_first.info, first);
     assert_eq!(persisted_first.listener_name, "http-charlie");
-    assert_eq!(persisted_first.ctr_block_offset, 7);
 
     let persisted = repository.list_persisted().await?;
     assert_eq!(
@@ -82,14 +76,11 @@ async fn agent_repository_persists_listener_note_and_ctr_state_across_reload()
     );
     assert_eq!(persisted[0].listener_name, "http-charlie");
     assert_eq!(persisted[0].info.note, "primary foothold");
-    assert_eq!(persisted[0].ctr_block_offset, 7);
     assert_eq!(persisted[1].listener_name, "http-bravo");
-    assert_eq!(persisted[1].ctr_block_offset, 19);
 
     database.close().await;
 
-    let master_key = DbMasterKey::from_bytes([0x42u8; 32]);
-    let reloaded = Database::connect_with_master_key(&database_path, master_key).await?;
+    let reloaded = Database::connect(&database_path).await?;
     let reloaded_repository = reloaded.agents();
     let reloaded_first = reloaded_repository
         .get_persisted(first.agent_id)
@@ -128,32 +119,7 @@ async fn agent_repository_listener_bound_updates_fail_for_missing_agents()
         TeamserverError::AgentNotFound { agent_id } if agent_id == missing_agent.agent_id
     ));
 
-    let ctr_error = repository
-        .set_ctr_block_offset(missing_agent.agent_id, 9)
-        .await
-        .expect_err("setting CTR state for a missing agent should fail");
-    assert!(matches!(
-        ctr_error,
-        TeamserverError::AgentNotFound { agent_id } if agent_id == missing_agent.agent_id
-    ));
-
     assert!(repository.get_persisted(missing_agent.agent_id).await?.is_none());
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn agent_repository_set_ctr_block_offset_accepts_zero() -> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    let repository = database.agents();
-    let agent = sample_agent(0xC0DE_0001);
-
-    repository.create_with_listener_and_ctr_offset(&agent, "http-test", 42).await?;
-    // Reset the offset back to zero — must succeed without error.
-    repository.set_ctr_block_offset(agent.agent_id, 0).await?;
-
-    let persisted = repository.get_persisted(agent.agent_id).await?.expect("agent should exist");
-    assert_eq!(persisted.ctr_block_offset, 0);
 
     Ok(())
 }
@@ -601,158 +567,6 @@ async fn agent_delete_nonexistent_is_silent_noop() -> Result<(), TeamserverError
     // The repository should still be empty.
     let all = repository.list().await?;
     assert!(all.is_empty(), "no agents should exist after deleting a phantom");
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn agent_list_with_corrupt_base64_aes_key_returns_error() -> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    let repository = database.agents();
-
-    // Insert a valid agent first, then corrupt its aes_key directly via SQL.
-    let agent = sample_agent(0xBAD0_0001);
-    repository.create(&agent).await?;
-
-    sqlx::query("UPDATE ts_agents SET aes_key_enc = '!!!not-valid-base64!!!' WHERE agent_id = ?")
-        .bind(i64::from(agent.agent_id))
-        .execute(database.pool())
-        .await
-        .expect("raw SQL update must succeed");
-
-    let result = repository.list().await;
-    assert!(result.is_err(), "list() must fail when a row has invalid aes_key_enc");
-    let err = result.expect_err("expected Err");
-    assert!(
-        matches!(&err, TeamserverError::InvalidPersistedValue { field, .. } if *field == "aes_key"),
-        "expected InvalidPersistedValue for aes_key, got: {err:?}",
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn agent_list_with_corrupt_base64_aes_iv_returns_error() -> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    let repository = database.agents();
-
-    let agent = sample_agent(0xBAD0_0002);
-    repository.create(&agent).await?;
-
-    sqlx::query("UPDATE ts_agents SET aes_iv_enc = '!!!not-valid-base64!!!' WHERE agent_id = ?")
-        .bind(i64::from(agent.agent_id))
-        .execute(database.pool())
-        .await
-        .expect("raw SQL update must succeed");
-
-    let result = repository.list().await;
-    assert!(result.is_err(), "list() must fail when a row has invalid aes_iv_enc");
-    let err = result.expect_err("expected Err");
-    assert!(
-        matches!(&err, TeamserverError::InvalidPersistedValue { field, .. } if *field == "aes_iv"),
-        "expected InvalidPersistedValue for aes_iv, got: {err:?}",
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn agent_get_with_corrupt_base64_returns_error() -> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    let repository = database.agents();
-
-    let agent = sample_agent(0xBAD0_0003);
-    repository.create(&agent).await?;
-
-    sqlx::query("UPDATE ts_agents SET aes_key_enc = '@@invalid@@' WHERE agent_id = ?")
-        .bind(i64::from(agent.agent_id))
-        .execute(database.pool())
-        .await
-        .expect("raw SQL update must succeed");
-
-    let result = repository.get(agent.agent_id).await;
-    assert!(result.is_err(), "get() must fail when the row has invalid aes_key_enc");
-    let err = result.expect_err("expected Err");
-    assert!(
-        matches!(&err, TeamserverError::InvalidPersistedValue { field, .. } if *field == "aes_key"),
-        "expected InvalidPersistedValue for aes_key, got: {err:?}",
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn agent_get_persisted_with_corrupt_aes_key_returns_error() -> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    let repository = database.agents();
-
-    let agent = sample_agent(0xBAD1_0001);
-    repository.create(&agent).await?;
-
-    sqlx::query("UPDATE ts_agents SET aes_key_enc = '!!!bad!!!' WHERE agent_id = ?")
-        .bind(i64::from(agent.agent_id))
-        .execute(database.pool())
-        .await
-        .expect("raw SQL update must succeed");
-
-    let result = repository.get_persisted(agent.agent_id).await;
-    assert!(result.is_err(), "get_persisted() must fail on invalid aes_key_enc");
-    let err = result.expect_err("expected Err");
-    assert!(
-        matches!(&err, TeamserverError::InvalidPersistedValue { field, .. } if *field == "aes_key"),
-        "expected InvalidPersistedValue for aes_key, got: {err:?}",
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn agent_list_persisted_with_corrupt_aes_iv_returns_error() -> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    let repository = database.agents();
-
-    let agent = sample_agent(0xBAD1_0002);
-    repository.create(&agent).await?;
-
-    sqlx::query("UPDATE ts_agents SET aes_iv_enc = '!!!bad!!!' WHERE agent_id = ?")
-        .bind(i64::from(agent.agent_id))
-        .execute(database.pool())
-        .await
-        .expect("raw SQL update must succeed");
-
-    let result = repository.list_persisted().await;
-    assert!(result.is_err(), "list_persisted() must fail on invalid aes_iv_enc");
-    let err = result.expect_err("expected Err");
-    assert!(
-        matches!(&err, TeamserverError::InvalidPersistedValue { field, .. } if *field == "aes_iv"),
-        "expected InvalidPersistedValue for aes_iv, got: {err:?}",
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn agent_reload_with_negative_ctr_block_offset_returns_error() -> Result<(), TeamserverError>
-{
-    let database = test_database().await?;
-    let repository = database.agents();
-
-    let agent = sample_agent(0xBAD1_0003);
-    repository.create(&agent).await?;
-
-    sqlx::query("UPDATE ts_agents SET ctr_block_offset = -1 WHERE agent_id = ?")
-        .bind(i64::from(agent.agent_id))
-        .execute(database.pool())
-        .await
-        .expect("raw SQL update must succeed");
-
-    let result = repository.get_persisted(agent.agent_id).await;
-    assert!(result.is_err(), "get_persisted() must fail on negative ctr_block_offset");
-    let err = result.expect_err("expected Err");
-    assert!(
-        matches!(&err, TeamserverError::InvalidPersistedValue { field, .. } if *field == "ctr_block_offset"),
-        "expected InvalidPersistedValue for ctr_block_offset, got: {err:?}",
-    );
 
     Ok(())
 }

@@ -420,7 +420,7 @@ impl Database {
     /// Access agent/session persistence methods.
     #[must_use]
     pub fn agents(&self) -> AgentRepository {
-        AgentRepository::new(self.pool.clone(), self.master_key.clone())
+        AgentRepository::new(self.pool.clone())
     }
 
     /// Access listener persistence methods.
@@ -666,7 +666,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = Database::connect(dir.path().join("prune.sqlite")).await.expect("connect");
         sqlx::query(
-            "INSERT INTO ts_agents (agent_id, active, reason, aes_key, aes_iv, hostname, username, domain_name, external_ip, internal_ip, process_name, base_address, process_pid, process_tid, process_ppid, process_arch, elevated, os_version, os_arch, sleep_delay, sleep_jitter, first_call_in, last_call_in) VALUES (1, 1, '', 'a', 'b', 'h', 'u', 'd', '1.1.1.1', '1.1.1.1', 'p', 0, 1, 1, 1, 'x64', 0, 'win', 'x64', 5, 0, 'now', 'now')",
+            "INSERT INTO ts_agents (agent_id, active, reason, hostname, username, domain_name, external_ip, internal_ip, process_name, base_address, process_pid, process_tid, process_ppid, process_arch, elevated, os_version, os_arch, sleep_delay, sleep_jitter, first_call_in, last_call_in) VALUES (1, 1, '', 'h', 'u', 'd', '1.1.1.1', '1.1.1.1', 'p', 0, 1, 1, 1, 'x64', 0, 'win', 'x64', 5, 0, 'now', 'now')",
         )
         .execute(db.pool())
         .await

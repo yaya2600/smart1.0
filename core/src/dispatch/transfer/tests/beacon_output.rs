@@ -3,9 +3,7 @@
 //! File/FileWrite/FileClose transfer state machine.
 
 use red_cell_common::app_event::AppEvent;
-use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH};
 use red_cell_common::demon::DemonCallback;
-use zeroize::Zeroizing;
 
 use super::super::super::{CommandDispatchError, DownloadTracker};
 use super::super::handle_beacon_output_callback;
@@ -20,19 +18,12 @@ async fn register_test_agent(
     registry: &AgentRegistry,
     agent_id: u32,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let key = [0x11_u8; AGENT_KEY_LENGTH];
-    let iv = [0x22_u8; AGENT_IV_LENGTH];
     registry
         .insert(red_cell_common::AgentRecord {
             agent_id,
             active: true,
             reason: String::new(),
             note: String::new(),
-            encryption: red_cell_common::AgentEncryptionInfo {
-                aes_key: Zeroizing::new(key.to_vec()),
-                aes_iv: Zeroizing::new(iv.to_vec()),
-                monotonic_ctr: false,
-            },
             hostname: "test-host".to_owned(),
             username: "test-user".to_owned(),
             domain_name: "test".to_owned(),
@@ -121,19 +112,12 @@ async fn beacon_output_callback_persists_credential_loot() -> Result<(), Box<dyn
     let request_id: u32 = 99;
 
     // Register the agent so agent_responses FK constraint is satisfied.
-    let key = [0x11_u8; AGENT_KEY_LENGTH];
-    let iv = [0x22_u8; AGENT_IV_LENGTH];
     registry
         .insert(red_cell_common::AgentRecord {
             agent_id,
             active: true,
             reason: String::new(),
             note: String::new(),
-            encryption: red_cell_common::AgentEncryptionInfo {
-                aes_key: Zeroizing::new(key.to_vec()),
-                aes_iv: Zeroizing::new(iv.to_vec()),
-                monotonic_ctr: false,
-            },
             hostname: "test-host".to_owned(),
             username: "test-user".to_owned(),
             domain_name: "test".to_owned(),

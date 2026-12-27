@@ -152,22 +152,15 @@ pub async fn handle_get_job_with_events(
         }
     }
 
-    // ECDH agents have no AES session key; the outer AES-256-GCM seal in
-    // `process_ecdh_session` already provides confidentiality.
-    let skip_aes = registry.is_ecdh_transport(agent_id).await;
-
+    // 所有 agent 都走 ECDH Native Wire v3，外层 AES-256-GCM 已提供机密性，
+    // 内层任务载荷保持明文。
     let mut packages = Vec::with_capacity(jobs.len());
 
     for job in jobs {
-        let payload = if job.payload.is_empty() || skip_aes {
-            job.payload
-        } else {
-            registry.encrypt_for_agent(agent_id, &job.payload).await?
-        };
         packages.push(DemonPackage {
             command_id: job.command,
             request_id: job.request_id,
-            payload,
+            payload: job.payload,
         });
     }
 
@@ -200,7 +193,6 @@ pub async fn handle_get_job_with_events(
 
 #[cfg(test)]
 mod tests {
-    use zeroize::Zeroizing;
 
     use super::*;
     use crate::{AgentRegistry, Database};
@@ -213,11 +205,6 @@ mod tests {
             active: true,
             reason: String::new(),
             note: String::new(),
-            encryption: red_cell_common::AgentEncryptionInfo {
-                aes_key: Zeroizing::new(vec![0u8; 32]),
-                aes_iv: Zeroizing::new(vec![0u8; 16]),
-                monotonic_ctr: false,
-            },
             hostname: "test-host".to_owned(),
             username: "test-user".to_owned(),
             domain_name: "test".to_owned(),

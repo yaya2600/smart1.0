@@ -11,11 +11,8 @@ workspace = true
 
 [dependencies]
 # ── agent 与 teamserver 共用：协议 / 密码学 / 报文 ──────────────────────────
-aes = "0.8"
 aes-gcm = "0.10"
 base64 = "0.22"
-cipher = "0.4"
-ctr = "0.9"
 getrandom = "0.3"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 zeroize = { version = "1", features = ["derive", "serde"] }
@@ -39,7 +36,7 @@ x509-parser = { version = "0.18", optional = true }
 [features]
 # 默认开全部服务端能力；agent 用 default-features = false 只取协议层。
 default = ["server"]
-# 主控服务端需要的能力集合（测试语料 corpus 不编入生产产物）。
+# 主控服务端需要的能力集合。
 server = ["config", "tls", "domain", "operator", "payload-manifest"]
 # 配置结构。v2 不再解析 .yaotl，HCL 仅测试夹具使用。
 config = []
@@ -49,14 +46,12 @@ tls = ["dep:rcgen", "dep:rustls-pemfile", "dep:tokio-rustls", "dep:x509-parser",
 domain = ["dep:serde_json"]
 # operator 协议消息（待 Phase 3 收口为内部 AppEvent）。
 operator = ["domain"]
-# 测试语料（仅 test-utils / 单测开启，不进生产）。
-corpus = ["dep:serde_json"]
 # 载荷清单解析。
 payload-manifest = ["dep:serde_json"]
 
 ## Expose test-only helpers such as `build_registration_packet_from_parts`.
 ## Enable this only in dev-dependencies or test builds — never in production.
-test-utils = ["dep:hcl", "corpus"]
+test-utils = ["dep:hcl"]
 
 [dev-dependencies]
 hex = "0.4"

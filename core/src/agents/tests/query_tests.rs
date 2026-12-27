@@ -67,10 +67,9 @@ async fn list_with_listeners_empty_registry() -> Result<(), TeamserverError> {
 // classify_agent：界面家族判定
 // ---------------------------------------------------------------------------
 
-/// Linux 路径 + 单调 CTR + 无 archon_magic，且没有 ECDH 会话。
+/// Linux 路径 + 无 archon_magic，且没有 ECDH 会话。
 ///
-/// 这是 `profiles/phantom-test.yaotl`（`LegacyMode` + `AllowLegacyCtr`）下
-/// Phantom 的真实注册形态：不写 `ts_ecdh_sessions`，`legacy_ctr = 0`。
+/// 这是历史 ECDH 会话缺失时的 Phantom 注册形态。
 /// 修复前会被判成 Archon，导致界面显示错误的家族。
 #[test]
 fn classify_agent_marks_linux_monotonic_ctr_agent_as_phantom() {
@@ -79,17 +78,17 @@ fn classify_agent_marks_linux_monotonic_ctr_agent_as_phantom() {
     agent.process_path = "/tmp/rc-test/phantom-zig".to_owned();
     agent.archon_magic = None;
 
-    assert_eq!(classify_agent(&agent, false, false), AgentKind::Phantom);
+    assert_eq!(classify_agent(&agent, false), AgentKind::Phantom);
 }
 
-/// Windows 路径 + 单调 CTR + 无 archon_magic：沿用原来的 Archon 判定。
+/// Windows 路径 + 无 archon_magic：沿用原来的 Archon 判定。
 #[test]
 fn classify_agent_keeps_windows_monotonic_ctr_agent_as_archon() {
     let mut agent = sample_agent(0x2000_0002);
     agent.process_path = "C:\\Windows\\Temp\\archon.exe".to_owned();
     agent.archon_magic = None;
 
-    assert_eq!(classify_agent(&agent, false, false), AgentKind::Archon);
+    assert_eq!(classify_agent(&agent, false), AgentKind::Archon);
 }
 
 /// 带 archon_magic 的记录优先级最高，即使跑在 Linux 路径下也算 Archon。
@@ -99,7 +98,7 @@ fn classify_agent_prefers_archon_magic() {
     agent.process_path = "/opt/pivot/archon".to_owned();
     agent.archon_magic = Some(0x4152_4348);
 
-    assert_eq!(classify_agent(&agent, true, false), AgentKind::Archon);
+    assert_eq!(classify_agent(&agent, false), AgentKind::Archon);
 }
 
 /// ECDH 传输下按路径区分 Phantom（Linux）与 Specter（Windows）。
@@ -110,16 +109,6 @@ fn classify_agent_splits_ecdh_agents_by_platform_path() {
     let mut windows_agent = sample_agent(0x2000_0005);
     windows_agent.process_path = "C:\\Users\\Public\\specter.exe".to_owned();
 
-    assert_eq!(classify_agent(&linux_agent, false, true), AgentKind::Phantom);
-    assert_eq!(classify_agent(&windows_agent, false, true), AgentKind::Specter);
-}
-
-/// legacy CTR（每次重置 IV）且没有其它标记时是 Demon。
-#[test]
-fn classify_agent_falls_back_to_demon_for_legacy_ctr() {
-    let mut agent = sample_agent(0x2000_0006);
-    agent.process_path = "C:\\Windows\\System32\\rundll32.exe".to_owned();
-    agent.archon_magic = None;
-
-    assert_eq!(classify_agent(&agent, true, false), AgentKind::Demon);
+    assert_eq!(classify_agent(&linux_agent, true), AgentKind::Phantom);
+    assert_eq!(classify_agent(&windows_agent, true), AgentKind::Specter);
 }

@@ -3,7 +3,6 @@
 
 #include <core/Package.h>
 #include <core/TransportHttp.h>
-#include <core/TransportSmb.h>
 
 #define PIPE_BUFFER_MAX 0x10000
 
@@ -22,13 +21,5 @@ BOOL TransportInit();
  * @return Return if functions ran successful
  */
 BOOL TransportSend( LPVOID Data, SIZE_T Size, PVOID* RecvData, PSIZE_T RecvSize );
-
-/*!
- * Try get a Job by reading from the pipe
- * @param Data Data we want to read
- * @param Size Size of Data we want to read
- * @return Return if functions ran successful
- */
-BOOL SMBGetJob( PVOID* RecvData, PSIZE_T RecvSize );
 
 #endif

@@ -1,17 +1,15 @@
 mod handler;
-mod parse;
-mod validate;
 
 pub(super) use handler::handle_checkin;
-pub(super) use parse::decode_working_hours;
 
-// Flatten the dispatch-level namespace so submodules can reach shared helpers
-// via `super::Foo` rather than long `super::super::` paths.  Mirrors the same
-// pattern used in `dispatch/mod.rs` for its own child modules.
-#[allow(unused_imports)]
-use super::util::{basename, os_version_label, process_arch_label, windows_arch_label};
-#[allow(unused_imports)]
-use super::{CallbackParser, CommandDispatchError, parse_optional_kill_date};
+/// Decode the 32-bit working-hours bitmask from a Demon payload.
+///
+/// Returns `None` when `raw` is zero (no restriction) and `Some(i32)` otherwise,
+/// preserving the high bit exactly as transmitted in the protocol.
+pub fn decode_working_hours(raw: u32) -> Option<i32> {
+    // Preserve the 32-bit protocol bitmask exactly, including the high bit.
+    (raw != 0).then_some(i32::from_be_bytes(raw.to_be_bytes()))
+}
 
 #[cfg(test)]
 mod tests;

@@ -1,13 +1,9 @@
 //! Agent row decoding and conversion helpers.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use red_cell_common::{AgentEncryptionInfo, AgentRecord};
-use sqlx::{FromRow, Sqlite};
-use zeroize::Zeroizing;
+use red_cell_common::AgentRecord;
+use sqlx::FromRow;
 
 use super::super::TeamserverError;
-use super::super::crypto::DbMasterKey;
 use super::PersistedAgent;
 
 #[derive(Debug, FromRow)]
@@ -16,16 +12,6 @@ pub(super) struct AgentRow {
     pub(super) active: i64,
     pub(super) reason: String,
     pub(super) note: String,
-    pub(super) ctr_block_offset: i64,
-    /// Plaintext base64-encoded key.  Non-empty only for rows written before the
-    /// at-rest encryption migration.  Cleared to `''` on the next write.
-    pub(super) aes_key: String,
-    /// Plaintext base64-encoded IV.  Non-empty only for legacy rows.
-    pub(super) aes_iv: String,
-    /// AES-256-GCM encrypted key blob (`base64(nonce || ciphertext)`).
-    pub(super) aes_key_enc: String,
-    /// AES-256-GCM encrypted IV blob.
-    pub(super) aes_iv_enc: String,
     pub(super) hostname: String,
     pub(super) username: String,
     pub(super) domain_name: String,
@@ -49,7 +35,6 @@ pub(super) struct AgentRow {
     pub(super) working_hours: Option<i64>,
     pub(super) first_call_in: String,
     pub(super) last_call_in: String,
-    pub(super) legacy_ctr: i64,
     pub(super) last_seen_seq: i64,
     pub(super) seq_protected: i64,
     pub(super) archon_magic: Option<i64>,
@@ -57,78 +42,12 @@ pub(super) struct AgentRow {
     pub(super) replay_lockout_until: Option<i64>,
 }
 
-pub(super) async fn update_agent_ctr_block_offset(
-    executor: impl sqlx::Executor<'_, Database = Sqlite>,
-    agent_id: u32,
-    ctr_block_offset: u64,
-) -> Result<(), TeamserverError> {
-    let result = sqlx::query("UPDATE ts_agents SET ctr_block_offset = ? WHERE agent_id = ?")
-        .bind(super::super::i64_from_u64("ctr_block_offset", ctr_block_offset)?)
-        .bind(i64::from(agent_id))
-        .execute(executor)
-        .await?;
-
-    if result.rows_affected() == 0 {
-        return Err(TeamserverError::AgentNotFound { agent_id });
-    }
-
-    Ok(())
-}
-
-/// Decode an agent session key from a persisted row.
-///
-/// Preference order:
-/// 1. `enc_col` non-empty → decrypt with `master_key` (new encrypted path)
-/// 2. `plain_col` non-empty → base64-decode plaintext (legacy fallback for rows
-///    written before the at-rest encryption migration)
-/// 3. Both empty → return empty `Zeroizing<Vec<u8>>`
-fn decode_agent_key(
-    master_key: &DbMasterKey,
-    enc_col: &str,
-    plain_col: &str,
-    field: &'static str,
-) -> Result<Zeroizing<Vec<u8>>, TeamserverError> {
-    if !enc_col.is_empty() {
-        return master_key.decrypt(enc_col).map_err(|e| TeamserverError::InvalidPersistedValue {
-            field,
-            message: format!("at-rest decryption failed: {e}"),
-        });
-    }
-    if !plain_col.is_empty() {
-        return Zeroizing::new(BASE64_STANDARD.decode(plain_col).map_err(|e| {
-            TeamserverError::InvalidPersistedValue {
-                field,
-                message: format!("legacy base64 decode failed: {e}"),
-            }
-        })?)
-        .pipe_ok();
-    }
-    Ok(Zeroizing::new(Vec::new()))
-}
-
-/// Extension trait providing `.pipe_ok()` for wrapping an already-owned `Zeroizing<Vec<u8>>`.
-trait PipeOk: Sized {
-    fn pipe_ok(self) -> Result<Self, TeamserverError>;
-}
-impl PipeOk for Zeroizing<Vec<u8>> {
-    fn pipe_ok(self) -> Result<Self, TeamserverError> {
-        Ok(self)
-    }
-}
-
-pub(super) fn row_to_agent_record(
-    row: &AgentRow,
-    master_key: &DbMasterKey,
-) -> Result<AgentRecord, TeamserverError> {
-    let aes_key = decode_agent_key(master_key, &row.aes_key_enc, &row.aes_key, "aes_key")?;
-    let aes_iv = decode_agent_key(master_key, &row.aes_iv_enc, &row.aes_iv, "aes_iv")?;
-    let monotonic_ctr = !super::super::bool_from_i64("legacy_ctr", row.legacy_ctr)?;
+pub(super) fn row_to_agent_record(row: &AgentRow) -> Result<AgentRecord, TeamserverError> {
     Ok(AgentRecord {
         agent_id: super::super::u32_from_i64("agent_id", row.agent_id)?,
         active: super::super::bool_from_i64("active", row.active)?,
         reason: row.reason.clone(),
         note: row.note.clone(),
-        encryption: AgentEncryptionInfo { aes_key, aes_iv, monotonic_ctr },
         hostname: row.hostname.clone(),
         username: row.username.clone(),
         domain_name: row.domain_name.clone(),
@@ -159,24 +78,17 @@ pub(super) fn row_to_agent_record(
     })
 }
 
-pub(super) fn row_to_persisted_agent(
-    row: AgentRow,
-    master_key: &DbMasterKey,
-) -> Result<PersistedAgent, TeamserverError> {
-    let ctr_block_offset = super::super::u64_from_i64("ctr_block_offset", row.ctr_block_offset)?;
-    let legacy_ctr = super::super::bool_from_i64("legacy_ctr", row.legacy_ctr)?;
+pub(super) fn row_to_persisted_agent(row: AgentRow) -> Result<PersistedAgent, TeamserverError> {
     let last_seen_seq = super::super::u64_from_i64("last_seen_seq", row.last_seen_seq)?;
     let seq_protected = super::super::bool_from_i64("seq_protected", row.seq_protected)?;
     let replay_attempt_count =
         super::super::u32_from_i64("replay_attempt_count", row.replay_attempt_count)?;
     let replay_lockout_until = row.replay_lockout_until;
     let listener_name = row.listener_name.clone();
-    let info = row_to_agent_record(&row, master_key)?;
+    let info = row_to_agent_record(&row)?;
     Ok(PersistedAgent {
         info,
         listener_name,
-        ctr_block_offset,
-        legacy_ctr,
         last_seen_seq,
         seq_protected,
         replay_attempt_count,

@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use red_cell_common::demon::{
     DemonCallback, DemonFilesystemCommand, DemonNetCommand, DemonProcessCommand,
-    DemonSocketCommand, DemonSocketType, DemonTransferCommand,
+    DemonTransferCommand,
 };
 use time::OffsetDateTime;
 
@@ -35,7 +35,7 @@ pub(crate) fn encode_harvest_entries(entries: &[HarvestEntry]) -> Result<Vec<u8>
 }
 
 /// Encode bytes into the little-endian length-prefixed format (like `encode_bytes`
-/// but infallible for pivot use where the caller already holds valid data).
+/// but infallible where the caller already holds valid data).
 pub(crate) fn encode_bytes_result(value: &[u8]) -> Vec<u8> {
     let len = value.len() as u32;
     let mut out = Vec::with_capacity(4 + value.len());
@@ -386,145 +386,6 @@ pub(crate) fn encode_bytes(value: &[u8]) -> Result<Vec<u8>, PhantomError> {
 pub(crate) fn encode_utf16(value: &str) -> Result<Vec<u8>, PhantomError> {
     let encoded = value.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
     encode_bytes(&encoded)
-}
-
-pub(crate) fn encode_port_forward_add(
-    command: DemonSocketCommand,
-    success: bool,
-    socket_id: u32,
-    bind_addr: u32,
-    bind_port: u32,
-    forward_addr: u32,
-    forward_port: u32,
-) -> Vec<u8> {
-    let mut payload = encode_u32(u32::from(command));
-    payload.extend_from_slice(&encode_bool(success));
-    payload.extend_from_slice(&encode_u32(socket_id));
-    payload.extend_from_slice(&encode_u32(bind_addr));
-    payload.extend_from_slice(&encode_u32(bind_port));
-    payload.extend_from_slice(&encode_u32(forward_addr));
-    payload.extend_from_slice(&encode_u32(forward_port));
-    payload
-}
-
-pub(crate) fn encode_socket_open(
-    socket_id: u32,
-    bind_addr: u32,
-    bind_port: u32,
-    forward_addr: u32,
-    forward_port: u32,
-) -> Vec<u8> {
-    let mut payload = encode_u32(u32::from(DemonSocketCommand::Open));
-    payload.extend_from_slice(&encode_u32(socket_id));
-    payload.extend_from_slice(&encode_u32(bind_addr));
-    payload.extend_from_slice(&encode_u32(bind_port));
-    payload.extend_from_slice(&encode_u32(forward_addr));
-    payload.extend_from_slice(&encode_u32(forward_port));
-    payload
-}
-
-pub(crate) fn encode_socket_read_success(
-    socket_id: u32,
-    socket_type: DemonSocketType,
-    data: &[u8],
-) -> Result<Vec<u8>, PhantomError> {
-    let mut payload = encode_u32(u32::from(DemonSocketCommand::Read));
-    payload.extend_from_slice(&encode_u32(socket_id));
-    payload.extend_from_slice(&encode_u32(u32::from(socket_type)));
-    payload.extend_from_slice(&encode_bool(true));
-    payload.extend_from_slice(&encode_bytes(data)?);
-    Ok(payload)
-}
-
-pub(crate) fn encode_socket_read_failure(
-    socket_id: u32,
-    socket_type: DemonSocketType,
-    error_code: u32,
-) -> Vec<u8> {
-    let mut payload = encode_u32(u32::from(DemonSocketCommand::Read));
-    payload.extend_from_slice(&encode_u32(socket_id));
-    payload.extend_from_slice(&encode_u32(u32::from(socket_type)));
-    payload.extend_from_slice(&encode_bool(false));
-    payload.extend_from_slice(&encode_u32(error_code));
-    payload
-}
-
-pub(crate) fn encode_socket_write_failure(
-    socket_id: u32,
-    socket_type: DemonSocketType,
-    error_code: u32,
-) -> Vec<u8> {
-    let mut payload = encode_u32(u32::from(DemonSocketCommand::Write));
-    payload.extend_from_slice(&encode_u32(socket_id));
-    payload.extend_from_slice(&encode_u32(u32::from(socket_type)));
-    payload.extend_from_slice(&encode_bool(false));
-    payload.extend_from_slice(&encode_u32(error_code));
-    payload
-}
-
-pub(crate) fn encode_socket_close(socket_id: u32, socket_type: DemonSocketType) -> Vec<u8> {
-    let mut payload = encode_u32(u32::from(DemonSocketCommand::Close));
-    payload.extend_from_slice(&encode_u32(socket_id));
-    payload.extend_from_slice(&encode_u32(u32::from(socket_type)));
-    payload
-}
-
-pub(crate) fn encode_socket_connect(success: bool, socket_id: u32, error_code: u32) -> Vec<u8> {
-    let mut payload = encode_u32(u32::from(DemonSocketCommand::Connect));
-    payload.extend_from_slice(&encode_bool(success));
-    payload.extend_from_slice(&encode_u32(socket_id));
-    payload.extend_from_slice(&encode_u32(error_code));
-    payload
-}
-
-pub(crate) fn encode_socks_proxy_add(
-    success: bool,
-    socket_id: u32,
-    bind_addr: u32,
-    bind_port: u32,
-) -> Vec<u8> {
-    let mut payload = encode_u32(u32::from(DemonSocketCommand::SocksProxyAdd));
-    payload.extend_from_slice(&encode_bool(success));
-    payload.extend_from_slice(&encode_u32(socket_id));
-    payload.extend_from_slice(&encode_u32(bind_addr));
-    payload.extend_from_slice(&encode_u32(bind_port));
-    payload
-}
-
-pub(crate) fn encode_socks_proxy_remove(socket_id: u32) -> Vec<u8> {
-    let mut payload = encode_u32(u32::from(DemonSocketCommand::SocksProxyRemove));
-    payload.extend_from_slice(&encode_u32(socket_id));
-    payload
-}
-
-pub(crate) fn encode_rportfwd_remove(
-    socket_id: u32,
-    socket_type: DemonSocketType,
-    bind_addr: u32,
-    bind_port: u32,
-    forward_addr: u32,
-    forward_port: u32,
-) -> Vec<u8> {
-    let mut payload = encode_u32(u32::from(DemonSocketCommand::ReversePortForwardRemove));
-    payload.extend_from_slice(&encode_u32(socket_id));
-    payload.extend_from_slice(&encode_u32(u32::from(socket_type)));
-    payload.extend_from_slice(&encode_u32(bind_addr));
-    payload.extend_from_slice(&encode_u32(bind_port));
-    payload.extend_from_slice(&encode_u32(forward_addr));
-    payload.extend_from_slice(&encode_u32(forward_port));
-    payload
-}
-
-pub(crate) fn encode_socket_clear(success: bool) -> Vec<u8> {
-    let mut payload = encode_u32(u32::from(DemonSocketCommand::ReversePortForwardClear));
-    payload.extend_from_slice(&encode_bool(success));
-    payload
-}
-
-pub(crate) fn encode_socks_proxy_clear(success: bool) -> Vec<u8> {
-    let mut payload = encode_u32(u32::from(DemonSocketCommand::SocksProxyClear));
-    payload.extend_from_slice(&encode_bool(success));
-    payload
 }
 
 /// Encode a `DemonCallback::File` (file-open) payload for `BeaconOutput`.

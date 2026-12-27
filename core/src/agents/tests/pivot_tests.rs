@@ -775,17 +775,3 @@ async fn add_link_reparent_removes_previous_parent_child_relationship()
 
     Ok(())
 }
-
-#[test]
-fn encode_pivot_job_payload_normal_input() -> Result<(), TeamserverError> {
-    let payload = b"hello";
-    let outer = super::super::encode_pivot_job_payload(0xDEAD_BEEF, payload)?;
-    assert!(outer.len() > payload.len());
-    Ok(())
-}
-
-#[test]
-fn encode_pivot_job_payload_empty_input() {
-    let result = super::super::encode_pivot_job_payload(0x1234, &[]);
-    assert!(result.is_ok());
-}

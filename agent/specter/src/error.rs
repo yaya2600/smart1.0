@@ -1,7 +1,6 @@
 //! Error types for the Specter agent.
 
 use red_cell_common::agent_protocol::AgentProtocolError;
-use red_cell_common::crypto::CryptoError;
 use red_cell_common::demon::DemonProtocolError;
 use thiserror::Error;
 
@@ -11,10 +10,6 @@ pub enum SpecterError {
     /// A protocol encoding or decoding error occurred.
     #[error("protocol error: {0}")]
     Protocol(#[from] DemonProtocolError),
-
-    /// A cryptographic operation failed.
-    #[error("crypto error: {0}")]
-    Crypto(#[from] CryptoError),
 
     /// An HTTP transport error occurred.
     #[error("transport error: {0}")]
@@ -37,7 +32,6 @@ impl From<AgentProtocolError> for SpecterError {
     fn from(e: AgentProtocolError) -> Self {
         match e {
             AgentProtocolError::Protocol(inner) => SpecterError::Protocol(inner),
-            AgentProtocolError::Crypto(inner) => SpecterError::Crypto(inner),
             AgentProtocolError::InvalidResponse(msg) => SpecterError::InvalidResponse(msg),
         }
     }

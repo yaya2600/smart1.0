@@ -5191,11 +5191,8 @@ dependencies = [
 name = "red-cell-common"
 version = "0.1.0"
 dependencies = [
- "aes 0.8.4",
  "aes-gcm 0.10.3",
  "base64 0.22.1",
- "cipher 0.4.4",
- "ctr 0.9.2",
  "getrandom 0.3.4",
  "hcl-rs",
  "hex",

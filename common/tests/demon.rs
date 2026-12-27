@@ -1,6 +1,6 @@
 use red_cell_common::demon::{
     DemonCallback, DemonCommand, DemonInjectError, DemonMessage, DemonPackage, DemonProtocolError,
-    DemonSocketCommand, DemonSocketType, DemonTransferCommand,
+    DemonTransferCommand,
 };
 
 #[test]
@@ -27,7 +27,7 @@ fn demon_package_round_trip_uses_little_endian_layout() {
 fn demon_message_round_trip_preserves_multiple_packages() {
     let message = DemonMessage::new(vec![
         DemonPackage::new(DemonCommand::CommandGetJob, 1, Vec::new()),
-        DemonPackage::new(DemonCommand::CommandSocket, 2, vec![0xde, 0xad, 0xbe, 0xef]),
+        DemonPackage::new(DemonCommand::CommandMemFile, 2, vec![0xde, 0xad, 0xbe, 0xef]),
     ]);
 
     let bytes = message.to_bytes().expect("message encoding should succeed");
@@ -79,7 +79,7 @@ fn demon_package_encoded_len_matches_encoded_buffer_for_non_empty_payload() {
 #[test]
 fn demon_package_encoded_len_matches_large_payload_and_message_aggregation() {
     let payload: Vec<u8> = (0u8..=255).cycle().take(4096).collect();
-    let package = DemonPackage::new(DemonCommand::CommandSocket, 0x0bad_f00d, payload.clone());
+    let package = DemonPackage::new(DemonCommand::CommandMemFile, 0x0bad_f00d, payload.clone());
     let message = DemonMessage::new(vec![
         DemonPackage::new(DemonCommand::CommandGetJob, 7, Vec::new()),
         package.clone(),
@@ -199,8 +199,6 @@ fn enum_conversions_match_havoc_constants() {
     assert_eq!(u32::from(DemonCommand::CommandKerberos), 2550);
     assert_eq!(u32::from(DemonCallback::File), 0x02);
     assert_eq!(u32::from(DemonTransferCommand::Remove), 3);
-    assert_eq!(u32::from(DemonSocketCommand::Connect), 0x14);
-    assert_eq!(u32::from(DemonSocketType::Client), 0x3);
     assert_eq!(u32::from(DemonInjectError::ProcessArchMismatch), 3);
 }
 

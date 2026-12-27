@@ -4,7 +4,7 @@ mod agents;
 mod listeners;
 mod serde_helpers;
 
-pub use agents::{AgentEncryptionInfo, AgentRecord, OperatorInfo};
+pub use agents::{AgentRecord, OperatorInfo};
 pub use listeners::{
     HttpListenerConfig, HttpListenerProxyConfig, HttpListenerResponseConfig, ListenerConfig,
     ListenerProtocol, ListenerTlsConfig, parse_kill_date_to_epoch, validate_kill_date,

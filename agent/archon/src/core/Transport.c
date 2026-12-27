@@ -6,7 +6,24 @@
 #include <core/Transport.h>
 #include <core/MiniStd.h>
 #include <core/TransportHttp.h>
-#include <core/TransportSmb.h>
+
+BOOL InitWSA( VOID )
+{
+    WSADATA WsData = { 0 };
+    DWORD   Result = 0;
+
+    if ( Instance->WSAWasInitialised == FALSE )
+    {
+        if ( ( Result = Instance->Win32.WSAStartup( MAKEWORD( 2, 2 ), &WsData ) ) != 0 )
+        {
+            PRINTF( "WSAStartup Failed: %d\n", Result )
+            Instance->Win32.WSACleanup();
+            return FALSE;
+        }
+        Instance->WSAWasInitialised = TRUE;
+    }
+    return TRUE;
+}
 
 BOOL TransportInit( )
 {
@@ -118,63 +135,8 @@ BOOL TransportSend( LPVOID Data, SIZE_T Size, PVOID* RecvData, PSIZE_T RecvSize 
 
 #endif
 
-#ifdef TRANSPORT_SMB
-
-    /* SMB 子代理通过同一条命名管道同步收发 Native v3 帧：发完请求后等待父代理写回的响应。 */
-    if ( SmbSend( &Send ) )
-    {
-        for ( ;; )
-        {
-            if ( ! SmbRecv( &Resp ) )
-                break;
-
-            if ( Resp.Buffer && Resp.Length > 0 )
-            {
-                if ( RecvData )
-                    *RecvData = Resp.Buffer;
-                else
-                    Instance->Win32.LocalFree( Resp.Buffer );
-
-                if ( RecvSize )
-                    *RecvSize = Resp.Length;
-
-                return TRUE;
-            }
-
-            SharedSleep( 10 );
-        }
-    }
-
-#endif
 
 
     return FALSE;
 }
 
-#ifdef TRANSPORT_SMB
-
-BOOL SMBGetJob( PVOID* RecvData, PSIZE_T RecvSize )
-{
-    BUFFER Resp = { 0 };
-
-    if ( RecvData )
-        *RecvData = NULL;
-
-    if ( RecvSize )
-        *RecvSize = 0;
-
-    if ( SmbRecv( &Resp ) )
-    {
-        if ( RecvData )
-            *RecvData = Resp.Buffer;
-
-        if ( RecvSize )
-            *RecvSize = Resp.Length;
-
-        return TRUE;
-    }
-
-    return FALSE;
-}
-
-#endif

@@ -3,8 +3,6 @@
 //! Routes the net subcommand u32 to per-operation handlers. Domain membership,
 //! computer, and DC listing live in `domain`; logon, session, and user
 //! enumeration in `sessions`; share and group enumeration in `groups`.
-//! The `int_to_ipv4` utility is re-exported for use by the sibling `socket`
-//! module.
 
 use red_cell_common::demon::{DemonCommand, DemonNetCommand};
 
@@ -15,10 +13,6 @@ use super::{CallbackParser, CommandDispatchError, agent_response_event};
 mod domain;
 mod groups;
 mod sessions;
-mod util;
-
-// Re-export for sibling `socket` module: `use super::network::int_to_ipv4`.
-pub(super) use util::int_to_ipv4;
 
 #[cfg(test)]
 mod tests;

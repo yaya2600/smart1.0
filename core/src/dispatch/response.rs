@@ -603,21 +603,3 @@ pub fn parse_optional_kill_date(
 pub fn bool_string(value: bool) -> &'static str {
     if value { "true" } else { "false" }
 }
-
-pub fn job_type_name(job_type: u32) -> &'static str {
-    match job_type {
-        1 => "Thread",
-        2 => "Process",
-        3 => "Track Process",
-        _ => "Unknown",
-    }
-}
-
-pub fn job_state_name(state: u32) -> &'static str {
-    match state {
-        1 => "Running",
-        2 => "Suspended",
-        3 => "Dead",
-        _ => "Unknown",
-    }
-}

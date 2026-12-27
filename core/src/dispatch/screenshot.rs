@@ -189,7 +189,6 @@ pub(super) async fn handle_screenshot_callback(
 mod tests {
     use red_cell_common::app_event::AppEvent;
     use serde_json::Value;
-    use zeroize::Zeroizing;
 
     use super::*;
     use crate::{AgentRegistry, Database, EventBus};
@@ -207,11 +206,6 @@ mod tests {
             active: true,
             reason: String::new(),
             note: String::new(),
-            encryption: red_cell_common::AgentEncryptionInfo {
-                aes_key: Zeroizing::new(vec![0u8; 32]),
-                aes_iv: Zeroizing::new(vec![0u8; 16]),
-                monotonic_ctr: false,
-            },
             hostname: "wkstn-01".to_owned(),
             username: "operator".to_owned(),
             domain_name: "lab".to_owned(),

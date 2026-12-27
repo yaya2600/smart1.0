@@ -8,14 +8,13 @@
 //! 一条合成 agent（编号 `0x524E5843`，即 ASCII 的 "RNXC"）：它永远标记为
 //! 在线，但不参与任何回连与心跳。
 
-use red_cell_common::{AgentEncryptionInfo, AgentRecord};
+use red_cell_common::AgentRecord;
 use serde_json::{Value, json};
 use smartlink_core::ai::tools::runtime::CredentialCreateParams;
 #[cfg(test)]
 use smartlink_core::ai::tools::runtime::parse_credential_create_params;
 use smartlink_core::ai::types::ToolError;
 use smartlink_core::database::{Database, LootRecord};
-use zeroize::Zeroizing;
 
 use super::loot::CREDENTIAL_KIND;
 use super::{Core, LOCAL_ACTOR};
@@ -33,14 +32,6 @@ const IMPORT_AGENT_LISTENER: &str = "import";
 
 /// 回灌来源工具名，写进 metadata 的 `tool` 字段。
 const IMPORT_TOOL: &str = "rednetexec";
-
-/// 合成 agent 使用的 32 字节 AES-256 全零密钥长度。
-///
-/// 合成 agent 不会收发加密报文，密钥只用来满足数据库列的非空约束。
-const IMPORT_AES_KEY_LEN: usize = 32;
-
-/// 合成 agent 使用的 16 字节 AES-CTR IV 长度。
-const IMPORT_AES_IV_LEN: usize = 16;
 
 /// metadata 中允许由调用方提供的可选字段。
 ///
@@ -155,7 +146,7 @@ async fn ensure_import_agent(db: &Database) -> Result<(), ToolError> {
     }
 
     repository
-        .create_full(&import_agent_record(), IMPORT_AGENT_LISTENER, 0, false, false)
+        .create_full(&import_agent_record(), IMPORT_AGENT_LISTENER, false)
         .await
         .map_err(|error| ToolError::api("DB_ERROR", format!("创建合成 agent 失败：{error}")))
 }
@@ -163,18 +154,13 @@ async fn ensure_import_agent(db: &Database) -> Result<(), ToolError> {
 /// 合成 agent 的静态字段。
 ///
 /// 所有取值照抄旧 teamserver 的 `ensure_import_agent`，保证历史界面文案
-/// 与筛选口径不变；密钥全零，且明确标记为非 monotonic CTR。
+/// 与筛选口径不变。
 fn import_agent_record() -> AgentRecord {
     AgentRecord {
         agent_id: IMPORT_AGENT_ID,
         active: true,
         reason: "import".to_owned(),
         note: "外部工具回灌凭据用的合成 agent；不参与回连。".to_owned(),
-        encryption: AgentEncryptionInfo {
-            aes_key: Zeroizing::new(vec![0u8; IMPORT_AES_KEY_LEN]),
-            aes_iv: Zeroizing::new(vec![0u8; IMPORT_AES_IV_LEN]),
-            monotonic_ctr: false,
-        },
         hostname: "external-tooling".to_owned(),
         username: "rnxc".to_owned(),
         domain_name: "IMPORT".to_owned(),

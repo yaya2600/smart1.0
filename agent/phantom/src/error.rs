@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 
 use red_cell_common::agent_protocol::AgentProtocolError;
-use red_cell_common::crypto::CryptoError;
 use red_cell_common::demon::DemonProtocolError;
 use thiserror::Error;
 
@@ -17,10 +16,6 @@ pub enum PhantomError {
     /// Protocol encoding or decoding failed.
     #[error("protocol error: {0}")]
     Protocol(#[from] DemonProtocolError),
-
-    /// Session crypto failed.
-    #[error("crypto error: {0}")]
-    Crypto(#[from] CryptoError),
 
     /// HTTP transport failed.
     #[error("transport error: {0}")]
@@ -74,7 +69,6 @@ impl From<AgentProtocolError> for PhantomError {
     fn from(e: AgentProtocolError) -> Self {
         match e {
             AgentProtocolError::Protocol(inner) => PhantomError::Protocol(inner),
-            AgentProtocolError::Crypto(inner) => PhantomError::Crypto(inner),
             AgentProtocolError::InvalidResponse(msg) => PhantomError::InvalidResponse(msg),
         }
     }

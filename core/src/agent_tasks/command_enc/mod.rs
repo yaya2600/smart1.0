@@ -14,12 +14,12 @@ use helpers::{parse_bool_field, parse_u32_field};
 use payload::{
     encode_fs_payload, encode_inject_dll_payload, encode_inject_shellcode_payload,
     encode_kerberos_payload, encode_proc_command_payload, encode_proc_list_payload,
-    encode_socket_payload, encode_spawn_dll_payload, encode_token_payload,
+    encode_spawn_dll_payload, encode_token_payload,
 };
 // Re-export binary helpers consumed by sibling modules (upload, websocket mod).
 pub use helpers::{encode_utf16, random_u32, write_len_prefixed_bytes, write_u32, write_u64};
 // Re-export subcommand parsers used by sibling modules (dispatch/agents).
-pub use payload::{filesystem_subcommand, socket_command};
+pub use payload::filesystem_subcommand;
 use red_cell_common::clipboard;
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
 use red_cell_common::input;
@@ -154,10 +154,6 @@ fn task_payload(
 
     if command == u32::from(DemonCommand::CommandToken) {
         return encode_token_payload(info);
-    }
-
-    if command == u32::from(DemonCommand::CommandSocket) {
-        return encode_socket_payload(info);
     }
 
     if command == u32::from(DemonCommand::CommandKerberos) {

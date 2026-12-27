@@ -53,34 +53,15 @@ fn rust_agent_kind(process_path: &str) -> AgentKind {
 /// 判定顺序很重要：
 /// 1. `archon_magic` 是 Archon 首次回连时写入的，最可靠，必须先判；
 /// 2. ECDH 只有 Rust Agent 使用，再按可执行文件路径区分 Linux/Windows；
-/// 3. 没有 ECDH 时不能只看 legacy CTR：Archon 与「以 Demon 兼容传输运行的
-///    Phantom」都会以单调 CTR（`legacy_ctr == false`）注册。实测
-///    `profiles/phantom-test.yaotl`（`LegacyMode` + `AllowLegacyCtr`）下
-///    Phantom 不建立 `ts_ecdh_sessions` 记录，只按 CTR 判定会把 Linux 上的
-///    Phantom 误标成 Archon，界面因此显示错误的家族并选错卸载方式。
-///    由于 Archon 只能编译到 Windows，这里再用路径区分一次；
-/// 4. 剩下 legacy CTR 的才是 Demon（每次重置 IV）。
-pub(super) fn classify_agent(
-    info: &AgentRecord,
-    legacy_ctr: bool,
-    ecdh_transport: bool,
-) -> AgentKind {
+/// 3. 缺少 ECDH 标记的历史记录按路径兜底区分 Phantom/Specter。
+pub(super) fn classify_agent(info: &AgentRecord, ecdh_transport: bool) -> AgentKind {
     if info.archon_magic.is_some() {
         return AgentKind::Archon;
     }
     if ecdh_transport {
         return rust_agent_kind(&info.process_path);
     }
-    if !legacy_ctr {
-        // 单调 CTR + Linux 绝对路径只可能是 Phantom；Windows 路径保持
-        // 原有判定（Archon 是 Windows-only 的 C/ASM 分支）。
-        return if info.process_path.starts_with('/') {
-            AgentKind::Phantom
-        } else {
-            AgentKind::Archon
-        };
-    }
-    AgentKind::Demon
+    if info.process_path.starts_with('/') { AgentKind::Phantom } else { AgentKind::Archon }
 }
 
 impl AgentRegistry {
@@ -159,9 +140,8 @@ impl AgentRegistry {
         for handle in handles {
             let info = handle.info.read().await;
             let listener = handle.listener_name.read().await;
-            let legacy_ctr = handle.legacy_ctr.load(Ordering::Relaxed);
             let ecdh = handle.ecdh_transport.load(Ordering::Relaxed);
-            let kind = classify_agent(&info, legacy_ctr, ecdh);
+            let kind = classify_agent(&info, ecdh);
             agents.push((info.clone(), listener.clone(), kind));
         }
 
@@ -174,28 +154,20 @@ impl AgentRegistry {
     pub async fn agent_kind(&self, agent_id: u32) -> Option<AgentKind> {
         let entry = self.entry(agent_id).await?;
         let info = entry.info.read().await;
-        let legacy_ctr = entry.legacy_ctr.load(Ordering::Relaxed);
         let ecdh = entry.ecdh_transport.load(Ordering::Relaxed);
-        Some(classify_agent(&info, legacy_ctr, ecdh))
+        Some(classify_agent(&info, ecdh))
     }
 
     /// 判断该 agent 的内层命令载荷是否按大端编码。
     ///
     /// 解析回调时必须用正确的字节序，否则 `PackageAddInt32` 写出的字段会被
     /// 读成倒序数值（实测 Archon 的 FS_UPLOAD 子命令 3 被读成 0x03000000）。
-    /// 判定顺序：
-    /// 1. `legacy_ctr = true` ⇒ 传统 Demon，大端；
-    /// 2. `archon_magic` 非空 ⇒ Archon（ECDH 注册时写入 `Some(0)` 作家族
-    ///    标记），大端；
-    /// 3. 其余 ⇒ Phantom/Specter 等 Rust agent，小端。
+    /// 判定顺序：`archon_magic` 非空 ⇒ Archon（大端）；其余 Rust agent 小端。
     pub async fn payload_is_big_endian(&self, agent_id: u32) -> bool {
         let Some(entry) = self.entry(agent_id).await else {
             // 未知 agent 由后续解析报错处理，这里沿用历史默认（大端）。
             return true;
         };
-        if entry.legacy_ctr.load(Ordering::Relaxed) {
-            return true;
-        }
         entry.info.read().await.archon_magic.is_some()
     }
 

@@ -9,9 +9,8 @@ use red_cell_common::demon::DemonCommand;
 use red_cell_common::operator::{AgentTaskInfo, FlatInfo};
 
 use crate::agent_tasks::command_enc::{
-    build_jobs, flat_info_string, note_from_task, parse_agent_id, required_string, socket_command,
+    build_jobs, flat_info_string, note_from_task, parse_agent_id,
 };
-use crate::events::broadcast_teamserver_line;
 use crate::{AgentRegistry, EventBus, SocketRelayManager};
 
 use super::AgentCommandError;
@@ -23,7 +22,7 @@ use super::AgentCommandError;
 /// 单用户模式下固定为 master 侧传入的用户名。
 pub async fn execute_agent_task(
     registry: &AgentRegistry,
-    sockets: &SocketRelayManager,
+    _sockets: &SocketRelayManager,
     events: &EventBus,
     actor: &str,
     mut event: EventPayload<AgentTaskInfo>,
@@ -35,13 +34,6 @@ pub async fn execute_agent_task(
 
     let queued_jobs = if let Some(note) = note_from_task(&event.info)? {
         registry.set_note(agent_id, note).await?;
-        0
-    } else if let Some(result) =
-        handle_teamserver_socket_task(sockets, agent_id, &event.info).await?
-    {
-        // socket 中继（socks add/list/kill/clear）不走 agent job 队列，
-        // 结果直接以团队日志形式回显给操作台。
-        broadcast_teamserver_line(events, actor, &result);
         0
     } else {
         let jobs = build_jobs(&event.info, actor)?;
@@ -100,58 +92,4 @@ pub async fn handle_agent_remove(
         }
     }
     Ok(())
-}
-
-/// 解析 `socks add` 的参数：兼容裸端口与 `绑定地址:端口` 两种写法。
-///
-/// 用最后一个 `:` 切分：前半段为空或全为数字时，整串仍按端口处理（旧用法与
-/// 形如 `:1080` 的误写都会落到端口解析错误）；否则前半段作为绑定地址返回。
-/// 当前不支持 IPv6 字面量（例如 `[::]:1080`），需要时再扩展。
-fn parse_socks_add_params(raw: &str) -> (Option<&str>, &str) {
-    let raw = raw.trim();
-    match raw.rsplit_once(':') {
-        Some((bind, port))
-            if !bind.is_empty() && !bind.chars().all(|value| value.is_ascii_digit()) =>
-        {
-            (Some(bind), port)
-        }
-        _ => (None, raw),
-    }
-}
-
-/// 分派 teamserver 侧（不需要 agent 参与）的 socket 中继子命令。
-///
-/// 仅当命令号是 `CommandSocket` 且子命令命中 socks 四类操作时返回 `Some(回显文本)`；
-/// 其余情况返回 `None`，交回普通 job 编码路径。
-async fn handle_teamserver_socket_task(
-    sockets: &SocketRelayManager,
-    agent_id: u32,
-    info: &AgentTaskInfo,
-) -> Result<Option<String>, AgentCommandError> {
-    if info.command_id.trim() != u32::from(DemonCommand::CommandSocket).to_string() {
-        return Ok(None);
-    }
-
-    let (_, command) = socket_command(info)?;
-    let result = match command.as_str() {
-        "socks add" => {
-            // 支持两种参数形态：裸端口 `1080`，或 `<绑定地址>:<端口>`（如 `0.0.0.0:1080`）。
-            let raw_params = required_string(info, &["Params", "Arguments"], "Params")?;
-            let (bind, port) = parse_socks_add_params(&raw_params);
-            Some(sockets.add_socks_server_on(agent_id, bind, port).await?)
-        }
-        "socks list" => Some(sockets.list_socks_servers(agent_id).await),
-        "socks kill" => Some(
-            sockets
-                .remove_socks_server(
-                    agent_id,
-                    &required_string(info, &["Params", "Arguments"], "Params")?,
-                )
-                .await?,
-        ),
-        "socks clear" => Some(sockets.clear_socks_servers(agent_id).await?),
-        _ => None,
-    };
-
-    Ok(result)
 }

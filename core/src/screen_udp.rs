@@ -139,42 +139,27 @@ impl ScreenUdpClock for ScreenClock {
     }
 }
 
-/// 生产环境的密钥来源：先查 ECDH 会话表，再回退到 agent 注册表里的 AES key。
+/// 生产环境的密钥来源：读取 `ts_ecdh_sessions` 里的 ECDH 会话密钥。
 #[derive(Clone)]
 pub struct RegistryScreenKeys {
     /// 数据库句柄，用来读 `ts_ecdh_sessions` 里的会话密钥。
     database: Database,
-    /// agent 注册表句柄，用来读握手阶段写入的 AES key。
-    registry: AgentRegistry,
 }
 
 impl RegistryScreenKeys {
-    /// 用运行时已有的两个句柄构造密钥源。
+    /// 用运行时数据库句柄构造密钥源。
     #[must_use]
-    pub fn new(database: Database, registry: AgentRegistry) -> Self {
-        Self { database, registry }
+    pub fn new(database: Database) -> Self {
+        Self { database }
     }
 
-    /// 解析密钥：ECDH 优先，注册表回退。
+    /// 解析密钥：读取该 agent 的 ECDH 会话密钥。
     async fn resolve(&self, agent_id: u32) -> Option<Vec<u8>> {
         match self.database.ecdh().get_session_key_by_agent_id(agent_id).await {
-            // ECDH 会话密钥就是 Demon 主会话真正使用的密钥，优先级最高。
-            Ok(Some(key)) => return Some(key.to_vec()),
-            Ok(None) => {}
-            Err(error) => {
-                debug!(%agent_id, %error, "screen udp ecdh session key lookup failed");
-            }
-        }
-
-        // 不走 ECDH 的旧握手只会把 AES key 写进注册表，这里做兼容回退。
-        match self.registry.encryption(agent_id).await {
-            Ok(info) => {
-                let key = info.aes_key.to_vec();
+            Ok(Some(key)) => {
                 if key.len() == SCREEN_KEY_LEN {
-                    Some(key)
+                    Some(key.to_vec())
                 } else {
-                    // 长度不对就不要硬用：HKDF 会拒绝非 32 字节输入，
-                    // 提前在这里挡掉能给出更准确的日志。
                     warn!(
                         agent_id,
                         expected = SCREEN_KEY_LEN,
@@ -184,8 +169,9 @@ impl RegistryScreenKeys {
                     None
                 }
             }
+            Ok(None) => None,
             Err(error) => {
-                debug!(%agent_id, %error, "screen udp agent encryption lookup failed");
+                debug!(%agent_id, %error, "screen udp ecdh session key lookup failed");
                 None
             }
         }

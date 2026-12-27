@@ -4,14 +4,11 @@ mod row;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
-
 use red_cell_common::AgentRecord;
 use sqlx::{Sqlite, SqlitePool};
 
 use super::TeamserverError;
-use super::crypto::DbMasterKey;
-use row::{AgentRow, row_to_agent_record, row_to_persisted_agent, update_agent_ctr_block_offset};
+use row::{AgentRow, row_to_agent_record, row_to_persisted_agent};
 
 /// Persisted agent row plus transport state needed by the in-memory registry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,20 +17,13 @@ pub struct PersistedAgent {
     pub info: AgentRecord,
     /// Listener that accepted the current or most recent session.
     pub listener_name: String,
-    /// Shared AES-CTR block offset tracked across decrypt/encrypt operations.
-    pub ctr_block_offset: u64,
-    /// When `true`, AES-CTR resets to block offset 0 for every packet (Demon/Archon
-    /// compatibility).  When `false`, the monotonic `ctr_block_offset` advances across
-    /// packets (Specter behaviour).
-    pub legacy_ctr: bool,
     /// Last callback sequence number accepted from this agent.  `0` means no seq-protected
     /// callback has been received yet.
     pub last_seen_seq: u64,
     /// When `true`, the teamserver enforces monotonic sequence numbers on incoming callbacks.
-    /// Demon and Archon agents (frozen wire format) are exempt (`false`).
     pub seq_protected: bool,
     /// Number of consecutive replay rejections since the last successful callback.
-    /// Reset to 0 on any successful seq advance or agent re-registration.
+    /// Reset to 0 after any successful seq advance or agent re-registration.
     pub replay_attempt_count: u32,
     /// Unix timestamp (seconds) when the replay lockout expires, or `None` if not locked.
     pub replay_lockout_until: Option<i64>,
@@ -43,15 +33,13 @@ pub struct PersistedAgent {
 #[derive(Clone, Debug)]
 pub struct AgentRepository {
     pool: SqlitePool,
-    /// Master key used to encrypt/decrypt the `aes_key_enc` / `aes_iv_enc` columns.
-    master_key: Arc<DbMasterKey>,
 }
 
 impl AgentRepository {
-    /// Create a new agent repository from a shared pool and database master key.
+    /// Create a new agent repository from a shared pool.
     #[must_use]
-    pub fn new(pool: SqlitePool, master_key: Arc<DbMasterKey>) -> Self {
-        Self { pool, master_key }
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
     }
 
     /// Insert a new agent row.
@@ -65,20 +53,7 @@ impl AgentRepository {
         agent: &AgentRecord,
         listener_name: &str,
     ) -> Result<(), TeamserverError> {
-        self.create_with_listener_and_ctr_offset(agent, listener_name, 0).await
-    }
-
-    /// Insert a new agent row with the listener and initial CTR state for the session.
-    ///
-    /// Uses non-legacy (monotonic) CTR mode.  Use [`AgentRepository::create_full`] to
-    /// set legacy mode for Demon/Archon agents.
-    pub async fn create_with_listener_and_ctr_offset(
-        &self,
-        agent: &AgentRecord,
-        listener_name: &str,
-        ctr_block_offset: u64,
-    ) -> Result<(), TeamserverError> {
-        self.create_full(agent, listener_name, ctr_block_offset, false, false).await
+        self.create_full(agent, listener_name, false).await
     }
 
     /// Insert a new agent row with all transport parameters.
@@ -90,24 +65,10 @@ impl AgentRepository {
         &self,
         agent: &AgentRecord,
         listener_name: &str,
-        ctr_block_offset: u64,
-        legacy_ctr: bool,
         seq_protected: bool,
     ) -> Result<(), TeamserverError> {
-        let enc_key = self.master_key.encrypt(&agent.encryption.aes_key)?;
-        let enc_iv = self.master_key.encrypt(&agent.encryption.aes_iv)?;
         let mut transaction = self.pool.begin().await?;
-        insert_agent_row(
-            &mut *transaction,
-            agent,
-            listener_name,
-            ctr_block_offset,
-            legacy_ctr,
-            seq_protected,
-            &enc_key,
-            &enc_iv,
-        )
-        .await?;
+        insert_agent_row(&mut *transaction, agent, listener_name, seq_protected).await?;
         transaction.commit().await?;
         Ok(())
     }
@@ -123,13 +84,10 @@ impl AgentRepository {
         agent: &AgentRecord,
         listener_name: &str,
     ) -> Result<(), TeamserverError> {
-        let enc_key = self.master_key.encrypt(&agent.encryption.aes_key)?;
-        let enc_iv = self.master_key.encrypt(&agent.encryption.aes_iv)?;
         let result = sqlx::query(
             r#"
             UPDATE ts_agents SET
                 active = ?, reason = ?, note = ?,
-                aes_key = '', aes_iv = '', aes_key_enc = ?, aes_iv_enc = ?,
                 hostname = ?, username = ?,
                 domain_name = ?, external_ip = ?, internal_ip = ?, process_name = ?, process_path = ?,
                 base_address = ?, process_pid = ?, process_tid = ?, process_ppid = ?,
@@ -142,8 +100,6 @@ impl AgentRepository {
         .bind(super::bool_to_i64(agent.active))
         .bind(&agent.reason)
         .bind(&agent.note)
-        .bind(enc_key)
-        .bind(enc_iv)
         .bind(&agent.hostname)
         .bind(&agent.username)
         .bind(&agent.domain_name)
@@ -179,9 +135,9 @@ impl AgentRepository {
         Ok(())
     }
 
-    /// Update an existing agent row on re-registration, resetting the CTR block offset and
-    /// last-seen sequence number to 0 and refreshing all runtime metadata.
-    /// Preserves the original `first_call_in` and the operator-authored `note`.
+    /// Update an existing agent row on re-registration, resetting the last-seen sequence
+    /// number to 0 and refreshing all runtime metadata.  Preserves the original
+    /// `first_call_in` and the operator-authored `note`.
     ///
     /// `seq_protected` captures whether the agent negotiated callback sequence-number
     /// replay protection (`INIT_EXT_SEQ_PROTECTED`) on the fresh session and is persisted
@@ -190,17 +146,13 @@ impl AgentRepository {
         &self,
         agent: &AgentRecord,
         listener_name: &str,
-        legacy_ctr: bool,
         seq_protected: bool,
     ) -> Result<(), TeamserverError> {
-        let enc_key = self.master_key.encrypt(&agent.encryption.aes_key)?;
-        let enc_iv = self.master_key.encrypt(&agent.encryption.aes_iv)?;
         let result = sqlx::query(
             r#"
             UPDATE ts_agents SET
-                active = 1, reason = '', ctr_block_offset = 0, last_seen_seq = 0, legacy_ctr = ?,
+                active = 1, reason = '', last_seen_seq = 0,
                 seq_protected = ?,
-                aes_key = '', aes_iv = '', aes_key_enc = ?, aes_iv_enc = ?,
                 hostname = ?, username = ?, domain_name = ?,
                 external_ip = ?, internal_ip = ?, process_name = ?, process_path = ?,
                 base_address = ?, process_pid = ?, process_tid = ?, process_ppid = ?,
@@ -210,10 +162,7 @@ impl AgentRepository {
             WHERE agent_id = ?
             "#,
         )
-        .bind(super::bool_to_i64(legacy_ctr))
         .bind(super::bool_to_i64(seq_protected))
-        .bind(enc_key)
-        .bind(enc_iv)
         .bind(&agent.hostname)
         .bind(&agent.username)
         .bind(&agent.domain_name)
@@ -255,7 +204,7 @@ impl AgentRepository {
             .fetch_optional(&self.pool)
             .await?;
 
-        row.map(|r| row_to_agent_record(&r, &self.master_key)).transpose()
+        row.as_ref().map(row_to_agent_record).transpose()
     }
 
     /// Return all persisted agents.
@@ -264,7 +213,7 @@ impl AgentRepository {
             .fetch_all(&self.pool)
             .await?;
 
-        rows.iter().map(|r| row_to_agent_record(r, &self.master_key)).collect()
+        rows.iter().map(row_to_agent_record).collect()
     }
 
     /// Return only agents still marked active.
@@ -275,7 +224,7 @@ impl AgentRepository {
         .fetch_all(&self.pool)
         .await?;
 
-        rows.iter().map(|r| row_to_agent_record(r, &self.master_key)).collect()
+        rows.iter().map(row_to_agent_record).collect()
     }
 
     /// Check whether an agent row exists.
@@ -362,7 +311,7 @@ impl AgentRepository {
         Ok(())
     }
 
-    /// Fetch a single persisted agent plus its CTR state.
+    /// Fetch a single persisted agent plus its transport state.
     pub async fn get_persisted(
         &self,
         agent_id: u32,
@@ -372,42 +321,16 @@ impl AgentRepository {
             .fetch_optional(&self.pool)
             .await?;
 
-        row.map(|r| row_to_persisted_agent(r, &self.master_key)).transpose()
+        row.map(row_to_persisted_agent).transpose()
     }
 
-    /// Return all persisted agents plus their CTR state.
+    /// Return all persisted agents plus transport state.
     pub async fn list_persisted(&self) -> Result<Vec<PersistedAgent>, TeamserverError> {
         let rows = sqlx::query_as::<_, AgentRow>("SELECT * FROM ts_agents ORDER BY agent_id")
             .fetch_all(&self.pool)
             .await?;
 
-        rows.into_iter().map(|r| row_to_persisted_agent(r, &self.master_key)).collect()
-    }
-
-    /// Persist the current CTR block offset for an agent.
-    pub async fn set_ctr_block_offset(
-        &self,
-        agent_id: u32,
-        ctr_block_offset: u64,
-    ) -> Result<(), TeamserverError> {
-        update_agent_ctr_block_offset(&self.pool, agent_id, ctr_block_offset).await
-    }
-
-    /// Persist the legacy CTR mode flag for an agent.
-    pub async fn set_legacy_ctr(
-        &self,
-        agent_id: u32,
-        legacy_ctr: bool,
-    ) -> Result<(), TeamserverError> {
-        let result = sqlx::query("UPDATE ts_agents SET legacy_ctr = ? WHERE agent_id = ?")
-            .bind(super::bool_to_i64(legacy_ctr))
-            .bind(i64::from(agent_id))
-            .execute(&self.pool)
-            .await?;
-        if result.rows_affected() == 0 {
-            return Err(TeamserverError::AgentNotFound { agent_id });
-        }
-        Ok(())
+        rows.into_iter().map(row_to_persisted_agent).collect()
     }
 
     /// Persist the last accepted callback sequence number for an agent.
@@ -478,33 +401,24 @@ pub(super) async fn insert_agent_row(
     executor: impl sqlx::Executor<'_, Database = Sqlite>,
     agent: &AgentRecord,
     listener_name: &str,
-    ctr_block_offset: u64,
-    legacy_ctr: bool,
     seq_protected: bool,
-    enc_key: &str,
-    enc_iv: &str,
 ) -> Result<(), TeamserverError> {
     sqlx::query(
         r#"
         INSERT INTO ts_agents (
-            agent_id, active, reason, note, ctr_block_offset, legacy_ctr,
-            aes_key, aes_iv, aes_key_enc, aes_iv_enc,
+            agent_id, active, reason, note,
             hostname, username, domain_name,
             external_ip, internal_ip, process_name, process_path, base_address, process_pid, process_tid,
             process_ppid, process_arch, elevated, os_version, os_build, os_arch, listener_name, sleep_delay,
             sleep_jitter, kill_date, working_hours, first_call_in, last_call_in, last_seen_seq, seq_protected,
             archon_magic
-        ) VALUES (?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
     .bind(i64::from(agent.agent_id))
     .bind(super::bool_to_i64(agent.active))
     .bind(&agent.reason)
     .bind(&agent.note)
-    .bind(super::i64_from_u64("ctr_block_offset", ctr_block_offset)?)
-    .bind(super::bool_to_i64(legacy_ctr))
-    .bind(enc_key)
-    .bind(enc_iv)
     .bind(&agent.hostname)
     .bind(&agent.username)
     .bind(&agent.domain_name)

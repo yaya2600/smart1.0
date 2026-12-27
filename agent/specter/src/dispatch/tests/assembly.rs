@@ -1,20 +1,15 @@
 use std::collections::HashMap;
 
-use super::assert_error_response;
-
 use red_cell_common::demon::{DemonCommand, DemonPackage};
 
-use super::super::assembly::{
-    assembly_output_response, handle_assembly_inline_execute, handle_assembly_list_versions,
-    handle_inline_execute, handle_job, handle_ps_import,
-};
+use super::super::assembly::{handle_inline_execute, handle_ps_import};
 use super::super::{DispatchResult, MemFile, MemFileStore, PsScriptStore, dispatch};
 use super::le_u32_pair;
+use crate::coffeeldr;
 use crate::config::SpecterConfig;
 use crate::download::{DownloadState, DownloadTracker};
 use crate::job::JobStore;
 use crate::token::TokenVault;
-use crate::{coffeeldr, dotnet};
 
 // ── CommandInlineExecute (20) ───────────────────────────────────────────
 
@@ -142,86 +137,6 @@ fn inline_execute_with_valid_memfiles_attempts_execution() {
     assert!(!mem_files.contains_key(&2));
 }
 
-// ── CommandJob (21) ─────────────────────────────────────────────────────
-
-#[test]
-fn job_list_empty_store_returns_header_only() {
-    let mut store = JobStore::new();
-    let payload = 1u32.to_le_bytes().to_vec(); // List = 1
-    let result = handle_job(&payload, &mut store);
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond");
-    };
-    assert_eq!(resp.command_id, u32::from(DemonCommand::CommandJob));
-    // Payload: [1: u32 LE] — just the subcommand, no jobs
-    assert_eq!(resp.payload.len(), 4);
-    let subcmd = u32::from_le_bytes(resp.payload[0..4].try_into().expect("u32"));
-    assert_eq!(subcmd, 1);
-}
-
-#[test]
-fn job_list_with_jobs_includes_all_entries() {
-    let mut store = JobStore::new();
-    store.add(crate::job::JOB_TYPE_THREAD, std::ptr::null_mut(), 0);
-    store.add(crate::job::JOB_TYPE_PROCESS, std::ptr::null_mut(), 0);
-
-    let payload = 1u32.to_le_bytes().to_vec();
-    let result = handle_job(&payload, &mut store);
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond");
-    };
-    // Payload: [1: u32] + 2 * [job_id: u32, type: u32, state: u32] = 4 + 24 = 28
-    assert_eq!(resp.payload.len(), 28);
-}
-
-#[test]
-fn job_suspend_nonexistent_returns_failure() {
-    let mut store = JobStore::new();
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&2u32.to_le_bytes()); // Suspend = 2
-    payload.extend_from_slice(&999u32.to_le_bytes()); // nonexistent job
-    let result = handle_job(&payload, &mut store);
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond");
-    };
-    // [2: u32][999: u32][0: u32 (false)]
-    assert_eq!(resp.payload.len(), 12);
-    let success = u32::from_le_bytes(resp.payload[8..12].try_into().expect("u32"));
-    assert_eq!(success, 0);
-}
-
-#[test]
-fn job_kill_existing_returns_success() {
-    let mut store = JobStore::new();
-    let id = store.add(crate::job::JOB_TYPE_THREAD, std::ptr::null_mut(), 0);
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&4u32.to_le_bytes()); // KillRemove = 4
-    payload.extend_from_slice(&id.to_le_bytes());
-    let result = handle_job(&payload, &mut store);
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond");
-    };
-    let success = u32::from_le_bytes(resp.payload[8..12].try_into().expect("u32"));
-    assert_eq!(success, 1);
-}
-
-#[test]
-fn job_unknown_subcommand_returns_error() {
-    let mut store = JobStore::new();
-    let payload = 99u32.to_le_bytes().to_vec();
-    let result = handle_job(&payload, &mut store);
-    assert_error_response(result, "unknown subcommand 99");
-}
-
-#[test]
-fn job_short_payload_returns_error() {
-    let mut store = JobStore::new();
-    let result = handle_job(&[0x01], &mut store);
-    assert_error_response(result, "failed to parse subcommand");
-}
-
-// ── CommandPsImport (0x1011) ────────────────────────────────────────────
-
 #[test]
 fn ps_import_stores_script_and_responds_success() {
     let mut ps_scripts = PsScriptStore::new();
@@ -276,112 +191,6 @@ fn ps_import_empty_script_returns_error() {
     let out_len = u32::from_le_bytes(resp.payload[0..4].try_into().expect("u32"));
     assert!(out_len > 0);
 }
-
-// ── CommandAssemblyInlineExecute (0x2001) ───────────────────────────────
-
-#[test]
-fn assembly_inline_execute_short_payload_returns_failed() {
-    let result =
-        handle_assembly_inline_execute(&[], &SpecterConfig::default(), &mut HashMap::new());
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond");
-    };
-    assert_eq!(resp.command_id, u32::from(DemonCommand::CommandAssemblyInlineExecute));
-    let info_id = u32::from_le_bytes(resp.payload[0..4].try_into().expect("u32"));
-    assert_eq!(info_id, dotnet::DOTNET_INFO_FAILED);
-}
-
-#[test]
-fn assembly_inline_execute_missing_memfile_returns_failed() {
-    let mut mem_files = MemFileStore::new();
-
-    // Build payload with valid wstrings but nonexistent memfile
-    let mut payload = Vec::new();
-    // pipe_name
-    let pipe_utf16: Vec<u8> =
-        "pipe".encode_utf16().chain(std::iter::once(0u16)).flat_map(|c| c.to_le_bytes()).collect();
-    payload.extend_from_slice(&(pipe_utf16.len() as u32).to_le_bytes());
-    payload.extend_from_slice(&pipe_utf16);
-    // app_domain
-    let domain_utf16: Vec<u8> =
-        "dom".encode_utf16().chain(std::iter::once(0u16)).flat_map(|c| c.to_le_bytes()).collect();
-    payload.extend_from_slice(&(domain_utf16.len() as u32).to_le_bytes());
-    payload.extend_from_slice(&domain_utf16);
-    // net_version
-    let ver_utf16: Vec<u8> =
-        "v4.0".encode_utf16().chain(std::iter::once(0u16)).flat_map(|c| c.to_le_bytes()).collect();
-    payload.extend_from_slice(&(ver_utf16.len() as u32).to_le_bytes());
-    payload.extend_from_slice(&ver_utf16);
-    // memfile_id (nonexistent)
-    payload.extend_from_slice(&999u32.to_le_bytes());
-
-    let result =
-        handle_assembly_inline_execute(&payload, &SpecterConfig::default(), &mut mem_files);
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond");
-    };
-    let info_id = u32::from_le_bytes(resp.payload[0..4].try_into().expect("u32"));
-    assert_eq!(info_id, dotnet::DOTNET_INFO_FAILED);
-}
-
-// ── CommandAssemblyListVersions (0x2003) ────────────────────────────────
-
-#[test]
-fn assembly_list_versions_returns_respond() {
-    let result = handle_assembly_list_versions();
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond");
-    };
-    assert_eq!(resp.command_id, u32::from(DemonCommand::CommandAssemblyListVersions));
-    // On non-Windows, payload will be empty (no CLR versions)
-    #[cfg(not(windows))]
-    assert_eq!(resp.payload.len(), 0);
-}
-
-// ── Full dispatch routing tests for new commands ────────────────────────
-
-#[test]
-fn dispatch_routes_command_job() {
-    let mut config = SpecterConfig::default();
-    let payload = 1u32.to_le_bytes().to_vec(); // List
-    let package = DemonPackage::new(DemonCommand::CommandJob, 1, payload);
-    let result = dispatch(
-        &package,
-        &mut config,
-        &mut TokenVault::new(),
-        &mut DownloadTracker::new(),
-        &mut HashMap::new(),
-        &mut JobStore::new(),
-        &mut Vec::new(),
-        &crate::coffeeldr::new_bof_output_queue(),
-    );
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond");
-    };
-    assert_eq!(resp.command_id, u32::from(DemonCommand::CommandJob));
-}
-
-#[test]
-fn dispatch_routes_command_assembly_list_versions() {
-    let mut config = SpecterConfig::default();
-    let package = DemonPackage::new(DemonCommand::CommandAssemblyListVersions, 1, Vec::new());
-    let result = dispatch(
-        &package,
-        &mut config,
-        &mut TokenVault::new(),
-        &mut DownloadTracker::new(),
-        &mut HashMap::new(),
-        &mut JobStore::new(),
-        &mut Vec::new(),
-        &crate::coffeeldr::new_bof_output_queue(),
-    );
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond");
-    };
-    assert_eq!(resp.command_id, u32::from(DemonCommand::CommandAssemblyListVersions));
-}
-
-// ── CommandPackageDropped ────────────────────────────────────────────────
 
 #[test]
 fn dispatch_routes_package_dropped_returns_ignore() {
@@ -756,34 +565,4 @@ fn dispatch_routes_command_ps_import() {
     );
     // Empty script returns error response.
     assert!(matches!(result, DispatchResult::Respond(_)));
-}
-
-#[test]
-fn dispatch_routes_command_assembly_inline_execute() {
-    let mut config = SpecterConfig::default();
-    let package = DemonPackage::new(DemonCommand::CommandAssemblyInlineExecute, 1, vec![0x00]);
-    let result = dispatch(
-        &package,
-        &mut config,
-        &mut TokenVault::new(),
-        &mut DownloadTracker::new(),
-        &mut HashMap::new(),
-        &mut JobStore::new(),
-        &mut Vec::new(),
-        &crate::coffeeldr::new_bof_output_queue(),
-    );
-    // Short payload → returns error response.
-    assert!(matches!(result, DispatchResult::Respond(_)));
-}
-
-// ── CommandOutput 载荷布局 ──────────────────────────────────────────────
-
-#[test]
-fn assembly_output_callback_uses_single_length_prefix() {
-    let response = assembly_output_response(b"hello");
-    assert_eq!(response.command_id, u32::from(DemonCommand::CommandOutput));
-    // 线格式：[u32 LE 长度][正文]，不得再前置 CALLBACK_OUTPUT 之类标记。
-    assert_eq!(response.payload.len(), 4 + 5);
-    assert_eq!(&response.payload[0..4], &5u32.to_le_bytes());
-    assert_eq!(&response.payload[4..], b"hello");
 }

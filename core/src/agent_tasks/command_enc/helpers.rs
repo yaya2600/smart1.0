@@ -79,13 +79,6 @@ pub fn parse_hex_u32(value: &str) -> Result<u32, AgentCommandError> {
     })
 }
 
-pub fn ipv4_to_u32(value: &str) -> Result<u32, AgentCommandError> {
-    let address = value.trim().parse::<std::net::Ipv4Addr>().map_err(|_| {
-        AgentCommandError::InvalidNumericField { field: "ip".to_owned(), value: value.to_owned() }
-    })?;
-    Ok(u32::from_le_bytes(address.octets()))
-}
-
 // ── Binary writing helpers ──────────────────────────────────────────────────
 
 pub fn write_u32(buf: &mut Vec<u8>, value: u32) {
@@ -312,34 +305,6 @@ mod tests {
         assert!(matches!(err, AgentCommandError::InvalidNumericField { .. }));
     }
 
-    // ── ipv4_to_u32 ──────────────────────────────────────────────────────────
-
-    #[test]
-    fn ipv4_to_u32_valid() {
-        assert_eq!(ipv4_to_u32("127.0.0.1").unwrap(), 0x0100_007F);
-    }
-
-    #[test]
-    fn ipv4_to_u32_broadcast() {
-        assert_eq!(ipv4_to_u32("255.255.255.255").unwrap(), 0xFFFF_FFFF);
-    }
-
-    #[test]
-    fn ipv4_to_u32_trims_whitespace() {
-        assert_eq!(ipv4_to_u32("  10.0.0.1  ").unwrap(), 0x0100_000A);
-    }
-
-    #[test]
-    fn ipv4_to_u32_invalid() {
-        let err = ipv4_to_u32("not-an-ip").unwrap_err();
-        assert!(matches!(err, AgentCommandError::InvalidNumericField { .. }));
-    }
-
-    #[test]
-    fn ipv4_to_u32_out_of_range_octet() {
-        let err = ipv4_to_u32("256.0.0.1").unwrap_err();
-        assert!(matches!(err, AgentCommandError::InvalidNumericField { .. }));
-    }
     // ── 二进制写入辅助 ───────────────────────────────────────────────────────
 
     #[test]

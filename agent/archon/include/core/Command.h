@@ -12,7 +12,6 @@
 #define DEMON_COMMAND_PROC_LIST                 12
 #define DEMON_COMMAND_FS                        15
 #define DEMON_COMMAND_INLINE_EXECUTE            20
-#define DEMON_COMMAND_JOB                       21
 #define DEMON_COMMAND_INJECT_DLL                22
 #define DEMON_COMMAND_INJECT_SHELLCODE          24
 #define DEMON_COMMAND_SPAWN_DLL                 26
@@ -20,14 +19,10 @@
  * 必须与团队端 DemonCommand::CommandProcPpidSpoof 的取值一致。 */
 #define DEMON_COMMAND_PROC_PPID_SPOOF           27
 #define DEMON_COMMAND_TOKEN                     40
-#define DEMON_COMMAND_ASSEMBLY_INLINE_EXECUTE   0x2001
-#define DEMON_COMMAND_ASSEMBLY_VERSIONS         0x2003
 #define DEMON_COMMAND_NET                       2100
 #define DEMON_COMMAND_CONFIG                    2500
 #define DEMON_COMMAND_SCREENSHOT                2510
-#define DEMON_COMMAND_PIVOT                     2520
 #define DEMON_COMMAND_TRANSFER                  2530
-#define DEMON_COMMAND_SOCKET                    2540
 #define DEMON_COMMAND_KERBEROS                  2550
 #define DEMON_COMMAND_MEM_FILE                  2560
 #define DEMON_PACKAGE_DROPPED                   2570
@@ -43,12 +38,6 @@
 #define BEACON_OUTPUT                   94
 #define DEMON_INITIALIZE                99
 
-/* Extension flags appended after the standard DEMON_INITIALIZE metadata fields.
- * These are optional — legacy Demon agents omit them.  The teamserver reads a
- * trailing u32 (big-endian) when at least 4 bytes remain after the fixed fields.
- * Must match INIT_EXT_MONOTONIC_CTR in teamserver/src/demon.rs. */
-#define DEMON_INITIALIZE_EXT_MONOTONIC_CTR  0x00000001u
-
 /* 位 2：内层命令载荷使用大端编码，即本 agent 属于 C/ASM 的 Archon 家族。
  * Demon 的 PackageAddInt32()/PackageAddInt64() 按大端写字段，而 Rust 编写的
  * Phantom/Specter 按小端写；团队端靠这一位选择内层载荷的解析字节序，
@@ -61,11 +50,6 @@
 #define DEMON_COMMAND_INLINE_EXECUTE_RAN_OK           3
 #define DEMON_COMMAND_INLINE_EXECUTE_COULD_NO_RUN     4
 
-#define DOTNET_INFO_PATCHED             0x1
-#define DOTNET_INFO_NET_VERSION         0x2
-#define DOTNET_INFO_ENTRYPOINT_EXECUTED 0x3
-#define DOTNET_INFO_FINISHED            0x4
-#define DOTNET_INFO_FAILED              0x5
 
 #define CALLBACK_ERROR_WIN32            0x1
 #define CALLBACK_ERROR_COFFEXEC         0x2
@@ -102,12 +86,7 @@
 #define DEMON_NET_COMMAND_GROUP              8
 #define DEMON_NET_COMMAND_USER               9
 
-#define DEMON_PIVOT_LIST                     1
 
-#define DEMON_PIVOT_SMB_CONNECT              10
-#define DEMON_PIVOT_SMB_DISCONNECT           11
-#define DEMON_PIVOT_SMB_COMMAND              12
-#define DEMON_PIVOT_SMB_CONNECT_ACK          13
 
 #define DEMON_INFO_MEM_ALLOC                 10
 #define DEMON_INFO_MEM_EXEC                  11
@@ -116,11 +95,6 @@
 
 #define DEMON_CHECKIN_OPTION_PIVOTS          1
 
-#define DEMON_COMMAND_JOB_LIST               1
-#define DEMON_COMMAND_JOB_SUSPEND            2
-#define DEMON_COMMAND_JOB_RESUME             3
-#define DEMON_COMMAND_JOB_KILL_REMOVE        4
-#define DEMON_COMMAND_JOB_DIED               5
 
 #define DEMON_COMMAND_TRANSFER_LIST          0
 #define DEMON_COMMAND_TRANSFER_STOP          1
@@ -186,9 +160,6 @@ VOID CommandUninstall(
     IN PPARSER DataArgs
 );
 
-VOID CommandJob(
-    IN PPARSER DataArgs
-);
 
 VOID CommandProc(
     IN PPARSER DataArgs
@@ -223,13 +194,7 @@ VOID CommandInlineExecute(
     IN PPARSER DataArgs
 );
 
-VOID CommandAssemblyInlineExecute(
-    IN PPARSER DataArgs
-);
 
-VOID CommandAssemblyListVersion(
-    IN PPARSER Parser
-);
 
 VOID CommandScreenshot(
     IN PPARSER Parser
@@ -247,15 +212,7 @@ VOID CommandToken(
     IN PPARSER Parser
 );
 
-VOID CommandPivot(
-    IN PPARSER Parser
-);
-
 VOID CommandTransfer(
-    IN PPARSER Parser
-);
-
-VOID CommandSocket(
     IN PPARSER Parser
 );
 

@@ -25,19 +25,13 @@ set( COMMON_SOURCE
         src/core/Command.c
         src/core/Transport.c
         src/core/TransportHttp.c
-        src/core/TransportSmb.c
         src/core/Parser.c
-        src/core/Pivot.c
         src/core/Jobs.c
         src/core/Download.c
-        src/core/Dotnet.c
-        src/core/Socket.c
         src/core/Kerberos.c
         src/core/Thread.c
         src/core/Memory.c
         src/core/Runtime.c
-        src/core/HwBpEngine.c
-        src/core/HwBpExceptions.c
         src/core/AmsiEtwBypass.c
         src/core/CoffeeLdr.c
         src/core/ObjectApi.c
@@ -105,7 +99,6 @@ add_compile_definitions( CONFIG_KEY_SIZE=16 )
 add_compile_definitions( SERVICE_NAME="DemonService" )
 
 add_compile_definitions( TRANSPORT_HTTP )
-add_compile_definitions( TRANSPORT_SMB )
 
 add_compile_definitions( AES256 )
 

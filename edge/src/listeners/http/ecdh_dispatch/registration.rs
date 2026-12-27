@@ -31,11 +31,9 @@ pub(crate) async fn process_ecdh_registration(
     let now = OffsetDateTime::now_utc();
     let external_ip_str = external_ip.to_string();
 
-    let (agent, legacy_ctr, seq_protected) =
-        parse_ecdh_agent_metadata(metadata, &external_ip_str, now).map_err(|e| {
-            ListenerManagerError::InvalidConfig {
-                message: format!("ECDH metadata parse failed: {e}"),
-            }
+    let (agent, seq_protected) = parse_ecdh_agent_metadata(metadata, &external_ip_str, now)
+        .map_err(|e| ListenerManagerError::InvalidConfig {
+            message: format!("ECDH metadata parse failed: {e}"),
         })?;
 
     let agent_id = agent.agent_id;
@@ -60,24 +58,19 @@ pub(crate) async fn process_ecdh_registration(
         ListenerManagerError::InvalidConfig { message: format!("ECDH session store failed: {e}") }
     })?;
 
-    // Register in registry + DB.  The ECDH agent has no AES key — use zeros
-    // (the session key is stored separately in ts_ecdh_sessions).
+    // Register in registry + DB.  The session key is stored separately in
+    // ts_ecdh_sessions.
     //
     // 同一 agent_id 可能再次注册：teamserver 重启后监听器被重建、旧 ECDH 会话
     // 被清理，或代理进程重启，都会触发全新的握手。此时注册表已从 SQLite 载入
     // 该 agent，直接 insert 会返回 DuplicateAgent，代理就会永久卡在
     // “注册失败 → 重建注册包 → 再试” 的循环里（实测每 2 秒一次，且被限流器
-    // 进一步拖慢）。沿用 legacy DEMON_INIT 的语义：更新已有记录并重置传输状态
-    //（CTR/序号），而不是拒绝。
-    match registry
-        .insert_full(agent.clone(), listener_name, 0, legacy_ctr, true, seq_protected)
-        .await
-    {
+    // 进一步拖慢）。这里更新已有记录并重置传输状态（序号），而不是拒绝。
+    match registry.insert_full(agent.clone(), listener_name, true, seq_protected).await {
         Ok(()) => {}
         Err(TeamserverError::DuplicateAgent { .. }) => {
-            if let Err(e) = registry
-                .reregister_full(agent.clone(), listener_name, legacy_ctr, seq_protected)
-                .await
+            if let Err(e) =
+                registry.reregister_full(agent.clone(), listener_name, seq_protected).await
             {
                 if let Err(cleanup_err) = database.ecdh().delete_session(&connection_id).await {
                     warn!(

@@ -14,17 +14,14 @@
 
 #include <core/Win32.h>
 #include <core/Token.h>
-#include <core/Pivot.h>
 #include <core/Spoof.h>
 #include <core/Jobs.h>
 #include <core/Package.h>
 #include <core/Download.h>
 #include <core/Transport.h>
-#include <core/Socket.h>
 #include <core/Kerberos.h>
 #include <core/Syscalls.h>
 #include <core/SysNative.h>
-#include <core/HwBpEngine.h>
 #include <core/CoffeeLdr.h>
 #include <core/Memory.h>
 
@@ -122,11 +119,6 @@ typedef struct
             /* ARC-06: per-connection JA3/JA3S TLS fingerprint randomization */
             BOOL  Ja3Randomize; /* TRUE = rotate TLS cipher/version set on each connection */
             DWORD Ja3ProtoSet;  /* active WINHTTP_FLAG_SECURE_PROTOCOL_* bitmask (set at runtime) */
-#endif
-
-#ifdef TRANSPORT_SMB
-            LPSTR   Name;   /* TODO: change type to BUFFER */
-            HANDLE  Handle;
 #endif
 
         } Transport;
@@ -596,7 +588,6 @@ typedef struct
 
     /* This is a global variable for dotnet inline-execute
      * holds our CLR instance, assembly and where to output. */
-    PDOTNET_ARGS Dotnet;
 
     /* Linked lists */
     struct {
@@ -606,14 +597,11 @@ typedef struct
         PTOKEN_LIST_DATA Token;
         BOOL             Impersonate;
     } Tokens;
-    PPIVOT_DATA          SmbPivots;
     PJOB_DATA            Jobs;
     PDOWNLOAD_DATA       Downloads;
     PMEM_FILE            MemFiles;
-    PSOCKET_DATA         Sockets;
     PCOFFEE              Coffees;
     PCOFFEE_KEY_VALUE    CoffeKeyValueStore;
-    PHWBP_ENGINE         HwBpEngine;
 
 } INSTANCE, *PINSTANCE;
 

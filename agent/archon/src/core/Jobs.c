@@ -130,11 +130,6 @@ VOID JobCheckList()
                         JobList->State = JOB_STATE_DEAD;
                         AnonPipesRead( ( ( PANONPIPE ) JobList->Data ), JobList->RequestID );
 
-                        // notify the TS that the process is dead, so that the RequestID can be closed
-                        PPACKAGE Package = PackageCreateWithRequestID( DEMON_COMMAND_JOB, JobList->RequestID );
-                        PackageAddInt32( Package, DEMON_COMMAND_JOB_DIED );
-                        PackageTransmit( Package );
-
                         // free resources
                         SysNtClose( JobList->Handle );
                         JobList->Handle = NULL;

@@ -55,7 +55,6 @@ pub(super) fn handle_net(payload: &[u8]) -> DispatchResult {
 #[cfg(test)]
 mod tests {
     use super::platform;
-    use super::types::*;
 
     #[cfg(windows)]
     use super::platform::wstr_to_string;

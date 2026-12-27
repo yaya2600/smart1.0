@@ -316,7 +316,7 @@ fn run_live(
             if let Some(texture) = converter.texture(slot) {
                 let timestamp = submitted_frames as i64 * frame_duration_100ns;
                 let submit_start = Instant::now();
-                let accepted = encoder.try_submit(texture, timestamp)?;
+                let accepted = encoder.try_submit(texture, 0, timestamp)?;
                 submit_time += submit_start.elapsed();
                 if accepted {
                     // 记录两次成功送帧之间的间隔，用来判断编码器吞吐。

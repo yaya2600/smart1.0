@@ -11,7 +11,6 @@ mod input_text;
 mod kerberos;
 mod network;
 mod persist;
-mod pivot;
 mod process;
 mod screenshot;
 mod state;
@@ -37,7 +36,7 @@ pub(crate) fn run_wayland_screenshot_helper() -> Option<i32> {
 #[cfg(test)]
 use self::types::{
     ActiveDownload, MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE, PAGE_EXECUTE_READ,
-    PAGE_EXECUTE_READWRITE, PAGE_READWRITE, PAGE_WRITECOPY, PivotConnection,
+    PAGE_EXECUTE_READWRITE, PAGE_READWRITE, PAGE_WRITECOPY,
 };
 #[cfg(test)]
 use encode::{encode_bytes, encode_harvest_entries};
@@ -116,9 +115,6 @@ pub(crate) async fn execute(
         DemonCommand::CommandNet => {
             network::execute_network(package.request_id, &package.payload, state)?;
         }
-        DemonCommand::CommandSocket => {
-            network::execute_socket(package.request_id, &package.payload, state).await?;
-        }
         DemonCommand::CommandMemFile => {
             network::execute_memfile(package.request_id, &package.payload, state)?;
         }
@@ -141,9 +137,6 @@ pub(crate) async fn execute(
         }
         DemonCommand::CommandConfig => {
             execute_config(package.request_id, &package.payload, state)?;
-        }
-        DemonCommand::CommandPivot => {
-            pivot::execute_pivot(package.request_id, &package.payload, state)?;
         }
         DemonCommand::CommandScreenshot => {
             screenshot::execute_screenshot(package.request_id, state).await?;
@@ -189,10 +182,7 @@ pub(crate) async fn execute(
         // Windows-only commands: return explicit not-supported errors.
         command @ (DemonCommand::CommandToken
         | DemonCommand::CommandInlineExecute
-        | DemonCommand::CommandJob
         | DemonCommand::CommandPsImport
-        | DemonCommand::CommandAssemblyInlineExecute
-        | DemonCommand::CommandAssemblyListVersions
         | DemonCommand::CommandProcPpidSpoof) => {
             state.queue_callback(PendingCallback::Error {
                 request_id: package.request_id,

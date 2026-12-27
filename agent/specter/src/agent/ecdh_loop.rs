@@ -158,54 +158,6 @@ impl SpecterAgent {
                     continue;
                 }
 
-                // CommandSocket requires async I/O — handle it directly rather
-                // than going through the synchronous dispatch() path.
-                if package.command_id == u32::from(DemonCommand::CommandSocket) {
-                    if let Err(e) =
-                        self.socket_state.handle_command(package.request_id, &package.payload).await
-                    {
-                        warn!(
-                            agent_id = format_args!("0x{:08X}", self.agent_id),
-                            error = %e,
-                            "socket command failed"
-                        );
-                    }
-                    continue;
-                }
-
-                // CommandPivot manages SMB pipe state — handle it directly so
-                // the PivotState can track connections and poll them later.
-                if package.command_id == u32::from(DemonCommand::CommandPivot) {
-                    match self.handle_pivot_command(&package.payload).await {
-                        Ok(Some(resp)) => {
-                            let rid = if resp.request_id != 0 {
-                                resp.request_id
-                            } else {
-                                package.request_id
-                            };
-                            if let Err(e) = self
-                                .ecdh_send_raw_callback(resp.command_id, rid, &resp.payload)
-                                .await
-                            {
-                                warn!(
-                                    agent_id = format_args!("0x{:08X}", self.agent_id),
-                                    error = %e,
-                                    "failed to send pivot response"
-                                );
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(e) => {
-                            warn!(
-                                agent_id = format_args!("0x{:08X}", self.agent_id),
-                                error = %e,
-                                "pivot command failed"
-                            );
-                        }
-                    }
-                    continue;
-                }
-
                 // 只有 BOF 内联执行需要把 KCP 句柄交给工作线程；仅在此时按需建链，
                 // 其它命令复用已有会话（没有就传 None），避免空闲 agent 凭空拉起 UDP。
                 #[cfg(windows)]
@@ -230,54 +182,6 @@ impl SpecterAgent {
                 );
                 if self.handle_ecdh_dispatch_result(package.request_id, result).await {
                     return Ok(());
-                }
-            }
-
-            // Poll active sockets, listeners, relays, and SOCKS clients.
-            if self.socket_state.has_active_connections()
-                && let Err(e) = self.socket_state.poll().await
-            {
-                warn!(
-                    agent_id = format_args!("0x{:08X}", self.agent_id),
-                    error = %e,
-                    "socket poll failed"
-                );
-            }
-            for resp in self.socket_state.drain_responses() {
-                let req_id = resp.request_id;
-                if let Err(e) =
-                    self.ecdh_send_raw_callback(resp.command_id, req_id, &resp.payload).await
-                {
-                    warn!(
-                        agent_id = format_args!("0x{:08X}", self.agent_id),
-                        command_id = resp.command_id,
-                        error = %e,
-                        "failed to send socket response"
-                    );
-                }
-            }
-
-            // Poll connected SMB pivots for child agent responses (mirrors Demon's PivotPush).
-            if self.pivot_state.has_active_pivots()
-                && let Err(e) = self.poll_pivots().await
-            {
-                warn!(
-                    agent_id = format_args!("0x{:08X}", self.agent_id),
-                    error = %e,
-                    "pivot poll failed"
-                );
-            }
-            for resp in self.pivot_state.drain_responses() {
-                let req_id = resp.request_id;
-                if let Err(e) =
-                    self.ecdh_send_raw_callback(resp.command_id, req_id, &resp.payload).await
-                {
-                    warn!(
-                        agent_id = format_args!("0x{:08X}", self.agent_id),
-                        command_id = resp.command_id,
-                        error = %e,
-                        "failed to send pivot response"
-                    );
                 }
             }
 
@@ -380,19 +284,7 @@ impl SpecterAgent {
                 }
             }
 
-            let tracked_dead = self.job_store.poll();
-            let job_cmd_id = u32::from(DemonCommand::CommandJob);
-            for (job_id, request_id) in &tracked_dead {
-                let mut payload = Vec::with_capacity(8);
-                payload.extend_from_slice(
-                    &u32::from(red_cell_common::demon::DemonJobCommand::Died).to_le_bytes(),
-                );
-                payload.extend_from_slice(&job_id.to_le_bytes());
-                if let Err(e) = self.ecdh_send_raw_callback(job_cmd_id, *request_id, &payload).await
-                {
-                    warn!(job_id, error = %e, "ecdh: failed to send job-died notification");
-                }
-            }
+            let _tracked_dead = self.job_store.poll();
             self.job_store.reap_dead();
         }
     }

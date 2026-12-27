@@ -14,35 +14,20 @@
 //! dispatched via `CommandGetJob` must come back in the response unchanged
 //! (plaintext inside the outer AES-GCM ECDH envelope), not AES-CTR encrypted.
 
-use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH, ConnectionId};
+use red_cell_common::AgentRecord;
+use red_cell_common::crypto::ConnectionId;
 use red_cell_common::demon::{DemonCommand, DemonMessage};
-use red_cell_common::{AgentEncryptionInfo, AgentRecord};
 use smartlink_core::dispatch::CommandDispatcher;
 use smartlink_core::{
     AgentRegistry, Database, EventBus, Job, SocketRelayManager, database::TeamserverError,
 };
-use zeroize::Zeroizing;
 
 fn sample_agent(agent_id: u32) -> AgentRecord {
-    let key: [u8; AGENT_KEY_LENGTH] = [
-        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF,
-        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E,
-        0x0F, 0x10,
-    ];
-    let iv: [u8; AGENT_IV_LENGTH] = [
-        0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE,
-        0xAF,
-    ];
     AgentRecord {
         agent_id,
         active: true,
         reason: String::new(),
         note: String::new(),
-        encryption: AgentEncryptionInfo {
-            aes_key: Zeroizing::new(key.to_vec()),
-            aes_iv: Zeroizing::new(iv.to_vec()),
-            monotonic_ctr: false,
-        },
         hostname: "phantom-host".to_owned(),
         username: "phantom-user".to_owned(),
         domain_name: "lab".to_owned(),
@@ -85,9 +70,7 @@ async fn load_restores_ecdh_transport_from_persisted_session()
             .insert_full(
                 sample_agent(agent_id),
                 "https-ecdh",
-                0,     // ctr_block_offset
-                false, // legacy_ctr
-                true,  // ecdh_transport: this is a Phantom/Specter agent
+                true,  // ecdh_transport
                 false, // seq_protected
             )
             .await?;
@@ -134,8 +117,6 @@ async fn queued_job_for_restored_ecdh_agent_dispatches_plaintext()
             .insert_full(
                 sample_agent(agent_id),
                 "https-ecdh",
-                0,
-                false,
                 true,  // ecdh_transport = true
                 false, // seq_protected
             )
@@ -206,76 +187,13 @@ async fn queued_job_for_restored_ecdh_agent_dispatches_plaintext()
 /// prevents the fix from accidentally flipping the default for agents that
 /// have no persisted ECDH session.
 #[tokio::test]
-async fn queued_job_for_non_ecdh_agent_is_still_encrypted_after_reload()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = Database::connect_in_memory().await?;
-    let agent_id: u32 = 0x1EEA_0003;
-    let job_payload: Vec<u8> = b"plaintext-job-for-demon-agent".to_vec();
-    let command_id = u32::from(DemonCommand::CommandProcList);
-
-    {
-        let registry = AgentRegistry::new(database.clone());
-        registry.insert(sample_agent(agent_id)).await?;
-    }
-
-    let reloaded = AgentRegistry::load(database.clone()).await?;
-    assert!(
-        !reloaded.is_ecdh_transport(agent_id).await,
-        "agent with no persisted ECDH session must be reloaded as ecdh_transport = false"
-    );
-
-    // Enqueue after reload — the in-memory job queue is not persisted across
-    // the simulated restart.
-    reloaded
-        .enqueue_job(
-            agent_id,
-            Job {
-                command: command_id,
-                request_id: 1,
-                payload: job_payload.clone(),
-                command_line: String::new(),
-                task_id: "t1".to_owned(),
-                created_at: "2026-04-23T00:00:02Z".to_owned(),
-                operator: "op1".to_owned(),
-            },
-        )
-        .await?;
-
-    let events = EventBus::new(8);
-    let sockets = SocketRelayManager::new(reloaded.clone(), events.clone());
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(reloaded.clone(), events, database, sockets);
-
-    let response_bytes = dispatcher
-        .dispatch(agent_id, u32::from(DemonCommand::CommandGetJob), 0, &[])
-        .await?
-        .ok_or("CommandGetJob should return a response for a queued job")?;
-
-    let message = DemonMessage::from_bytes(&response_bytes)?;
-    assert_eq!(message.packages.len(), 1);
-    let package = &message.packages[0];
-    assert_ne!(
-        package.payload, job_payload,
-        "non-ECDH agents must still have their job payloads AES-CTR encrypted by \
-         handle_get_job; a plaintext match here would mean the fix accidentally \
-         flipped the default for all agents"
-    );
-    Ok(())
-}
-
-/// Unknown agent id must return `false` rather than panicking or defaulting to `true`,
-/// so `handle_get_job` falls through to the legacy AES-CTR path and the queue layer
-/// (not this transport probe) is what surfaces `AgentNotFound` to the caller.
-#[tokio::test]
 async fn is_ecdh_transport_returns_false_for_unknown_agent()
 -> Result<(), Box<dyn std::error::Error>> {
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database);
     assert!(
         !registry.is_ecdh_transport(0xDEAD_BEEF).await,
-        "is_ecdh_transport must return false for an unknown agent id rather than panic \
-         or return true, so that handle_get_job falls through to the default AES-CTR path \
-         and the caller sees a clean AgentNotFound from dequeue_jobs"
+        "is_ecdh_transport must return false for an unknown agent id rather than panic"
     );
     Ok(())
 }

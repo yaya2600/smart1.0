@@ -5,11 +5,11 @@ use super::flatten_chunks;
 
 use red_cell_common::demon::{DemonCommand, DemonInjectError, DemonInjectWay, DemonPackage};
 
+use super::super::dispatch;
 use super::super::inject::{
     handle_inject_dll, handle_inject_shellcode, handle_proc_ppid_spoof, handle_spawn_dll,
     inject_status_response,
 };
-use super::super::{DispatchResult, dispatch};
 use crate::config::SpecterConfig;
 use crate::download::DownloadTracker;
 use crate::job::JobStore;

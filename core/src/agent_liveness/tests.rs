@@ -1,10 +1,8 @@
 use std::time::Duration;
 
-use red_cell_common::AgentEncryptionInfo;
 use red_cell_common::app_event::AppEvent;
 use red_cell_common::config::Profile;
 use tokio::time::timeout;
-use zeroize::Zeroizing;
 
 use super::config::AgentLivenessConfig;
 use super::monitor::{AgentLivenessMonitor, spawn_agent_liveness_monitor};
@@ -20,11 +18,6 @@ fn sample_agent(agent_id: u32) -> red_cell_common::AgentRecord {
         active: true,
         reason: String::new(),
         note: String::new(),
-        encryption: AgentEncryptionInfo {
-            aes_key: Zeroizing::new(vec![0u8; 32]),
-            aes_iv: Zeroizing::new(vec![0u8; 16]),
-            monotonic_ctr: false,
-        },
         hostname: "wkstn-01".to_owned(),
         username: "operator".to_owned(),
         domain_name: "LAB".to_owned(),
@@ -134,9 +127,6 @@ async fn spawn_agent_liveness_monitor_marks_stale_agents_dead_and_emits_side_eff
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let agent = sample_agent(0xC0DE_CAFE);
     registry.insert(agent.clone()).await?;
-    sockets.add_socks_server(agent.agent_id, "0").await.map_err(|error| {
-        TeamserverError::InvalidPersistedValue { field: "socket_relay", message: error.to_string() }
-    })?;
     let mut receiver = events.subscribe();
 
     let monitor =
@@ -171,7 +161,6 @@ async fn spawn_agent_liveness_monitor_marks_stale_agents_dead_and_emits_side_eff
         .ok_or(TeamserverError::AgentNotFound { agent_id: agent.agent_id })?;
     assert!(!stored.active);
     assert_eq!(stored.reason, "agent timed out after 15 seconds without callback");
-    assert_eq!(sockets.list_socks_servers(agent.agent_id).await, "No active SOCKS5 servers");
 
     shutdown_monitor(monitor).await;
     Ok(())
@@ -206,9 +195,6 @@ async fn sweep_marks_stale_agents_dead_broadcasts_and_cleans_relay_state()
     let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let agent = sample_agent(0xDEAD_BEEF);
     registry.insert(agent.clone()).await?;
-    sockets.add_socks_server(agent.agent_id, "0").await.map_err(|error| {
-        TeamserverError::InvalidPersistedValue { field: "socket_relay", message: error.to_string() }
-    })?;
     let mut receiver = events.subscribe();
 
     let dead = sweep_dead_agents_at(
@@ -227,7 +213,6 @@ async fn sweep_marks_stale_agents_dead_broadcasts_and_cleans_relay_state()
         .ok_or(TeamserverError::AgentNotFound { agent_id: agent.agent_id })?;
     assert!(!stored.active);
     assert_eq!(stored.reason, "agent timed out after 15 seconds without callback");
-    assert_eq!(sockets.list_socks_servers(agent.agent_id).await, "No active SOCKS5 servers");
 
     let event = receiver.recv().await.ok_or(TeamserverError::InvalidPersistedValue {
         field: "operator_event",

@@ -1,93 +1,20 @@
-mod decode;
-mod handle;
-mod parse;
+use super::super::CommandDispatchError;
+use super::decode_working_hours;
+use crate::{AgentRegistry, Database, EventBus};
 
-use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH};
-use zeroize::Zeroizing;
-
-/// Generate a non-degenerate test key from a seed byte.
-fn test_key(seed: u8) -> [u8; AGENT_KEY_LENGTH] {
-    core::array::from_fn(|i| seed.wrapping_add(i as u8))
+#[test]
+fn decode_working_hours_zero_and_bitmask() {
+    assert_eq!(decode_working_hours(0), None);
+    assert_eq!(decode_working_hours(0x00FF_00FF), Some(0x00FF_00FF));
+    assert_eq!(decode_working_hours(u32::MAX), Some(-1));
 }
 
-/// Generate a non-degenerate test IV from a seed byte.
-fn test_iv(seed: u8) -> [u8; AGENT_IV_LENGTH] {
-    core::array::from_fn(|i| seed.wrapping_add(i as u8))
-}
-
-// -- helpers for building checkin payloads --
-
-fn push_u32(buf: &mut Vec<u8>, value: u32) {
-    buf.extend_from_slice(&value.to_le_bytes());
-}
-
-fn push_u64(buf: &mut Vec<u8>, value: u64) {
-    buf.extend_from_slice(&value.to_le_bytes());
-}
-
-fn push_bytes(buf: &mut Vec<u8>, value: &[u8]) {
-    push_u32(buf, u32::try_from(value.len()).expect("test data fits in u32"));
-    buf.extend_from_slice(value);
-}
-
-fn push_checkin_string(buf: &mut Vec<u8>, value: &str) {
-    push_bytes(buf, value.as_bytes());
-}
-
-fn push_checkin_utf16(buf: &mut Vec<u8>, value: &str) {
-    let mut encoded: Vec<u8> = value.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    encoded.extend_from_slice(&[0, 0]);
-    push_bytes(buf, &encoded);
-}
-
-fn make_checkin_payload(
-    agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
-) -> Vec<u8> {
-    let mut buf = Vec::new();
-    buf.extend_from_slice(&key);
-    buf.extend_from_slice(&iv);
-    push_u32(&mut buf, agent_id);
-    push_checkin_string(&mut buf, "wkstn-02");
-    push_checkin_string(&mut buf, "svc-op");
-    push_checkin_string(&mut buf, "research");
-    push_checkin_string(&mut buf, "10.10.10.50");
-    push_checkin_utf16(&mut buf, "C:\\Windows\\System32\\cmd.exe");
-    push_u32(&mut buf, 4040); // pid
-    push_u32(&mut buf, 5050); // tid
-    push_u32(&mut buf, 3030); // ppid
-    push_u32(&mut buf, 1); // arch
-    push_u32(&mut buf, 0); // elevated
-    push_u64(&mut buf, 0x401000); // base_address
-    push_u32(&mut buf, 10); // os_major
-    push_u32(&mut buf, 0); // os_minor
-    push_u32(&mut buf, 1); // os_product_type
-    push_u32(&mut buf, 0); // os_service_pack
-    push_u32(&mut buf, 22_621); // os_build
-    push_u32(&mut buf, 9); // os_arch
-    push_u32(&mut buf, 45); // sleep_delay
-    push_u32(&mut buf, 5); // sleep_jitter
-    push_u64(&mut buf, 1_725_000_000); // kill_date
-    push_u32(&mut buf, 0x00FF_00FF); // working_hours
-    buf
-}
-
-fn sample_agent(
-    agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
-) -> red_cell_common::AgentRecord {
+fn sample_agent(agent_id: u32) -> red_cell_common::AgentRecord {
     red_cell_common::AgentRecord {
         agent_id,
         active: true,
         reason: String::new(),
         note: String::new(),
-        encryption: red_cell_common::AgentEncryptionInfo {
-            aes_key: Zeroizing::new(key.to_vec()),
-            aes_iv: Zeroizing::new(iv.to_vec()),
-            monotonic_ctr: false,
-        },
         hostname: "wkstn-01".to_owned(),
         username: "operator".to_owned(),
         domain_name: "lab".to_owned(),
@@ -112,4 +39,45 @@ fn sample_agent(
         last_call_in: "2026-03-09T20:00:00Z".to_owned(),
         archon_magic: None,
     }
+}
+
+#[tokio::test]
+async fn empty_checkin_updates_last_call_in_and_broadcasts() {
+    let database = Database::connect_in_memory().await.expect("db");
+    let registry = AgentRegistry::new(database.clone());
+    let events = EventBus::new(8);
+    let agent_id = 0xDEAD_0001;
+    let original = sample_agent(agent_id);
+    registry.insert(original.clone()).await.expect("insert");
+    let mut rx = events.subscribe();
+
+    super::handle_checkin(&registry, &events, &database, agent_id, &[])
+        .await
+        .expect("empty checkin");
+
+    let updated = registry.get(agent_id).await.expect("agent exists");
+    assert_eq!(updated.hostname, original.hostname);
+    assert_ne!(updated.last_call_in, original.last_call_in);
+    let event = tokio::time::timeout(std::time::Duration::from_millis(50), rx.recv())
+        .await
+        .expect("checkin must broadcast an alive update");
+    assert!(event.is_some());
+}
+
+#[tokio::test]
+async fn malformed_checkin_is_rejected_without_mutation() {
+    let database = Database::connect_in_memory().await.expect("db");
+    let registry = AgentRegistry::new(database.clone());
+    let events = EventBus::new(8);
+    let agent_id = 0xDEAD_0002;
+    let original = sample_agent(agent_id);
+    registry.insert(original.clone()).await.expect("insert");
+
+    let err = super::handle_checkin(&registry, &events, &database, agent_id, &[0x42; 10])
+        .await
+        .expect_err("truncated metadata must be rejected");
+    assert!(matches!(err, CommandDispatchError::InvalidCallbackPayload { .. }));
+    let unchanged = registry.get(agent_id).await.expect("agent exists");
+    assert_eq!(unchanged.last_call_in, original.last_call_in);
+    assert_eq!(unchanged.hostname, original.hostname);
 }

@@ -7,10 +7,8 @@
 use super::*;
 use crate::beacon_api::{
     beacon_cleanup_process, beacon_data_extract, beacon_data_int, beacon_data_length,
-    beacon_data_parse, beacon_data_short, beacon_get_spawn_to, beacon_inject_process,
-    beacon_inject_temporary_process, beacon_is_admin, beacon_output, beacon_revert_token,
-    beacon_spawn_temporary_process, beacon_use_token, bof_beacon_printf, resolve_beacon_api,
-    sl_job_stop_requested, to_wide_char,
+    beacon_data_parse, beacon_data_short, beacon_get_spawn_to, beacon_output, bof_beacon_printf,
+    resolve_beacon_api, sl_job_stop_requested, to_wide_char,
 };
 use crate::bof_context::{BOF_CONTEXT_TLS, BOF_OUTPUT_TLS};
 

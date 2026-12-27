@@ -343,31 +343,6 @@ fn dispatch_routes_command_get_job_returns_ignore() {
     assert!(matches!(result, DispatchResult::Ignore), "CommandGetJob from server must be ignored");
 }
 
-// ── CommandPivot is handled outside dispatch() ─────────────────────────────
-
-#[test]
-fn dispatch_command_pivot_returns_ignore() {
-    // CommandPivot is intercepted by the agent run-loop (agent.rs) before
-    // dispatch() is called and routed to PivotState::handle_command().
-    // If it somehow reaches dispatch(), it should be safely ignored.
-    let mut config = SpecterConfig::default();
-    let package = DemonPackage::new(DemonCommand::CommandPivot, 42, vec![]);
-    let result = dispatch(
-        &package,
-        &mut config,
-        &mut TokenVault::new(),
-        &mut DownloadTracker::new(),
-        &mut HashMap::new(),
-        &mut JobStore::new(),
-        &mut Vec::new(),
-        &crate::coffeeldr::new_bof_output_queue(),
-    );
-    assert!(
-        matches!(result, DispatchResult::Ignore),
-        "CommandPivot must be Ignore in dispatch — it is handled in agent.rs"
-    );
-}
-
 // ── unimplemented command error response ─────────────────────────────────
 
 #[test]

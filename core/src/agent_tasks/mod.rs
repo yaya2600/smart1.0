@@ -17,7 +17,6 @@ pub use bof::build_bof_jobs;
 pub use command_enc::{
     build_jobs, filesystem_subcommand, flat_info_string, flat_info_string_from_extra,
     is_exit_command, is_teamserver_note_command, note_from_task, parse_agent_id, required_string,
-    socket_command,
 };
 pub use upload::{
     build_memfile_chunk_job, build_upload_final_job, build_upload_jobs, upload_content,
@@ -109,7 +108,4 @@ pub enum AgentCommandError {
     /// 下层注册表/数据库错误。
     #[error(transparent)]
     Teamserver(#[from] crate::TeamserverError),
-    /// Socket 中继错误。
-    #[error(transparent)]
-    SocketRelay(#[from] crate::sockets::SocketRelayError),
 }

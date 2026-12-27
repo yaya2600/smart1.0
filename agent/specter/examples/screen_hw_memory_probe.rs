@@ -91,7 +91,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(texture) = converter.texture(slot) else { continue };
 
         let readback_start = Instant::now();
-        let buffer = software.copy_texture_to_memory_buffer(texture)?;
+        let buffer = software.copy_texture_to_memory_buffer(texture, 0)?;
         readback_time += readback_start.elapsed();
 
         let timestamp = submitted as i64 * frame_duration_100ns;

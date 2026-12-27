@@ -38,7 +38,7 @@ async fn reregister_clears_ring() -> Result<(), TeamserverError> {
     registry.record_packet_ring_exchange(agent.agent_id, b"a", b"b", None).await;
     assert_eq!(registry.packet_ring_snapshot(agent.agent_id, 5).await.len(), 2);
 
-    registry.reregister_full(agent.clone(), "http", true, false).await?;
+    registry.reregister_full(agent.clone(), "http", false).await?;
 
     assert!(registry.packet_ring_snapshot(agent.agent_id, 5).await.is_empty());
 

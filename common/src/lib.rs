@@ -7,8 +7,6 @@ pub mod callback_seq;
 pub mod clipboard;
 #[cfg(feature = "config")]
 pub mod config;
-#[cfg(feature = "corpus")]
-pub mod corpus;
 pub mod crypto;
 pub mod demon;
 #[cfg(feature = "domain")]
@@ -32,9 +30,9 @@ pub mod wire;
 // 避免把 HCL 配置解析、证书签发（aws-lc）等只在 teamserver 用到的代码链进载荷。
 #[cfg(feature = "domain")]
 pub use domain::{
-    AgentEncryptionInfo, AgentRecord, HttpListenerConfig, HttpListenerProxyConfig,
-    HttpListenerResponseConfig, ListenerConfig, ListenerProtocol, ListenerTlsConfig, OperatorInfo,
-    parse_kill_date_to_epoch, validate_kill_date,
+    AgentRecord, HttpListenerConfig, HttpListenerProxyConfig, HttpListenerResponseConfig,
+    ListenerConfig, ListenerProtocol, ListenerTlsConfig, OperatorInfo, parse_kill_date_to_epoch,
+    validate_kill_date,
 };
 pub use error::CommonError;
 
@@ -103,11 +101,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_encryption_info_accessible() {
-        fn _assert_type(_: &AgentEncryptionInfo) {}
-    }
-
-    #[test]
     fn operator_info_accessible() {
         fn _assert_type(_: &OperatorInfo) {}
     }
@@ -127,7 +120,6 @@ mod tests {
         assert_sized::<HttpListenerProxyConfig>();
         assert_sized::<HttpListenerResponseConfig>();
         assert_sized::<AgentRecord>();
-        assert_sized::<AgentEncryptionInfo>();
         assert_sized::<OperatorInfo>();
         assert_sized::<CommonError>();
     }

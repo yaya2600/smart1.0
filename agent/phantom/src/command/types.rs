@@ -1,10 +1,6 @@
 //! Shared Phantom command types and wire constants.
 
 use std::collections::HashMap;
-use std::net::{TcpListener, TcpStream};
-use std::os::unix::net::UnixStream;
-
-use red_cell_common::demon::DemonSocketType;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PendingCallback {
@@ -15,7 +11,6 @@ pub(crate) enum PendingCallback {
     Structured { command_id: u32, request_id: u32, payload: Vec<u8> },
     MemFileAck { request_id: u32, mem_file_id: u32, success: bool },
     FsUpload { request_id: u32, file_size: u32, path: String },
-    Socket { request_id: u32, payload: Vec<u8> },
     FileOpen { request_id: u32, file_id: u32, file_size: u64, file_path: String },
     FileChunk { request_id: u32, file_id: u32, data: Vec<u8> },
     FileClose { request_id: u32, file_id: u32 },
@@ -24,15 +19,8 @@ pub(crate) enum PendingCallback {
 #[derive(Debug, Default)]
 pub(crate) struct PhantomState {
     pub(crate) mem_files: HashMap<u32, MemFile>,
-    pub(crate) reverse_port_forwards: HashMap<u32, ReversePortForward>,
-    pub(crate) socks_proxies: HashMap<u32, SocksProxy>,
-    pub(crate) sockets: HashMap<u32, ManagedSocket>,
-    pub(crate) local_relays: HashMap<u32, LocalRelayConnection>,
-    pub(crate) socks_clients: HashMap<u32, SocksClient>,
     pub(crate) downloads: Vec<ActiveDownload>,
     pub(crate) pending_callbacks: Vec<PendingCallback>,
-    /// Active SMB pivot connections keyed by child agent DemonID.
-    pub(crate) smb_pivots: HashMap<u32, PivotConnection>,
     /// Kill date set dynamically by the teamserver via `CommandKillDate` or `CommandConfig`.
     pub(crate) kill_date: Option<i64>,
     /// Working-hours bitmask set dynamically by the teamserver via `CommandConfig`.
@@ -43,15 +31,6 @@ pub(crate) struct PhantomState {
     /// the agent, it lingers as `<defunct>` until we call `waitpid`. These PIDs are
     /// reaped non-blocking on each check-in via `reap_injected_pids`.
     pub(crate) injected_pids: Vec<u32>,
-}
-
-/// An active pivot connection to a child agent via a Unix domain socket.
-#[derive(Debug)]
-pub(crate) struct PivotConnection {
-    /// The Unix domain socket path used for this pivot.
-    pub(crate) pipe_name: String,
-    /// Non-blocking Unix domain socket connected to the child agent.
-    pub(crate) stream: UnixStream,
 }
 
 /// 暂存载荷超过该大小就走磁盘后端，不再留在内存里。
@@ -99,60 +78,6 @@ pub(crate) enum MemFileBacking {
     },
 }
 
-#[derive(Debug)]
-pub(crate) struct ReversePortForward {
-    pub(crate) listener: TcpListener,
-    pub(crate) mode: ReversePortForwardMode,
-    pub(crate) bind_addr: u32,
-    pub(crate) bind_port: u32,
-    pub(crate) forward_addr: u32,
-    pub(crate) forward_port: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReversePortForwardMode {
-    Teamserver,
-    Local,
-}
-
-#[derive(Debug)]
-pub(crate) struct SocksProxy {
-    pub(crate) listener: TcpListener,
-    pub(crate) bind_addr: u32,
-    pub(crate) bind_port: u32,
-}
-
-#[derive(Debug)]
-pub(crate) struct ManagedSocket {
-    pub(crate) stream: TcpStream,
-    pub(crate) socket_type: DemonSocketType,
-    pub(crate) bind_addr: u32,
-    pub(crate) bind_port: u32,
-    pub(crate) forward_addr: u32,
-    pub(crate) forward_port: u32,
-}
-
-#[derive(Debug)]
-pub(crate) struct LocalRelayConnection {
-    pub(crate) left: TcpStream,
-    pub(crate) right: TcpStream,
-    pub(crate) parent_id: u32,
-}
-
-#[derive(Debug)]
-pub(crate) struct SocksClient {
-    pub(crate) stream: TcpStream,
-    pub(crate) server_id: u32,
-    pub(crate) state: SocksClientState,
-}
-
-#[derive(Debug)]
-pub(crate) enum SocksClientState {
-    Greeting { buffer: Vec<u8> },
-    Request { buffer: Vec<u8> },
-    Relay { target: TcpStream },
-}
-
 /// Default chunk size for file downloads (512 KiB).
 pub(crate) const DOWNLOAD_CHUNK_SIZE: usize = 512 * 1024;
 
@@ -173,20 +98,6 @@ pub(crate) struct ActiveDownload {
     pub(crate) total_size: u64,
     pub(crate) read_size: u64,
     pub(crate) state: DownloadTransferState,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SocksConnectRequest {
-    pub(crate) atyp: u8,
-    pub(crate) address: Vec<u8>,
-    pub(crate) port: u16,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SocksRequestError {
-    GeneralFailure,
-    CommandNotSupported,
-    AddressTypeNotSupported,
 }
 
 #[derive(Debug)]
@@ -272,16 +183,3 @@ pub(crate) const MEM_COMMIT: u32 = 0x1000;
 pub(crate) const MEM_PRIVATE: u32 = 0x20_000;
 pub(crate) const MEM_MAPPED: u32 = 0x40_000;
 pub(crate) const MEM_IMAGE: u32 = 0x100_0000;
-pub(crate) const SOCKS_VERSION: u8 = 5;
-pub(crate) const SOCKS_METHOD_NO_AUTH: u8 = 0;
-pub(crate) const SOCKS_METHOD_NOT_ACCEPTABLE: u8 = 0xFF;
-pub(crate) const SOCKS_COMMAND_CONNECT: u8 = 1;
-pub(crate) const SOCKS_REPLY_SUCCEEDED: u8 = 0;
-pub(crate) const SOCKS_REPLY_GENERAL_FAILURE: u8 = 1;
-pub(crate) const SOCKS_REPLY_COMMAND_NOT_SUPPORTED: u8 = 7;
-pub(crate) const SOCKS_REPLY_ADDRESS_TYPE_NOT_SUPPORTED: u8 = 8;
-
-/// Maximum number of framed messages to read per pivot per poll cycle.
-pub(crate) const MAX_PIVOT_READS_PER_POLL: usize = 30;
-/// Maximum allowed pivot frame size (matches teamserver `MAX_AGENT_MESSAGE_LEN`).
-pub(crate) const PIVOT_MAX_FRAME_SIZE: usize = 100 * 1024 * 1024;

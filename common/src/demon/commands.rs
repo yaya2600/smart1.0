@@ -68,7 +68,6 @@ protocol_enum! {
         CommandProcList = 12,
         CommandFs = 15,
         CommandInlineExecute = 20,
-        CommandJob = 21,
         CommandInjectDll = 22,
         CommandInjectShellcode = 24,
         CommandSpawnDll = 26,
@@ -84,14 +83,10 @@ protocol_enum! {
         CommandCheckin = 100,
         CommandProc = 0x1010,
         CommandPsImport = 0x1011,
-        CommandAssemblyInlineExecute = 0x2001,
-        CommandAssemblyListVersions = 0x2003,
         CommandNet = 2100,
         CommandConfig = 2500,
         CommandScreenshot = 2510,
-        CommandPivot = 2520,
         CommandTransfer = 2530,
-        CommandSocket = 2540,
         CommandKerberos = 2550,
         CommandMemFile = 2560,
         CommandPackageDropped = 2570,
@@ -176,35 +171,12 @@ protocol_enum! {
 }
 
 protocol_enum! {
-    /// Pivot subcommands for SMB pivots.
-    pub enum DemonPivotCommand {
-        List = 1,
-        SmbConnect = 10,
-        SmbDisconnect = 11,
-        SmbCommand = 12,
-        /// Native Wire v3 SMB 握手完成：父代理把注册响应写回子代理管道。
-        SmbConnectAck = 13,
-    }
-}
-
-protocol_enum! {
     /// Informational event identifiers emitted by the Demon implant.
     pub enum DemonInfoClass {
         MemAlloc = 10,
         MemExec = 11,
         MemProtect = 12,
         ProcCreate = 21,
-    }
-}
-
-protocol_enum! {
-    /// Job management subcommands for `COMMAND_JOB`.
-    pub enum DemonJobCommand {
-        List = 1,
-        Suspend = 2,
-        Resume = 3,
-        KillRemove = 4,
-        Died = 5,
     }
 }
 
@@ -258,42 +230,6 @@ protocol_enum! {
         Move = 8,
         GetPwd = 9,
         Cat = 10,
-    }
-}
-
-protocol_enum! {
-    /// Socket subcommands for `COMMAND_SOCKET`.
-    pub enum DemonSocketCommand {
-        ReversePortForwardAdd = 0x00,
-        ReversePortForwardAddLocal = 0x01,
-        ReversePortForwardList = 0x02,
-        ReversePortForwardClear = 0x03,
-        ReversePortForwardRemove = 0x04,
-        SocksProxyAdd = 0x05,
-        SocksProxyList = 0x06,
-        SocksProxyRemove = 0x07,
-        SocksProxyClear = 0x08,
-        Open = 0x10,
-        Read = 0x11,
-        Write = 0x12,
-        Close = 0x13,
-        Connect = 0x14,
-    }
-}
-
-protocol_enum! {
-    /// Socket type identifiers used by reverse tunnel tasks.
-    pub enum DemonSocketType {
-        ReversePortForward = 0x1,
-        ReverseProxy = 0x2,
-        Client = 0x3,
-    }
-}
-
-protocol_enum! {
-    /// Socket error identifiers.
-    pub enum DemonSocketError {
-        AlreadyBound = 0x1,
     }
 }
 
@@ -415,7 +351,6 @@ mod tests {
             DemonCommand::CommandProcList,
             DemonCommand::CommandFs,
             DemonCommand::CommandInlineExecute,
-            DemonCommand::CommandJob,
             DemonCommand::CommandInjectDll,
             DemonCommand::CommandInjectShellcode,
             DemonCommand::CommandSpawnDll,
@@ -431,14 +366,10 @@ mod tests {
             DemonCommand::CommandCheckin,
             DemonCommand::CommandProc,
             DemonCommand::CommandPsImport,
-            DemonCommand::CommandAssemblyInlineExecute,
-            DemonCommand::CommandAssemblyListVersions,
             DemonCommand::CommandNet,
             DemonCommand::CommandConfig,
             DemonCommand::CommandScreenshot,
-            DemonCommand::CommandPivot,
             DemonCommand::CommandTransfer,
-            DemonCommand::CommandSocket,
             DemonCommand::CommandKerberos,
             DemonCommand::CommandMemFile,
             DemonCommand::CommandPackageDropped,

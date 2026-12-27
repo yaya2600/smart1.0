@@ -504,14 +504,9 @@ pub fn dispatch_with_transport(
             bof_output_queue,
             transport.clone(),
         ),
-        DemonCommand::CommandJob => assembly::handle_job(&package.payload, job_store),
         DemonCommand::CommandPsImport => {
             assembly::handle_ps_import(&package.payload, ps_scripts, mem_files)
         }
-        DemonCommand::CommandAssemblyInlineExecute => {
-            assembly::handle_assembly_inline_execute(&package.payload, config, mem_files)
-        }
-        DemonCommand::CommandAssemblyListVersions => assembly::handle_assembly_list_versions(),
         DemonCommand::CommandHarvest => {
             harvest::handle_harvest(&package.payload, package.request_id)
         }
@@ -529,10 +524,6 @@ pub fn dispatch_with_transport(
         DemonCommand::CommandPersist => persist::handle_persist(&package.payload),
         DemonCommand::CommandUninstall => uninstall::handle_uninstall(&package.payload),
         DemonCommand::CommandExit => DispatchResult::Exit,
-        // CommandPivot is intercepted by the agent run-loop (agent.rs) *before*
-        // dispatch() is called, so it is routed to PivotState::handle_command()
-        // directly.  If it somehow reaches dispatch(), treat it as a no-op.
-        DemonCommand::CommandPivot => DispatchResult::Ignore,
         // These are agent-to-server callbacks; ignore if received from server.
         DemonCommand::CommandOutput | DemonCommand::BeaconOutput => DispatchResult::Ignore,
         _ => {

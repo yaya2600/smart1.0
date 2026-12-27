@@ -88,9 +88,8 @@ pub async fn query_ordered(
 
 #[cfg(test)]
 mod tests {
-    use red_cell_common::{AgentEncryptionInfo, AgentRecord};
+    use red_cell_common::AgentRecord;
     use serde_json::json;
-    use zeroize::Zeroizing;
 
     use crate::Database;
 
@@ -104,11 +103,6 @@ mod tests {
             active: true,
             reason: String::new(),
             note: String::new(),
-            encryption: AgentEncryptionInfo {
-                aes_key: Zeroizing::new(b"k".to_vec()),
-                aes_iv: Zeroizing::new(b"i".to_vec()),
-                monotonic_ctr: false,
-            },
             hostname: String::new(),
             username: String::new(),
             domain_name: String::new(),

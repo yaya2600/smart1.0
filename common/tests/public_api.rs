@@ -1,5 +1,5 @@
 use red_cell_common::{
-    AgentEncryptionInfo, AgentRecord, CommonError, HttpListenerConfig, HttpListenerProxyConfig,
+    AgentRecord, CommonError, HttpListenerConfig, HttpListenerProxyConfig,
     HttpListenerResponseConfig, ListenerConfig, ListenerProtocol, ListenerTlsConfig, OperatorInfo,
 };
 use serde_json::json;
@@ -110,10 +110,6 @@ fn crate_root_exports_deserialize_agent_record_and_operator_info()
         "Active": true,
         "Reason": "checkin",
         "Note": "external-api-smoke",
-        "Encryption": {
-            "AESKey": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqo=",
-            "AESIv": "u7u7u7u7u7u7u7u7u7u7uw=="
-        },
         "Hostname": "wkstn-1",
         "Username": "operator",
         "DomainName": "LAB",
@@ -146,27 +142,9 @@ fn crate_root_exports_deserialize_agent_record_and_operator_info()
     }))?;
 
     assert_eq!(record.name_id(), "ABCD1234");
-    assert_eq!(*record.encryption.aes_key, vec![0xAA; 32]);
-    assert_eq!(*record.encryption.aes_iv, vec![0xBB; 16]);
     assert_eq!(operator.username, "michel");
     assert_eq!(operator.role.as_deref(), Some("admin"));
     assert!(operator.online);
-
-    Ok(())
-}
-
-#[test]
-fn crate_root_exports_round_trip_agent_encryption_info() -> Result<(), Box<dyn std::error::Error>> {
-    let original = AgentEncryptionInfo {
-        aes_key: Zeroizing::new(vec![0x11; 32]),
-        aes_iv: Zeroizing::new(vec![0x22; 16]),
-        monotonic_ctr: false,
-    };
-
-    let encoded = serde_json::to_value(&original)?;
-    let decoded: AgentEncryptionInfo = serde_json::from_value(encoded)?;
-
-    assert_eq!(decoded, original);
 
     Ok(())
 }

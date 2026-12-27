@@ -1,8 +1,6 @@
 //! Shared test helpers, builders, and fixtures for dispatch tests.
 
-use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH};
-use red_cell_common::demon::{DemonCallback, DemonFilesystemCommand, DemonPivotCommand};
-use zeroize::Zeroizing;
+use red_cell_common::demon::{DemonCallback, DemonFilesystemCommand};
 
 use crate::{AgentRegistry, Database};
 
@@ -48,27 +46,17 @@ pub(super) fn add_utf16(buf: &mut Vec<u8>, value: &str) {
     add_bytes(buf, &encoded);
 }
 
-pub(super) fn add_checkin_string(buf: &mut Vec<u8>, value: &str) {
-    add_bytes(buf, value.as_bytes());
-}
-
-pub(super) fn add_checkin_utf16(buf: &mut Vec<u8>, value: &str) {
-    let mut encoded: Vec<u8> = value.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    encoded.extend_from_slice(&[0, 0]);
-    add_bytes(buf, &encoded);
-}
-
 // ---------------------------------------------------------------------------
 // Key / IV generators
 // ---------------------------------------------------------------------------
 
 /// Generate a non-degenerate test key from a seed byte.
-pub(super) fn test_key(seed: u8) -> [u8; AGENT_KEY_LENGTH] {
+pub(super) fn test_key(seed: u8) -> [u8; 32] {
     core::array::from_fn(|i| seed.wrapping_add(i as u8))
 }
 
 /// Generate a non-degenerate test IV from a seed byte.
-pub(super) fn test_iv(seed: u8) -> [u8; AGENT_IV_LENGTH] {
+pub(super) fn test_iv(seed: u8) -> [u8; 16] {
     core::array::from_fn(|i| seed.wrapping_add(i as u8))
 }
 
@@ -78,20 +66,14 @@ pub(super) fn test_iv(seed: u8) -> [u8; AGENT_IV_LENGTH] {
 
 pub(super) fn sample_agent_info(
     agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
+    _key: [u8; 32],
+    _iv: [u8; 16],
 ) -> red_cell_common::AgentRecord {
     red_cell_common::AgentRecord {
         agent_id,
         active: true,
         reason: String::new(),
         note: String::new(),
-        encryption: red_cell_common::AgentEncryptionInfo {
-            aes_key: Zeroizing::new(key.to_vec()),
-            aes_iv: Zeroizing::new(iv.to_vec()),
-            // registry.insert() uses legacy_ctr=false; row_to_agent_record derives monotonic_ctr=true.
-            monotonic_ctr: true,
-        },
         hostname: "wkstn-01".to_owned(),
         username: "operator".to_owned(),
         domain_name: "lab".to_owned(),
@@ -119,167 +101,8 @@ pub(super) fn sample_agent_info(
 }
 
 // ---------------------------------------------------------------------------
-// Checkin metadata payload builders
-// ---------------------------------------------------------------------------
-
-pub(super) fn sample_checkin_metadata_payload(
-    agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
-) -> Vec<u8> {
-    sample_checkin_metadata_payload_with_kill_date_and_working_hours(
-        agent_id,
-        key,
-        iv,
-        1_725_000_000,
-        0x00FF_00FF,
-    )
-}
-
-pub(super) fn sample_checkin_metadata_payload_with_working_hours(
-    agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
-    working_hours: u32,
-) -> Vec<u8> {
-    sample_checkin_metadata_payload_with_kill_date_and_working_hours(
-        agent_id,
-        key,
-        iv,
-        1_725_000_000,
-        working_hours,
-    )
-}
-
-pub(super) fn sample_checkin_metadata_payload_with_kill_date_and_working_hours(
-    agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
-    kill_date: u64,
-    working_hours: u32,
-) -> Vec<u8> {
-    sample_checkin_metadata_payload_with_process_path_and_kernel(
-        agent_id,
-        key,
-        iv,
-        "C:\\Windows\\System32\\cmd.exe",
-        10,
-        0,
-        22_621,
-        kill_date,
-        working_hours,
-    )
-}
-
-/// 构造一条 Phantom 风格的 CHECKIN 元数据：POSIX 可执行文件路径 +
-/// Linux 内核三元组。故意选 6.1.0，因为 Windows 映射表会把 6.1 误判成
-/// Windows 7，用来锁定「按路径判断」这条规则。
-pub(super) fn sample_linux_checkin_metadata_payload(
-    agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
-) -> Vec<u8> {
-    sample_checkin_metadata_payload_with_process_path_and_kernel(
-        agent_id,
-        key,
-        iv,
-        "/usr/local/bin/phantom",
-        6,
-        1,
-        0,
-        1_725_000_000,
-        0,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn sample_checkin_metadata_payload_with_process_path_and_kernel(
-    agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
-    process_path: &str,
-    os_major: u32,
-    os_minor: u32,
-    os_build: u32,
-    kill_date: u64,
-    working_hours: u32,
-) -> Vec<u8> {
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&key);
-    payload.extend_from_slice(&iv);
-    add_u32(&mut payload, agent_id);
-    add_checkin_string(&mut payload, "wkstn-02");
-    add_checkin_string(&mut payload, "svc-op");
-    add_checkin_string(&mut payload, "research");
-    add_checkin_string(&mut payload, "10.10.10.50");
-    add_checkin_utf16(&mut payload, process_path);
-    add_u32(&mut payload, 4040);
-    add_u32(&mut payload, 5050);
-    add_u32(&mut payload, 3030);
-    add_u32(&mut payload, 1);
-    add_u32(&mut payload, 0);
-    add_u64(&mut payload, 0x401000);
-    add_u32(&mut payload, os_major);
-    add_u32(&mut payload, os_minor);
-    add_u32(&mut payload, 1);
-    add_u32(&mut payload, 0);
-    add_u32(&mut payload, os_build);
-    add_u32(&mut payload, 9);
-    add_u32(&mut payload, 45);
-    add_u32(&mut payload, 5);
-    add_u64(&mut payload, kill_date);
-    add_u32(&mut payload, working_hours);
-    payload
-}
-
-// ---------------------------------------------------------------------------
 // Demon init envelope builder
 // ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Pivot payload builders
-// ---------------------------------------------------------------------------
-
-pub(super) fn decode_pivot_payload(payload: &[u8]) -> Result<(u32, Vec<u8>), String> {
-    if payload.len() < 12 {
-        return Err("pivot payload too short".to_owned());
-    }
-
-    let subcommand = u32::from_le_bytes(
-        payload[0..4].try_into().map_err(|_| "invalid pivot subcommand".to_owned())?,
-    );
-    if subcommand != u32::from(DemonPivotCommand::SmbCommand) {
-        return Err(format!("unexpected pivot subcommand {subcommand}"));
-    }
-
-    let target_agent_id = u32::from_le_bytes(
-        payload[4..8].try_into().map_err(|_| "invalid pivot target".to_owned())?,
-    );
-    let outer_len = usize::try_from(u32::from_le_bytes(
-        payload[8..12].try_into().map_err(|_| "invalid pivot outer length".to_owned())?,
-    ))
-    .map_err(|_| "pivot outer length overflow".to_owned())?;
-    let outer =
-        payload.get(12..12 + outer_len).ok_or_else(|| "pivot outer buffer truncated".to_owned())?;
-    if outer.len() < 8 {
-        return Err("pivot outer buffer too short".to_owned());
-    }
-
-    let inner_target = u32::from_le_bytes(
-        outer[0..4].try_into().map_err(|_| "invalid pivot inner target".to_owned())?,
-    );
-    if inner_target != target_agent_id {
-        return Err("pivot target mismatch".to_owned());
-    }
-
-    let inner_len = usize::try_from(u32::from_le_bytes(
-        outer[4..8].try_into().map_err(|_| "invalid pivot inner length".to_owned())?,
-    ))
-    .map_err(|_| "pivot inner length overflow".to_owned())?;
-    let inner =
-        outer.get(8..8 + inner_len).ok_or_else(|| "pivot inner buffer truncated".to_owned())?;
-    Ok((target_agent_id, inner.to_vec()))
-}
 
 // ---------------------------------------------------------------------------
 // Beacon file payload builders

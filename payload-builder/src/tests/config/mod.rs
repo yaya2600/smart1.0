@@ -51,15 +51,6 @@ pub(super) fn read_wstring(cursor: &mut &[u8]) -> Result<String, PayloadBuildErr
     })
 }
 
-/// Read a length-prefixed raw byte slice (as written by `add_bytes`).
-pub(super) fn read_bytes<'a>(cursor: &mut &'a [u8]) -> Result<&'a [u8], PayloadBuildError> {
-    let byte_len =
-        usize::try_from(read_u32(cursor)?).map_err(|_| PayloadBuildError::InvalidRequest {
-            message: "test parser byte-slice length overflow".to_owned(),
-        })?;
-    take(cursor, byte_len)
-}
-
 pub(super) fn take<'a>(cursor: &mut &'a [u8], len: usize) -> Result<&'a [u8], PayloadBuildError> {
     if cursor.len() < len {
         return Err(PayloadBuildError::InvalidRequest {

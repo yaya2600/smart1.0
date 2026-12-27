@@ -12,7 +12,6 @@ mod state;
 
 pub use jobs::{Job, JobContext, QueuedJob};
 pub use pivot::PivotInfo;
-use pivot::encode_pivot_job_payload;
 pub use state::TransferLease;
 pub use state::{TRANSFER_LEASE_MAX_AGE, TransferLeaseTable};
 
@@ -26,7 +25,6 @@ use std::time::Instant;
 
 use red_cell_common::AgentRecord;
 use red_cell_common::callback_seq::{REPLAY_LOCKOUT_DURATION_SECS, REPLAY_LOCKOUT_THRESHOLD};
-use red_cell_common::demon::DemonCommand;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::{Mutex, RwLock};
@@ -40,9 +38,6 @@ struct AgentEntry {
     info: RwLock<AgentRecord>,
     listener_name: RwLock<String>,
     jobs: Mutex<VecDeque<Job>>,
-    ctr_block_offset: Mutex<u64>,
-    /// When `true`, AES-CTR always uses block offset 0 (legacy Demon/Archon behaviour).
-    legacy_ctr: AtomicBool,
     /// Last callback sequence number accepted from this agent.
     /// `0` means no seq-protected callback has been received yet.
     last_seen_seq: Mutex<u64>,
@@ -69,8 +64,6 @@ struct AgentEntry {
 /// Grouped into a struct to keep the constructor argument count within clippy's
 /// `too_many_arguments` limit while remaining self-documenting at call sites.
 struct AgentEntryState {
-    ctr_block_offset: u64,
-    legacy_ctr: bool,
     last_seen_seq: u64,
     seq_protected: bool,
     ecdh_transport: bool,
@@ -84,8 +77,6 @@ impl AgentEntry {
             info: RwLock::new(info),
             listener_name: RwLock::new(listener_name),
             jobs: Mutex::new(VecDeque::new()),
-            ctr_block_offset: Mutex::new(state.ctr_block_offset),
-            legacy_ctr: AtomicBool::new(state.legacy_ctr),
             last_seen_seq: Mutex::new(state.last_seen_seq),
             seq_protected: AtomicBool::new(state.seq_protected),
             ecdh_transport: AtomicBool::new(state.ecdh_transport),
@@ -264,12 +255,10 @@ impl AgentRegistry {
             });
         }
 
-        // Reconstruct `ecdh_transport` from persisted ECDH sessions.  Phantom/
-        // Specter agents created via `process_ecdh_registration` always have at
-        // least one row in `ts_ecdh_sessions`, so their presence identifies an
-        // ECDH transport agent across teamserver restarts.  Without this,
-        // `handle_get_job` would fall back to legacy AES-CTR encryption of job
-        // payloads and break the ECDH AES-256-GCM envelope the agent expects.
+        // Reconstruct `ecdh_transport` from persisted ECDH sessions.  Every
+        // active agent registers through `process_ecdh_registration`, which
+        // stores a row in `ts_ecdh_sessions`; its presence identifies the
+        // ECDH transport across teamserver restarts.
         let ecdh_agent_ids = database.ecdh().list_agent_ids_with_sessions().await?;
 
         let registry = Self::with_max_registered_agents(database.clone(), max_registered_agents);
@@ -287,8 +276,6 @@ impl AgentRegistry {
                     agent.info,
                     agent.listener_name,
                     AgentEntryState {
-                        ctr_block_offset: agent.ctr_block_offset,
-                        legacy_ctr: agent.legacy_ctr,
                         last_seen_seq: agent.last_seen_seq,
                         seq_protected: agent.seq_protected,
                         ecdh_transport,
@@ -346,54 +333,6 @@ impl AgentRegistry {
         }
 
         result
-    }
-
-    async fn build_pivot_job(
-        &self,
-        direct_parent_agent_id: u32,
-        target_agent_id: u32,
-        job: Job,
-    ) -> Result<(u32, Job), TeamserverError> {
-        let mut wrapped_target = target_agent_id;
-        let mut wrapped_payload =
-            self.serialize_jobs_for_agent(target_agent_id, std::slice::from_ref(&job)).await?;
-        let mut wrapped_job = Job {
-            command: u32::from(DemonCommand::CommandPivot),
-            request_id: job.request_id,
-            payload: encode_pivot_job_payload(wrapped_target, &wrapped_payload)?,
-            command_line: job.command_line.clone(),
-            task_id: job.task_id.clone(),
-            created_at: job.created_at.clone(),
-            operator: job.operator.clone(),
-        };
-        let mut current_parent = direct_parent_agent_id;
-        let mut hops: usize = 0;
-
-        while let Some(next_parent) = self.parent_of(current_parent).await {
-            hops = hops.saturating_add(1);
-            if hops > MAX_PIVOT_CHAIN_DEPTH {
-                return Err(TeamserverError::InvalidPivotLink {
-                    message: format!(
-                        "pivot chain depth exceeds MAX_PIVOT_CHAIN_DEPTH ({MAX_PIVOT_CHAIN_DEPTH})"
-                    ),
-                });
-            }
-            wrapped_payload =
-                self.serialize_jobs_for_agent(current_parent, &[wrapped_job.clone()]).await?;
-            wrapped_target = current_parent;
-            wrapped_job = Job {
-                command: u32::from(DemonCommand::CommandPivot),
-                request_id: job.request_id,
-                payload: encode_pivot_job_payload(wrapped_target, &wrapped_payload)?,
-                command_line: job.command_line.clone(),
-                task_id: job.task_id.clone(),
-                created_at: job.created_at.clone(),
-                operator: job.operator.clone(),
-            };
-            current_parent = next_parent;
-        }
-
-        Ok((current_parent, wrapped_job))
     }
 
     async fn mark_subtree_member_dead(

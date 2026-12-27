@@ -129,13 +129,13 @@ async fn reregister_full_resets_last_seen_seq() -> Result<(), TeamserverError> {
     let iv = test_iv(0xF6);
     let mut agent = sample_agent_with_crypto(0x200A_0006, key, iv);
     agent.active = true;
-    registry.insert_full(agent.clone(), "http", 0, false, false, false).await?;
+    registry.insert_full(agent.clone(), "http", true, false).await?;
 
     // Advance seq so it is non-zero before re-registration.
     registry.advance_last_seen_seq(agent.agent_id, 99).await?;
 
     // Re-register (simulates agent restart).
-    registry.reregister_full(agent.clone(), "http", false, false).await?;
+    registry.reregister_full(agent.clone(), "http", false).await?;
 
     // last_seen_seq must be reset to 0.
     let persisted = database.agents().get_persisted(agent.agent_id).await?.expect("must exist");
@@ -161,7 +161,7 @@ async fn reregister_full_persists_seq_protected_atomically() -> Result<(), Teams
     let iv = test_iv(0xFA);
     let mut agent = sample_agent_with_crypto(0x200A_000A, key, iv);
     agent.active = true;
-    registry.insert_full(agent.clone(), "http", 0, false, false, false).await?;
+    registry.insert_full(agent.clone(), "http", true, false).await?;
 
     // Pre-condition: starts unprotected in both memory and DB.
     assert!(
@@ -173,7 +173,7 @@ async fn reregister_full_persists_seq_protected_atomically() -> Result<(), Teams
     assert!(!persisted.seq_protected, "fresh agent must not be seq-protected in DB");
 
     // Re-register simulating an INIT_EXT_SEQ_PROTECTED upgrade (false → true).
-    registry.reregister_full(agent.clone(), "http", false, true).await?;
+    registry.reregister_full(agent.clone(), "http", true).await?;
 
     assert!(
         registry.is_seq_protected(agent.agent_id).await,
@@ -188,7 +188,7 @@ async fn reregister_full_persists_seq_protected_atomically() -> Result<(), Teams
     );
 
     // Inverse direction: re-register without the seq-protection flag (true → false).
-    registry.reregister_full(agent.clone(), "http", false, false).await?;
+    registry.reregister_full(agent.clone(), "http", false).await?;
 
     assert!(
         !registry.is_seq_protected(agent.agent_id).await,

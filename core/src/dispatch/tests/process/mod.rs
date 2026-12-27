@@ -3,7 +3,6 @@
 mod assembly;
 mod cmd;
 mod integration;
-mod job;
 
 pub(super) use super::super::process::{
     GrepRow, MemoryRow, ModuleRow, ProcessRow, format_grep_table, format_memory_protect,
@@ -17,8 +16,8 @@ pub(super) use super::common::*;
 pub(super) use crate::{AgentRegistry, Database, EventBus, SocketRelayManager, TeamserverError};
 pub(super) use red_cell_common::app_event::AppEvent;
 pub(super) use red_cell_common::demon::{
-    DemonCallbackError, DemonCommand, DemonInfoClass, DemonInjectError, DemonJobCommand,
-    DemonProcessCommand, DemonTokenCommand,
+    DemonCallbackError, DemonCommand, DemonInfoClass, DemonInjectError, DemonProcessCommand,
+    DemonTokenCommand,
 };
 pub(super) use serde_json::Value;
 pub(super) use tokio::time::{Duration, timeout};

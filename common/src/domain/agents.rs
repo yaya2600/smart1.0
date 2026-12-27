@@ -1,12 +1,7 @@
 //! Agent record, encryption info, and operator types.
 
-use std::fmt;
-
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::de;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use zeroize::Zeroizing;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::CommonError;
 
@@ -14,63 +9,6 @@ use super::serde_helpers::{
     StringOrU64, deserialize_bool_from_any, deserialize_optional_i32_from_any,
     deserialize_optional_i64_from_any, deserialize_u32_from_any, deserialize_u64_from_any,
 };
-
-/// Agent transport crypto material persisted by the teamserver.
-///
-/// Key and IV are stored as raw bytes inside [`Zeroizing`] wrappers, which
-/// guarantee that the heap memory is overwritten with zeros when the value is
-/// dropped.  Serialisation encodes them as standard base64 strings to keep
-/// wire and database formats unchanged.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentEncryptionInfo {
-    /// AES-256 key (raw bytes, zeroized on drop).
-    #[serde(
-        rename = "AESKey",
-        serialize_with = "serialize_zeroizing_bytes_as_base64",
-        deserialize_with = "deserialize_base64_to_zeroizing_bytes"
-    )]
-    pub aes_key: Zeroizing<Vec<u8>>,
-    /// AES-CTR counter block / IV (raw bytes, zeroized on drop).
-    #[serde(
-        rename = "AESIv",
-        serialize_with = "serialize_zeroizing_bytes_as_base64",
-        deserialize_with = "deserialize_base64_to_zeroizing_bytes"
-    )]
-    pub aes_iv: Zeroizing<Vec<u8>>,
-    /// Whether the agent requested monotonic-CTR mode (`INIT_EXT_MONOTONIC_CTR`).
-    ///
-    /// `true` → monotonic (per-message counter); `false` → legacy (IV reset each call).
-    /// Derived from the `legacy_ctr` DB column: `monotonic_ctr = !legacy_ctr`.
-    #[serde(rename = "MonotonicCtr", default)]
-    pub monotonic_ctr: bool,
-}
-
-impl fmt::Debug for AgentEncryptionInfo {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AgentEncryptionInfo")
-            .field("aes_key", &"[redacted]")
-            .field("aes_iv", &"[redacted]")
-            .field("monotonic_ctr", &self.monotonic_ctr)
-            .finish()
-    }
-}
-
-fn serialize_zeroizing_bytes_as_base64<S: Serializer>(
-    bytes: &Zeroizing<Vec<u8>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(&BASE64_STANDARD.encode(bytes.as_slice()))
-}
-
-fn deserialize_base64_to_zeroizing_bytes<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Zeroizing<Vec<u8>>, D::Error> {
-    // Deserialize directly into Zeroizing<String> so the base64-encoded key
-    // material is zeroed on drop, not left in a plain String on the heap.
-    let encoded = Zeroizing::<String>::deserialize(deserializer)?;
-    let bytes = BASE64_STANDARD.decode(encoded.as_bytes()).map_err(de::Error::custom)?;
-    Ok(Zeroizing::new(bytes))
-}
 
 /// Shared persisted agent/session metadata.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,12 +25,6 @@ pub struct AgentRecord {
     /// Optional operator-authored note attached to the agent.
     #[serde(rename = "Note", default)]
     pub note: String,
-    /// Per-agent transport keys.
-    /// Serialisation is intentionally suppressed so that key material is never included in
-    /// operator-facing JSON responses (REST API, WebSocket broadcasts).  The field is still
-    /// deserialisable for any path that loads a full record from a trusted source.
-    #[serde(rename = "Encryption", default, skip_serializing)]
-    pub encryption: AgentEncryptionInfo,
     /// Computer hostname.
     #[serde(rename = "Hostname")]
     pub hostname: String,
@@ -169,9 +101,7 @@ pub struct AgentRecord {
     pub last_call_in: String,
     /// Per-build Archon magic value stored at first check-in.
     ///
-    /// `None` for Demon agents (which always use the fixed `0xDEADBEEF` magic).
-    /// `Some(magic)` for Archon agents; every subsequent packet is validated
-    /// against this value before AES decryption.
+    /// `Some(magic)` for Archon agents, `None` for Rust agents.
     #[serde(rename = "ArchonMagic", default, skip_serializing_if = "Option::is_none")]
     pub archon_magic: Option<u32>,
 }
@@ -234,7 +164,6 @@ fn parse_agent_id(value: &str) -> Result<u32, CommonError> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use zeroize::Zeroizing;
 
     use super::*;
     use crate::error::CommonError;
@@ -245,11 +174,6 @@ mod tests {
             active: true,
             reason: String::new(),
             note: String::new(),
-            encryption: AgentEncryptionInfo {
-                aes_key: Zeroizing::new(vec![0xAA; 32]),
-                aes_iv: Zeroizing::new(vec![0xBB; 16]),
-                monotonic_ctr: false,
-            },
             hostname: "wkstn-1".to_string(),
             username: "operator".to_string(),
             domain_name: "LAB".to_string(),
@@ -487,71 +411,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_record_serialize_omits_encryption_field() {
-        let record = minimal_agent_record();
-        let json = serde_json::to_string(&record).expect("serialisation must succeed");
-        assert!(
-            !json.contains("Encryption"),
-            "serialised AgentRecord must not contain the Encryption key: {json}"
-        );
-        assert!(!json.contains("AESKey"), "serialised AgentRecord must not contain AESKey: {json}");
-        assert!(!json.contains("AESIv"), "serialised AgentRecord must not contain AESIv: {json}");
-    }
-
-    #[test]
-    fn agent_record_deserialize_restores_encryption_field() {
-        use base64::Engine as _;
-        use base64::engine::general_purpose::STANDARD as BASE64;
-
-        let mut record = minimal_agent_record();
-        let serialised = serde_json::to_value(&record).expect("serialisation must succeed");
-        let mut map = serialised.as_object().expect("top-level value must be an object").clone();
-        map.insert(
-            "Encryption".to_string(),
-            serde_json::json!({
-                "AESKey": BASE64.encode(&*record.encryption.aes_key),
-                "AESIv":  BASE64.encode(&*record.encryption.aes_iv),
-            }),
-        );
-        let round_tripped: AgentRecord = serde_json::from_value(serde_json::Value::Object(map))
-            .expect("deserialisation with Encryption blob must succeed");
-        assert_eq!(
-            *round_tripped.encryption.aes_key, *record.encryption.aes_key,
-            "aes_key must survive the round-trip"
-        );
-        assert_eq!(
-            *round_tripped.encryption.aes_iv, *record.encryption.aes_iv,
-            "aes_iv must survive the round-trip"
-        );
-        // Also verify that a record without the Encryption key deserialises with defaults.
-        record.encryption = AgentEncryptionInfo::default();
-        let no_enc = serde_json::to_value(&record).expect("serialisation must succeed");
-        let without_enc: AgentRecord = serde_json::from_value(no_enc)
-            .expect("deserialisation without Encryption blob must succeed");
-        assert!(
-            without_enc.encryption.aes_key.is_empty(),
-            "missing Encryption field must produce empty aes_key"
-        );
-    }
-
-    #[test]
-    fn agent_record_rejects_malformed_base64_aes_key() {
-        let record = minimal_agent_record();
-        let serialised = serde_json::to_value(&record).expect("serialisation must succeed");
-        let mut map = serialised.as_object().expect("top-level value must be an object").clone();
-        map.insert(
-            "Encryption".to_string(),
-            serde_json::json!({
-                "AESKey": "NOT-VALID-BASE64!!!@@@",
-                "AESIv": "AAAAAAAAAAAAAAAAAAAAAA==",
-            }),
-        );
-
-        let result: Result<AgentRecord, _> = serde_json::from_value(serde_json::Value::Object(map));
-        assert!(result.is_err(), "malformed base64 in AESKey must fail deserialization");
-    }
-
-    #[test]
     fn agent_record_serialization_round_trip() -> Result<(), Box<dyn std::error::Error>> {
         let mut record = minimal_agent_record();
         record.agent_id = 0xDEAD_BEEF;
@@ -573,11 +432,7 @@ mod tests {
         let serialized = serde_json::to_value(&record)?;
         let deserialized: AgentRecord = serde_json::from_value(serialized)?;
 
-        // Encryption is skip_serializing, so it defaults to empty after round-trip.
-        let mut expected = record;
-        expected.encryption = AgentEncryptionInfo::default();
-
-        assert_eq!(deserialized, expected);
+        assert_eq!(deserialized, record);
         Ok(())
     }
 
@@ -585,7 +440,6 @@ mod tests {
     fn agent_record_round_trip_with_none_optional_fields() -> Result<(), Box<dyn std::error::Error>>
     {
         let mut record = minimal_agent_record();
-        record.encryption = AgentEncryptionInfo::default();
         record.kill_date = None;
         record.working_hours = None;
 
@@ -600,7 +454,6 @@ mod tests {
     fn agent_record_round_trip_preserves_false_booleans() -> Result<(), Box<dyn std::error::Error>>
     {
         let mut record = minimal_agent_record();
-        record.encryption = AgentEncryptionInfo::default();
         record.active = false;
         record.elevated = false;
 
@@ -617,7 +470,6 @@ mod tests {
     fn agent_record_round_trip_preserves_zero_numeric_fields()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut record = minimal_agent_record();
-        record.encryption = AgentEncryptionInfo::default();
         record.agent_id = 0;
         record.base_address = 0;
         record.process_pid = 0;
@@ -638,7 +490,6 @@ mod tests {
     fn agent_record_round_trip_preserves_max_u32_agent_id() -> Result<(), Box<dyn std::error::Error>>
     {
         let mut record = minimal_agent_record();
-        record.encryption = AgentEncryptionInfo::default();
         record.agent_id = u32::MAX;
 
         let serialized = serde_json::to_value(&record)?;
@@ -647,22 +498,5 @@ mod tests {
         assert_eq!(deserialized.agent_id, u32::MAX);
         assert_eq!(deserialized, record);
         Ok(())
-    }
-
-    #[test]
-    fn agent_record_rejects_malformed_base64_aes_iv() {
-        let record = minimal_agent_record();
-        let serialised = serde_json::to_value(&record).expect("serialisation must succeed");
-        let mut map = serialised.as_object().expect("top-level value must be an object").clone();
-        map.insert(
-            "Encryption".to_string(),
-            serde_json::json!({
-                "AESKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-                "AESIv": "~~~INVALID~~~",
-            }),
-        );
-
-        let result: Result<AgentRecord, _> = serde_json::from_value(serde_json::Value::Object(map));
-        assert!(result.is_err(), "malformed base64 in AESIv must fail deserialization");
     }
 }

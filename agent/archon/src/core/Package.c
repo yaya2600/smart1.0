@@ -3,7 +3,6 @@
 #include <core/MiniStd.h>
 #include <core/Command.h>
 #include <core/Transport.h>
-#include <core/TransportSmb.h>
 
 #include <crypt/EcdhInit.h>
 

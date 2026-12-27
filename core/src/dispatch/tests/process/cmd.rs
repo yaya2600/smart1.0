@@ -468,7 +468,6 @@ async fn builtin_exit_handler_marks_agent_dead_and_broadcasts_events()
         database,
         sockets.clone(),
     );
-    sockets.add_socks_server(0xAABB_CCDD, "0").await?;
 
     dispatcher
         .dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandExit), 40, &1_u32.to_le_bytes())
@@ -494,7 +493,6 @@ async fn builtin_exit_handler_marks_agent_dead_and_broadcasts_events()
 
     let agent = registry.get(0xAABB_CCDD).await.ok_or("agent should remain tracked")?;
     assert!(!agent.active);
-    assert_eq!(sockets.list_socks_servers(0xAABB_CCDD).await, "No active SOCKS5 servers");
     Ok(())
 }
 
@@ -590,7 +588,6 @@ async fn builtin_kill_date_handler_marks_agent_dead_and_broadcasts_response()
         database,
         sockets.clone(),
     );
-    sockets.add_socks_server(0x1020_3040, "0").await?;
 
     dispatcher.dispatch(0x1020_3040, u32::from(DemonCommand::CommandKillDate), 41, &[]).await?;
 
@@ -606,7 +603,6 @@ async fn builtin_kill_date_handler_marks_agent_dead_and_broadcasts_response()
         ))
     );
     assert_eq!(message.info.extra.get("Type"), Some(&Value::String("Good".to_owned())));
-    assert_eq!(sockets.list_socks_servers(0x1020_3040).await, "No active SOCKS5 servers");
     Ok(())
 }
 

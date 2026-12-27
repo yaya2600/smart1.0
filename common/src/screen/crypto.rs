@@ -55,7 +55,7 @@ use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::crypto::AGENT_KEY_LENGTH;
+use crate::crypto::SESSION_KEY_LEN;
 
 use super::udp_header::{
     SCREEN_UDP_AUTH_TAG_LEN, SCREEN_UDP_HEADER_LEN, SCREEN_UDP_MAX_PAYLOAD, ScreenUdpDatagramType,
@@ -64,8 +64,7 @@ use super::udp_header::{
 
 /// 屏幕通道子密钥长度，单位字节。
 ///
-/// 与 AES-256 的密钥长度一致，也与 [`AGENT_KEY_LENGTH`] 相同；
-/// 下面有编译期断言，任何一方改动都会在构建时报错。
+/// 与 AES-256 的密钥长度一致；下面有编译期断言，任何一方改动都会在构建时报错。
 pub const SCREEN_KEY_LEN: usize = 32;
 
 /// GCM nonce 长度，单位字节（96 位）。
@@ -77,10 +76,7 @@ pub const SCREEN_NONCE_LEN: usize = 12;
 const SCREEN_KEY_SALT: &[u8] = b"screen-udp";
 
 /// 编译期检查：屏幕密钥长度必须等于 agent 会话密钥长度。
-///
-/// 派生输入按 [`AGENT_KEY_LENGTH`] 校验，输出按 [`SCREEN_KEY_LEN`] 分配；
-/// 两者一旦分叉，`HKDF expand` 会静默截断/填充，属于必须被构建挡住的错误。
-const _: () = assert!(SCREEN_KEY_LEN == AGENT_KEY_LENGTH);
+const _: () = assert!(SCREEN_KEY_LEN == SESSION_KEY_LEN);
 
 /// 一条屏幕通道的子密钥。
 ///
@@ -101,9 +97,9 @@ impl ScreenKey {
     /// `session_key` 必须是 32 字节（主会话密钥的长度）；长度不对
     /// 直接报错，避免把口令、IV 之类的短材料误当密钥用。
     pub fn derive(session_key: &[u8], agent_id: u32) -> Result<Self, ScreenCryptoError> {
-        if session_key.len() != AGENT_KEY_LENGTH {
+        if session_key.len() != SESSION_KEY_LEN {
             return Err(ScreenCryptoError::InvalidSessionKeyLength {
-                expected: AGENT_KEY_LENGTH,
+                expected: SESSION_KEY_LEN,
                 actual: session_key.len(),
             });
         }
@@ -228,7 +224,7 @@ pub enum ScreenCryptoError {
     /// 传入的会话密钥长度不是 32 字节。
     #[error("screen session key must be {expected} bytes, got {actual}")]
     InvalidSessionKeyLength {
-        /// 期望长度，固定为 [`AGENT_KEY_LENGTH`]。
+        /// 期望长度，固定为 [`SESSION_KEY_LEN`]。
         expected: usize,
         /// 调用方实际传入的长度。
         actual: usize,
@@ -264,7 +260,7 @@ mod tests {
     };
 
     /// 32 字节测试会话密钥；取值随意但固定，保证测试可复现。
-    const SESSION_KEY: [u8; AGENT_KEY_LENGTH] = [0x5Au8; AGENT_KEY_LENGTH];
+    const SESSION_KEY: [u8; SESSION_KEY_LEN] = [0x5Au8; SESSION_KEY_LEN];
 
     /// 测试用 agent 标识。
     const AGENT_ID: u32 = 0x00C0_FFEE;
@@ -456,11 +452,11 @@ mod tests {
 
     #[test]
     fn derive_rejects_wrong_session_key_length() {
-        let err = ScreenKey::derive(&[0u8; AGENT_KEY_LENGTH - 1], AGENT_ID).unwrap_err();
+        let err = ScreenKey::derive(&[0u8; SESSION_KEY_LEN - 1], AGENT_ID).unwrap_err();
         match err {
             ScreenCryptoError::InvalidSessionKeyLength { expected, actual } => {
-                assert_eq!(expected, AGENT_KEY_LENGTH);
-                assert_eq!(actual, AGENT_KEY_LENGTH - 1);
+                assert_eq!(expected, SESSION_KEY_LEN);
+                assert_eq!(actual, SESSION_KEY_LEN - 1);
             }
             other => panic!("unexpected error: {other:?}"),
         }

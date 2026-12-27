@@ -66,38 +66,17 @@ impl AgentRegistry {
             operator: job.operator.clone(),
         };
         let request_key = (agent_id, job.request_id);
-
-        if let Some(parent_agent_id) = self.parent_of(agent_id).await
-            && !self.is_ecdh_transport(agent_id).await
-        {
-            let (queue_agent_id, pivot_job) =
-                self.build_pivot_job(parent_agent_id, agent_id, job).await?;
-            let parent_entry = self
-                .entry(queue_agent_id)
-                .await
-                .ok_or(TeamserverError::AgentNotFound { agent_id: queue_agent_id })?;
-            let mut jobs = parent_entry.jobs.lock().await;
-            if jobs.len() >= MAX_JOB_QUEUE_DEPTH {
-                return Err(TeamserverError::QueueFull {
-                    agent_id: queue_agent_id,
-                    max_queue_depth: MAX_JOB_QUEUE_DEPTH,
-                    queued: jobs.len(),
-                });
-            }
-            jobs.push_back(pivot_job);
-        } else {
-            let entry =
-                self.entry(agent_id).await.ok_or(TeamserverError::AgentNotFound { agent_id })?;
-            let mut jobs = entry.jobs.lock().await;
-            if jobs.len() >= MAX_JOB_QUEUE_DEPTH {
-                return Err(TeamserverError::QueueFull {
-                    agent_id,
-                    max_queue_depth: MAX_JOB_QUEUE_DEPTH,
-                    queued: jobs.len(),
-                });
-            }
-            jobs.push_back(job);
+        let entry =
+            self.entry(agent_id).await.ok_or(TeamserverError::AgentNotFound { agent_id })?;
+        let mut jobs = entry.jobs.lock().await;
+        if jobs.len() >= MAX_JOB_QUEUE_DEPTH {
+            return Err(TeamserverError::QueueFull {
+                agent_id,
+                max_queue_depth: MAX_JOB_QUEUE_DEPTH,
+                queued: jobs.len(),
+            });
         }
+        jobs.push_back(job);
 
         {
             let mut contexts = self.request_contexts.write().await;

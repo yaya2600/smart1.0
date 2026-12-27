@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::super::{AgentRegistry, PivotInfo};
-use super::{sample_agent, sample_agent_with_crypto, test_database, test_iv, test_key};
+use super::{sample_agent, test_database};
 use crate::database::{LinkRecord, TeamserverError};
 
 #[tokio::test]
@@ -35,27 +35,6 @@ async fn load_restores_persisted_listener_name() -> Result<(), TeamserverError> 
     let registry = AgentRegistry::load(database).await?;
 
     assert_eq!(registry.listener_name(agent.agent_id).await.as_deref(), Some("http-main"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn load_restores_persisted_ctr_offsets() -> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    let registry = AgentRegistry::new(database.clone());
-    let agent = sample_agent_with_crypto(0x1000_0ABC, test_key(0x11), test_iv(0x22));
-
-    registry.insert(agent.clone()).await?;
-    registry.set_ctr_offset(agent.agent_id, 7).await?;
-    let persisted_offset = registry.ctr_offset(agent.agent_id).await?;
-
-    let reloaded = AgentRegistry::load(database.clone()).await?;
-    assert_eq!(reloaded.ctr_offset(agent.agent_id).await?, persisted_offset);
-    let stored = database
-        .agents()
-        .get_persisted(agent.agent_id)
-        .await?
-        .ok_or(TeamserverError::AgentNotFound { agent_id: agent.agent_id })?;
-    assert_eq!(stored.ctr_block_offset, persisted_offset);
     Ok(())
 }
 
@@ -107,13 +86,12 @@ async fn insert_persists_and_rejects_duplicates() -> Result<(), TeamserverError>
 }
 
 #[tokio::test]
-async fn reregister_full_updates_metadata_and_resets_ctr() -> Result<(), TeamserverError> {
+async fn reregister_full_updates_metadata_and_listener() -> Result<(), TeamserverError> {
     let database = test_database().await?;
     let registry = AgentRegistry::new(database.clone());
     let agent = sample_agent(0xBEEF_0001);
 
     registry.insert_with_listener(agent.clone(), "http-primary").await?;
-    registry.set_ctr_offset(agent.agent_id, 42).await?;
 
     let mut updated = sample_agent(0xBEEF_0001);
     updated.external_ip = "203.0.113.99".to_owned();
@@ -121,14 +99,12 @@ async fn reregister_full_updates_metadata_and_resets_ctr() -> Result<(), Teamser
     updated.active = true;
     updated.reason = String::new();
 
-    registry.reregister_full(updated.clone(), "smb-pivot", false, false).await?;
+    registry.reregister_full(updated.clone(), "smb-pivot", true).await?;
 
     let stored = registry.get(agent.agent_id).await.expect("agent should be present");
     assert_eq!(stored.external_ip, "203.0.113.99");
     assert_eq!(stored.hostname, "new-wkstn");
     assert!(stored.active);
-    // CTR offset reset to 0.
-    assert_eq!(registry.ctr_offset(agent.agent_id).await?, 0);
     // Listener updated.
     assert_eq!(registry.listener_name(agent.agent_id).await.as_deref(), Some("smb-pivot"));
 
@@ -139,8 +115,7 @@ async fn reregister_full_updates_metadata_and_resets_ctr() -> Result<(), Teamser
         .await?
         .expect("persisted record should exist");
     assert_eq!(persisted.info.external_ip, "203.0.113.99");
-    assert_eq!(persisted.ctr_block_offset, 0);
-    assert!(!persisted.legacy_ctr);
+    assert!(persisted.seq_protected);
     assert_eq!(persisted.listener_name, "smb-pivot");
 
     Ok(())
@@ -161,7 +136,7 @@ async fn reregister_full_preserves_first_call_in_and_note() -> Result<(), Teamse
     updated.first_call_in = "2099-01-01T00:00:00Z".to_owned(); // should be ignored
     updated.note = String::new(); // should be ignored
 
-    registry.reregister_full(updated, "http-new", false, false).await?;
+    registry.reregister_full(updated, "http-new", false).await?;
 
     let stored = registry.get(agent.agent_id).await.expect("agent should be present");
     assert_eq!(stored.first_call_in, original_first_call_in);
@@ -185,64 +160,8 @@ async fn reregister_full_returns_error_for_unknown_agent() -> Result<(), Teamser
     let registry = AgentRegistry::new(database.clone());
     let agent = sample_agent(0xBEEF_0099);
 
-    let result = registry.reregister_full(agent.clone(), "http-main", false, false).await;
+    let result = registry.reregister_full(agent.clone(), "http-main", false).await;
     assert!(matches!(result, Err(TeamserverError::AgentNotFound { agent_id: 0xBEEF_0099 })));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn insert_with_listener_and_ctr_offset_persists_initial_transport_state()
--> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    let registry = AgentRegistry::new(database.clone());
-    let agent = sample_agent(0x1000_0009);
-
-    registry.insert_with_listener_and_ctr_offset(agent.clone(), "https-edge", 7).await?;
-
-    assert_eq!(registry.get(agent.agent_id).await, Some(agent));
-    assert_eq!(registry.ctr_offset(0x1000_0009).await?, 7);
-    assert_eq!(
-        database
-            .agents()
-            .get_persisted(0x1000_0009)
-            .await?
-            .ok_or(TeamserverError::AgentNotFound { agent_id: 0x1000_0009 })?
-            .ctr_block_offset,
-        7
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn insert_with_listener_and_ctr_offset_rolls_back_when_ctr_persist_fails()
--> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    sqlx::query(
-        r#"
-        CREATE TRIGGER fail_ctr_offset_insert
-        BEFORE INSERT ON ts_agents
-        WHEN NEW.ctr_block_offset = 7
-        BEGIN
-            SELECT RAISE(FAIL, 'simulated ctr offset persistence failure');
-        END;
-        "#,
-    )
-    .execute(database.pool())
-    .await?;
-
-    let registry = AgentRegistry::new(database.clone());
-    let agent = sample_agent(0x1000_000A);
-    let error = registry
-        .insert_with_listener_and_ctr_offset(agent.clone(), "https-edge", 7)
-        .await
-        .expect_err("registration should fail when ctr insert is rejected");
-
-    assert!(matches!(error, TeamserverError::Database(_)));
-    assert_eq!(registry.get(agent.agent_id).await, None);
-    assert_eq!(database.agents().get(agent.agent_id).await?, None);
-    assert_eq!(database.agents().get_persisted(agent.agent_id).await?, None);
 
     Ok(())
 }
@@ -393,9 +312,7 @@ async fn concurrent_registration_at_cap_allows_exactly_one() -> Result<(), Teams
         let registry = Arc::clone(&registry);
         tasks.spawn(async move {
             let agent_id = 0x3300_1000 + index;
-            registry
-                .insert_with_listener_and_ctr_offset(sample_agent(agent_id), "http-race", 0)
-                .await
+            registry.insert_with_listener(sample_agent(agent_id), "http-race").await
         });
     }
 

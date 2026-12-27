@@ -3,7 +3,6 @@
 //! 经典 Demon 传输解析器已随 Native Wire v3 切换删除；本模块只保留三端
 //! ECDH 注册共用的元数据解析、扩展标志常量与回调包类型。
 
-use red_cell_common::AgentEncryptionInfo;
 use red_cell_common::AgentRecord;
 use red_cell_common::demon::{DemonCommand, DemonProtocolError};
 use thiserror::Error;
@@ -12,9 +11,6 @@ use time::format_description::well_known::Rfc3339;
 use tracing::warn;
 
 use crate::platform::{basename, os_version_label, process_arch_label, windows_arch_label};
-
-/// 扩展标志：请求单调（非 legacy）CTR 模式。
-pub const INIT_EXT_MONOTONIC_CTR: u32 = 1 << 0;
 
 /// 扩展标志：回调序列号防重放保护。
 pub const INIT_EXT_SEQ_PROTECTED: u32 = 1 << 1;
@@ -139,12 +135,12 @@ fn read_length_prefixed_utf16_be(
 
 /// 解析 ECDH 注册元数据（agent → teamserver）。
 ///
-/// 返回 `(agent_record, legacy_ctr, seq_protected)`。
+/// 返回 `(agent_record, seq_protected)`。
 pub fn parse_ecdh_agent_metadata(
     metadata: &[u8],
     external_ip: &str,
     now: OffsetDateTime,
-) -> Result<(AgentRecord, bool, bool), AgentMetadataError> {
+) -> Result<(AgentRecord, bool), AgentMetadataError> {
     let mut offset = 0_usize;
 
     let agent_id = read_u32_be(metadata, &mut offset, "ecdh init agent_id")?;
@@ -176,14 +172,12 @@ pub fn parse_ecdh_agent_metadata(
         i32::from_be_bytes(read_fixed::<4>(metadata, &mut offset, "working hours")?);
 
     let mut archon_body_be = false;
-    let (legacy_ctr, seq_protected) = if metadata.len() - offset >= 4 {
+    let seq_protected = if metadata.len() - offset >= 4 {
         let ext_flags = read_u32_be(metadata, &mut offset, "init extension flags")?;
-        let monotonic = ext_flags & INIT_EXT_MONOTONIC_CTR != 0;
-        let seq_prot = ext_flags & INIT_EXT_SEQ_PROTECTED != 0;
         archon_body_be = ext_flags & INIT_EXT_ARCHON_BODY_BE != 0;
-        (!monotonic, seq_prot)
+        ext_flags & INIT_EXT_SEQ_PROTECTED != 0
     } else {
-        (true, false)
+        false
     };
 
     if offset < metadata.len() {
@@ -221,7 +215,6 @@ pub fn parse_ecdh_agent_metadata(
             active: true,
             reason: String::new(),
             note: String::new(),
-            encryption: AgentEncryptionInfo::default(),
             hostname,
             username,
             domain_name,
@@ -246,7 +239,6 @@ pub fn parse_ecdh_agent_metadata(
             last_call_in: timestamp,
             archon_magic: archon_body_be.then_some(0),
         },
-        legacy_ctr,
         seq_protected,
     ))
 }

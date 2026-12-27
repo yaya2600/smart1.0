@@ -1,18 +1,19 @@
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tracing::warn;
 
 use crate::agent_events::agent_mark_event;
+use crate::agent_metadata::parse_ecdh_agent_metadata;
 use crate::{AgentRegistry, Database, EventBus, TeamserverError};
 
-use super::CommandDispatchError;
-use super::parse::parse_checkin_metadata;
+use super::super::CommandDispatchError;
+use red_cell_common::demon::DemonCommand;
 
 /// Handle a `COMMAND_CHECKIN` callback from an agent.
 ///
-/// Parses and validates the payload, updates the agent registry, broadcasts an
-/// "Alive" event, and notifies any loaded Python plugins.
-/// Returns `Ok(None)` — checkin callbacks carry no response payload.
+/// Empty payloads refresh `last_call_in` only (heartbeat).  Non-empty payloads
+/// carry the same ECDH metadata layout used during registration; the parsed
+/// fields refresh the persisted agent record.  Returns `Ok(None)` — checkin
+/// callbacks carry no response payload.
 pub async fn handle_checkin(
     registry: &AgentRegistry,
     events: &EventBus,
@@ -20,58 +21,36 @@ pub async fn handle_checkin(
     agent_id: u32,
     payload: &[u8],
 ) -> Result<Option<Vec<u8>>, CommandDispatchError> {
-    let timestamp = OffsetDateTime::now_utc().format(&Rfc3339)?;
+    let now = OffsetDateTime::now_utc();
+    let timestamp = now.format(&Rfc3339)?;
     let existing =
         registry.get(agent_id).await.ok_or(TeamserverError::AgentNotFound { agent_id })?;
-    let agent = if let Some(mut updated) =
-        parse_checkin_metadata(existing.clone(), agent_id, payload, &timestamp)?
-    {
-        let key_rotation = updated.encryption != existing.encryption;
-
-        if key_rotation {
-            // SECURITY: The Demon binary protocol includes no nonce, timestamp, or
-            // challenge-response in the COMMAND_CHECKIN payload, so the teamserver cannot
-            // distinguish a fresh rotation from a replayed packet carrying a known key.  An
-            // adversary who captures a CHECKIN frame can replay it to push the session key to a
-            // value they control and then decrypt subsequent traffic or inject spoofed commands.
-            //
-            // To close the replay window entirely, key rotation is refused for all agents
-            // regardless of whether they are direct or pivot-relayed.  Agents that genuinely need
-            // new key material must go through a full DEMON_INIT re-registration, which is
-            // protected by the mutual-auth handshake.
-            let pivot_parent = registry.parent_of(agent_id).await.map(|p| format!("{p:08X}"));
-            warn!(
-                agent_id = format_args!("{agent_id:08X}"),
-                pivot_parent,
-                "refused AES session key rotation from CHECKIN payload — \
-                 no replay/freshness guarantee in the Demon protocol; \
-                 re-init required for legitimate key rotation"
-            );
-            updated.encryption = existing.encryption.clone();
+    let agent = if payload.is_empty() {
+        registry.set_last_call_in(agent_id, timestamp).await?
+    } else {
+        let (parsed, _seq_protected) =
+            parse_ecdh_agent_metadata(payload, &existing.external_ip, now).map_err(|error| {
+                CommandDispatchError::InvalidCallbackPayload {
+                    command_id: u32::from(DemonCommand::CommandCheckin),
+                    message: format!("invalid CHECKIN metadata: {error}"),
+                }
+            })?;
+        if parsed.agent_id != agent_id {
+            return Err(CommandDispatchError::InvalidCallbackPayload {
+                command_id: u32::from(DemonCommand::CommandCheckin),
+                message: format!(
+                    "checkin agent id mismatch: expected 0x{agent_id:08X}, got 0x{:08X}",
+                    parsed.agent_id
+                ),
+            });
         }
-
-        // SECURITY: Demon and Archon agents carry no sequence number, timestamp, or
-        // nonce in the COMMAND_CHECKIN payload.  Any captured CHECKIN frame can be
-        // replayed successfully — AES decryption will pass and metadata will be
-        // overwritten with the captured values.  Emit a warning so operators are
-        // alerted when metadata is updated without replay protection.
-        // Specter/Phantom agents are excluded: they carry a monotonic sequence number
-        // (INIT_EXT_SEQ_PROTECTED) and their callbacks are validated by
-        // `common::callback_seq`.  See `common/src/callback_seq.rs`.
-
-        if !registry.is_seq_protected(agent_id).await {
-            warn!(
-                agent_id = format_args!("{agent_id:08X}"),
-                "CHECKIN updated agent metadata without replay protection — \
-                 Demon/Archon agents carry no sequence number; a captured CHECKIN \
-                 frame can be replayed to overwrite hostname/username/IP/PID metadata. \
-                 Migrate to Specter/Phantom to eliminate this risk."
-            );
-        }
+        let mut updated = parsed;
+        updated.first_call_in = existing.first_call_in;
+        updated.note = existing.note;
+        updated.external_ip = existing.external_ip;
+        updated.last_call_in = timestamp;
         registry.update_agent(updated).await?;
         registry.get(agent_id).await.ok_or(TeamserverError::AgentNotFound { agent_id })?
-    } else {
-        registry.set_last_call_in(agent_id, timestamp).await?
     };
     events.broadcast(agent_mark_event(&agent));
     Ok(None)

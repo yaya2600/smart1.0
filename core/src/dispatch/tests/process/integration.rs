@@ -46,18 +46,11 @@ fn temp_db_path() -> std::path::PathBuf {
 }
 
 fn sample_agent(agent_id: u32) -> red_cell_common::AgentRecord {
-    use red_cell_common::AgentEncryptionInfo;
-    use zeroize::Zeroizing;
     red_cell_common::AgentRecord {
         agent_id,
         active: true,
         reason: String::new(),
         note: String::new(),
-        encryption: AgentEncryptionInfo {
-            aes_key: Zeroizing::new(b"0123456789abcdef0123456789abcdef".to_vec()),
-            aes_iv: Zeroizing::new(b"0123456789abcdef".to_vec()),
-            monotonic_ctr: false,
-        },
         hostname: "wkstn-01".to_owned(),
         username: "operator".to_owned(),
         domain_name: "LAB".to_owned(),

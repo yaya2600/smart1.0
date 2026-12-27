@@ -23,16 +23,12 @@ pub const DEFAULT_WRITE_QUEUE_CAPACITY: usize = 1024;
 /// when connectivity is restored.
 #[derive(Clone, Debug)]
 pub enum DeferredWrite {
-    /// Insert a new agent row with full transport parameters.
+    /// Insert a new agent row with transport parameters.
     AgentCreateFull {
         /// Agent metadata.
         agent: red_cell_common::AgentRecord,
         /// Listener that accepted the session.
         listener_name: String,
-        /// Initial AES-CTR block offset.
-        ctr_block_offset: u64,
-        /// Whether legacy (reset-per-packet) CTR mode is active.
-        legacy_ctr: bool,
         /// Whether the agent negotiated callback sequence-number replay protection.
         seq_protected: bool,
     },
@@ -42,8 +38,6 @@ pub enum DeferredWrite {
         agent: red_cell_common::AgentRecord,
         /// Listener that accepted the fresh session.
         listener_name: String,
-        /// Legacy CTR flag for the new session.
-        legacy_ctr: bool,
         /// Seq-protection flag negotiated on the fresh session.
         seq_protected: bool,
     },
@@ -53,13 +47,6 @@ pub enum DeferredWrite {
         agent: red_cell_common::AgentRecord,
         /// Listener name associated with the current session.
         listener_name: String,
-    },
-    /// Update the persisted CTR block offset for an agent.
-    AgentSetCtrOffset {
-        /// Agent identifier.
-        agent_id: u32,
-        /// New CTR block offset.
-        offset: u64,
     },
     /// Update the persisted last-seen callback sequence number.
     AgentSetLastSeenSeq {
@@ -185,29 +172,14 @@ impl WriteQueue {
 /// Replay a single deferred write against the database.
 async fn replay_write(database: &Database, write: &DeferredWrite) -> Result<(), TeamserverError> {
     match write {
-        DeferredWrite::AgentCreateFull {
-            agent,
-            listener_name,
-            ctr_block_offset,
-            legacy_ctr,
-            seq_protected,
-        } => {
-            database
-                .agents()
-                .create_full(agent, listener_name, *ctr_block_offset, *legacy_ctr, *seq_protected)
-                .await
+        DeferredWrite::AgentCreateFull { agent, listener_name, seq_protected } => {
+            database.agents().create_full(agent, listener_name, *seq_protected).await
         }
-        DeferredWrite::AgentReregisterFull { agent, listener_name, legacy_ctr, seq_protected } => {
-            database
-                .agents()
-                .reregister_full(agent, listener_name, *legacy_ctr, *seq_protected)
-                .await
+        DeferredWrite::AgentReregisterFull { agent, listener_name, seq_protected } => {
+            database.agents().reregister_full(agent, listener_name, *seq_protected).await
         }
         DeferredWrite::AgentUpdate { agent, listener_name } => {
             database.agents().update_with_listener(agent, listener_name).await
-        }
-        DeferredWrite::AgentSetCtrOffset { agent_id, offset } => {
-            database.agents().set_ctr_block_offset(*agent_id, *offset).await
         }
         DeferredWrite::AgentSetLastSeenSeq { agent_id, seq } => {
             database.agents().set_last_seen_seq(*agent_id, *seq).await
@@ -236,7 +208,7 @@ mod tests {
         let queue = WriteQueue::new(10);
         assert!(queue.is_empty().await);
 
-        let write = DeferredWrite::AgentSetCtrOffset { agent_id: 0x1234, offset: 42 };
+        let write = DeferredWrite::AgentSetLastSeenSeq { agent_id: 0x1234, seq: 42 };
         let accepted = queue.enqueue(write).await;
         assert!(accepted);
         assert_eq!(queue.len().await, 1);
@@ -247,9 +219,9 @@ mod tests {
     async fn capacity_drops_oldest() {
         let queue = WriteQueue::new(2);
 
-        let w1 = DeferredWrite::AgentSetCtrOffset { agent_id: 1, offset: 1 };
-        let w2 = DeferredWrite::AgentSetCtrOffset { agent_id: 2, offset: 2 };
-        let w3 = DeferredWrite::AgentSetCtrOffset { agent_id: 3, offset: 3 };
+        let w1 = DeferredWrite::AgentSetLastSeenSeq { agent_id: 1, seq: 1 };
+        let w2 = DeferredWrite::AgentSetLastSeenSeq { agent_id: 2, seq: 2 };
+        let w3 = DeferredWrite::AgentSetLastSeenSeq { agent_id: 3, seq: 3 };
 
         assert!(queue.enqueue(w1).await);
         assert!(queue.enqueue(w2).await);
@@ -267,7 +239,7 @@ mod tests {
 
         // Enqueue a write that will fail (agent doesn't exist) — we just verify
         // the queue is drained and counts are returned.
-        let write = DeferredWrite::AgentSetCtrOffset { agent_id: 0xBEEF, offset: 99 };
+        let write = DeferredWrite::AgentSetLastSeenSeq { agent_id: 0xBEEF, seq: 99 };
         queue.enqueue(write).await;
         assert_eq!(queue.len().await, 1);
 

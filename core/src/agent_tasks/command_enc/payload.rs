@@ -2,14 +2,14 @@
 
 use red_cell_common::demon::{
     DemonFilesystemCommand, DemonInjectWay, DemonKerberosCommand, DemonProcessCommand,
-    DemonSocketCommand, DemonTokenCommand, WINDOWS_CMD_EXE_PATH,
+    DemonTokenCommand, WINDOWS_CMD_EXE_PATH,
 };
 
 use super::AgentCommandError;
 use super::helpers::{
-    arch_to_flag, encode_utf16, ipv4_to_u32, parse_bool_field, parse_hex_u32,
-    parse_injection_technique, parse_injection_way, parse_memory_protection, parse_u32_field,
-    write_len_prefixed_bytes, write_u32,
+    arch_to_flag, encode_utf16, parse_bool_field, parse_hex_u32, parse_injection_technique,
+    parse_injection_way, parse_memory_protection, parse_u32_field, write_len_prefixed_bytes,
+    write_u32,
 };
 use super::{
     decode_base64_field, decode_base64_required, extra_bool, flat_info_string_from_extra,
@@ -341,37 +341,6 @@ pub fn encode_token_payload(
     Ok(payload)
 }
 
-pub fn encode_socket_payload(
-    info: &red_cell_common::operator::AgentTaskInfo,
-) -> Result<Vec<u8>, AgentCommandError> {
-    let command = socket_command(info)?;
-    let mut payload = Vec::new();
-    write_u32(&mut payload, command.0);
-
-    match command.1.as_str() {
-        "rportfwd add" => {
-            let params = required_string(info, &["Params", "Arguments"], "Params")?;
-            let parts = params.split(';').map(str::trim).collect::<Vec<_>>();
-            if parts.len() != 4 {
-                return Err(AgentCommandError::MissingField { field: "Params" });
-            }
-            write_u32(&mut payload, ipv4_to_u32(parts[0])?);
-            write_u32(&mut payload, parse_u32_field("Params[1]", parts[1])?);
-            write_u32(&mut payload, ipv4_to_u32(parts[2])?);
-            write_u32(&mut payload, parse_u32_field("Params[3]", parts[3])?);
-        }
-        "rportfwd remove" => {
-            let socket_id =
-                parse_hex_u32(&required_string(info, &["Params", "Arguments"], "Params")?)?;
-            write_u32(&mut payload, socket_id);
-        }
-        "rportfwd list" | "rportfwd clear" => {}
-        _ => return Err(AgentCommandError::UnsupportedSocketSubcommand { subcommand: command.1 }),
-    }
-
-    Ok(payload)
-}
-
 pub fn encode_kerberos_payload(
     info: &red_cell_common::operator::AgentTaskInfo,
 ) -> Result<Vec<u8>, AgentCommandError> {
@@ -505,30 +474,6 @@ fn token_subcommand(
     }
 }
 
-pub fn socket_command(
-    info: &red_cell_common::operator::AgentTaskInfo,
-) -> Result<(u32, String), AgentCommandError> {
-    let raw = info
-        .command
-        .clone()
-        .or_else(|| flat_info_string_from_extra(&info.extra, &["Command"]))
-        .ok_or(AgentCommandError::MissingField { field: "Command" })?;
-    let normalized = raw.trim().to_ascii_lowercase();
-    let command = match normalized.as_str() {
-        "rportfwd add" => u32::from(DemonSocketCommand::ReversePortForwardAdd),
-        "rportfwd list" => u32::from(DemonSocketCommand::ReversePortForwardList),
-        "rportfwd remove" => u32::from(DemonSocketCommand::ReversePortForwardRemove),
-        "rportfwd clear" => u32::from(DemonSocketCommand::ReversePortForwardClear),
-        "socks add" | "socks list" | "socks kill" | "socks clear" => {
-            u32::from(DemonSocketCommand::SocksProxyAdd)
-        }
-        _ => {
-            return Err(AgentCommandError::UnsupportedSocketSubcommand { subcommand: raw });
-        }
-    };
-    Ok((command, normalized))
-}
-
 fn kerberos_subcommand(
     info: &red_cell_common::operator::AgentTaskInfo,
 ) -> Result<DemonKerberosCommand, AgentCommandError> {
@@ -635,33 +580,6 @@ mod tests {
     }
 
     #[test]
-    fn socket_command_accepts_reverse_port_forward_alias() {
-        let (command, normalized) =
-            socket_command(&task_info(Some("rportfwd add"), None)).expect("rportfwd add parses");
-        assert_eq!(command, u32::from(DemonSocketCommand::ReversePortForwardAdd));
-        assert_eq!(normalized, "rportfwd add");
-    }
-
-    #[test]
-    fn socket_command_accepts_socks_alias() {
-        let (command, normalized) =
-            socket_command(&task_info(Some("socks list"), None)).expect("socks list parses");
-        assert_eq!(command, u32::from(DemonSocketCommand::SocksProxyAdd));
-        assert_eq!(normalized, "socks list");
-    }
-
-    #[test]
-    fn socket_command_rejects_unknown_subcommand() {
-        let err = socket_command(&task_info(Some("bogus"), None))
-            .expect_err("unknown socket subcommand should fail");
-        assert!(matches!(
-            err,
-            AgentCommandError::UnsupportedSocketSubcommand { subcommand }
-            if subcommand == "bogus"
-        ));
-    }
-
-    #[test]
     fn kerberos_subcommand_accepts_string_alias() {
         let command =
             kerberos_subcommand(&task_info(Some("luid"), None)).expect("luid should parse");
@@ -738,12 +656,6 @@ mod tests {
             arguments: arguments.map(str::to_owned),
             ..AgentTaskInfo::default()
         }
-    }
-
-    fn socket_task(command: &str, pairs: &[(&str, &str)]) -> AgentTaskInfo {
-        let mut info = with_extras(pairs);
-        info.command = Some(command.to_owned());
-        info
     }
 
     fn kerberos_task(command: &str, pairs: &[(&str, &str)]) -> AgentTaskInfo {
@@ -1058,66 +970,6 @@ mod tests {
     }
 
     // ── 套接字 / 反向端口转发 ────────────────────────────────────────────────
-
-    #[test]
-    fn socket_rportfwd_add_encodes_both_endpoints() {
-        // Params 固定四段：监听地址;监听端口;回连地址;回连端口
-        let info = socket_task("rportfwd add", &[("Params", "127.0.0.1;4444;10.0.0.5;5555")]);
-        let payload = encode_socket_payload(&info).expect("rportfwd add");
-        let expected = cat(&[
-            le32(0),
-            le32(0x0100_007F), // 127.0.0.1 按地址字节序打包
-            le32(4444),
-            le32(0x0500_000A), // 10.0.0.5
-            le32(5555),
-        ]);
-        assert_eq!(payload, expected);
-    }
-
-    #[test]
-    fn socket_rportfwd_remove_encodes_hex_socket_id() {
-        let info = socket_task("rportfwd remove", &[("Params", "0x1A2B")]);
-        let payload = encode_socket_payload(&info).expect("rportfwd remove");
-        assert_eq!(payload, cat(&[le32(4), le32(0x1A2B)]));
-    }
-
-    #[test]
-    fn socket_list_and_clear_are_subcommand_only() {
-        let payload =
-            encode_socket_payload(&socket_task("rportfwd list", &[])).expect("rportfwd list");
-        assert_eq!(payload, le32(2));
-
-        let payload =
-            encode_socket_payload(&socket_task("rportfwd clear", &[])).expect("rportfwd clear");
-        assert_eq!(payload, le32(3));
-    }
-
-    #[test]
-    fn socket_socks_aliases_all_map_to_socks_proxy_add() {
-        // 四个 socks 别名在解析层都归一到 SOCKS 代理新增（0x05），
-        // 并保留归一化后的原字符串，交由上层分流。
-        for alias in ["socks add", "socks list", "socks kill", "socks clear"] {
-            let (command, normalized) =
-                socket_command(&task_info(Some(alias), None)).expect("socks alias parses");
-            assert_eq!(command, 5);
-            assert_eq!(normalized, alias);
-        }
-    }
-
-    #[test]
-    fn encode_socket_payload_rejects_socks_aliases() {
-        // 现状钉死：socks 四个别名由 agents.rs 的 handle_teamserver_socket_task
-        // 提前拦截，不会流到编码器；编码器本身只认反向端口转发。
-        let info = socket_task("socks add", &[("Params", "127.0.0.1;1080")]);
-        let err = encode_socket_payload(&info).expect_err("socks must be rejected here");
-        assert!(matches!(
-            err,
-            AgentCommandError::UnsupportedSocketSubcommand { subcommand }
-            if subcommand == "socks add"
-        ));
-    }
-
-    // ── Kerberos ────────────────────────────────────────────────────────────
 
     #[test]
     fn kerberos_luid_is_subcommand_only() {

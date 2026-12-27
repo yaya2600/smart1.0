@@ -115,13 +115,13 @@ fn resolve_screen_udp_advertise_host(explicit: Option<&str>) -> String {
 /// 中继异常不向上传播：屏幕流是可选能力，它的故障不应中断核心主流程。
 pub(super) fn spawn_screen_udp(
     database: &Database,
-    agents: &AgentRegistry,
+    _agents: &AgentRegistry,
     shutdown: &ShutdownController,
     bind: Option<&str>,
     advertise_host: Option<&str>,
     data_plane: KcpDataPlane,
 ) {
-    let screen_keys = RegistryScreenKeys::new(database.clone(), agents.clone());
+    let screen_keys = RegistryScreenKeys::new(database.clone());
     let screen_shutdown = shutdown.clone();
     let screen_addr = resolve_screen_udp_bind(bind);
     let advertise_host = resolve_screen_udp_advertise_host(advertise_host);

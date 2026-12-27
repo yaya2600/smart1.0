@@ -600,7 +600,7 @@ mod tests {
 
         // 入队一条延迟写入（这里用设置 CTR 偏移的写入占位），用于验证
         // “从未降级时监视器不会自动冲刷队列”这一行为。
-        wq.enqueue(DeferredWrite::AgentSetCtrOffset { agent_id: 1, offset: 7 }).await;
+        wq.enqueue(DeferredWrite::AgentSetLastSeenSeq { agent_id: 1, seq: 7 }).await;
         assert_eq!(wq.len().await, 1);
 
         // The DB is open and healthy — spawn the monitor with the write queue.

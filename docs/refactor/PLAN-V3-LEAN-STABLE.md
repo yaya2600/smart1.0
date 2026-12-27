@@ -274,6 +274,15 @@ master (Tauri 壳 + 薄 commands + 前端 dist)
   - 删除 Archon `TransportDoH.c/h`、`TRANSPORT_DOH` 构建宏与 `DoHDomain/DoHProvider` 配置字节；
   - 删除 common/edge/payload-builder/自动测试里的 DoH 字段、注入、校验和 source-contract 测试；
   - Specter 收益：文件 **-948,224 B（-22.8%）**，`.text` 约 **2.3 MiB → 1.7 MiB**；主程序因仍保留 AI/MCP/RDP 的 TLS，仅小幅 -15,872 B。
+- **已完成 P1：删除 SOCKS/端口转发、.NET 程序集、操作员 Job、SMB pivot、legacy AES-CTR 与 corpus**
+  - **SOCKS/端口转发**：删除 Core socket relay/协议/测试、Specter/Archon/Phantom 的 socket 模块与命令处理、`CommandSocket` 及编码器；Core 仅保留空的兼容占位类型。
+  - **.NET 程序集**：删除 Specter `dotnet/` 与 CLR 处理器、Archon `Dotnet.c/Clr` 相关处理器、Core .NET callback、`CommandAssemblyInlineExecute/ListVersions`；保留 PS Import 与 BOF。
+  - **长时间 Job**：删除 `CommandJob` 及其三端处理/注册/回调；内部 `job.rs`/`JobStore` 仅保留给 BOF 线程回收，不再面向操作员。
+  - **SMB pivot**：删除 Specter `pivot/`、Archon `Pivot.c`/`TransportSmb.c`、Phantom `pivot.rs`、Core `dispatch/pivot.rs` 与 `CommandPivot`；Core 的数据库链记录与旧 UI 字段暂留作兼容，不再有生产写入方。
+  - **legacy AES-CTR**：删除 `common/crypto/agent_transport` 与 `aes/ctr/cipher` 依赖、Core 的 keystream/offset/set_encryption 运行时、`AgentRecord.Encryption` 字段、`ts_agents` 的 AES/CTR 列（新迁移 `20261227000000_drop_agent_aes_ctr.sql`）；所有任务派发统一为外层 ECDH AES-256-GCM 明文内层。
+  - **corpus**：删除 `common/src/corpus.rs`、`tests/wire-corpus/` 与 `corpus` feature。
+  - 测试：Rust `cargo check --all-targets` 零错误零警告，核心单测 1033 个、database 150 个、Specter 653 个、edge 140 个、common / payload-builder / app 测试全过；Phantom 因 Linux-only 无法在 Windows 本地编译，已完成源码清理与静态检查。
+  - 发布：`SmartLink.exe` **26,311,168 B**（-555,520 B），`specter.exe` **3,011,072 B**（-200,192 B），Archon HTTP 载荷 **109,568 B**；场景 30/31/38/39 通过，37 因当前机器软件 H.264 编码器在 3440×1440 下仅约 12.5 fps 未达 20 fps 门槛失败，屏幕链路代码未改动。
 - **下一步 P1（按收益排序）**：
   1. **Specter 剩余重复依赖**：`webpki-roots` 0.26 兼容壳升 `1`；`windows-sys` 0.59 升 `0.61` 与 `windows 0.61` 合并；评估 `x25519-dalek 3` 去掉 `getrandom 0.2/rand_core 0.6`。预期再省几十～百 KB。
   2. **master RustCrypto 版本统一**：把 `common`/`database` 的 `aes-gcm`、`x25519-dalek`、`sha2`、`hkdf`、`hmac` 升到与 `picky/ironrdp` 同一代（`aes-gcm 0.11`、`x25519-dalek 3`、`sha2 0.11`、`hkdf/hmac 0.13`），消除 `aes/aead/cipher/ghash/polyval/digest/der` 等重复运行时 crate；用现有 ECDH/SHA/AES-GCM 黄金向量测试兜底，预计省 0.3–0.7 MiB。

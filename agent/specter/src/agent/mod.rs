@@ -30,16 +30,13 @@ use crate::download::DownloadTracker;
 use crate::ecdh::EcdhSession;
 use crate::error::SpecterError;
 use crate::job::JobStore;
-use crate::pivot::PivotState;
 use crate::protocol::AgentMetadata;
-use crate::socket::SocketState;
 use crate::token::TokenVault;
 use crate::transport::HttpTransport;
 
 mod ecdh_loop;
 pub(crate) mod kcp_channels;
 pub(crate) mod kcp_push;
-mod pivot_bridge;
 mod run_loop;
 mod screen_bridge;
 mod screen_udp;
@@ -66,10 +63,6 @@ pub struct SpecterAgent {
     pub(super) kcp_push: kcp_push::KcpPushQueue,
     /// In-memory file staging area for `CommandMemFile` chunks.
     pub(super) mem_files: MemFileStore,
-    /// Socket state for SOCKS5 proxy and reverse port forwarding.
-    socket_state: SocketState,
-    /// Pivot state for SMB pivot chain relay.
-    pivot_state: PivotState,
     /// Job store for tracking background BOF threads and processes.
     pub(super) job_store: JobStore,
     /// Shared queue for callbacks produced by background BOF threads.
@@ -136,8 +129,6 @@ impl SpecterAgent {
             downloads: DownloadTracker::new(),
             kcp_push: kcp_push::KcpPushQueue::new(),
             mem_files: HashMap::new(),
-            socket_state: SocketState::new(),
-            pivot_state: PivotState::new(),
             job_store: JobStore::new(),
             bof_output_queue: coffeeldr::new_bof_output_queue(),
             ps_scripts: PsScriptStore::new(),
@@ -181,7 +172,6 @@ impl SpecterAgent {
                 }
             }
             // 硬件断点是线程级方案：不能在启动线程上打点，否则只影响主循环。
-            // 真正的安装发生在每次 execute-assembly 的工作线程（dotnet 模块）。
             AmsiEtwMode::Hwbp => {
                 info!("AMSI/ETW 硬件断点模式：将在每次 execute-assembly 时按线程安装");
             }

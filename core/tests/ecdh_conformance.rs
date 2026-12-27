@@ -184,7 +184,7 @@ fn replay_ecdh_session_packet_round_trip() {
 /// inadvertently disabled or bypassed after a protocol refactor.
 #[test]
 fn replay_ecdh_tampered_session_packet_is_rejected() {
-    let conn_id = ConnectionId([0x11; 16]);
+    let _conn_id = ConnectionId([0x11; 16]);
     let payload = b"sensitive-beacon-data";
 
     let mut packet = seal_session_packet(&FIXTURE_SESSION_KEY, FIXTURE_AGENT_ID, 5, payload)

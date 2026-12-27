@@ -1,9 +1,8 @@
 use red_cell_common::demon::DemonCommand;
 
 use super::{
-    AgentRegistry, BuiltinDispatchContext, CommandDispatcher, DownloadTracker, EventBus,
-    SocketRelayManager, assembly, clipboard, filesystem, harvest, kerberos, pivot, screen_input,
-    screen_stream, screenshot, socket, transfer,
+    AgentRegistry, CommandDispatcher, DownloadTracker, EventBus, SocketRelayManager, assembly,
+    clipboard, filesystem, harvest, kerberos, screen_input, screen_stream, screenshot, transfer,
 };
 use crate::Database;
 
@@ -17,9 +16,9 @@ impl CommandDispatcher {
         events: EventBus,
         database: Database,
         downloads: DownloadTracker,
-        sockets: SocketRelayManager,
-        pivot_dispatch_depth: usize,
-        max_pivot_chain_depth: usize,
+        _sockets: SocketRelayManager,
+        _pivot_dispatch_depth: usize,
+        _max_pivot_chain_depth: usize,
     ) {
         let fs_registry = registry.clone();
         let fs_events = events.clone();
@@ -187,50 +186,6 @@ impl CommandDispatcher {
                         &events, agent_id, request_id, &payload,
                     )
                     .await
-                })
-            },
-        );
-
-        let socket_events = events.clone();
-        let socket_manager = sockets.clone();
-        self.register_handler(
-            u32::from(DemonCommand::CommandSocket),
-            move |agent_id, request_id, payload| {
-                let events = socket_events.clone();
-                let sockets = socket_manager.clone();
-                Box::pin(async move {
-                    socket::handle_socket_callback(
-                        &events, &sockets, agent_id, request_id, &payload,
-                    )
-                    .await
-                })
-            },
-        );
-
-        let pivot_registry = registry.clone();
-        let pivot_events = events.clone();
-        let pivot_database = database.clone();
-        let pivot_sockets = sockets.clone();
-        let pivot_downloads = downloads.clone();
-        self.register_handler(
-            u32::from(DemonCommand::CommandPivot),
-            move |agent_id, request_id, payload| {
-                let registry = pivot_registry.clone();
-                let events = pivot_events.clone();
-                let database = pivot_database.clone();
-                let sockets = pivot_sockets.clone();
-                let downloads = pivot_downloads.clone();
-                Box::pin(async move {
-                    let context = BuiltinDispatchContext {
-                        registry: &registry,
-                        events: &events,
-                        database: &database,
-                        sockets: &sockets,
-                        downloads: &downloads,
-                        pivot_dispatch_depth,
-                        max_pivot_chain_depth,
-                    };
-                    pivot::handle_pivot_callback(context, agent_id, request_id, &payload).await
                 })
             },
         );

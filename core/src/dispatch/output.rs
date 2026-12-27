@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 
-use red_cell_common::demon::{
-    DemonCallbackError, DemonCommand, DemonConfigKey, DemonInfoClass, DemonJobCommand,
-};
+use red_cell_common::demon::{DemonCallbackError, DemonCommand, DemonConfigKey, DemonInfoClass};
 
 use crate::agent_events::agent_mark_event;
 use crate::events::broadcast_teamserver_warning;
@@ -13,8 +11,8 @@ use super::process::format_memory_protect;
 use super::win32_error_code_name;
 use super::{
     AgentResponseEntry, CallbackParser, CommandDispatchError, agent_response_event, bool_string,
-    broadcast_and_persist_agent_response, job_state_name, job_type_name, loot_context,
-    parse_optional_kill_date, persist_credentials_from_output,
+    broadcast_and_persist_agent_response, loot_context, parse_optional_kill_date,
+    persist_credentials_from_output,
 };
 
 pub(super) async fn handle_command_output_callback(
@@ -280,95 +278,6 @@ pub(super) async fn handle_demon_info_callback(
         &message,
         None,
     )?);
-    Ok(None)
-}
-
-pub(super) async fn handle_job_callback(
-    events: &EventBus,
-    agent_id: u32,
-    request_id: u32,
-    payload: &[u8],
-) -> Result<Option<Vec<u8>>, CommandDispatchError> {
-    let mut parser = CallbackParser::new(payload, u32::from(DemonCommand::CommandJob));
-    let subcommand = parser.read_u32("job subcommand")?;
-    let subcommand = DemonJobCommand::try_from(subcommand).map_err(|error| {
-        CommandDispatchError::InvalidCallbackPayload {
-            command_id: u32::from(DemonCommand::CommandJob),
-            message: error.to_string(),
-        }
-    })?;
-
-    match subcommand {
-        DemonJobCommand::List => {
-            let mut rows = Vec::new();
-            while !parser.is_empty() {
-                rows.push((
-                    parser.read_u32("job list id")?,
-                    parser.read_u32("job list type")?,
-                    parser.read_u32("job list state")?,
-                ));
-            }
-
-            let mut output =
-                String::from(" Job ID  Type           State\n ------  ----           -----\n");
-            for (job_id, job_type, state) in rows {
-                output.push_str(&format!(
-                    " {job_id:<6}  {:<13}  {}\n",
-                    job_type_name(job_type),
-                    job_state_name(state)
-                ));
-            }
-            events.broadcast(agent_response_event(
-                agent_id,
-                u32::from(DemonCommand::CommandJob),
-                request_id,
-                "Info",
-                "Job list:",
-                Some(output.trim_end().to_owned()),
-            )?);
-        }
-        DemonJobCommand::Suspend | DemonJobCommand::Resume | DemonJobCommand::KillRemove => {
-            let job_id = parser.read_u32("job action id")?;
-            let success = parser.read_bool("job action success")?;
-            let (success_text, failure_text) = match subcommand {
-                DemonJobCommand::Suspend => ("Successfully suspended job", "Failed to suspend job"),
-                DemonJobCommand::Resume => ("Successfully resumed job", "Failed to resume job"),
-                DemonJobCommand::KillRemove => {
-                    ("Successfully killed and removed job", "Failed to kill job")
-                }
-                DemonJobCommand::List | DemonJobCommand::Died => unreachable!(),
-            };
-            events.broadcast(agent_response_event(
-                agent_id,
-                u32::from(DemonCommand::CommandJob),
-                request_id,
-                if success { "Good" } else { "Error" },
-                &format!("{} {job_id}", if success { success_text } else { failure_text }),
-                None,
-            )?);
-        }
-        DemonJobCommand::Died => {
-            // Demon/Archon 在进程自然退出时只发送子命令（见
-            // `agent/demon/src/core/Jobs.c` 的 `DEMON_COMMAND_JOB_DIED` 打包），
-            // 不带 job id；管道残余输出已在先前的 DEMON_OUTPUT 回调里发过。
-            // 这里兼容两种格式：能读到 job id 就报告具体编号，读不到就发通用退出事件。
-            let message = if parser.is_empty() {
-                String::from("Job exited naturally")
-            } else {
-                let job_id = parser.read_u32("died job id")?;
-                format!("Job {job_id} exited naturally")
-            };
-            events.broadcast(agent_response_event(
-                agent_id,
-                u32::from(DemonCommand::CommandJob),
-                request_id,
-                "Info",
-                &message,
-                None,
-            )?);
-        }
-    }
-
     Ok(None)
 }
 

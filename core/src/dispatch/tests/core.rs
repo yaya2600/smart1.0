@@ -3,7 +3,6 @@
 use super::common::*;
 use crate::dispatch::{CommandDispatchError, CommandDispatcher, DownloadTracker};
 use crate::{AgentRegistry, Database, EventBus, Job, SocketRelayManager};
-use red_cell_common::crypto::decrypt_agent_data;
 use red_cell_common::demon::{DemonCommand, DemonMessage};
 
 #[tokio::test]
@@ -135,77 +134,8 @@ async fn builtin_get_job_handler_serializes_and_drains_jobs()
     assert_eq!(message.packages.len(), 1);
     assert_eq!(message.packages[0].command_id, u32::from(DemonCommand::CommandSleep));
     assert_eq!(message.packages[0].request_id, 41);
-    assert_eq!(decrypt_agent_data(&key, &iv, &message.packages[0].payload)?, vec![1, 2, 3, 4]);
+    assert_eq!(message.packages[0].payload, vec![1, 2, 3, 4]);
     assert!(registry.queued_jobs(agent_id).await?.is_empty());
-    Ok(())
-}
-
-#[tokio::test]
-async fn builtin_get_job_wraps_linked_child_jobs_through_pivot_chain()
--> Result<(), Box<dyn std::error::Error>> {
-    let database = Database::connect_in_memory().await?;
-    let registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets);
-    let root_id = 0x0102_0304;
-    let pivot_id = 0x1112_1314;
-    let child_id = 0x2122_2324;
-    let root_key = test_key(0x10);
-    let root_iv = test_iv(0x20);
-    let pivot_key = test_key(0x30);
-    let pivot_iv = test_iv(0x40);
-    let child_key = test_key(0x50);
-    let child_iv = test_iv(0x60);
-
-    registry.insert(sample_agent_info(root_id, root_key, root_iv)).await?;
-    registry.insert(sample_agent_info(pivot_id, pivot_key, pivot_iv)).await?;
-    registry.insert(sample_agent_info(child_id, child_key, child_iv)).await?;
-    registry.add_link(root_id, pivot_id).await?;
-    registry.add_link(pivot_id, child_id).await?;
-    registry
-        .enqueue_job(
-            child_id,
-            Job {
-                command: u32::from(DemonCommand::CommandSleep),
-                request_id: 77,
-                payload: vec![9, 8, 7, 6],
-                command_line: "sleep 5".to_owned(),
-                task_id: "task-77".to_owned(),
-                created_at: "2026-03-09T20:12:00Z".to_owned(),
-                operator: "operator".to_owned(),
-            },
-        )
-        .await?;
-
-    let response = dispatcher
-        .dispatch(root_id, u32::from(DemonCommand::CommandGetJob), 9, &[])
-        .await?
-        .ok_or_else(|| "get job should return serialized packages".to_owned())?;
-    let message = DemonMessage::from_bytes(&response)?;
-    assert_eq!(message.packages.len(), 1);
-    assert_eq!(message.packages[0].command_id, u32::from(DemonCommand::CommandPivot));
-
-    let first_layer = decrypt_agent_data(&root_key, &root_iv, &message.packages[0].payload)?;
-    let (first_target, first_inner) = decode_pivot_payload(&first_layer)?;
-    assert_eq!(first_target, pivot_id);
-
-    let second_layer = DemonMessage::from_bytes(&first_inner)?;
-    assert_eq!(second_layer.packages.len(), 1);
-    let second_payload =
-        decrypt_agent_data(&pivot_key, &pivot_iv, &second_layer.packages[0].payload)?;
-    let (second_target, second_inner) = decode_pivot_payload(&second_payload)?;
-    assert_eq!(second_target, child_id);
-
-    let child_message = DemonMessage::from_bytes(&second_inner)?;
-    assert_eq!(child_message.packages.len(), 1);
-    assert_eq!(child_message.packages[0].command_id, u32::from(DemonCommand::CommandSleep));
-    assert_eq!(child_message.packages[0].request_id, 77);
-    assert_eq!(
-        decrypt_agent_data(&child_key, &child_iv, &child_message.packages[0].payload)?,
-        vec![9, 8, 7, 6]
-    );
     Ok(())
 }
 
@@ -247,9 +177,6 @@ async fn with_builtin_handlers_and_downloads_registers_all_builtin_commands()
         DemonCommand::BeaconOutput,
         DemonCommand::CommandToken,
         DemonCommand::CommandInlineExecute,
-        DemonCommand::CommandAssemblyInlineExecute,
-        DemonCommand::CommandAssemblyListVersions,
-        DemonCommand::CommandJob,
         DemonCommand::CommandNet,
         DemonCommand::CommandConfig,
         DemonCommand::CommandScreenshot,
@@ -257,8 +184,6 @@ async fn with_builtin_handlers_and_downloads_registers_all_builtin_commands()
         DemonCommand::CommandKerberos,
         DemonCommand::CommandMemFile,
         DemonCommand::CommandPackageDropped,
-        DemonCommand::CommandSocket,
-        DemonCommand::CommandPivot,
     ];
     for cmd in &expected_commands {
         assert!(

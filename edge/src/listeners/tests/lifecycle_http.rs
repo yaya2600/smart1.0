@@ -2,6 +2,8 @@ use super::super::{
     listener_config_from_operator, operator_requests_start, profile_listener_configs,
 };
 use super::*;
+use zeroize::Zeroizing;
+
 use red_cell_common::config::Profile;
 use red_cell_common::{HttpListenerProxyConfig, HttpListenerResponseConfig, ListenerTlsConfig};
 

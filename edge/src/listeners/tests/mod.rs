@@ -9,8 +9,6 @@ use std::net::TcpListener as StdTcpListener;
 use std::time::Duration;
 
 use super::{ListenerManager, ListenerManagerError, ListenerStatus, ListenerSummary};
-use red_cell_common::AgentEncryptionInfo;
-use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH};
 use red_cell_common::operator::ListenerInfo;
 use red_cell_common::{HttpListenerConfig, ListenerConfig, ListenerProtocol};
 use reqwest::Client;
@@ -20,15 +18,14 @@ use smartlink_core::EventBus;
 use smartlink_core::SocketRelayManager;
 use smartlink_core::database::PersistedListenerState;
 use tokio::time::sleep;
-use zeroize::Zeroizing;
 
 /// Generate a non-degenerate test key from a seed byte.
-fn test_key(seed: u8) -> [u8; AGENT_KEY_LENGTH] {
+fn test_key(seed: u8) -> [u8; 32] {
     core::array::from_fn(|i| seed.wrapping_add(i as u8))
 }
 
 /// Generate a non-degenerate test IV from a seed byte.
-fn test_iv(seed: u8) -> [u8; AGENT_IV_LENGTH] {
+fn test_iv(seed: u8) -> [u8; 16] {
     core::array::from_fn(|i| seed.wrapping_add(i as u8))
 }
 
@@ -221,21 +218,12 @@ async fn wait_for_listener(port: u16, secure: bool) -> Result<(), Box<dyn std::e
     Err(format!("listener on port {port} did not become ready").into())
 }
 
-fn sample_agent_info(
-    agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
-) -> red_cell_common::AgentRecord {
+fn sample_agent_info(agent_id: u32, _key: [u8; 32], _iv: [u8; 16]) -> red_cell_common::AgentRecord {
     red_cell_common::AgentRecord {
         agent_id,
         active: true,
         reason: String::new(),
         note: String::new(),
-        encryption: AgentEncryptionInfo {
-            aes_key: Zeroizing::new(key.to_vec()),
-            aes_iv: Zeroizing::new(iv.to_vec()),
-            monotonic_ctr: false,
-        },
         hostname: "wkstn-01".to_owned(),
         username: "operator".to_owned(),
         domain_name: "REDCELL".to_owned(),

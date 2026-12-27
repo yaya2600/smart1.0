@@ -2,11 +2,10 @@
 //!
 //! Submodules mirror the implementation layout: domain commands in `domain`,
 //! session/user commands in `sessions`, share/group commands in `groups`,
-//! error paths in `errors`, and utility helpers in `util`.
+//! and error paths in `errors`.
 
 mod common;
 mod domain;
 mod errors;
 mod groups;
 mod sessions;
-mod util;

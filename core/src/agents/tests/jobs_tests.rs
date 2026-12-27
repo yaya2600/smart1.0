@@ -4,7 +4,7 @@ use std::sync::Arc;
 use super::super::{
     AgentRegistry, Job, JobContext, MAX_JOB_QUEUE_DEPTH, MAX_REQUEST_CONTEXTS, QueuedJob,
 };
-use super::{sample_agent, sample_agent_with_crypto, sample_job, test_database, test_iv, test_key};
+use super::{sample_agent, sample_job, test_database};
 use crate::database::TeamserverError;
 
 #[tokio::test]
@@ -171,28 +171,6 @@ fn evict_oldest_contexts_noop_when_under_target() {
 
     super::super::jobs::evict_oldest_contexts(&mut map, 100);
     assert_eq!(map.len(), 1);
-}
-
-#[tokio::test]
-async fn enqueue_job_routes_linked_child_to_root_parent_queue() -> Result<(), TeamserverError> {
-    let registry = AgentRegistry::new(test_database().await?);
-    let root = sample_agent_with_crypto(0x1000_0010, test_key(0x11), test_iv(0x22));
-    let pivot = sample_agent_with_crypto(0x1000_0011, test_key(0x33), test_iv(0x44));
-    let child = sample_agent_with_crypto(0x1000_0012, test_key(0x55), test_iv(0x66));
-    registry.insert(root.clone()).await?;
-    registry.insert(pivot.clone()).await?;
-    registry.insert(child.clone()).await?;
-    registry.add_link(root.agent_id, pivot.agent_id).await?;
-    registry.add_link(pivot.agent_id, child.agent_id).await?;
-
-    registry.enqueue_job(child.agent_id, sample_job(7)).await?;
-
-    assert!(registry.queued_jobs(child.agent_id).await?.is_empty());
-    assert!(registry.queued_jobs(pivot.agent_id).await?.is_empty());
-    let queued = registry.queued_jobs(root.agent_id).await?;
-    assert_eq!(queued.len(), 1);
-    assert_eq!(queued[0].command, u32::from(red_cell_common::demon::DemonCommand::CommandPivot));
-    Ok(())
 }
 
 #[tokio::test]
@@ -385,43 +363,6 @@ async fn enqueue_job_evicts_oldest_request_contexts_at_capacity() -> Result<(), 
     assert!(
         remaining < total_created,
         "eviction must have removed some contexts: {remaining} should be less than {total_created}"
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn enqueue_job_queue_full_for_pivoted_agent() -> Result<(), TeamserverError> {
-    let registry = AgentRegistry::new(test_database().await?);
-    let root = sample_agent_with_crypto(0xDD00_0001, test_key(0xAA), test_iv(0xBB));
-    let child = sample_agent_with_crypto(0xDD00_0002, test_key(0xCC), test_iv(0xDD));
-    registry.insert(root.clone()).await?;
-    registry.insert(child.clone()).await?;
-    registry.add_link(root.agent_id, child.agent_id).await?;
-
-    // Fill the root's queue (pivoted jobs land on root).
-    for i in 0..MAX_JOB_QUEUE_DEPTH as u32 {
-        registry.enqueue_job(child.agent_id, sample_job(i)).await?;
-    }
-
-    // One more for the child (routed to root) must be rejected.
-    let err = registry
-        .enqueue_job(child.agent_id, sample_job(MAX_JOB_QUEUE_DEPTH as u32))
-        .await
-        .expect_err("expected Err");
-
-    assert!(
-        matches!(
-            err,
-            TeamserverError::QueueFull {
-                agent_id,
-                max_queue_depth,
-                queued
-            } if agent_id == root.agent_id
-                && max_queue_depth == MAX_JOB_QUEUE_DEPTH
-                && queued == MAX_JOB_QUEUE_DEPTH
-        ),
-        "expected QueueFull for root, got: {err}"
     );
 
     Ok(())

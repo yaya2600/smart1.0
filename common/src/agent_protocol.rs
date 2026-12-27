@@ -11,21 +11,10 @@ pub enum AgentProtocolError {
     #[error("protocol error: {0}")]
     Protocol(#[from] DemonProtocolError),
 
-    /// A cryptographic operation failed.
-    #[error("crypto error: {0}")]
-    Crypto(#[from] crate::crypto::CryptoError),
-
     /// The teamserver returned an unexpected or invalid response.
     #[error("invalid agent response: {0}")]
     InvalidResponse(&'static str),
 }
-
-/// Extension flag requesting monotonic CTR mode from the teamserver.
-///
-/// When set in the init metadata extension flags, the teamserver tracks
-/// per-agent CTR block offsets instead of resetting to 0 on every message.
-/// Must match the teamserver's `INIT_EXT_MONOTONIC_CTR` constant.
-pub const INIT_EXT_MONOTONIC_CTR: u32 = 1 << 0;
 
 /// Extension flag opting in to server-side sequence-number replay protection.
 ///
@@ -120,8 +109,8 @@ pub fn serialize_init_metadata(
     buf.extend_from_slice(&m.kill_date.to_be_bytes());
     buf.extend_from_slice(&m.working_hours.to_be_bytes());
 
-    // Extension flags: opt in to monotonic CTR mode and sequence-number replay protection.
-    buf.extend_from_slice(&(INIT_EXT_MONOTONIC_CTR | INIT_EXT_SEQ_PROTECTED).to_be_bytes());
+    // Extension flags: opt in to sequence-number replay protection.
+    buf.extend_from_slice(&INIT_EXT_SEQ_PROTECTED.to_be_bytes());
 
     Ok(buf)
 }
@@ -195,12 +184,11 @@ mod tests {
     }
 
     #[test]
-    fn serialize_init_metadata_has_monotonic_ctr_and_seq_protected_flags() {
+    fn serialize_init_metadata_has_seq_protected_flag() {
         let buf = serialize_init_metadata(0x1111_2222, &test_metadata()).expect("serialize");
         let tail = &buf[buf.len() - 4..];
         let ext_flags = u32::from_be_bytes(tail.try_into().expect("4 bytes"));
-        assert_ne!(ext_flags & INIT_EXT_MONOTONIC_CTR, 0, "INIT_EXT_MONOTONIC_CTR must be set");
-        assert_ne!(ext_flags & INIT_EXT_SEQ_PROTECTED, 0, "INIT_EXT_SEQ_PROTECTED must be set");
+        assert_eq!(ext_flags, INIT_EXT_SEQ_PROTECTED, "only INIT_EXT_SEQ_PROTECTED is set");
     }
 
     #[test]

@@ -1,5 +1,4 @@
 mod apply_replay_lockout_config_tests;
-mod crypto_tests;
 mod degraded_tests;
 mod jobs_tests;
 mod lifecycle_tests;
@@ -9,21 +8,18 @@ mod query_tests;
 mod seq_tests;
 mod state_tests;
 
-use red_cell_common::AgentEncryptionInfo;
-use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH};
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
 use super::Job;
 use crate::database::{Database, TeamserverError};
 
 /// Generate a non-degenerate test key from a seed byte.
-fn test_key(seed: u8) -> [u8; AGENT_KEY_LENGTH] {
+fn test_key(seed: u8) -> [u8; 32] {
     core::array::from_fn(|i| seed.wrapping_add(i as u8))
 }
 
 /// Generate a non-degenerate test IV from a seed byte.
-fn test_iv(seed: u8) -> [u8; AGENT_IV_LENGTH] {
+fn test_iv(seed: u8) -> [u8; 16] {
     core::array::from_fn(|i| seed.wrapping_add(i as u8))
 }
 
@@ -37,12 +33,6 @@ fn sample_agent(agent_id: u32) -> red_cell_common::AgentRecord {
         active: true,
         reason: String::new(),
         note: String::new(),
-        encryption: AgentEncryptionInfo {
-            aes_key: Zeroizing::new(b"aes-key".to_vec()),
-            aes_iv: Zeroizing::new(b"aes-iv".to_vec()),
-            // Default insert uses legacy_ctr=false; row_to_agent_record derives monotonic_ctr=true.
-            monotonic_ctr: true,
-        },
         hostname: "wkstn-01".to_owned(),
         username: "operator".to_owned(),
         domain_name: "REDCELL".to_owned(),
@@ -71,16 +61,10 @@ fn sample_agent(agent_id: u32) -> red_cell_common::AgentRecord {
 
 fn sample_agent_with_crypto(
     agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
+    _key: [u8; 32],
+    _iv: [u8; 16],
 ) -> red_cell_common::AgentRecord {
-    let mut agent = sample_agent(agent_id);
-    agent.encryption = AgentEncryptionInfo {
-        aes_key: Zeroizing::new(key.to_vec()),
-        aes_iv: Zeroizing::new(iv.to_vec()),
-        monotonic_ctr: true,
-    };
-    agent
+    sample_agent(agent_id)
 }
 
 async fn test_database() -> Result<Database, TeamserverError> {

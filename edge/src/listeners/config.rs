@@ -17,6 +17,7 @@ use red_cell_common::{
     HttpListenerConfig, HttpListenerProxyConfig, HttpListenerResponseConfig, ListenerConfig,
     ListenerProtocol,
 };
+
 use zeroize::Zeroizing;
 
 use super::ListenerManagerError;

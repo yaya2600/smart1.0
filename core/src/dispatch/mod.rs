@@ -25,13 +25,11 @@ mod harvest;
 mod kerberos;
 mod network;
 mod output;
-mod pivot;
 mod process;
 mod response;
 mod screen_input;
 mod screen_stream;
 mod screenshot;
-mod socket;
 mod token;
 mod transfer;
 pub mod util;
@@ -70,13 +68,9 @@ pub use context::DEFAULT_MAX_PIVOT_CHAIN_DEPTH;
 
 // Flatten the context types and constants into this module's namespace so submodules
 // can reach them via `super::Foo`.  None of these are used directly within mod.rs itself —
-// `BuiltinDispatchContext` and `BuiltinHandlerDependencies` are accessed by `dispatcher.rs`,
-// and the `DOTNET_INFO_*` constants are accessed by `assembly.rs`, all via `super::`.
+// `BuiltinHandlerDependencies` is accessed by `dispatcher.rs` via `super::`.
 #[allow(unused_imports)]
-use context::{
-    BuiltinDispatchContext, BuiltinHandlerDependencies, DOTNET_INFO_ENTRYPOINT_EXECUTED,
-    DOTNET_INFO_FAILED, DOTNET_INFO_FINISHED, DOTNET_INFO_NET_VERSION, DOTNET_INFO_PATCHED,
-};
+use context::BuiltinHandlerDependencies;
 
 // Bring all remaining shared types into this module's namespace so submodules can
 // reach them via `super::Foo`.  These imports are not used directly within mod.rs
@@ -90,10 +84,9 @@ use response::{
     agent_response_event_with_extra_and_context, agent_response_extra, bool_string,
     broadcast_and_persist_agent_response, broadcast_credential_event,
     context_with_snapshot_task_id, enrich_loot_context_with_request_id, extract_credentials,
-    job_state_name, job_type_name, looks_like_credential_line, looks_like_inline_secret,
-    looks_like_pwdump_hash, loot_context, loot_new_event, metadata_with_context, non_empty_option,
-    parse_optional_kill_date, persist_agent_response_record, persist_credentials_from_output,
-    pick_transfer_task_id,
+    looks_like_credential_line, looks_like_inline_secret, looks_like_pwdump_hash, loot_context,
+    loot_new_event, metadata_with_context, non_empty_option, parse_optional_kill_date,
+    persist_agent_response_record, persist_credentials_from_output, pick_transfer_task_id,
 };
 #[allow(unused_imports)]
 use util::{CallbackParser, win32_error_code_name};

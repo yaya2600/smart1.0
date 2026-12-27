@@ -137,12 +137,11 @@ fn build_ecdh_init_metadata(agent_id: u32, ext_flags: u32) -> Vec<u8> {
 /// the correct state.
 #[tokio::test]
 async fn ecdh_registration_persists_seq_protected_flag() {
-    use smartlink_core::agent_metadata::{INIT_EXT_MONOTONIC_CTR, INIT_EXT_SEQ_PROTECTED};
+    use smartlink_core::agent_metadata::INIT_EXT_SEQ_PROTECTED;
 
     let (db, registry, events, _dispatcher, keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xFEED_BEEF;
-    let metadata =
-        build_ecdh_init_metadata(agent_id, INIT_EXT_MONOTONIC_CTR | INIT_EXT_SEQ_PROTECTED);
+    let metadata = build_ecdh_init_metadata(agent_id, INIT_EXT_SEQ_PROTECTED);
     let (packet, _session_key) =
         build_registration_packet(&keypair.public_bytes, &metadata).expect("build packet");
     let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 99));
@@ -181,11 +180,9 @@ async fn ecdh_registration_persists_seq_protected_flag() {
 /// `INIT_EXT_SEQ_PROTECTED` must leave `seq_protected = false`.
 #[tokio::test]
 async fn ecdh_registration_without_seq_protected_flag_defaults_false() {
-    use smartlink_core::agent_metadata::INIT_EXT_MONOTONIC_CTR;
-
     let (db, registry, events, _dispatcher, keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xC0FF_EE01;
-    let metadata = build_ecdh_init_metadata(agent_id, INIT_EXT_MONOTONIC_CTR);
+    let metadata = build_ecdh_init_metadata(agent_id, 0);
     let (packet, _session_key) =
         build_registration_packet(&keypair.public_bytes, &metadata).expect("build packet");
     let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 100));
@@ -234,12 +231,10 @@ async fn count_ecdh_sessions_for_agent(db: &Database, agent_id: u32) -> i64 {
 /// 3. 注册表中仍然只有这一条 agent 记录。
 #[tokio::test]
 async fn duplicate_registration_updates_agent_and_prunes_old_session() {
-    use smartlink_core::agent_metadata::INIT_EXT_MONOTONIC_CTR;
-
     let (db, registry, events, _dispatcher, _keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xDEAD_0001;
     let session_key = [0x42u8; 32];
-    let metadata = build_ecdh_init_metadata(agent_id, INIT_EXT_MONOTONIC_CTR);
+    let metadata = build_ecdh_init_metadata(agent_id, 0);
     let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 200));
 
     // 第一次注册必须成功。
@@ -302,12 +297,10 @@ async fn duplicate_registration_updates_agent_and_prunes_old_session() {
 /// would record a different fingerprint and allow the replay through).
 #[tokio::test]
 async fn reg_replay_within_window_rejected() {
-    use smartlink_core::agent_metadata::INIT_EXT_MONOTONIC_CTR;
-
     let (db, registry, events, dispatcher, keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xDEAD_CAFE;
     let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 101));
-    let metadata = build_ecdh_init_metadata(agent_id, INIT_EXT_MONOTONIC_CTR);
+    let metadata = build_ecdh_init_metadata(agent_id, 0);
     let (packet, _session_key) =
         build_registration_packet(&keypair.public_bytes, &metadata).expect("build packet");
 
@@ -389,12 +382,10 @@ async fn process_ecdh_packet_fails_closed_on_replay_db_error() {
 /// `process_ecdh_registration` helper.
 #[tokio::test]
 async fn successful_registration_commits_agent_and_session() {
-    use smartlink_core::agent_metadata::INIT_EXT_MONOTONIC_CTR;
-
     let (db, registry, events, _dispatcher, _keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xDEAD_0002;
     let session_key = [0x43u8; 32];
-    let metadata = build_ecdh_init_metadata(agent_id, INIT_EXT_MONOTONIC_CTR);
+    let metadata = build_ecdh_init_metadata(agent_id, 0);
     let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 201));
 
     let result = process_ecdh_registration(
@@ -428,12 +419,10 @@ async fn successful_registration_commits_agent_and_session() {
 /// in-memory packet ring without an extra registry lookup.
 #[tokio::test]
 async fn ecdh_registration_response_carries_agent_id() {
-    use smartlink_core::agent_metadata::INIT_EXT_MONOTONIC_CTR;
-
     let (db, registry, events, _dispatcher, _keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xC0_DE_00_01;
     let session_key = [0x77u8; 32];
-    let metadata = build_ecdh_init_metadata(agent_id, INIT_EXT_MONOTONIC_CTR);
+    let metadata = build_ecdh_init_metadata(agent_id, 0);
     let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 77));
 
     let resp = process_ecdh_registration(
@@ -579,19 +568,11 @@ async fn set_last_call_in_failure_broadcasts_liveness_drift_warning() {
 ///
 /// 只填 registry 持久化必需的字段；密钥用固定字节，测试不会走 AES-CTR 分支。
 fn sample_ecdh_agent(agent_id: u32) -> red_cell_common::AgentRecord {
-    use red_cell_common::AgentEncryptionInfo;
-    use zeroize::Zeroizing;
-
     red_cell_common::AgentRecord {
         agent_id,
         active: true,
         reason: "ecdh".to_owned(),
         note: String::new(),
-        encryption: AgentEncryptionInfo {
-            aes_key: Zeroizing::new(vec![0x42; 32]),
-            aes_iv: Zeroizing::new(vec![0x24; 16]),
-            monotonic_ctr: false,
-        },
         hostname: "workstation".to_owned(),
         username: "neo".to_owned(),
         domain_name: "LAB".to_owned(),
@@ -641,7 +622,7 @@ async fn empty_ecdh_session_packet_dequeues_pending_job() {
     // 标记为 ECDH 传输，让 handle_get_job 直接返回明文负载（外层 GCM 已加密）。
     let registry = AgentRegistry::new(db.clone());
     registry
-        .insert_full(sample_ecdh_agent(agent_id), "null", 0, false, true, true)
+        .insert_full(sample_ecdh_agent(agent_id), "null", true, true)
         .await
         .expect("insert agent");
 

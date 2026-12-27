@@ -4,10 +4,9 @@
 //! foreign-key satisfaction, and small dispatch-and-assert wrappers used by
 //! both the download and directory test files.
 
+use red_cell_common::AgentRecord;
 use red_cell_common::app_event::AppEvent;
-use red_cell_common::{AgentEncryptionInfo, AgentRecord};
 use tokio::time::{Duration, timeout};
-use zeroize::Zeroizing;
 
 use crate::dispatch::DownloadTracker;
 use crate::{AgentRegistry, Database, EventBus};
@@ -22,11 +21,6 @@ pub(in crate::dispatch::filesystem) fn stub_agent(agent_id: u32) -> AgentRecord 
         active: true,
         reason: String::new(),
         note: String::new(),
-        encryption: AgentEncryptionInfo {
-            aes_key: Zeroizing::new(vec![0; 32]),
-            aes_iv: Zeroizing::new(vec![0; 16]),
-            monotonic_ctr: false,
-        },
         hostname: "test".to_owned(),
         username: "user".to_owned(),
         domain_name: "DOMAIN".to_owned(),

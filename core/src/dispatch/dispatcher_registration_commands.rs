@@ -272,45 +272,6 @@ impl CommandDispatcher {
             },
         );
 
-        let assembly_events = events.clone();
-        self.register_handler(
-            u32::from(DemonCommand::CommandAssemblyInlineExecute),
-            move |agent_id, request_id, payload| {
-                let events = assembly_events.clone();
-                Box::pin(async move {
-                    assembly::handle_assembly_inline_execute_callback(
-                        &events, agent_id, request_id, &payload,
-                    )
-                    .await
-                })
-            },
-        );
-
-        let assembly_versions_events = events.clone();
-        self.register_handler(
-            u32::from(DemonCommand::CommandAssemblyListVersions),
-            move |agent_id, request_id, payload| {
-                let events = assembly_versions_events.clone();
-                Box::pin(async move {
-                    assembly::handle_assembly_list_versions_callback(
-                        &events, agent_id, request_id, &payload,
-                    )
-                    .await
-                })
-            },
-        );
-
-        let job_events = events.clone();
-        self.register_handler(
-            u32::from(DemonCommand::CommandJob),
-            move |agent_id, request_id, payload| {
-                let events = job_events.clone();
-                Box::pin(async move {
-                    output::handle_job_callback(&events, agent_id, request_id, &payload).await
-                })
-            },
-        );
-
         let net_events = events.clone();
         self.register_handler(
             u32::from(DemonCommand::CommandNet),

@@ -9,8 +9,8 @@
 #![allow(dead_code)]
 
 use red_cell_common::{
-    AgentEncryptionInfo, AgentRecord, HttpListenerConfig, HttpListenerProxyConfig,
-    HttpListenerResponseConfig, ListenerConfig, ListenerTlsConfig,
+    AgentRecord, HttpListenerConfig, HttpListenerProxyConfig, HttpListenerResponseConfig,
+    ListenerConfig, ListenerTlsConfig,
 };
 use smartlink_core::database::{Database, TeamserverError};
 use sqlx::sqlite::SqliteConnectOptions;
@@ -35,12 +35,6 @@ pub fn sample_agent(agent_id: u32) -> AgentRecord {
         active: true,
         reason: String::new(),
         note: String::new(),
-        encryption: AgentEncryptionInfo {
-            aes_key: Zeroizing::new(b"aes-key".to_vec()),
-            aes_iv: Zeroizing::new(b"aes-iv".to_vec()),
-            // create() stores legacy_ctr=false; row_to_agent_record derives monotonic_ctr=true.
-            monotonic_ctr: true,
-        },
         hostname: "wkstn-01".to_owned(),
         username: "operator".to_owned(),
         domain_name: "REDCELL".to_owned(),

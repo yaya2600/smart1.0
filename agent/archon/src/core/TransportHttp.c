@@ -2,8 +2,7 @@
 
 #include <core/TransportHttp.h>
 #include <core/MiniStd.h>
-/* InitWSA 定义在 core/Socket.c，此处只做前向声明：Socket.h 会重复定义
- * winsock2 的结构体，而 Demon.h 已经包含过 winsock2.h，不能直接 include。 */
+/* InitWSA 定义在 core/Transport.c，此处只做前向声明。 */
 BOOL InitWSA( VOID );
 
 #ifdef TRANSPORT_HTTP

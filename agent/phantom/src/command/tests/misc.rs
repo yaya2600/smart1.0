@@ -408,23 +408,8 @@ async fn windows_only_command_inline_execute_rejected() {
 }
 
 #[tokio::test]
-async fn windows_only_command_job_rejected() {
-    assert_windows_only_rejected(DemonCommand::CommandJob).await;
-}
-
-#[tokio::test]
 async fn windows_only_command_ps_import_rejected() {
     assert_windows_only_rejected(DemonCommand::CommandPsImport).await;
-}
-
-#[tokio::test]
-async fn windows_only_command_assembly_inline_execute_rejected() {
-    assert_windows_only_rejected(DemonCommand::CommandAssemblyInlineExecute).await;
-}
-
-#[tokio::test]
-async fn windows_only_command_assembly_list_versions_rejected() {
-    assert_windows_only_rejected(DemonCommand::CommandAssemblyListVersions).await;
 }
 
 #[tokio::test]

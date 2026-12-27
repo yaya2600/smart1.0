@@ -66,29 +66,3 @@ async fn update_queues_write_when_degraded() -> Result<(), TeamserverError> {
     assert_eq!(fail, 0);
     Ok(())
 }
-
-#[tokio::test]
-async fn set_ctr_offset_queues_when_degraded() -> Result<(), TeamserverError> {
-    use crate::database::{DatabaseHealthState, WriteQueue};
-
-    let db = test_database().await?;
-    let mut registry = AgentRegistry::new(db.clone());
-
-    let agent = sample_agent(0xDEAD_0003);
-    registry.insert(agent).await?;
-
-    let health = DatabaseHealthState::new_degraded();
-    let wq = WriteQueue::new(16);
-    registry.set_degraded_mode_support(health, wq.clone());
-
-    registry.set_ctr_offset(0xDEAD_0003, 42).await?;
-
-    // In-memory offset should be updated.
-    assert_eq!(registry.ctr_offset(0xDEAD_0003).await?, 42);
-    // DB write should be queued.
-    assert_eq!(wq.len().await, 1);
-
-    let (ok, _) = wq.flush(&db).await;
-    assert_eq!(ok, 1);
-    Ok(())
-}

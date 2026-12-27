@@ -111,7 +111,6 @@ fn sanitize_path_for_name(path: &str) -> String {
 mod tests {
     use red_cell_common::app_event::AppEvent;
     use serde_json::Value;
-    use zeroize::Zeroizing;
 
     use super::*;
     use crate::{AgentRegistry, Database, EventBus};
@@ -125,11 +124,6 @@ mod tests {
             active: true,
             reason: String::new(),
             note: String::new(),
-            encryption: red_cell_common::AgentEncryptionInfo {
-                aes_key: Zeroizing::new(vec![0u8; 32]),
-                aes_iv: Zeroizing::new(vec![0u8; 16]),
-                monotonic_ctr: false,
-            },
             hostname: "linux-host".to_owned(),
             username: "root".to_owned(),
             domain_name: "WORKGROUP".to_owned(),

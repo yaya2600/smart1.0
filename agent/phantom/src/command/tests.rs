@@ -1,4 +1,3 @@
-use std::net::Ipv4Addr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -20,18 +19,15 @@ pub(crate) static DISPLAY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(())
 
 use red_cell_common::demon::{
     DemonCallback, DemonCommand, DemonFilesystemCommand, DemonNetCommand, DemonPackage,
-    DemonPivotCommand, DemonProcessCommand, DemonSocketCommand, DemonTransferCommand,
+    DemonProcessCommand, DemonTransferCommand,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-use super::types::SocksClientState;
 
 use super::{
     ActiveDownload, DEFAULT_DELETE_DELAY_SECONDS, DEFAULT_UNINSTALL_FLAGS, DownloadTransferState,
     GroupEntry, HarvestEntry, INJECT_ERROR_FAILED, INJECT_WAY_EXECUTE, INJECT_WAY_INJECT,
     MAX_DELETE_DELAY_SECONDS, MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE, PAGE_EXECUTE_READ,
     PAGE_EXECUTE_READWRITE, PAGE_READWRITE, PAGE_WRITECOPY, PendingCallback, PhantomState,
-    PivotConnection, SessionEntry, UserEntry, capture_x11_native, check_ptrace_permission,
+    SessionEntry, UserEntry, capture_x11_native, check_ptrace_permission,
     collect_browser_passwords, collect_git_credential_cache_from, collect_netrc, encode_bytes,
     encode_harvest_entries, encode_u32, execute, find_libc_base, is_private_key_bytes,
     parse_group_entries, parse_logged_on_sessions, parse_logged_on_users, parse_memory_region,

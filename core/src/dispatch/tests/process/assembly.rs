@@ -1,4 +1,4 @@
-//! Builtin handler integration tests: sleep, PPID spoof, .NET assembly versions,
+//! Builtin handler integration tests: sleep, PPID spoof,
 //! inline-execute BOF output callbacks, and sleep callback error path.
 //! Also contains format helper unit tests and process-create callback tests.
 
@@ -7,7 +7,7 @@ use super::*;
 // ── builtin sleep / ppid / assembly handlers ─────────────────────────────
 
 #[tokio::test]
-async fn builtin_sleep_ppid_and_assembly_handlers_update_state_and_broadcast()
+async fn builtin_sleep_and_ppid_handlers_update_state_and_broadcast()
 -> Result<(), Box<dyn std::error::Error>> {
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
@@ -67,49 +67,6 @@ async fn builtin_sleep_ppid_and_assembly_handlers_update_state_and_broadcast()
     );
     assert_eq!(registry.get(0xCAFEBABE).await.ok_or("missing updated agent")?.process_ppid, 4242);
 
-    let mut assembly_payload = Vec::new();
-    add_u32(&mut assembly_payload, 0x2);
-    add_utf16(&mut assembly_payload, "v4.0.30319");
-    dispatcher
-        .dispatch(
-            0xCAFEBABE,
-            u32::from(DemonCommand::CommandAssemblyInlineExecute),
-            39,
-            &assembly_payload,
-        )
-        .await?;
-
-    let event = receiver.recv().await.ok_or("assembly response missing")?;
-    let AppEvent::AgentResponse(message) = event else {
-        panic!("expected agent response event");
-    };
-    assert_eq!(
-        message.info.extra.get("Message"),
-        Some(&Value::String("Using CLR Version: v4.0.30319".to_owned()))
-    );
-
-    let mut versions_payload = Vec::new();
-    add_utf16(&mut versions_payload, "v2.0.50727");
-    add_utf16(&mut versions_payload, "v4.0.30319");
-    dispatcher
-        .dispatch(
-            0xCAFEBABE,
-            u32::from(DemonCommand::CommandAssemblyListVersions),
-            40,
-            &versions_payload,
-        )
-        .await?;
-
-    let event = receiver.recv().await.ok_or("assembly versions response missing")?;
-    let AppEvent::AgentResponse(message) = event else {
-        panic!("expected agent response event");
-    };
-    assert_eq!(
-        message.info.extra.get("Message"),
-        Some(&Value::String("List available assembly versions:".to_owned()))
-    );
-    assert!(message.info.output.contains("v2.0.50727"));
-    assert!(message.info.output.contains("v4.0.30319"));
     Ok(())
 }
 
