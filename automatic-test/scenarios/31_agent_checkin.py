@@ -18,11 +18,10 @@ profile 的 listener → 拉起 Specter → 等 listener 上出现 ESTABLISHED �
 布局或密钥不对，解包失败后回一个 fake 404，连接照样是 ESTABLISHED；只有
 ts_agents 落库才说明 DEMON_INIT 真的被解析并建档。
 
-为什么临时 profile 要注入 LegacyMode：Specter 走 Demon 兼容路径，信封头
-是 size|magic|agent_id；不打开 LegacyMode 时 master 按 Archon 的
-size|agent_id|magic 解析，会把 magic 当成 agent_id，checkin 必然 404。
-注意 v2 已不消费 profile 的 Listeners 段，LegacyMode 的真实生效点是下面
-seed 进数据库那一行的 legacy_mode 字段；profile 注入只为兼容 v1 路径。
+Specter 现强制 Native Wire v3（ECDH 会话）：启动命令必须携带与 listener
+一致的 --listener-pub-key，否则进程会以配置错误退出；本场景在 listener
+就绪后从日志或 ts_listener_keypairs 读取公钥注入命令行。临时 profile 里
+的 LegacyMode 仅为兼容 v1 profile 解析，v2 已不读取该字段。
 
 启动同样分两段：先 bootstrap 建库（零 listener 只告警），再 seed 一条
 created listener，正式启动才会打开 19200 并接受回连。
@@ -208,8 +207,8 @@ def run(ctx) -> None:
     log_dir = run_dir / _LOG_DIR_NAME
     log_dir.mkdir(parents=True, exist_ok=True)
     temp_profile = run_dir / _TEMP_PROFILE_NAME
-    # 先注入日志块，再打开 Demon 头兼容；两步都只改临时副本，不动仓库 profile。
-    # v2 不读这两段，真实生效点分别是 SMARTLINK_LOG_* 环境变量与 DB seed。
+    # 先注入日志块，再补 LegacyMode 兼容字段；两步都只改临时副本，不动仓库 profile。
+    # 真实生效点是 SMARTLINK_LOG_* 环境变量与下方 seed 的 listener 记录。
     injected_text = inject_logging_block(source_text, str(log_dir), _LOG_PREFIX)
     injected_text = inject_listener_legacy_mode(injected_text)
     temp_profile.write_text(injected_text, encoding="utf-8", newline="\n")
