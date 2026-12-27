@@ -2,7 +2,6 @@
 
 #include <core/Parser.h>
 #include <core/MiniStd.h>
-#include <crypt/AesCrypt.h>
 
 VOID ParserNew( PPARSER parser, PBYTE Buffer, UINT32 size )
 {
@@ -27,18 +26,6 @@ VOID ParserNew( PPARSER parser, PBYTE Buffer, UINT32 size )
     parser->Length   = size;
     parser->Size     = size;
 }
-
-VOID ParserDecrypt( PPARSER parser, PBYTE Key, PBYTE IV )
-{
-    AESCTX AesCtx = { 0 };
-
-    if ( parser == NULL )
-        return;
-
-    AesInit( &AesCtx, Key, IV );
-    AesXCryptBuffer( &AesCtx, (PUINT8)parser->Buffer, parser->Length );
-}
-
 
 INT16 ParserGetInt16( PPARSER parser )
 {

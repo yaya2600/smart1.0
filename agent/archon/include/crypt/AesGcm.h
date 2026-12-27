@@ -2,7 +2,7 @@
  * AesGcm.h — AES-256-GCM authenticated encryption for Archon ECDH sessions.
  *
  * Implements AES-256 in GCM mode (RFC 5116).  Self-contained pure C:
- * the AES key schedule is taken from AesCrypt.c; GHASH is implemented here.
+ * the AES-256 key schedule and GCM/GHASH are implemented here.
  *
  * Wire format for sealed buffers: nonce(12) | ciphertext | tag(16).
  * This matches the layout in common/src/crypto/ecdh.rs.

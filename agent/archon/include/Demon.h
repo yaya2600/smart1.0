@@ -183,17 +183,6 @@ typedef struct
             LPWSTR StompDll;
         } Inject;
 
-        /* communication AES keys */
-        struct {
-            PBYTE  Key;
-            PBYTE  IV;
-            /* Global monotonic AES-CTR block offset.  Starts at 0 after
-             * DEMON_INITIALIZE and advances by ceil(len/16) after every
-             * successfully transmitted non-INIT packet, keeping the agent
-             * in sync with the teamserver's monotonic CTR tracking. */
-            UINT64 CtrBlockOffset;
-        } AES;
-
     } Config ;
 
     /* ECDH key-exchange session state (Native Wire v3 only).

@@ -52,7 +52,6 @@ set( INJECT_SOURCE
 )
 
 set( CRYPT_SOURCE
-        src/crypt/AesCrypt.c
         src/crypt/X25519.c
         src/crypt/Sha256.c
         src/crypt/AesGcm.c

@@ -198,13 +198,14 @@ BOOL ArchonBuildRegistrationPacket( VOID )
     ei_u64       UnixNow;
     BOOL         Ok = FALSE;
 
+    /* Package 前 20 字节是 DEMON_INITIALIZE 经典头（size/magic/agent/command/request），
+     * 不属于 ECDH 元数据；AES Key/IV 已随经典 CTR 传输一并移除。 */
     if ( Instance->MetaData == NULL || Instance->MetaData->Buffer == NULL ||
-         Instance->MetaData->Length <= 68 )
+         Instance->MetaData->Length <= 20 )
         return FALSE;
 
-    /* Package 前 68 字节是 DEMON_INITIALIZE 头 + AES Key/IV，不属于 ECDH 元数据 */
-    Meta    = (const ei_u8 *)( Instance->MetaData->Buffer + 68 );
-    MetaLen = (ei_size_t)( Instance->MetaData->Length - 68 );
+    Meta    = (const ei_u8 *)( Instance->MetaData->Buffer + 20 );
+    MetaLen = (ei_size_t)( Instance->MetaData->Length - 20 );
     if ( MetaLen > 4088 )
         return FALSE;
 
@@ -256,19 +257,6 @@ VOID DemonMetaData( PPACKAGE* MetaData, BOOL Header )
         ( *MetaData )->Destroy = FALSE;
     }
 
-    // create AES Keys/IV
-    if ( Instance->Config.AES.Key == NULL && Instance->Config.AES.IV == NULL )
-    {
-        Instance->Config.AES.Key = Instance->Win32.LocalAlloc( LPTR, 32 );
-        Instance->Config.AES.IV  = Instance->Win32.LocalAlloc( LPTR, 16 );
-
-        for ( SHORT i = 0; i < 32; i++ )
-            Instance->Config.AES.Key[ i ] = RandomNumber32();
-
-        for ( SHORT i = 0; i < 16; i++ )
-            Instance->Config.AES.IV[ i ]  = RandomNumber32();
-    }
-
     /*
 
      Header (if specified):
@@ -302,10 +290,6 @@ VOID DemonMetaData( PPACKAGE* MetaData, BOOL Header )
         ..... more
         [ Optional     ] Eg: Pivots, Extra data about the host or network etc.
     */
-
-    // Add AES Keys/IV
-    PackageAddPad( *MetaData, ( PCHAR ) Instance->Config.AES.Key, 32 );
-    PackageAddPad( *MetaData, ( PCHAR ) Instance->Config.AES.IV,  16 );
 
     // Add session id
     PackageAddInt32( *MetaData, Instance->Session.AgentID );
@@ -744,8 +728,6 @@ VOID DemonInit( PVOID ModuleInst, PKAYN_ARGS KArgs )
     Instance->Session.TID       = U_PTR( Instance->Teb->ClientId.UniqueThread );
     Instance->Session.Connected = FALSE;
     Instance->Session.AgentID   = RandomNumber32();
-    Instance->Config.AES.Key    = NULL; /* TODO: generate keys here  */
-    Instance->Config.AES.IV     = NULL;
 
     /* Linked lists */
     Instance->Tokens.Vault       = NULL;

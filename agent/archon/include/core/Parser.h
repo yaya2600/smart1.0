@@ -14,7 +14,6 @@ typedef struct {
 } PARSER, *PPARSER;
 
 VOID   ParserNew( PPARSER parser, PBYTE buffer, UINT32 size );
-VOID   ParserDecrypt( PPARSER parser, PBYTE Key, PBYTE IV );
 INT16  ParserGetInt16( PPARSER parser );
 BYTE   ParserGetByte( PPARSER parser );
 INT    ParserGetInt32( PPARSER parser );

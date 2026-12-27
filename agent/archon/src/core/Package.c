@@ -5,11 +5,6 @@
 #include <core/Transport.h>
 #include <core/TransportSmb.h>
 
-/* Import Crypto Header (enable CTR Mode) */
-#define CTR    1
-#define AES256 1
-#include <crypt/AesCrypt.h>
-
 #include <crypt/EcdhInit.h>
 
 VOID Int64ToBuffer( PUCHAR Buffer, UINT64 Value )
@@ -230,113 +225,20 @@ VOID PackageDestroy(
     }
 }
 
-/* Advance a 128-bit big-endian AES-CTR IV by Blocks counter positions.
- * The IV is 16 bytes with byte 0 as the most-significant byte.
- * Used to seek to the correct keystream offset for monotonic CTR mode. */
-static VOID AdvanceIvByBlocks( PUINT8 Iv, UINT64 Blocks )
-{
-    UINT64 Lo;
-    UINT64 Hi;
-    UINT64 NewLo;
-
-    if ( Blocks == 0 )
-        return;
-
-    /* Read the current 128-bit counter as two 64-bit big-endian halves.
-     * Bytes 0-7 are the high half; bytes 8-15 are the low half. */
-    Lo = ( (UINT64)Iv[ 8] << 56 ) | ( (UINT64)Iv[ 9] << 48 ) |
-         ( (UINT64)Iv[10] << 40 ) | ( (UINT64)Iv[11] << 32 ) |
-         ( (UINT64)Iv[12] << 24 ) | ( (UINT64)Iv[13] << 16 ) |
-         ( (UINT64)Iv[14] <<  8 ) | ( (UINT64)Iv[15]       );
-    Hi = ( (UINT64)Iv[ 0] << 56 ) | ( (UINT64)Iv[ 1] << 48 ) |
-         ( (UINT64)Iv[ 2] << 40 ) | ( (UINT64)Iv[ 3] << 32 ) |
-         ( (UINT64)Iv[ 4] << 24 ) | ( (UINT64)Iv[ 5] << 16 ) |
-         ( (UINT64)Iv[ 6] <<  8 ) | ( (UINT64)Iv[ 7]       );
-
-    /* Add Blocks to the low half; propagate carry to the high half. */
-    NewLo = Lo + Blocks;
-    if ( NewLo < Lo )
-        Hi++;
-
-    Iv[ 0] = (UINT8)( Hi    >> 56 ); Iv[ 1] = (UINT8)( Hi    >> 48 );
-    Iv[ 2] = (UINT8)( Hi    >> 40 ); Iv[ 3] = (UINT8)( Hi    >> 32 );
-    Iv[ 4] = (UINT8)( Hi    >> 24 ); Iv[ 5] = (UINT8)( Hi    >> 16 );
-    Iv[ 6] = (UINT8)( Hi    >>  8 ); Iv[ 7] = (UINT8)( Hi          );
-    Iv[ 8] = (UINT8)( NewLo >> 56 ); Iv[ 9] = (UINT8)( NewLo >> 48 );
-    Iv[10] = (UINT8)( NewLo >> 40 ); Iv[11] = (UINT8)( NewLo >> 32 );
-    Iv[12] = (UINT8)( NewLo >> 24 ); Iv[13] = (UINT8)( NewLo >> 16 );
-    Iv[14] = (UINT8)( NewLo >>  8 ); Iv[15] = (UINT8)( NewLo       );
-}
-
-// don't transmit right away, simply store the package. Will be sent when PackageTransmitAll is called
-VOID PackageTransmit(
-    IN PPACKAGE Package
-) {
-    PPACKAGE List      = NULL;
-    UINT32   RequestID = 0;
-    UINT32   Length    = 0;
-
-    if ( ! Package ) {
-        return;
-    }
-
-#if TRANSPORT_SMB
-        // if the package is larger than PIPE_BUFFER_MAX, discard it
-        // TODO: support packet fragmentation
-
-        // size + demon-magic + agent-id + command-id + request-id +
-        // command-id + request-id + buffer-size + Package->Length
-        if ( sizeof( UINT32 ) * 8 + Package->Length > PIPE_BUFFER_MAX )
-        {
-            PRINTF( "Trying to send a package that is 0x%x bytes long, which is longer than PIPE_BUFFER_MAX, discarding...\n", Package->Length )
-
-            RequestID = Package->RequestID;
-            Length    = Package->Length;
-
-            // destroy the package
-            if ( Package->Destroy ) {
-                PackageDestroy( Package );
-            }
-
-            // notify the operator that a package was discarded
-            Package = PackageCreateWithRequestID( DEMON_PACKAGE_DROPPED, RequestID );
-            PackageAddInt32( Package, Length );
-            PackageAddInt32( Package, PIPE_BUFFER_MAX );
-        }
-#endif
-
-    if ( ! Instance->Packages )
-    {
-        Instance->Packages = Package;
-    }
-    else
-    {
-        // add the new package to the end of the list (to preserve the order)
-        List = Instance->Packages;
-        while ( List->Next ) {
-            List = List->Next;
-        }
-        List->Next = Package;
-    }
-}
-
 // transmit all stored packages in a single request
 BOOL PackageTransmitAll(
     OUT    PVOID*   Response,
     OUT    PSIZE_T  Size
 ) {
-    AESCTX   AesCtx  = { 0 };
-    BOOL     Success = FALSE;
-    UINT32   Padding = 0;
-    PPACKAGE Package = NULL;
-    PPACKAGE Pkg     = Instance->Packages;
-    PPACKAGE Entry   = NULL;
-    PPACKAGE Prev    = NULL;
+    PPACKAGE Entry = NULL;
+    PPACKAGE Prev  = NULL;
+
+    if ( ! Instance->ECDH.Active ) {
+        return FALSE;
+    }
 
     /* ECDH session path: build a DemonMessage (all fields little-endian) from the
-     * queued packages, seal it as an ECDH session packet, and decrypt the response.
-     * This path completely replaces the AES-CTR GET_JOB path when ECDH is active. */
-    if ( Instance->ECDH.Active ) {
+     * queued packages, seal it as a Native Wire v3 session packet, and decrypt the response. */
         PPACKAGE Cur;
         SIZE_T   msg_len    = 0;
         PUINT8   msg_buf    = NULL;
@@ -461,137 +363,6 @@ BOOL PackageTransmitAll(
 
         return ecdh_ok;
     }
-
-    Package = PackageCreateWithMetaData( DEMON_COMMAND_GET_JOB );
-
-    // add all the packages we want to send to the main package
-    while ( Pkg )
-    {
-#if TRANSPORT_SMB
-        // SMB pivots can't send packages greater than PIPE_BUFFER_MAX
-        if ( Package->Length + sizeof( UINT32 ) * 3 + Pkg->Length > PIPE_BUFFER_MAX )
-            break;
-#endif
-
-        PackageAddInt32( Package, Pkg->CommandID );
-        PackageAddInt32( Package, Pkg->RequestID );
-        PackageAddBytes( Package, Pkg->Buffer, Pkg->Length );
-        Pkg->Included = TRUE;
-
-        // make sure we don't send a package larger than DEMON_MAX_REQUEST_LENGTH
-        if ( Package->Length > DEMON_MAX_REQUEST_LENGTH )
-            break;
-
-        Prev = Pkg;
-        Pkg  = Pkg->Next;
-    }
-
-    // writes package length to buffer
-    Int32ToBuffer( Package->Buffer, Package->Length - sizeof( UINT32 ) );
-
-    /*
-     *  Header:
-     *  [ SIZE         ] 4 bytes
-     *  [ Magic Value  ] 4 bytes
-     *  [ Agent ID     ] 4 bytes
-     *  [ COMMAND ID   ] 4 bytes
-     *  [ Request ID   ] 4 bytes
-    */
-    Padding = sizeof( UINT32 ) + sizeof( UINT32 ) + sizeof( UINT32 ) + sizeof( UINT32 ) + sizeof( UINT32 );
-
-    // encrypt the package — seek to the monotonic CTR offset first
-    {
-        UINT8 OffsetIv[ AES_BLOCKLEN ];
-        MemCopy( OffsetIv, Instance->Config.AES.IV, AES_BLOCKLEN );
-        AdvanceIvByBlocks( OffsetIv, Instance->Config.AES.CtrBlockOffset );
-        AesInit( &AesCtx, Instance->Config.AES.Key, OffsetIv );
-    }
-    AesXCryptBuffer( &AesCtx, Package->Buffer + Padding, Package->Length - Padding );
-
-    // send it
-    if ( TransportSend( Package->Buffer, Package->Length, Response, Size ) ) {
-        Success = TRUE;
-    } else {
-        PUTS_DONT_SEND("TransportSend failed!")
-    }
-
-    /* Advance the global CTR block offset after a successful send.
-     * Skip for DEMON_INITIALIZE: the teamserver always decrypts INIT at block 0
-     * and registers the agent with ctr_block_offset = 0. */
-    if ( Success && Package->CommandID != DEMON_INITIALIZE ) {
-        Instance->Config.AES.CtrBlockOffset +=
-            ( (SIZE_T)( Package->Length - Padding ) + AES_BLOCKLEN - 1 ) / AES_BLOCKLEN;
-    }
-
-    // decrypt the package
-    AesXCryptBuffer( &AesCtx, Package->Buffer + Padding, Package->Length - Padding );
-
-    Entry = Instance->Packages;
-    Prev  = NULL;
-
-    if ( Success )
-    {
-        // the request worked, remove all the packages that were included
-
-        while ( Entry )
-        {
-            if ( Entry->Included )
-            {
-                // is this the first entry?
-                if ( Entry == Instance->Packages )
-                {
-                    // update the start of the list
-                    Instance->Packages = Entry->Next;
-
-                    // remove the entry if required
-                    if ( Entry->Destroy ) {
-                        PackageDestroy( Entry ); Entry = NULL;
-                    }
-
-                    Entry = Instance->Packages;
-                    Prev  = NULL;
-                }
-                else
-                {
-                    if ( Prev )
-                    {
-                        // remove the entry from the list
-                        Prev->Next = Entry->Next;
-
-                        // remove the entry if required
-                        if ( Entry->Destroy ) {
-                            PackageDestroy( Entry ); Entry = NULL;
-                        }
-
-                        Entry = Prev->Next;
-                    }
-                    else
-                    {
-                        // wut? this shouldn't happen
-                        PUTS_DONT_SEND( "Failed to cleanup packages list" )
-                    }
-                }
-            }
-            else
-            {
-                Prev  = Entry;
-                Entry = Entry->Next;
-            }
-        }
-    }
-    else
-    {
-        // the request failed, mark all packages as not included for next time
-        while ( Entry )
-        {
-            Entry->Included = FALSE;
-            Entry           = Entry->Next;
-        }
-    }
-
-    PackageDestroy( Package ); Package = NULL;
-
-    return Success;
 }
 
 VOID PackageTransmitError(
