@@ -34,7 +34,9 @@
 > - ✅ 长跑稳定性：修复无输入约 5 分钟自动息屏导致 DXGI 停帧（动态窗口保持显示器唤醒，修正 PowerShell UInt32 字面量），并修复保温恢复保留分辨率档位；10 分钟 M1 全程稳定出帧
 > - ✅ 发布回归：发布版 `SmartLink.exe` + `specter.exe` 下场景 30/31 PASS（场景 31 补齐 listener 公钥注入以适配强制 Native v3）；Archon C 移除 `ARCHON_ECDH_MODE` 条件编译与旧 `PackageTransmitNow` 即时发送路径，固定走 ECDH 注册/会话
 > - ✅ Phase 5 长跑验收：发布版 `SmartLink.exe` 30 分钟屏幕长跑 PASS（`automatic-test/runs/soak-20261227-111520`），31 采样点、平均 56.10 fps、最低 52.45 fps、PeerDead=0；RSS 33.09→37.95 MB（+4.87 MB ≤64 MB）、句柄 375→366、GDI 15、USER 28→28、SQLite 有效回落；6 次周期断链恢复与 6 次视图开关全部 ok
-> - ⏳ 剩余：Phase 4（SMB pivot 子代理仍用经典 Demon 信封，后续迁移 Native v3 后即可删除 `core/src/demon` 解析器与 Archon 经典队列回退；Phantom `2590` 屏幕流与 KCP）
+> - ✅ Phase 4 切片 10：SMB pivot 子代理迁移 Native Wire v3——core 经父代理管道解包子代理 ECDH 注册、生成注册响应并下发 `SmbConnectAck`（13）让父代理重映射管道 id；子代理会话帧走 Native v3 解密/序号防重放并在同一响应中加密返回任务；Archon/Specter/Phantom 父代理同步支持，Archon SMB 管道改为长度前缀同步收发
+> - ✅ Phase 4 清理：core 删除经典 `core/src/demon` 解析层（净删约 6000 行，含旧单测），改用精简 `agent_metadata` 只保留 ECDH 元数据解析；Archon 删除 AES-CTR 回退、`ParserDecrypt`、`Config.AES` 与 `AesCrypt` 实现
+> - ⏳ 剩余：Phantom Linux `2590` 屏幕流与 KCP 实时通道对齐（当前仅有截图命令，无 X11/Wayland 连续编码推流）；Archon C 改动因本机 MinGW/MSVC 头文件环境限制未做整包编译，需在真实构建链复核
 
 ---
 
