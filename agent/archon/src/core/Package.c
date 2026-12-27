@@ -225,6 +225,32 @@ VOID PackageDestroy(
     }
 }
 
+// don't transmit right away, simply store the package. Will be sent when PackageTransmitAll is called
+VOID PackageTransmit(
+    IN PPACKAGE Package
+) {
+    PPACKAGE List = NULL;
+
+    if ( ! Package )
+    {
+        return;
+    }
+
+    if ( ! Instance->Packages )
+    {
+        Instance->Packages = Package;
+    }
+    else
+    {
+        // add the new package to the end of the list (to preserve the order)
+        List = Instance->Packages;
+        while ( List->Next ) {
+            List = List->Next;
+        }
+        List->Next = Package;
+    }
+}
+
 // transmit all stored packages in a single request
 BOOL PackageTransmitAll(
     OUT    PVOID*   Response,
@@ -361,8 +387,7 @@ BOOL PackageTransmitAll(
             while ( Entry ) { Entry->Included = FALSE; Entry = Entry->Next; }
         }
 
-        return ecdh_ok;
-    }
+    return ecdh_ok;
 }
 
 VOID PackageTransmitError(

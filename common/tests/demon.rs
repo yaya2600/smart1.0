@@ -1,32 +1,7 @@
 use red_cell_common::demon::{
-    DEMON_MAGIC_VALUE, DemonCallback, DemonCommand, DemonEnvelope, DemonHeader, DemonInjectError,
-    DemonMessage, DemonPackage, DemonProtocolError, DemonSocketCommand, DemonSocketType,
-    DemonTransferCommand, MIN_ENVELOPE_SIZE,
+    DemonCallback, DemonCommand, DemonInjectError, DemonMessage, DemonPackage, DemonProtocolError,
+    DemonSocketCommand, DemonSocketType, DemonTransferCommand,
 };
-
-#[test]
-fn demon_header_round_trip_preserves_big_endian_wire_format() {
-    let header = DemonHeader::new(0x1122_3344, 5).expect("header construction should succeed");
-    let bytes = header.to_bytes();
-
-    assert_eq!(bytes, [0x00, 0x00, 0x00, 0x0d, 0xde, 0xad, 0xbe, 0xef, 0x11, 0x22, 0x33, 0x44,]);
-
-    let parsed = DemonHeader::from_bytes(&bytes).expect("header decoding should succeed");
-
-    assert_eq!(parsed, header);
-    assert_eq!(parsed.magic, DEMON_MAGIC_VALUE);
-}
-
-#[test]
-fn demon_envelope_round_trip_preserves_payload() {
-    let envelope = DemonEnvelope::new(0xaabb_ccdd, vec![0x10, 0x20, 0x30])
-        .expect("envelope construction should succeed");
-    let bytes = envelope.to_bytes();
-
-    let parsed = DemonEnvelope::from_bytes(&bytes).expect("envelope decoding should succeed");
-
-    assert_eq!(parsed, envelope);
-}
 
 #[test]
 fn demon_package_round_trip_uses_little_endian_layout() {
@@ -70,39 +45,6 @@ fn demon_message_round_trip_preserves_empty_stream() {
 
     assert!(bytes.is_empty());
     assert_eq!(parsed, message);
-}
-
-#[test]
-fn demon_header_accepts_maximum_wire_payload_length() {
-    let header = DemonHeader::new(0xface_cafe, u32::MAX as usize - 8)
-        .expect("largest wire-representable payload should fit");
-
-    assert_eq!(header.size, u32::MAX);
-    assert_eq!(header.agent_id, 0xface_cafe);
-}
-
-#[test]
-fn demon_header_rejects_payload_length_overflow() {
-    let error = DemonHeader::new(7, u32::MAX as usize - 7)
-        .expect_err("payload larger than wire format must fail");
-
-    assert_eq!(
-        error,
-        DemonProtocolError::LengthOverflow {
-            context: "Demon header payload",
-            length: u32::MAX as usize - 7,
-        }
-    );
-}
-
-#[test]
-fn demon_envelope_rejects_declared_size_mismatch() {
-    let error = DemonEnvelope::from_bytes(&[
-        0x00, 0x00, 0x00, 0x08, 0xde, 0xad, 0xbe, 0xef, 0x12, 0x34, 0x56, 0x78, 0xaa,
-    ])
-    .expect_err("mismatched transport size must fail");
-
-    assert_eq!(error, DemonProtocolError::SizeMismatch { declared: 8, actual: 9 });
 }
 
 #[test]
@@ -184,18 +126,6 @@ fn demon_message_rejects_truncated_second_package() {
 }
 
 #[test]
-fn rejects_invalid_magic_value() {
-    let bytes = [0x00, 0x00, 0x00, 0x08, 0xde, 0xad, 0xbe, 0xee, 0x00, 0x00, 0x00, 0x01];
-
-    let error = DemonHeader::from_bytes(&bytes).expect_err("invalid magic must be rejected");
-
-    assert_eq!(
-        error,
-        DemonProtocolError::InvalidMagic { expected: DEMON_MAGIC_VALUE, actual: 0xdead_beee }
-    );
-}
-
-#[test]
 fn rejects_truncated_package_payload() {
     let bytes =
         [0x5a, 0x00, 0x00, 0x00, 0x78, 0x56, 0x34, 0x12, 0x04, 0x00, 0x00, 0x00, 0xaa, 0xbb];
@@ -208,101 +138,6 @@ fn rejects_truncated_package_payload() {
             context: "Demon package payload",
             expected: 4,
             actual: 2,
-        }
-    );
-}
-
-#[test]
-fn demon_header_rejects_buffer_shorter_than_header() {
-    let error = DemonHeader::from_bytes(&[0u8; 4])
-        .expect_err("buffer shorter than 12 bytes must be rejected");
-
-    assert_eq!(
-        error,
-        DemonProtocolError::BufferTooShort { context: "Demon header", expected: 12, actual: 4 }
-    );
-}
-
-#[test]
-fn demon_header_from_bytes_accepts_oversized_buffer() {
-    let header = DemonHeader::new(0x1122_3344, 5).expect("header construction should succeed");
-    let mut bytes = header.to_bytes().to_vec();
-    bytes.extend_from_slice(&[0xFF; 32]);
-
-    let parsed = DemonHeader::from_bytes(&bytes).expect("oversized buffer must still parse header");
-    assert_eq!(parsed, header);
-}
-
-#[test]
-fn demon_envelope_rejects_buffer_shorter_than_header() {
-    let error = DemonEnvelope::from_bytes(&[0u8; 8])
-        .expect_err("buffer shorter than 12 bytes must be rejected");
-
-    assert_eq!(
-        error,
-        DemonProtocolError::BufferTooShort {
-            context: "DemonEnvelope",
-            expected: MIN_ENVELOPE_SIZE,
-            actual: 8,
-        }
-    );
-}
-
-#[test]
-fn demon_envelope_rejects_empty_buffer() {
-    let error = DemonEnvelope::from_bytes(&[]).expect_err("empty buffer must be rejected early");
-
-    assert_eq!(
-        error,
-        DemonProtocolError::BufferTooShort {
-            context: "DemonEnvelope",
-            expected: MIN_ENVELOPE_SIZE,
-            actual: 0,
-        }
-    );
-}
-
-#[test]
-fn demon_envelope_rejects_one_byte_buffer() {
-    let error =
-        DemonEnvelope::from_bytes(&[0xde]).expect_err("1-byte buffer must be rejected early");
-
-    assert_eq!(
-        error,
-        DemonProtocolError::BufferTooShort {
-            context: "DemonEnvelope",
-            expected: MIN_ENVELOPE_SIZE,
-            actual: 1,
-        }
-    );
-}
-
-#[test]
-fn demon_envelope_rejects_two_byte_buffer() {
-    let error =
-        DemonEnvelope::from_bytes(&[0xde, 0xad]).expect_err("2-byte buffer must be rejected early");
-
-    assert_eq!(
-        error,
-        DemonProtocolError::BufferTooShort {
-            context: "DemonEnvelope",
-            expected: MIN_ENVELOPE_SIZE,
-            actual: 2,
-        }
-    );
-}
-
-#[test]
-fn demon_envelope_rejects_three_byte_buffer() {
-    let error = DemonEnvelope::from_bytes(&[0xde, 0xad, 0xbe])
-        .expect_err("3-byte buffer must be rejected early");
-
-    assert_eq!(
-        error,
-        DemonProtocolError::BufferTooShort {
-            context: "DemonEnvelope",
-            expected: MIN_ENVELOPE_SIZE,
-            actual: 3,
         }
     );
 }
@@ -411,90 +246,6 @@ fn demon_package_command_returns_error_for_unrecognized_command_id() {
 ///     agent_id= 0xCAFEBABE
 ///   Package 1 (12 bytes, little-endian): CommandGetJob(1), req=0, 0-byte payload
 ///   Package 2 (17 bytes, little-endian): CommandOutput(90), req=0x42, 5-byte payload "Hello"
-#[test]
-fn golden_vector_envelope_with_two_packages() {
-    #[rustfmt::skip]
-    let wire: &[u8] = &[
-        // -- DemonHeader (big-endian) --
-        0x00, 0x00, 0x00, 0x25, // size = 37
-        0xDE, 0xAD, 0xBE, 0xEF, // magic
-        0xCA, 0xFE, 0xBA, 0xBE, // agent_id
-        // -- Package 1: CommandGetJob --
-        0x01, 0x00, 0x00, 0x00, // command_id = 1 (LE)
-        0x00, 0x00, 0x00, 0x00, // request_id = 0 (LE)
-        0x00, 0x00, 0x00, 0x00, // payload_len = 0 (LE)
-        // -- Package 2: CommandOutput --
-        0x5A, 0x00, 0x00, 0x00, // command_id = 90 (LE)
-        0x42, 0x00, 0x00, 0x00, // request_id = 0x42 (LE)
-        0x05, 0x00, 0x00, 0x00, // payload_len = 5 (LE)
-        0x48, 0x65, 0x6C, 0x6C, 0x6F, // "Hello"
-    ];
-
-    let envelope = DemonEnvelope::from_bytes(wire).expect("golden vector must decode");
-    assert_eq!(envelope.header.magic, DEMON_MAGIC_VALUE);
-    assert_eq!(envelope.header.agent_id, 0xCAFE_BABE);
-
-    let message =
-        DemonMessage::from_bytes(&envelope.payload).expect("packages must decode from payload");
-    assert_eq!(message.packages.len(), 2, "expected exactly two packages");
-
-    let pkg1 = &message.packages[0];
-    assert_eq!(pkg1.command().expect("should recognize"), DemonCommand::CommandGetJob);
-    assert_eq!(pkg1.request_id, 0);
-    assert!(pkg1.payload.is_empty());
-
-    let pkg2 = &message.packages[1];
-    assert_eq!(pkg2.command().expect("should recognize"), DemonCommand::CommandOutput);
-    assert_eq!(pkg2.request_id, 0x42);
-    assert_eq!(pkg2.payload, b"Hello");
-
-    let reencoded = envelope.to_bytes();
-    assert_eq!(reencoded.as_slice(), wire, "re-encoded envelope must match golden vector");
-}
-
-/// Golden vector: single-package envelope with CommandExit.
-///
-/// Wire layout (28 bytes total):
-///   Header (12 bytes, big-endian):
-///     size    = 0x00000018 (24 = 16 payload + 8)
-///     magic   = 0xDEADBEEF
-///     agent_id= 0x00001337
-///   Package (16 bytes, little-endian):
-///     CommandExit(92), req=0xFF, 4-byte payload: exit_method=2 (LE)
-#[test]
-fn golden_vector_single_package_command_exit() {
-    #[rustfmt::skip]
-    let wire: &[u8] = &[
-        // -- DemonHeader (big-endian) --
-        0x00, 0x00, 0x00, 0x18, // size = 24
-        0xDE, 0xAD, 0xBE, 0xEF, // magic
-        0x00, 0x00, 0x13, 0x37, // agent_id
-        // -- Package: CommandExit --
-        0x5C, 0x00, 0x00, 0x00, // command_id = 92 (LE)
-        0xFF, 0x00, 0x00, 0x00, // request_id = 0xFF (LE)
-        0x04, 0x00, 0x00, 0x00, // payload_len = 4 (LE)
-        0x02, 0x00, 0x00, 0x00, // exit_method = 2 (LE, process exit)
-    ];
-
-    let envelope = DemonEnvelope::from_bytes(wire).expect("golden vector must decode");
-    assert_eq!(envelope.header.agent_id, 0x0000_1337);
-
-    let message = DemonMessage::from_bytes(&envelope.payload).expect("packages must decode");
-    assert_eq!(message.packages.len(), 1);
-
-    let pkg = &message.packages[0];
-    assert_eq!(pkg.command().expect("should recognize"), DemonCommand::CommandExit);
-    assert_eq!(pkg.request_id, 0xFF);
-    assert_eq!(pkg.payload, [0x02, 0x00, 0x00, 0x00]);
-
-    let reencoded = envelope.to_bytes();
-    assert_eq!(reencoded.as_slice(), wire, "re-encoded envelope must match golden vector");
-}
-
-/// Golden vector: multi-package message stream ordering.
-///
-/// Verifies that DemonMessage preserves the exact package order from
-/// the wire, which matters for command dispatch sequencing.
 #[test]
 fn golden_vector_message_stream_ordering() {
     #[rustfmt::skip]

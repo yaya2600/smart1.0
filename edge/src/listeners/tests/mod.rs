@@ -10,8 +10,7 @@ use std::time::Duration;
 
 use super::{ListenerManager, ListenerManagerError, ListenerStatus, ListenerSummary};
 use red_cell_common::AgentEncryptionInfo;
-use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH, encrypt_agent_data};
-use red_cell_common::demon::{DemonCommand, DemonEnvelope};
+use red_cell_common::crypto::{AGENT_IV_LENGTH, AGENT_KEY_LENGTH};
 use red_cell_common::operator::ListenerInfo;
 use red_cell_common::{HttpListenerConfig, ListenerConfig, ListenerProtocol};
 use reqwest::Client;
@@ -106,39 +105,6 @@ fn https_listener(name: &str, port: u16) -> ListenerConfig {
         suppress_opsec_warnings: true,
     })
 }
-
-fn http_listener_with_redirector(
-    name: &str,
-    port: u16,
-    trusted_proxy_peers: Vec<String>,
-) -> ListenerConfig {
-    ListenerConfig::from(HttpListenerConfig {
-        name: name.to_owned(),
-        kill_date: None,
-        working_hours: None,
-        hosts: vec!["127.0.0.1".to_owned()],
-        host_bind: "127.0.0.1".to_owned(),
-        host_rotation: "round-robin".to_owned(),
-        port_bind: port,
-        port_conn: Some(port),
-        method: None,
-        behind_redirector: true,
-        trusted_proxy_peers,
-        user_agent: None,
-        headers: Vec::new(),
-        uris: vec!["/".to_owned()],
-        host_header: None,
-        secure: false,
-        cert: None,
-        response: None,
-        proxy: None,
-        ja3_randomize: None,
-        doh_domain: None,
-        doh_provider: None,
-        suppress_opsec_warnings: true,
-    })
-}
-
 async fn manager() -> Result<ListenerManager, ListenerManagerError> {
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
@@ -259,20 +225,6 @@ async fn wait_for_listener(port: u16, secure: bool) -> Result<(), Box<dyn std::e
     Err(format!("listener on port {port} did not become ready").into())
 }
 
-fn valid_demon_request_body(agent_id: u32) -> Vec<u8> {
-    let payload = [
-        u32::from(DemonCommand::DemonInit).to_be_bytes().as_slice(),
-        7_u32.to_be_bytes().as_slice(),
-    ]
-    .concat();
-
-    DemonEnvelope::new(agent_id, payload)
-        .unwrap_or_else(|error| {
-            panic!("failed to build demon request body: {error}");
-        })
-        .to_bytes()
-}
-
 fn sample_agent_info(
     agent_id: u32,
     key: [u8; AGENT_KEY_LENGTH],
@@ -315,205 +267,8 @@ fn sample_agent_info(
 }
 
 /// 构造 Demon INIT 命令的明文载荷（与头布局无关）。
-fn demon_init_payload(
-    agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
-) -> Vec<u8> {
-    let mut metadata = Vec::new();
-    metadata.extend_from_slice(&agent_id.to_be_bytes());
-    add_length_prefixed_bytes(&mut metadata, b"wkstn-01");
-    add_length_prefixed_bytes(&mut metadata, b"operator");
-    add_length_prefixed_bytes(&mut metadata, b"REDCELL");
-    add_length_prefixed_bytes(&mut metadata, b"10.0.0.25");
-    add_length_prefixed_utf16(&mut metadata, "C:\\Windows\\explorer.exe");
-    metadata.extend_from_slice(&1337_u32.to_be_bytes());
-    metadata.extend_from_slice(&1338_u32.to_be_bytes());
-    metadata.extend_from_slice(&512_u32.to_be_bytes());
-    metadata.extend_from_slice(&2_u32.to_be_bytes());
-    metadata.extend_from_slice(&1_u32.to_be_bytes());
-    metadata.extend_from_slice(&0x401000_u64.to_be_bytes());
-    metadata.extend_from_slice(&10_u32.to_be_bytes());
-    metadata.extend_from_slice(&0_u32.to_be_bytes());
-    metadata.extend_from_slice(&1_u32.to_be_bytes());
-    metadata.extend_from_slice(&0_u32.to_be_bytes());
-    metadata.extend_from_slice(&22000_u32.to_be_bytes());
-    metadata.extend_from_slice(&9_u32.to_be_bytes());
-    metadata.extend_from_slice(&15_u32.to_be_bytes());
-    metadata.extend_from_slice(&20_u32.to_be_bytes());
-    metadata.extend_from_slice(&1_893_456_000_u64.to_be_bytes());
-    metadata.extend_from_slice(&0b101010_u32.to_be_bytes());
-    // 强制单调 CTR 扩展标志（Archon / Specter / Phantom 均发送该标志）。
-    metadata
-        .extend_from_slice(&smartlink_core::agent_metadata::INIT_EXT_MONOTONIC_CTR.to_be_bytes());
-
-    let encrypted = red_cell_common::crypto::encrypt_agent_data(&key, &iv, &metadata)
-        .expect("metadata encryption should succeed");
-    [
-        u32::from(DemonCommand::DemonInit).to_be_bytes().as_slice(),
-        7_u32.to_be_bytes().as_slice(),
-        key.as_slice(),
-        iv.as_slice(),
-        encrypted.as_slice(),
-    ]
-    .concat()
-}
-
-/// 构造 Archon 头布局的 INIT 请求体（当前所有 HTTP 监听器只接受此布局）。
-fn valid_demon_init_body(
-    agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
-) -> Vec<u8> {
-    let payload = demon_init_payload(agent_id, key, iv);
-    DemonEnvelope::new(agent_id, payload)
-        .unwrap_or_else(|error| panic!("failed to build demon init request body: {error}"))
-        .to_bytes()
-}
-
 /// 构造旧版 Demon 头布局的 INIT 请求体（0xDEADBEEF 指纹），
 /// 仅供断言非 legacy 监听器必须返回 404 的用例使用。
-fn legacy_demon_init_body(
-    agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
-) -> Vec<u8> {
-    let payload = demon_init_payload(agent_id, key, iv);
-    DemonEnvelope::new(agent_id, payload)
-        .unwrap_or_else(|error| panic!("failed to build legacy demon init request body: {error}"))
-        .to_bytes()
-}
-
-fn valid_demon_callback_body(
-    agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
-    command_id: u32,
-    request_id: u32,
-    payload: &[u8],
-) -> Vec<u8> {
-    valid_demon_multi_callback_body(
-        agent_id,
-        key,
-        iv,
-        (command_id, request_id, payload.to_vec()),
-        &[],
-    )
-}
-
-fn valid_demon_multi_callback_body(
-    agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
-    first: (u32, u32, Vec<u8>),
-    additional: &[(u32, u32, Vec<u8>)],
-) -> Vec<u8> {
-    let is_get_job = first.0 == u32::from(DemonCommand::CommandGetJob);
-    let mut decrypted = Vec::new();
-
-    if is_get_job {
-        // Demon batched format: the outer GET_JOB is a container, and each
-        // sub-package carries its own [cmd(4)|req(4)|len(4)|data].
-        for (command_id, request_id, payload) in additional {
-            decrypted.extend_from_slice(&command_id.to_be_bytes());
-            decrypted.extend_from_slice(&request_id.to_be_bytes());
-            decrypted.extend_from_slice(
-                &u32::try_from(payload.len()).expect("test data fits in u32").to_be_bytes(),
-            );
-            decrypted.extend_from_slice(payload);
-        }
-    } else {
-        decrypted.extend_from_slice(
-            &u32::try_from(first.2.len()).expect("test data fits in u32").to_be_bytes(),
-        );
-        decrypted.extend_from_slice(&first.2);
-
-        for (command_id, request_id, payload) in additional {
-            decrypted.extend_from_slice(&command_id.to_be_bytes());
-            decrypted.extend_from_slice(&request_id.to_be_bytes());
-            decrypted.extend_from_slice(
-                &u32::try_from(payload.len()).expect("test data fits in u32").to_be_bytes(),
-            );
-            decrypted.extend_from_slice(payload);
-        }
-    }
-
-    let encrypted =
-        encrypt_agent_data(&key, &iv, &decrypted).expect("callback encryption should succeed");
-    let payload =
-        [first.0.to_be_bytes().as_slice(), first.1.to_be_bytes().as_slice(), encrypted.as_slice()]
-            .concat();
-
-    DemonEnvelope::new(agent_id, payload)
-        .unwrap_or_else(|error| panic!("failed to build demon callback request body: {error}"))
-        .to_bytes()
-}
-
-fn add_length_prefixed_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
-    buf.extend_from_slice(
-        &u32::try_from(bytes.len()).expect("test data fits in u32").to_be_bytes(),
-    );
-    buf.extend_from_slice(bytes);
-}
-
-fn add_length_prefixed_utf16(buf: &mut Vec<u8>, value: &str) {
-    let encoded: Vec<u8> = value.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    add_length_prefixed_bytes(buf, &encoded);
-}
-
-fn add_checkin_u32(buf: &mut Vec<u8>, value: u32) {
-    // Archon / Demon 的 CHECKIN 内层数值字段为大端（PayloadEndian::Be）。
-    buf.extend_from_slice(&value.to_be_bytes());
-}
-
-fn add_checkin_u64(buf: &mut Vec<u8>, value: u64) {
-    buf.extend_from_slice(&value.to_be_bytes());
-}
-
-fn add_checkin_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
-    add_checkin_u32(buf, u32::try_from(bytes.len()).expect("test data fits in u32"));
-    buf.extend_from_slice(bytes);
-}
-
-fn add_checkin_utf16(buf: &mut Vec<u8>, value: &str) {
-    let mut encoded: Vec<u8> = value.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    encoded.extend_from_slice(&[0, 0]);
-    add_checkin_bytes(buf, &encoded);
-}
-
-fn sample_checkin_metadata_payload(
-    agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
-) -> Vec<u8> {
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&key);
-    payload.extend_from_slice(&iv);
-    add_checkin_u32(&mut payload, agent_id);
-    add_checkin_bytes(&mut payload, b"wkstn-02");
-    add_checkin_bytes(&mut payload, b"svc-op");
-    add_checkin_bytes(&mut payload, b"research");
-    add_checkin_bytes(&mut payload, b"10.10.10.50");
-    add_checkin_utf16(&mut payload, "C:\\Windows\\System32\\cmd.exe");
-    add_checkin_u32(&mut payload, 4040);
-    add_checkin_u32(&mut payload, 5050);
-    add_checkin_u32(&mut payload, 3030);
-    add_checkin_u32(&mut payload, 1);
-    add_checkin_u32(&mut payload, 0);
-    add_checkin_u64(&mut payload, 0x401000);
-    add_checkin_u32(&mut payload, 10);
-    add_checkin_u32(&mut payload, 0);
-    add_checkin_u32(&mut payload, 1);
-    add_checkin_u32(&mut payload, 0);
-    add_checkin_u32(&mut payload, 22_621);
-    add_checkin_u32(&mut payload, 9);
-    add_checkin_u32(&mut payload, 45);
-    add_checkin_u32(&mut payload, 5);
-    add_checkin_u64(&mut payload, 1_725_000_000);
-    add_checkin_u32(&mut payload, 0x00FF_00FF);
-    payload
-}
-
 // --- listener lifecycle event payload helpers ---
 
 fn minimal_http_summary(name: &str) -> ListenerSummary {
@@ -535,16 +290,4 @@ fn valid_http_listener_info() -> ListenerInfo {
         secure: Some("false".to_owned()),
         ..ListenerInfo::default()
     }
-}
-
-async fn manager_with_secret(
-    secret: Vec<u8>,
-) -> Result<(ListenerManager, AgentRegistry, Database, EventBus), ListenerManagerError> {
-    let database = Database::connect_in_memory().await?;
-    let registry = AgentRegistry::new(database.clone());
-    let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets)
-        .with_demon_init_secret(Some(secret));
-    Ok((manager, registry, database, events))
 }

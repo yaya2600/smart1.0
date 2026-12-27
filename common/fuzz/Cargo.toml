@@ -17,14 +17,6 @@ libfuzzer-sys = "0.4"
 [dependencies.red-cell-common]
 path = ".."
 
-# Envelope / header layer (big-endian transport framing).
-[[bin]]
-name = "demon_envelope"
-path = "fuzz_targets/demon_envelope.rs"
-test = false
-doc = false
-bench = false
-
 # Package / message layer (little-endian command stream).
 [[bin]]
 name = "demon_message"

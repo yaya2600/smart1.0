@@ -7,7 +7,8 @@ use axum::http::StatusCode;
 
 #[tokio::test]
 async fn precheck_accepts_body_with_deadbeef_at_bytes_4_7() {
-    let body = valid_demon_request_body(0x1234_5678);
+    let mut body = vec![0u8; 32];
+    body[4..8].copy_from_slice(&0xDEAD_BEEFu32.to_be_bytes());
     let result =
         collect_body_with_magic_precheck(Body::from(body.clone()), MAX_AGENT_MESSAGE_LEN, None)
             .await;
@@ -79,15 +80,12 @@ async fn http_listener_rejects_demon_packet_at_pre_filter() -> Result<(), Box<dy
     manager.start("non-legacy-http").await?;
     wait_for_listener(port, false).await?;
 
-    let key = test_key(0x41);
-    let iv = test_iv(0x24);
-
-    // Send a valid Demon init packet — non-legacy listener must reject it.
-    let response = Client::new()
-        .post(format!("http://127.0.0.1:{port}/"))
-        .body(legacy_demon_init_body(0x9999_AAAA, key, iv))
-        .send()
-        .await?;
+    // Send a classic Demon-shaped packet — HTTP 监听器只接受 ECDH/Native v3，必须拒绝。
+    let mut legacy_packet = vec![0u8; 64];
+    legacy_packet[4..8].copy_from_slice(&0xDEAD_BEEFu32.to_be_bytes());
+    legacy_packet[8..12].copy_from_slice(&0x9999_AAAAu32.to_be_bytes());
+    let response =
+        Client::new().post(format!("http://127.0.0.1:{port}/")).body(legacy_packet).send().await?;
 
     assert_eq!(
         response.status(),

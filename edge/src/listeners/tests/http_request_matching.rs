@@ -228,7 +228,7 @@ async fn http_listener_returns_fake_404_for_invalid_demon_callback_body()
         client.post(format!("http://127.0.0.1:{port}/")).body(vec![0_u8; 8]).send().await?;
     assert_eq!(too_short.status(), StatusCode::NOT_FOUND);
 
-    let mut invalid_magic = valid_demon_request_body(0x0102_0304);
+    let mut invalid_magic = vec![0u8; 32];
     invalid_magic[4..8].copy_from_slice(&0xFEED_FACE_u32.to_be_bytes());
     let invalid_magic =
         client.post(format!("http://127.0.0.1:{port}/")).body(invalid_magic).send().await?;
