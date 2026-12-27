@@ -99,8 +99,6 @@ async fn build_payload_uses_toolchain_and_returns_compiled_bytes()
         response: None,
         proxy: None,
         ja3_randomize: None,
-        doh_domain: None,
-        doh_provider: None,
         suppress_opsec_warnings: true,
     }));
 
@@ -223,8 +221,6 @@ async fn build_payload_x86_uses_x86_compiler_and_win32_nasm_format()
         response: None,
         proxy: None,
         ja3_randomize: None,
-        doh_domain: None,
-        doh_provider: None,
         suppress_opsec_warnings: true,
     }));
 

@@ -75,8 +75,6 @@ async fn reload_tls_cert_returns_tls_cert_error_for_invalid_pem() {
         response: None,
         proxy: None,
         ja3_randomize: None,
-        doh_domain: None,
-        doh_provider: None,
         suppress_opsec_warnings: true,
     });
 
@@ -278,8 +276,6 @@ fn subject_alt_names_support_ipv6_bind_hosts_and_hosts_without_brackets() {
         response: None,
         proxy: None,
         ja3_randomize: None,
-        doh_domain: None,
-        doh_provider: None,
         suppress_opsec_warnings: true,
     };
     let names = http_listener_subject_alt_names(&config);

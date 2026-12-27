@@ -2,7 +2,6 @@
 
 use std::ffi::{OsStr, OsString};
 
-use crate::doh_transport::DohProvider;
 use crate::error::SpecterError;
 
 /// AMSI / ETW 绕过模式。
@@ -66,18 +65,6 @@ pub struct SpecterConfig {
     pub spawn64: Option<String>,
     /// Default 32-bit spawn process path for injection.
     pub spawn32: Option<String>,
-    /// Authoritative domain for the DNS-over-HTTPS fallback transport.
-    ///
-    /// When set, the agent falls back to DoH if HTTP callbacks fail.  Must be
-    /// the zone served by the teamserver's DNS listener
-    /// (e.g. `"agent.example.com"`).  When `None`, DoH is disabled.
-    /// Configurable via `SPECTER_DOH_DOMAIN` / `--doh-domain`.
-    pub doh_domain: Option<String>,
-    /// DoH resolver to use when `doh_domain` is set.
-    ///
-    /// Defaults to Cloudflare (`1.1.1.1`).
-    /// Configurable via `SPECTER_DOH_PROVIDER` / `--doh-provider` (`cloudflare` or `google`).
-    pub doh_provider: DohProvider,
     /// Base64-encoded X25519 listener public key for ECDH new-protocol transport.
     ///
     /// When set, the agent performs an ECDH handshake on first check-in and sends
@@ -149,8 +136,6 @@ impl SpecterConfig {
             "  --sleep-jitter N         Sleep jitter percentage (0-100)\n",
             "  --kill-date UNIX_TS      Exit after this Unix timestamp\n",
             "  --working-hours MASK     Working-hours bitmask advertised in init\n",
-            "  --doh-domain DOMAIN      Authoritative domain for DoH fallback\n",
-            "  --doh-provider NAME      DoH resolver: cloudflare (default) or google\n",
             "  --amsi-etw MODE          AMSI/ETW bypass: patch, hwbp or none (default none)\n",
             "  --screen-udp-host HOST   Screen UDP relay host (default: callback host)\n",
             "  --screen-udp-port N      Screen UDP relay port (0 = unset, default 2601)\n",
@@ -159,7 +144,7 @@ impl SpecterConfig {
             "  SPECTER_CALLBACK_URL, SPECTER_LISTENER_PUB_KEY, SPECTER_USER_AGENT,\n",
             "  SPECTER_SLEEP_DELAY_MS, SPECTER_SLEEP_JITTER, SPECTER_KILL_DATE,\n",
             "  SPECTER_WORKING_HOURS, SPECTER_PINNED_CERT_PEM,\n",
-            "  SPECTER_DOH_DOMAIN, SPECTER_DOH_PROVIDER, SPECTER_AMSI_ETW,\n",
+            "  SPECTER_AMSI_ETW,\n",
             "  SPECTER_SCREEN_UDP_HOST, SPECTER_SCREEN_UDP_PORT\n",
         )
     }
@@ -194,13 +179,6 @@ impl SpecterConfig {
                 }
                 Some("SPECTER_PINNED_CERT_PEM") => {
                     self.pinned_cert_pem = Some(parse_os_string(value, "SPECTER_PINNED_CERT_PEM")?);
-                }
-                Some("SPECTER_DOH_DOMAIN") => {
-                    self.doh_domain = Some(parse_os_string(value, "SPECTER_DOH_DOMAIN")?);
-                }
-                Some("SPECTER_DOH_PROVIDER") => {
-                    let s = parse_os_string(value, "SPECTER_DOH_PROVIDER")?;
-                    self.doh_provider = parse_doh_provider(&s, "SPECTER_DOH_PROVIDER")?;
                 }
                 Some("SPECTER_LISTENER_PUB_KEY") => {
                     self.listener_pub_key =
@@ -268,10 +246,6 @@ impl SpecterConfig {
                 "--working-hours" => {
                     self.working_hours = Some(parse_string_value(&value, flag)?);
                 }
-                "--doh-domain" => self.doh_domain = Some(value),
-                "--doh-provider" => {
-                    self.doh_provider = parse_doh_provider(&value, flag)?;
-                }
                 "--listener-pub-key" => {
                     self.listener_pub_key = Some(value);
                 }
@@ -324,14 +298,6 @@ impl Default for SpecterConfig {
             inject_spoof_addr: None,
             spawn64: None,
             spawn32: None,
-            doh_domain: option_env!("SPECTER_DOH_DOMAIN").map(str::to_string),
-            doh_provider: option_env!("SPECTER_DOH_PROVIDER")
-                .and_then(|s| match s {
-                    "cloudflare" => Some(DohProvider::Cloudflare),
-                    "google" => Some(DohProvider::Google),
-                    _ => None,
-                })
-                .unwrap_or(DohProvider::Cloudflare),
             listener_pub_key: option_env!("SPECTER_LISTENER_PUB_KEY").map(str::to_string),
             amsi_etw_mode: parse_compile_env_amsi_etw(),
             screen_udp_host: option_env!("SPECTER_SCREEN_UDP_HOST").map(str::to_string),
@@ -390,16 +356,6 @@ fn parse_amsi_etw_mode(s: &str, key: &str) -> Result<AmsiEtwMode, SpecterError> 
         "hwbp" | "Hardware breakpoints" => Ok(AmsiEtwMode::Hwbp),
         _ => Err(SpecterError::Argument(format!(
             "invalid value for {key}: {s:?} (expected \"patch\", \"hwbp\" or \"none\")"
-        ))),
-    }
-}
-
-fn parse_doh_provider(s: &str, key: &str) -> Result<DohProvider, SpecterError> {
-    match s {
-        "cloudflare" => Ok(DohProvider::Cloudflare),
-        "google" => Ok(DohProvider::Google),
-        _ => Err(SpecterError::Argument(format!(
-            "invalid value for {key}: {s:?} (expected \"cloudflare\" or \"google\")"
         ))),
     }
 }
@@ -468,12 +424,6 @@ mod tests {
     fn default_honors_compile_time_listener_pub_key_env() {
         let config = SpecterConfig::default();
         assert_eq!(config.listener_pub_key.as_deref(), option_env!("SPECTER_LISTENER_PUB_KEY"));
-    }
-
-    #[test]
-    fn default_honors_compile_time_doh_domain_env() {
-        let config = SpecterConfig::default();
-        assert_eq!(config.doh_domain.as_deref(), option_env!("SPECTER_DOH_DOMAIN"));
     }
 
     #[test]
@@ -577,58 +527,8 @@ mod tests {
         let usage = SpecterConfig::usage();
         assert!(usage.contains("--callback-url"));
         assert!(usage.contains("SPECTER_CALLBACK_URL"));
-        assert!(usage.contains("--doh-domain"));
         // hwbp 是 Specter 专有模式，帮助文本必须列出来，否则用户以为只能 patch/none。
         assert!(usage.contains("hwbp"));
-        assert!(usage.contains("SPECTER_DOH_DOMAIN"));
-    }
-
-    #[test]
-    fn doh_domain_unset_by_default() {
-        let config = SpecterConfig::default();
-        assert!(config.doh_domain.is_none());
-        assert_eq!(config.doh_provider, DohProvider::Cloudflare);
-    }
-
-    #[test]
-    fn from_sources_applies_doh_domain_from_env() {
-        let config = SpecterConfig::from_sources(
-            ["specter"],
-            [
-                ("SPECTER_CALLBACK_URL", "https://teamserver.local/"),
-                ("SPECTER_DOH_DOMAIN", "agent.example.com"),
-                ("SPECTER_DOH_PROVIDER", "google"),
-            ],
-        )
-        .expect("config");
-
-        assert_eq!(config.doh_domain.as_deref(), Some("agent.example.com"));
-        assert_eq!(config.doh_provider, DohProvider::Google);
-    }
-
-    #[test]
-    fn from_sources_applies_doh_domain_from_cli() {
-        let config = SpecterConfig::from_sources(
-            ["specter", "--doh-domain", "agent.test.com", "--doh-provider", "cloudflare"],
-            std::iter::empty::<(&str, &str)>(),
-        )
-        .expect("config");
-
-        assert_eq!(config.doh_domain.as_deref(), Some("agent.test.com"));
-        assert_eq!(config.doh_provider, DohProvider::Cloudflare);
-    }
-
-    #[test]
-    fn from_sources_rejects_invalid_doh_provider() {
-        let error = SpecterConfig::from_sources(
-            ["specter", "--doh-provider", "fakeprovider"],
-            std::iter::empty::<(&str, &str)>(),
-        )
-        .expect_err("invalid provider should fail");
-        assert!(matches!(
-            error,
-            SpecterError::Argument(ref msg) if msg.contains("fakeprovider")
-        ));
     }
 
     #[test]

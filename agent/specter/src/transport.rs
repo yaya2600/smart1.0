@@ -1,11 +1,6 @@
 //! Transport layer for communicating with the Red Cell teamserver.
 //!
-//! Provides two concrete transports:
-//! - [`HttpTransport`] — direct HTTP/HTTPS callbacks (primary)
-//! - [`DohTransport`] — DNS-over-HTTPS fallback (see [`crate::doh_transport`])
-//!
-//! [`FallbackTransport`] tries the HTTP transport first and automatically
-//! retries via DoH when HTTP fails and a `doh_domain` is configured.
+//! 唯一传输实现：[`HttpTransport`]（HTTP/HTTPS 长连接回调）。
 //!
 //! # 为什么改成长连接
 //!
@@ -29,10 +24,7 @@ use std::time::Duration;
 
 use tracing::{debug, warn};
 
-use red_cell_common::crypto::ecdh::AgentTransport;
-
 use crate::config::SpecterConfig;
-use crate::doh_transport::{DohProvider, DohTransport};
 use crate::error::SpecterError;
 
 /// 单条长连接最多处理多少个请求后主动重建。
@@ -55,7 +47,7 @@ const TCP_CONNECT_TIMEOUT_SECS: u64 = 10;
 
 /// 单次读写超时，单位秒。
 ///
-/// 与旧实现保持一致：回调是同步请求/响应模型，超时后交给 DoH 兜底。
+/// 回调是同步请求/响应模型；HTTP/HTTPS 共用同一实现。
 const IO_TIMEOUT_SECS: u64 = 30;
 
 /// 解析 URL 失败或 TLS 配置失败时使用。
@@ -684,105 +676,10 @@ fn decode_chunked(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(result)
 }
 
-/// Format a reqwest error including its full source chain.
-pub(crate) fn format_reqwest_error(e: &reqwest::Error) -> String {
-    use std::error::Error as StdError;
-    let mut msg = e.to_string();
-    let mut src: Option<&dyn StdError> = e.source();
-    while let Some(cause) = src {
-        msg.push_str(": ");
-        msg.push_str(&cause.to_string());
-        src = cause.source();
-    }
-    msg
-}
-
-/// Transport that tries HTTP first and falls back to DoH on failure.
-///
-/// When no `doh_domain` is configured, behaviour matches
-/// [`HttpTransport::send`] (no DoH retry).
-///
-/// The DoH client (HTTPS to a public resolver) is built **lazily** on the first
-/// HTTP failure so startup stays aligned with non-DoH agents until fallback
-/// is needed.
-#[derive(Debug)]
-pub struct FallbackTransport {
-    http: HttpTransport,
-    doh_domain: Option<String>,
-    doh_provider: DohProvider,
-    /// Filled on first HTTP failure when [`Self::doh_domain`] is set.
-    doh: Mutex<Option<Arc<DohTransport>>>,
-}
-
-impl FallbackTransport {
-    /// Build a `FallbackTransport` from agent configuration.
-    pub fn new(config: &SpecterConfig) -> Result<Self, SpecterError> {
-        let http = HttpTransport::new(config)?;
-        Ok(Self {
-            http,
-            doh_domain: config.doh_domain.clone(),
-            doh_provider: config.doh_provider,
-            doh: Mutex::new(None),
-        })
-    }
-
-    /// Send `packet` to the teamserver.
-    pub async fn send(&self, packet: &[u8]) -> Result<Vec<u8>, SpecterError> {
-        match self.http.send(packet).await {
-            Ok(resp) => Ok(resp),
-            Err(http_err) => {
-                let Some(domain) = self.doh_domain.as_ref() else {
-                    warn!(
-                        http_error = %http_err,
-                        "HTTP transport failed; DNS-over-HTTPS fallback is disabled (no doh_domain in agent config)"
-                    );
-                    return Err(http_err);
-                };
-                let doh = {
-                    let mut slot = self.doh.lock().map_err(|_| {
-                        SpecterError::Transport(
-                            "DoH client initialization mutex poisoned".to_owned(),
-                        )
-                    })?;
-                    if slot.is_none() {
-                        *slot =
-                            Some(Arc::new(DohTransport::new(domain.clone(), self.doh_provider)?));
-                    }
-                    slot.as_ref()
-                        .ok_or_else(|| {
-                            SpecterError::Transport(
-                                "DoH transport missing after initialization".to_owned(),
-                            )
-                        })?
-                        .clone()
-                };
-                warn!(
-                    http_error = %http_err,
-                    "HTTP transport failed — retrying via DNS-over-HTTPS fallback"
-                );
-                doh.send(packet).await
-            }
-        }
-    }
-}
-
-impl AgentTransport for FallbackTransport {
-    // RPITIT（trait 方法返回 impl Future）是 common 侧 AgentTransport 的既有签名，
-    // 改为 async fn 会牵动全部实现者与调用点，收益不成比例，故保留手写形式。
-    #[allow(clippy::manual_async_fn)]
-    fn send(
-        &self,
-        packet: &[u8],
-    ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send {
-        async { Self::send(self, packet).await.map_err(|e| e.to_string()) }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::SpecterConfig;
-    use std::sync::atomic::AtomicUsize;
 
     #[test]
     fn transport_creation_succeeds_with_default_config() {
@@ -850,121 +747,6 @@ mod tests {
         let resp = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
         let body = parse_http_response(resp).unwrap();
         assert_eq!(body, b"hello world");
-    }
-
-    #[test]
-    fn fallback_transport_without_doh_domain_creates_ok() {
-        let config = SpecterConfig::default();
-        assert!(FallbackTransport::new(&config).is_ok());
-    }
-
-    #[test]
-    fn fallback_transport_with_doh_domain_creates_ok() {
-        let config = SpecterConfig {
-            doh_domain: Some("agent.example.com".to_string()),
-            ..Default::default()
-        };
-        let t = FallbackTransport::new(&config).expect("FallbackTransport creation");
-        assert!(
-            t.doh.lock().expect("lock").is_none(),
-            "DoH client is lazy — not built until first HTTP failure"
-        );
-    }
-
-    #[test]
-    fn fallback_transport_without_doh_domain_has_no_doh() {
-        let config = SpecterConfig { doh_domain: None, ..Default::default() };
-        let t = FallbackTransport::new(&config).expect("FallbackTransport creation");
-        assert!(t.doh_domain.is_none());
-        assert!(t.doh.lock().expect("lock").is_none());
-    }
-
-    /// 启动一个只接受一次连接、并在这条连接上连续回答 `requests` 个请求的
-    /// 测试服务器；返回监听端口。
-    fn spawn_keepalive_server(accepts: Arc<AtomicUsize>, requests: usize) -> u16 {
-        spawn_keepalive_server_on("127.0.0.1:0", accepts, requests)
-            .expect("bind IPv4 test listener")
-    }
-
-    /// 在指定本地地址上启动同样的单连接多请求测试服务器；绑定失败返回 None。
-    fn spawn_keepalive_server_on(
-        bind_addr: &str,
-        accepts: Arc<AtomicUsize>,
-        requests: usize,
-    ) -> Option<u16> {
-        use std::io::{BufRead, BufReader, Read, Write};
-        use std::net::TcpListener;
-        use std::sync::atomic::Ordering;
-
-        let listener = TcpListener::bind(bind_addr).ok()?;
-        let port = listener.local_addr().expect("test listener addr").port();
-        std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept test connection");
-            accepts.fetch_add(1, Ordering::SeqCst);
-            let mut reader = BufReader::new(stream);
-            for _ in 0..requests {
-                let mut content_length = 0usize;
-                loop {
-                    let mut line = String::new();
-                    let read = reader.read_line(&mut line).expect("read request line");
-                    if read == 0 || line == "\r\n" || line == "\n" {
-                        break;
-                    }
-                    let lower = line.to_ascii_lowercase();
-                    if let Some(value) = lower.strip_prefix("content-length:") {
-                        content_length =
-                            value.trim().parse::<usize>().expect("test request Content-Length");
-                    }
-                }
-                let mut body = vec![0u8; content_length];
-                reader.read_exact(&mut body).expect("read request body");
-                reader
-                    .get_mut()
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-                    .expect("write test response");
-                reader.get_mut().flush().expect("flush test response");
-            }
-            // 不立刻关闭：让客户端有机会完成第二次读取，验证复用而不是重连。
-            std::thread::sleep(Duration::from_millis(200));
-        });
-        Some(port)
-    }
-
-    #[tokio::test]
-    async fn http_transport_reuses_one_connection_for_two_posts() {
-        use std::sync::atomic::Ordering;
-
-        let accepts = Arc::new(AtomicUsize::new(0));
-        let port = spawn_keepalive_server(accepts.clone(), 2);
-        let config = SpecterConfig {
-            callback_url: format!("http://127.0.0.1:{port}/callback"),
-            ..Default::default()
-        };
-        let transport = HttpTransport::new(&config).expect("transport");
-        assert_eq!(transport.send(b"first").await.expect("first post"), b"ok");
-        assert_eq!(transport.send(b"second").await.expect("second post"), b"ok");
-        assert_eq!(
-            accepts.load(Ordering::SeqCst),
-            1,
-            "两次 POST 应复用同一条 TCP 连接，而不是重新建连"
-        );
-    }
-
-    #[tokio::test]
-    async fn http_transport_connects_ipv6_loopback_callback() {
-        use std::sync::atomic::Ordering;
-
-        let accepts = Arc::new(AtomicUsize::new(0));
-        let Some(port) = spawn_keepalive_server_on("[::1]:0", accepts.clone(), 1) else {
-            return;
-        };
-        let config = SpecterConfig {
-            callback_url: format!("http://[::1]:{port}/callback"),
-            ..Default::default()
-        };
-        let transport = HttpTransport::new(&config).expect("transport");
-        assert_eq!(transport.send(b"ipv6").await.expect("ipv6 post"), b"ok");
-        assert_eq!(accepts.load(Ordering::SeqCst), 1);
     }
 
     #[test]

@@ -37,8 +37,6 @@ async fn http_listener_returns_fake_404_for_non_matching_requests()
         }),
         proxy: None,
         ja3_randomize: None,
-        doh_domain: None,
-        doh_provider: None,
         suppress_opsec_warnings: true,
     });
 
@@ -120,8 +118,6 @@ async fn http_listener_binds_and_serves_ipv6_loopback() -> Result<(), Box<dyn st
         }),
         proxy: None,
         ja3_randomize: None,
-        doh_domain: None,
-        doh_provider: None,
         suppress_opsec_warnings: true,
     });
     manager.create(config).await?;
@@ -184,8 +180,6 @@ async fn https_listener_generates_tls_and_accepts_requests()
         }),
         proxy: None,
         ja3_randomize: None,
-        doh_domain: None,
-        doh_provider: None,
         suppress_opsec_warnings: true,
     });
 

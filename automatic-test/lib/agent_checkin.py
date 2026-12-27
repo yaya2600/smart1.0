@@ -87,8 +87,7 @@ def build_specter_command(
 ) -> list[str]:
     """拼 Specter 启动参数。
 
-    默认只放回连必需的四个开关：回调地址与睡眠参数。其余（init secret、
-    DoH 等）走默认值，保证调用方拿到的是最小回连路径。
+    默认只放回连必需的四个开关：回调地址与睡眠参数。其余走默认值，保证调用方拿到的是最小回连路径。
 
     传 ``listener_pub_key`` 时在回调地址之后插入 ECDH 公钥开关：非 legacy
     listener 会在注册阶段下发自己的公钥，agent 必须带同一把公钥才能建立

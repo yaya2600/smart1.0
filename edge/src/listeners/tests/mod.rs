@@ -72,8 +72,6 @@ fn http_listener(name: &str, port: u16) -> ListenerConfig {
         response: None,
         proxy: None,
         ja3_randomize: None,
-        doh_domain: None,
-        doh_provider: None,
         suppress_opsec_warnings: true,
     })
 }
@@ -100,8 +98,6 @@ fn https_listener(name: &str, port: u16) -> ListenerConfig {
         response: None,
         proxy: None,
         ja3_randomize: None,
-        doh_domain: None,
-        doh_provider: None,
         suppress_opsec_warnings: true,
     })
 }

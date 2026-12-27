@@ -72,8 +72,6 @@ async fn http_listener_rejects_demon_packet_at_pre_filter() -> Result<(), Box<dy
         response: None,
         proxy: None,
         ja3_randomize: None,
-        doh_domain: None,
-        doh_provider: None,
         suppress_opsec_warnings: true,
     });
     manager.create(config).await?;

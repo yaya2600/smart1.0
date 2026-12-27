@@ -41,8 +41,6 @@ async fn main() -> anyhow::Result<()> {
     // Erase the MZ/PE signature from the module image so that memory scanners
     // cannot identify this process as a Portable Executable by its header.
     //
-    // Run after [`SpecterAgent::new`] so the primary HTTP `reqwest` client is
-    // constructed before any code mutates the PE header page.
     // PE header stomping disabled for testing — it prevents thread spawning
     // and may interfere with socket operations on low-RAM VMs.
     // if let Err(e) = specter::pe_stomp::stomp_pe_headers() {

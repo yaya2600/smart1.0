@@ -34,7 +34,7 @@ use crate::pivot::PivotState;
 use crate::protocol::AgentMetadata;
 use crate::socket::SocketState;
 use crate::token::TokenVault;
-use crate::transport::FallbackTransport;
+use crate::transport::HttpTransport;
 
 mod ecdh_loop;
 pub(crate) mod kcp_channels;
@@ -52,7 +52,7 @@ mod working_hours;
 pub struct SpecterAgent {
     pub(super) agent_id: u32,
     pub(super) config: SpecterConfig,
-    pub(super) transport: FallbackTransport,
+    pub(super) transport: HttpTransport,
     /// Native Wire v3 头部的单调 seq（从 1 开始，每个请求递增）。
     callback_seq: u64,
     /// Token vault for impersonation/steal/make operations.
@@ -123,7 +123,7 @@ impl SpecterAgent {
         config.validate()?;
 
         let agent_id = rand::random::<u32>() | 1; // ensure non-zero
-        let transport = FallbackTransport::new(&config)?;
+        let transport = HttpTransport::new(&config)?;
 
         info!(agent_id = format_args!("0x{agent_id:08X}"), "agent initialized");
 

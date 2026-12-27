@@ -33,6 +33,7 @@
 > - ✅ Phase 4 清理：删除 `common::agent_protocol` 中无生产调用方的 legacy init/回调构造器与 CTR 辅助函数
 > - ✅ 长跑稳定性：修复无输入约 5 分钟自动息屏导致 DXGI 停帧（动态窗口保持显示器唤醒，修正 PowerShell UInt32 字面量），并修复保温恢复保留分辨率档位；10 分钟 M1 全程稳定出帧
 > - ✅ 发布回归：发布版 `SmartLink.exe` + `specter.exe` 下场景 30/31 PASS（场景 31 补齐 listener 公钥注入以适配强制 Native v3）；Archon C 移除 `ARCHON_ECDH_MODE` 条件编译与旧 `PackageTransmitNow` 即时发送路径，固定走 ECDH 注册/会话
+> - ✅ 体积瘦身 P0（2026-12-27）：删除全仓 DoH 死代码（Specter `doh_transport`、Archon `TransportDoH`、common/edge/payload-builder/自动测试配置与注入），Specter 移除 `reqwest` 依赖链并直接用 `HttpTransport`；`specter.exe` 4,159,488 B → **3,211,264 B（-948,224 B / -22.8%）**，`SmartLink.exe` 26,866,688 B；common 636 / payload 313 / edge 140 / Specter 728 测通过，发布版场景 30/31/37 PASS
 > - ✅ 体验/性能优化（2026-12-27）：屏幕通道新增 `pop_outgoing` 逐包弹出，Specter 发件箱冲刷不再每拍收集临时 `Vec`；AI 面板全屏页签持久化（重启恢复上次「对话/概览/长期记忆」）；前端 464 测、Rust common 屏幕通道 32 测、Specter screen 124 测通过；最新 release 体积 `SmartLink.exe` 26,882,560 B、`specter.exe` 4,159,488 B，发布版场景 30/31/37/38/39 全部 PASS
 > - ✅ Phase 5 长跑验收：发布版 `SmartLink.exe` 30 分钟屏幕长跑 PASS（`automatic-test/runs/soak-20261227-111520`），31 采样点、平均 56.10 fps、最低 52.45 fps、PeerDead=0；RSS 33.09→37.95 MB（+4.87 MB ≤64 MB）、句柄 375→366、GDI 15、USER 28→28、SQLite 有效回落；6 次周期断链恢复与 6 次视图开关全部 ok
 > - ✅ Phase 4 切片 10：SMB pivot 子代理迁移 Native Wire v3——core 经父代理管道解包子代理 ECDH 注册、生成注册响应并下发 `SmbConnectAck`（13）让父代理重映射管道 id；子代理会话帧走 Native v3 解密/序号防重放并在同一响应中加密返回任务；Archon/Specter/Phantom 父代理同步支持，Archon SMB 管道改为长度前缀同步收发
@@ -258,6 +259,28 @@ master (Tauri 壳 + 薄 commands + 前端 dist)
      - 在 `automatic-test/` 新增 30 分钟长跑压测脚本（持续推流 + 反复开关视图/断链），每分钟记录 **RSS 内存、Windows 句柄数、GDI/USER 对象数、SQLite 体积、帧率**，单调上涨即判定失败；
      - 跑通 10 分钟 200ms RTT + 3% 丢包 M1 正式验收并归档 `stats.md`。
 - **退出标准**：前端单测、`tsc --noEmit`、`vite build` 与场景 38 全过；30 分钟长跑曲线平稳无泄漏；10 分钟 M1 报告归档 PASS。
+
+---
+
+### Phase 6 · 体积瘦身专项（不砍 RDP / AI / MCP）
+
+- **前提**：RDP、AI、MCP 都是必要能力，不做删功能式裁剪；只删无服务端实现的死代码、合并重复依赖、降低纯代码/数据冗余。
+- **当前基线（2026-12-27）**：
+  - `SmartLink.exe` 26,866,688 B（25.62 MiB）；`.text` 约 17.5 MiB、`.rdata` 约 6.77 MiB；
+  - `specter.exe` 3,211,264 B（3.06 MiB）；`.text` 从约 2.3 MiB 降至约 1.7 MiB；
+  - 依赖图：master 约 535 个正常依赖，specter 已从 151 降到约 100 个。
+- **已完成 P0：删除 DoH 死代码与 reqwest 依赖链**
+  - 删除 Specter `doh_transport.rs`、DoH 配置/CLI/环境变量/测试，以及 `reqwest + hyper + hyper_util + http + tower + url` 依赖；
+  - 删除 Archon `TransportDoH.c/h`、`TRANSPORT_DOH` 构建宏与 `DoHDomain/DoHProvider` 配置字节；
+  - 删除 common/edge/payload-builder/自动测试里的 DoH 字段、注入、校验和 source-contract 测试；
+  - Specter 收益：文件 **-948,224 B（-22.8%）**，`.text` 约 **2.3 MiB → 1.7 MiB**；主程序因仍保留 AI/MCP/RDP 的 TLS，仅小幅 -15,872 B。
+- **下一步 P1（按收益排序）**：
+  1. **Specter 剩余重复依赖**：`webpki-roots` 0.26 兼容壳升 `1`；`windows-sys` 0.59 升 `0.61` 与 `windows 0.61` 合并；评估 `x25519-dalek 3` 去掉 `getrandom 0.2/rand_core 0.6`。预期再省几十～百 KB。
+  2. **master RustCrypto 版本统一**：把 `common`/`database` 的 `aes-gcm`、`x25519-dalek`、`sha2`、`hkdf`、`hmac` 升到与 `picky/ironrdp` 同一代（`aes-gcm 0.11`、`x25519-dalek 3`、`sha2 0.11`、`hkdf/hmac 0.13`），消除 `aes/aead/cipher/ghash/polyval/digest/der` 等重复运行时 crate；用现有 ECDH/SHA/AES-GCM 黄金向量测试兜底，预计省 0.3–0.7 MiB。
+  3. **Windows 0.61/0.62 收敛**：评估 `russh/pageant` 与 Tauri 的 windows 绑定版本能否统一；做不到就保持，不为省几十 KB 引入上游版本冲突。
+  4. **链接器微调**：尝试 MSVC `/OPT:ICF` / `/OPT:REF` 并记录前后差值；无收益就回滚。
+  5. **前端资产预算**：`master/dist` 1.6 MB 继续按路由懒加载 + gzip 预算守住，不引入新重依赖；Tauri `brotli` 嵌入机制保持不变。
+- **退出标准**：Specter ≤ 3.0 MB、SmartLink ≤ 25 MB（若 P1 不达标则记录原因）；RDP/AI/MCP 功能不变；场景 30/31/37/38/39 全过。
 
 ---
 

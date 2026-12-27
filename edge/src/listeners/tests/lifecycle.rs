@@ -622,8 +622,6 @@ fn operator_protocol_name_emits_havoc_compatible_title_case_labels() {
         response: None,
         proxy: None,
         ja3_randomize: None,
-        doh_domain: None,
-        doh_provider: None,
         suppress_opsec_warnings: true,
     });
     assert_eq!(operator_protocol_name(&https), "Https");

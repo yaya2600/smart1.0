@@ -1,6 +1,5 @@
 //! 配置结构的解析（测试夹具）与 `Profile::validate` 行为测试。
 
-use super::super::profile::is_valid_fqdn;
 use super::super::*;
 
 use super::{HAVOC_DATA_PROFILE, HAVOC_PROFILE};
@@ -128,25 +127,4 @@ fn profile_validation_error_display_empty_error_format() {
     let err = ProfileValidationError { errors: Vec::new() };
 
     assert_eq!(err.to_string(), "profile validation failed: ");
-}
-
-#[test]
-fn is_valid_fqdn_accepts_valid_domains() {
-    assert!(is_valid_fqdn("example.com"));
-    assert!(is_valid_fqdn("agent.example.com"));
-    assert!(is_valid_fqdn("sub.domain.example.com"));
-    assert!(is_valid_fqdn("example.com."));
-    assert!(is_valid_fqdn("my-domain.example.com"));
-}
-
-#[test]
-fn is_valid_fqdn_rejects_invalid_domains() {
-    assert!(!is_valid_fqdn(""));
-    assert!(!is_valid_fqdn("localhost"));
-    assert!(!is_valid_fqdn(".example.com"));
-    assert!(!is_valid_fqdn("example..com"));
-    assert!(!is_valid_fqdn("-example.com"));
-    assert!(!is_valid_fqdn("example-.com"));
-    assert!(!is_valid_fqdn("exam ple.com"));
-    assert!(!is_valid_fqdn("example.com/path"));
 }

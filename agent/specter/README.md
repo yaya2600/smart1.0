@@ -113,7 +113,7 @@ main.rs           entry point — logging init, config load, run loop
 config.rs         SpecterConfig — env var and compiled-in defaults
 agent.rs          SpecterAgent — registration → poll → dispatch loop
 protocol.rs       Demon packet builders and response parsers
-transport.rs      HTTP transport backed by reqwest (rustls, optional cert pinning)
+transport.rs      HTTP/HTTPS transport (rustls, optional cert pinning)
 dispatch.rs       task dispatch handlers (exec via cmd.exe, exit, fs, proc, sleep)
 platform.rs       Win32 native APIs (RtlGetVersion, GetComputerNameExW)
 error.rs          SpecterError type

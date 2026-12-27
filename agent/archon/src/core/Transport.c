@@ -7,7 +7,6 @@
 #include <core/MiniStd.h>
 #include <core/TransportHttp.h>
 #include <core/TransportSmb.h>
-#include <core/TransportDoH.h>
 
 BOOL TransportInit( )
 {
@@ -148,25 +147,6 @@ BOOL TransportSend( LPVOID Data, SIZE_T Size, PVOID* RecvData, PSIZE_T RecvSize 
 
 #endif
 
-#ifdef TRANSPORT_DOH
-
-    /* DoH fallback — only attempt if primary transport failed and
-     * a DoH domain is configured in the profile. */
-    if ( Instance->Config.Transport.DoHDomain )
-    {
-        if ( DoHSend( &Send, &Resp ) )
-        {
-            if ( RecvData )
-                *RecvData = Resp.Buffer;
-
-            if ( RecvSize )
-                *RecvSize = Resp.Length;
-
-            return TRUE;
-        }
-    }
-
-#endif
 
     return FALSE;
 }

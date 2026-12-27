@@ -184,17 +184,6 @@ impl Profile {
                     }
                 }
             }
-
-            if let Some(doh) = &listener.doh_domain
-                && !doh.trim().is_empty()
-                && !is_valid_fqdn(doh.trim())
-            {
-                errors.push(format!(
-                    "Listeners.Http \"{}\" DoHDomain `{}` is not a valid FQDN",
-                    listener.name,
-                    doh.trim()
-                ));
-            }
         }
 
         for peer in &self.demon.trusted_proxy_peers {
@@ -375,36 +364,6 @@ impl Profile {
 
         if errors.is_empty() { Ok(()) } else { Err(ProfileValidationError { errors }) }
     }
-}
-/// Validate that `s` is a well-formed fully qualified domain name.
-///
-/// A valid FQDN consists of dot-separated labels where each label:
-/// - Is 1–63 characters long
-/// - Contains only ASCII alphanumeric characters and hyphens
-/// - Does not start or end with a hyphen
-///
-/// A trailing dot is tolerated (root label).
-pub(crate) fn is_valid_fqdn(s: &str) -> bool {
-    let s = s.strip_suffix('.').unwrap_or(s);
-    if s.is_empty() || s.len() > 253 {
-        return false;
-    }
-    let labels: Vec<&str> = s.split('.').collect();
-    if labels.len() < 2 {
-        return false;
-    }
-    for label in &labels {
-        if label.is_empty() || label.len() > 63 {
-            return false;
-        }
-        if label.starts_with('-') || label.ends_with('-') {
-            return false;
-        }
-        if !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-            return false;
-        }
-    }
-    true
 }
 
 /// Validation failures reported for a parsed profile.

@@ -33,8 +33,6 @@ async fn build_stager_passes_correct_defines_to_compiler() -> Result<(), Box<dyn
         response: None,
         proxy: None,
         ja3_randomize: None,
-        doh_domain: None,
-        doh_provider: None,
         suppress_opsec_warnings: true,
     }));
 
@@ -179,8 +177,6 @@ async fn build_stager_x86_uses_underscore_entry_point() -> Result<(), Box<dyn st
         response: None,
         proxy: None,
         ja3_randomize: None,
-        doh_domain: None,
-        doh_provider: None,
         suppress_opsec_warnings: true,
     }));
 

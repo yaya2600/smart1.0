@@ -63,8 +63,6 @@ fn listener_config_reports_name_and_protocol() {
             password: Some(Zeroizing::new("pass".to_string())),
         }),
         ja3_randomize: None,
-        doh_domain: None,
-        doh_provider: None,
         suppress_opsec_warnings: false,
     });
 
@@ -330,20 +328,6 @@ fn parse_kill_date_to_epoch_rejects_wrong_datetime_format() {
     // ISO 8601 with T separator
     assert!(parse_kill_date_to_epoch("2026-03-09T20:00:00").is_err());
 }
-
-#[test]
-fn listener_config_http_json_preserves_doh_fields() -> Result<(), Box<dyn std::error::Error>> {
-    // Matches the `listener create --config-json` envelope + autotest scenario 20 shape.
-    let j = r#"{"protocol":"http","config":{"name":"t","host_bind":"0.0.0.0","port_bind":19182,"host_rotation":"round-robin","secure":false,"hosts":["192.168.1.1"],"uris":["/"],"doh_domain":"agent.test.local","doh_provider":"cloudflare"}}"#;
-    let c: ListenerConfig = serde_json::from_str(j)?;
-    // ListenerConfig 目前只有 Http 一个变体，直接解构即可
-    let ListenerConfig::Http(h) = c;
-    assert_eq!(h.doh_domain.as_deref(), Some("agent.test.local"));
-    assert_eq!(h.doh_provider.as_deref(), Some("cloudflare"));
-    Ok(())
-}
-
-// ── validate_kill_date tests ────────────────────────────────────────────
 
 #[test]
 fn validate_kill_date_returns_none_for_absent() {

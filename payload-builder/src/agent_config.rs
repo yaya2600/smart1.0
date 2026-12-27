@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use super::PayloadBuildError;
 use super::config_values::{
-    add_bytes, add_u32, add_u64, add_wstring, amsi_patch_value, injection_mode, optional_bool,
+    add_u32, add_u64, add_wstring, amsi_patch_value, injection_mode, optional_bool,
     optional_string, parse_kill_date, parse_working_hours, proxy_loading_value, proxy_url,
     required_object, required_string, required_u32, sleep_jump_bypass, sleep_obfuscation_value,
 };
@@ -321,21 +321,6 @@ fn pack_http_listener(
     // Defaults to true for HTTPS listeners (the only transport where JA3
     // fingerprinting is relevant), false for plain HTTP.
     add_u32(out, if config.ja3_randomize.unwrap_or(config.secure) { 1 } else { 0 });
-
-    // ARC-08: DoH fallback transport fields.
-    // Always packed so that the binary layout is stable regardless of whether
-    // the agent was compiled with TRANSPORT_DOH.  The agent only reads these
-    // bytes when TRANSPORT_DOH is defined.
-    // Domain: length-prefixed raw ASCII bytes (empty = DoH disabled).
-    add_bytes(out, config.doh_domain.as_deref().unwrap_or("").as_bytes())?;
-    // Provider: 0 = Cloudflare (default), 1 = Google.
-    add_u32(
-        out,
-        match config.doh_provider.as_deref().unwrap_or("cloudflare") {
-            p if p.eq_ignore_ascii_case("google") => 1,
-            _ => 0,
-        },
-    );
 
     Ok(())
 }

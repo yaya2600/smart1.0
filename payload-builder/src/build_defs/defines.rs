@@ -7,7 +7,7 @@ use red_cell_common::ListenerConfig;
 /// The returned defines include the serialised config bytes, the transport
 /// identifier, and — optionally — a `SHELLCODE` flag.
 pub(in super::super) fn build_defines(
-    listener: &ListenerConfig,
+    _listener: &ListenerConfig,
     config_bytes: &[u8],
     shellcode_define: bool,
 ) -> Result<Vec<String>, PayloadBuildError> {
@@ -18,12 +18,6 @@ pub(in super::super) fn build_defines(
     let transport = "TRANSPORT_HTTP";
     validate_define(transport)?;
     defines.push(transport.to_owned());
-    // ARC-08: add TRANSPORT_DOH when an HTTP listener has a DoH fallback domain.
-    let ListenerConfig::Http(http) = listener;
-    if http.doh_domain.as_deref().is_some_and(|d| !d.is_empty()) {
-        validate_define("TRANSPORT_DOH")?;
-        defines.push("TRANSPORT_DOH".to_owned());
-    }
     if shellcode_define {
         validate_define("SHELLCODE")?;
         defines.push("SHELLCODE".to_owned());
@@ -58,8 +52,6 @@ mod tests {
             response: None,
             proxy: None,
             ja3_randomize: None,
-            doh_domain: None,
-            doh_provider: None,
             suppress_opsec_warnings: true,
         }))
     }
@@ -83,50 +75,6 @@ mod tests {
         let defines = build_defines(&listener, &[0x01], true)?;
         assert!(defines.iter().any(|d| d == "SHELLCODE"), "SHELLCODE define missing");
         assert_eq!(defines.len(), 3);
-        Ok(())
-    }
-
-    #[test]
-    fn build_defines_adds_transport_doh_when_doh_domain_set()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let listener = ListenerConfig::Http(Box::new(HttpListenerConfig {
-            name: "http".to_owned(),
-            kill_date: None,
-            working_hours: None,
-            hosts: vec!["localhost:80".to_owned()],
-            host_bind: "0.0.0.0".to_owned(),
-            host_rotation: "round-robin".to_owned(),
-            port_bind: 80,
-            port_conn: None,
-            method: None,
-            behind_redirector: false,
-            trusted_proxy_peers: Vec::new(),
-            user_agent: None,
-            headers: Vec::new(),
-            uris: Vec::new(),
-            host_header: None,
-            secure: false,
-            cert: None,
-            response: None,
-            proxy: None,
-            ja3_randomize: None,
-            doh_domain: Some("agent.example.com".to_owned()),
-            doh_provider: Some("cloudflare".to_owned()),
-            suppress_opsec_warnings: true,
-        }));
-        let defines = build_defines(&listener, &[0x01], false)?;
-        assert!(defines.iter().any(|d| d == "TRANSPORT_HTTP"), "TRANSPORT_HTTP missing");
-        assert!(defines.iter().any(|d| d == "TRANSPORT_DOH"), "TRANSPORT_DOH missing");
-        assert_eq!(defines.len(), 3, "config + TRANSPORT_HTTP + TRANSPORT_DOH");
-        Ok(())
-    }
-
-    #[test]
-    fn build_defines_does_not_add_transport_doh_when_doh_domain_absent()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let listener = http_listener_minimal();
-        let defines = build_defines(&listener, &[0x01], false)?;
-        assert!(!defines.iter().any(|d| d == "TRANSPORT_DOH"), "TRANSPORT_DOH should be absent");
         Ok(())
     }
 }

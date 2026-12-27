@@ -127,15 +127,6 @@ pub struct HttpListenerConfig {
     /// to `true` for HTTPS listeners and `false` for plain HTTP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ja3_randomize: Option<bool>,
-    /// Authoritative domain for ARC-08 DNS-over-HTTPS fallback transport.
-    /// When set, Archon will fall back to DoH if the primary HTTP transport
-    /// fails.  `None` disables the DoH fallback entirely.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub doh_domain: Option<String>,
-    /// DoH provider selection for ARC-08.  `"cloudflare"` (default) or
-    /// `"google"`.  Ignored when `doh_domain` is `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub doh_provider: Option<String>,
     /// Suppress opsec-risk warnings at listener startup.
     ///
     /// Set to `true` only for intentional test deployments where the default
