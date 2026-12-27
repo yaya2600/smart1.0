@@ -137,7 +137,7 @@ fn build_ecdh_init_metadata(agent_id: u32, ext_flags: u32) -> Vec<u8> {
 /// the correct state.
 #[tokio::test]
 async fn ecdh_registration_persists_seq_protected_flag() {
-    use smartlink_core::demon::{INIT_EXT_MONOTONIC_CTR, INIT_EXT_SEQ_PROTECTED};
+    use smartlink_core::agent_metadata::{INIT_EXT_MONOTONIC_CTR, INIT_EXT_SEQ_PROTECTED};
 
     let (db, registry, events, _dispatcher, keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xFEED_BEEF;
@@ -181,7 +181,7 @@ async fn ecdh_registration_persists_seq_protected_flag() {
 /// `INIT_EXT_SEQ_PROTECTED` must leave `seq_protected = false`.
 #[tokio::test]
 async fn ecdh_registration_without_seq_protected_flag_defaults_false() {
-    use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
+    use smartlink_core::agent_metadata::INIT_EXT_MONOTONIC_CTR;
 
     let (db, registry, events, _dispatcher, keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xC0FF_EE01;
@@ -234,7 +234,7 @@ async fn count_ecdh_sessions_for_agent(db: &Database, agent_id: u32) -> i64 {
 /// 3. 注册表中仍然只有这一条 agent 记录。
 #[tokio::test]
 async fn duplicate_registration_updates_agent_and_prunes_old_session() {
-    use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
+    use smartlink_core::agent_metadata::INIT_EXT_MONOTONIC_CTR;
 
     let (db, registry, events, _dispatcher, _keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xDEAD_0001;
@@ -302,7 +302,7 @@ async fn duplicate_registration_updates_agent_and_prunes_old_session() {
 /// would record a different fingerprint and allow the replay through).
 #[tokio::test]
 async fn reg_replay_within_window_rejected() {
-    use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
+    use smartlink_core::agent_metadata::INIT_EXT_MONOTONIC_CTR;
 
     let (db, registry, events, dispatcher, keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xDEAD_CAFE;
@@ -389,7 +389,7 @@ async fn process_ecdh_packet_fails_closed_on_replay_db_error() {
 /// `process_ecdh_registration` helper.
 #[tokio::test]
 async fn successful_registration_commits_agent_and_session() {
-    use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
+    use smartlink_core::agent_metadata::INIT_EXT_MONOTONIC_CTR;
 
     let (db, registry, events, _dispatcher, _keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xDEAD_0002;
@@ -428,7 +428,7 @@ async fn successful_registration_commits_agent_and_session() {
 /// in-memory packet ring without an extra registry lookup.
 #[tokio::test]
 async fn ecdh_registration_response_carries_agent_id() {
-    use smartlink_core::demon::INIT_EXT_MONOTONIC_CTR;
+    use smartlink_core::agent_metadata::INIT_EXT_MONOTONIC_CTR;
 
     let (db, registry, events, _dispatcher, _keypair) = ecdh_test_fixture().await;
     let agent_id: u32 = 0xC0_DE_00_01;

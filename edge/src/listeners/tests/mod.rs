@@ -344,7 +344,8 @@ fn demon_init_payload(
     metadata.extend_from_slice(&1_893_456_000_u64.to_be_bytes());
     metadata.extend_from_slice(&0b101010_u32.to_be_bytes());
     // 强制单调 CTR 扩展标志（Archon / Specter / Phantom 均发送该标志）。
-    metadata.extend_from_slice(&smartlink_core::demon::INIT_EXT_MONOTONIC_CTR.to_be_bytes());
+    metadata
+        .extend_from_slice(&smartlink_core::agent_metadata::INIT_EXT_MONOTONIC_CTR.to_be_bytes());
 
     let encrypted = red_cell_common::crypto::encrypt_agent_data(&key, &iv, &metadata)
         .expect("metadata encryption should succeed");

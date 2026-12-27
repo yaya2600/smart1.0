@@ -50,19 +50,6 @@ pub(super) fn add_utf16(buf: &mut Vec<u8>, value: &str) {
     add_bytes(buf, &encoded);
 }
 
-pub(super) fn add_length_prefixed_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
-    buf.extend_from_slice(
-        &u32::try_from(bytes.len()).expect("test data fits in u32").to_be_bytes(),
-    );
-    buf.extend_from_slice(bytes);
-}
-
-pub(super) fn add_length_prefixed_utf16(buf: &mut Vec<u8>, value: &str) {
-    let mut encoded: Vec<u8> = value.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    encoded.extend_from_slice(&[0, 0]);
-    add_length_prefixed_bytes(buf, &encoded);
-}
-
 pub(super) fn add_checkin_string(buf: &mut Vec<u8>, value: &str) {
     add_bytes(buf, value.as_bytes());
 }
@@ -251,73 +238,9 @@ fn sample_checkin_metadata_payload_with_process_path_and_kernel(
 // Demon init envelope builder
 // ---------------------------------------------------------------------------
 
-/// Build a DEMON_INIT envelope with the `INIT_EXT_MONOTONIC_CTR` extension flag set.
-///
-/// Use this variant in tests that exercise pivot paths (or any code path that runs
-/// the production default `allow_legacy_ctr = false` dispatcher), so the CTR-mode
-/// gate is satisfied and the test exercises its intended code path rather than
-/// hitting the legacy-CTR rejection early.
-pub(super) fn valid_demon_init_body_monotonic(
-    agent_id: u32,
-    key: [u8; AGENT_KEY_LENGTH],
-    iv: [u8; AGENT_IV_LENGTH],
-) -> Vec<u8> {
-    let mut metadata = Vec::new();
-    metadata.extend_from_slice(&agent_id.to_be_bytes());
-    add_length_prefixed_bytes(&mut metadata, b"wkstn-01");
-    add_length_prefixed_bytes(&mut metadata, b"operator");
-    add_length_prefixed_bytes(&mut metadata, b"lab");
-    add_length_prefixed_bytes(&mut metadata, b"10.0.0.25");
-    add_length_prefixed_utf16(&mut metadata, "C:\\Windows\\explorer.exe");
-    metadata.extend_from_slice(&1337_u32.to_be_bytes());
-    metadata.extend_from_slice(&7331_u32.to_be_bytes());
-    metadata.extend_from_slice(&512_u32.to_be_bytes());
-    metadata.extend_from_slice(&2_u32.to_be_bytes());
-    metadata.extend_from_slice(&1_u32.to_be_bytes());
-    metadata.extend_from_slice(&0x1000_u64.to_be_bytes());
-    metadata.extend_from_slice(&10_u32.to_be_bytes());
-    metadata.extend_from_slice(&0_u32.to_be_bytes());
-    metadata.extend_from_slice(&1_u32.to_be_bytes());
-    metadata.extend_from_slice(&0_u32.to_be_bytes());
-    metadata.extend_from_slice(&22000_u32.to_be_bytes());
-    metadata.extend_from_slice(&9_u32.to_be_bytes());
-    metadata.extend_from_slice(&10_u32.to_be_bytes());
-    metadata.extend_from_slice(&25_u32.to_be_bytes());
-    metadata.extend_from_slice(&0_u64.to_be_bytes());
-    metadata.extend_from_slice(&0_u32.to_be_bytes());
-    // Extension flags: request monotonic (non-legacy) AES-CTR mode.
-    metadata.extend_from_slice(&crate::demon::INIT_EXT_MONOTONIC_CTR.to_be_bytes());
-
-    let encrypted = red_cell_common::crypto::encrypt_agent_data(&key, &iv, &metadata)
-        .expect("metadata encryption should succeed");
-    let payload = [
-        u32::from(DemonCommand::DemonInit).to_be_bytes().as_slice(),
-        7_u32.to_be_bytes().as_slice(),
-        key.as_slice(),
-        iv.as_slice(),
-        encrypted.as_slice(),
-    ]
-    .concat();
-
-    red_cell_common::demon::DemonEnvelope::new(agent_id, payload)
-        .unwrap_or_else(|error| panic!("failed to build demon init body (monotonic): {error}"))
-        .to_bytes()
-}
-
 // ---------------------------------------------------------------------------
 // Pivot payload builders
 // ---------------------------------------------------------------------------
-
-pub(super) fn pivot_connect_payload(inner: &[u8]) -> Vec<u8> {
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&u32::from(DemonPivotCommand::SmbConnect).to_le_bytes());
-    payload.extend_from_slice(&1_u32.to_le_bytes());
-    payload.extend_from_slice(
-        &u32::try_from(inner.len()).expect("test data fits in u32").to_le_bytes(),
-    );
-    payload.extend_from_slice(inner);
-    payload
-}
 
 pub(super) fn decode_pivot_payload(payload: &[u8]) -> Result<(u32, Vec<u8>), String> {
     if payload.len() < 12 {

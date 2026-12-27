@@ -15,7 +15,7 @@ use smartlink_core::database::TeamserverError;
 use smartlink_core::events::EventBus;
 use smartlink_core::sockets::AgentSocketSnapshot;
 
-use smartlink_core::demon::parse_ecdh_agent_metadata;
+use smartlink_core::agent_metadata::parse_ecdh_agent_metadata;
 
 use super::types::EcdhResponse;
 

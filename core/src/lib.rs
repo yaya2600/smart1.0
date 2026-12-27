@@ -10,12 +10,12 @@
 
 pub mod agent_events;
 pub mod agent_liveness;
+pub mod agent_metadata;
 pub mod agent_tasks;
 pub mod agents;
 pub use smartlink_ai as ai;
 pub mod clock;
 pub use smartlink_database as database;
-pub mod demon;
 pub mod dispatch;
 pub use smartlink_events as events;
 pub mod frame_sink;
@@ -34,6 +34,10 @@ pub mod sockets;
 pub mod upload_session;
 
 pub use agent_liveness::{AgentLivenessMonitor, spawn_agent_liveness_monitor};
+pub use agent_metadata::{
+    DemonCallbackPackage, DemonInitSecretConfig, INIT_EXT_ARCHON_BODY_BE, INIT_EXT_MONOTONIC_CTR,
+    INIT_EXT_SEQ_PROTECTED,
+};
 pub use agent_tasks::{
     AgentCommandError, build_jobs, build_memfile_chunk_job, build_upload_final_job,
     build_upload_jobs, execute_agent_task, handle_agent_remove, parse_agent_id,
@@ -51,10 +55,6 @@ pub use database::write_queue::{DEFAULT_WRITE_QUEUE_CAPACITY, WriteQueue};
 pub use database::{
     AgentRepository, AgentResponseRecord, Database, DbMasterKey, EcdhRepository,
     ListenerRepository, LootRecord, LootRepository, TeamserverError, TransferRepository,
-};
-pub use demon::{
-    DemonCallbackPackage, DemonInitSecretConfig, DemonPacketParser, DemonParserError,
-    ParsedDemonPacket,
 };
 pub use events::{EventBus, EventReceiver};
 pub use frame_sink::{FrameSink, FrameSinkStats, KcpDownlinkMessage, ScreenUdpMetrics};

@@ -70,7 +70,7 @@ async fn native_pivot_registers_child_and_roundtrips_job() -> Result<(), Box<dyn
     // 标成 Archon 家族（BODY_BE），与真实 Archon 元数据一致。
     let flags_offset = metadata.len() - 4;
     let flags = u32::from_be_bytes(metadata[flags_offset..].try_into().expect("flags"))
-        | crate::demon::INIT_EXT_ARCHON_BODY_BE;
+        | crate::agent_metadata::INIT_EXT_ARCHON_BODY_BE;
     metadata[flags_offset..].copy_from_slice(&flags.to_be_bytes());
     let (reg_packet, session_key) = build_registration_packet(&keypair.public_bytes, &metadata)?;
 
