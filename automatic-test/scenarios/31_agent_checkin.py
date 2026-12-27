@@ -69,6 +69,7 @@ from lib.app_resource_monitor import (
     format_samples_for_output,
     load_app_monitor_settings,
 )
+from lib.kcp_download import read_public_key_from_db, read_public_key_from_logs
 from lib.wait import ScenarioFailed
 
 DESCRIPTION = "Specter agent 回连与 checkin"
@@ -289,7 +290,16 @@ def run(ctx) -> None:
         monitor.take_edge_sample("checkin_start")
 
         callback_url = build_callback_url("127.0.0.1", listener_port)
-        command = build_specter_command(specter_exe, callback_url)
+        public_key = read_public_key_from_logs(
+            log_dir, _LOG_PREFIX, since, timeout=10.0
+        ) or read_public_key_from_db(database_path_for(run_dir), _SEEDED_LISTENER_NAME)
+        if not public_key:
+            raise ScenarioFailed("日志与 ts_listener_keypairs 都没有取到 listener 公钥")
+        command = build_specter_command(
+            specter_exe,
+            callback_url,
+            listener_pub_key=public_key,
+        )
         with agent_stdout.open("w", encoding="utf-8", newline="\n") as agent_out:
             agent_proc = subprocess.Popen(
                 command,
