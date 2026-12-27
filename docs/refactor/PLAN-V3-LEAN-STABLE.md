@@ -32,7 +32,8 @@
 > - ✅ Phase 5 验收：10 分钟 M1 损伤链路自动验收完成归档（`automatic-test/runs/m1-acceptance-20261227b`），平均 45.30 fps、真实通道丢帧率 3.63%、PeerDead=0、注入丢包 26591，判定 PASS
 > - ✅ Phase 4 清理：删除 `common::agent_protocol` 中无生产调用方的 legacy init/回调构造器与 CTR 辅助函数
 > - ✅ 长跑稳定性：修复无输入约 5 分钟自动息屏导致 DXGI 停帧（动态窗口保持显示器唤醒，修正 PowerShell UInt32 字面量），并修复保温恢复保留分辨率档位；10 分钟 M1 全程稳定出帧
-> - ⏳ 剩余：Phase 4（SMB pivot 子代理仍用经典 Demon 信封，后续迁移 Native v3 后即可删除 `core/src/demon` 解析器；Archon C legacy 宏/CTR 清理；Phantom `2590` 屏幕流与 KCP）、Phase 5（30 分钟长跑正式验收、release 产物复核）
+> - ✅ 发布回归：发布版 `SmartLink.exe` + `specter.exe` 下场景 30/31 PASS（场景 31 补齐 listener 公钥注入以适配强制 Native v3）；Archon C 移除 `ARCHON_ECDH_MODE` 条件编译与旧 `PackageTransmitNow` 即时发送路径，固定走 ECDH 注册/会话
+> - ⏳ 剩余：Phase 4（SMB pivot 子代理仍用经典 Demon 信封，后续迁移 Native v3 后即可删除 `core/src/demon` 解析器与 Archon 经典队列回退；Phantom `2590` 屏幕流与 KCP）、Phase 5（30 分钟长跑正式验收、release 产物复核）
 
 ---
 
