@@ -36,7 +36,10 @@
 > - ✅ Phase 5 长跑验收：发布版 `SmartLink.exe` 30 分钟屏幕长跑 PASS（`automatic-test/runs/soak-20261227-111520`），31 采样点、平均 56.10 fps、最低 52.45 fps、PeerDead=0；RSS 33.09→37.95 MB（+4.87 MB ≤64 MB）、句柄 375→366、GDI 15、USER 28→28、SQLite 有效回落；6 次周期断链恢复与 6 次视图开关全部 ok
 > - ✅ Phase 4 切片 10：SMB pivot 子代理迁移 Native Wire v3——core 经父代理管道解包子代理 ECDH 注册、生成注册响应并下发 `SmbConnectAck`（13）让父代理重映射管道 id；子代理会话帧走 Native v3 解密/序号防重放并在同一响应中加密返回任务；Archon/Specter/Phantom 父代理同步支持，Archon SMB 管道改为长度前缀同步收发
 > - ✅ Phase 4 清理：core 删除经典 `core/src/demon` 解析层（净删约 6000 行，含旧单测），改用精简 `agent_metadata` 只保留 ECDH 元数据解析；Archon 删除 AES-CTR 回退、`ParserDecrypt`、`Config.AES` 与 `AesCrypt` 实现
-> - ⏳ 剩余：Phantom Linux `2590` 屏幕流与 KCP 实时通道对齐（当前仅有截图命令，无 X11/Wayland 连续编码推流）；Archon C 改动因本机 MinGW/MSVC 头文件环境限制未做整包编译，需在真实构建链复核
+> - ✅ 验证与清理收尾（2026-12-27）：使用便携 w64devkit GCC 16 完整编译 Archon HTTP 生产配置（119 KB）与 SMB 配置（113 KB），并运行 ECDH C 测试 38/38 PASS；恢复上一轮误删的 `PackageTransmit`。删除失效的 `Demon.InitSecret/InitSecrets` 配置、payload manifest 哈希、载荷注入与三端 CLI/env 字段；删除 common 经典 `DemonEnvelope/DemonHeader` 与过时 fixture/fuzz 测试；core 集成测试补齐 `tempfile` 并通过；Native pivot 增加畸形帧/坏注册包/未关联子节点拒绝测试
+> - ✅ 发布回归（2026-12-27）：最终发布版 `SmartLink.exe` 26,882,560 B + `specter.exe` 4,162,048 B（release 保留 INFO 级关键运行日志，较 warn 级 +104 KB）；场景 30/31/37/38/39 全部 PASS（37 基线 47.65 fps、损伤 56.03 fps、恢复 58.85 fps；38 首帧 415 ms、二次 289 ms；39 纯 IPv6 基线 48.27 fps）
+> - ℹ️ 明确非目标：Phantom Linux `2590` 屏幕流与 KCP 实时通道（Linux 截图/命令已够用，不作为 Phase 4/5 验收项）
+> - ℹ️ 保留兼容：`ts_agents`/registry 的 `legacy_ctr`、`ctr_block_offset` 与 AES 密钥列仍保留用于旧数据库结构兼容，当前 ECDH/Native v3 路径不再使用其传输语义
 
 ---
 
