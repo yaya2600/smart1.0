@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 
-use super::{ProviderConfig, ProviderError, SseDecoder, status_error};
+use super::{ProviderConfig, ProviderError, SseDecoder, parse_retry_after_ms, status_error};
 use crate::context_bridge::DYNAMIC_SYSTEM_BOUNDARY;
 use crate::types::{
     AssistantTurn, ChatMessage, MessageBlock, TokenUsage, ToolCall, ToolDefinition,
@@ -80,8 +80,9 @@ pub(super) async fn complete(
 
     let status = response.status();
     if !status.is_success() {
+        let retry_after_ms = parse_retry_after_ms(response.headers());
         let text = response.text().await.unwrap_or_default();
-        return Err(status_error(status.as_u16(), &text));
+        return Err(status_error(status.as_u16(), retry_after_ms, &text));
     }
 
     let is_stream = response

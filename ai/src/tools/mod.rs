@@ -4,11 +4,12 @@
 //! 不再有 RBAC、角色门禁和凭据借用——工具执行层直接持有 `Arc<Core>`，
 //! 由各工具子模块按需调用核心命令。
 //!
-//! 工具面固定 44 个：4 个 agent / listener 动作、1 个通用核心命令通道、
+//! 工具面固定 43 个：4 个 agent / listener 动作、1 个通用核心命令通道、
 //! 4 个本机工作区工具、1 个结果回读、1 个读屏、1 个固定流程执行、3 个长期记忆、
-//! 1 个知识库检索别名、14 个远程目标 / 会话动作（含 3 个 RDP 图形桌面动作）、
+//! 14 个远程目标 / 会话动作（含 3 个 RDP 图形桌面动作）、
 //! 6 个 SFTP 文件动作（列 / 读 / 写 / 建目录 / 删 / 重命名）、
-//! 4 个 MCP 服务器管理、4 个 skill 管理（列 / 读 / 写 / 删）。
+//! 4 个 MCP 服务器管理、4 个 skill 管理（列 / 读 / 写 / 删）；
+//! 另在执行层保留 `knowledge_search` 兼容别名转发至 `memory_search`。
 
 use std::sync::Arc;
 
@@ -167,19 +168,6 @@ pub const DEFAULT_INLINE_MAX_BYTES: u64 = 2 * 1024 * 1024;
 /// 「截一帧 → 看不清 → 再截一帧」的循环，把上下文和链路都拖垮。
 /// `remote_rdp_frame` 与它共用同一笔预算：两者都是一次视觉输入。
 pub const MAX_SCREEN_READ_PER_RUN: usize = 20;
-
-/// 知识库检索返回条数上限；与 kb 检索层硬上限一致，防止模型一次索要过多切片。
-pub const MAX_KNOWLEDGE_TOP_K: u64 = 50;
-/// 知识库检索返回正文的 token 预算上限。
-pub const MAX_KNOWLEDGE_RESULT_TOKENS: usize = 4000;
-/// 知识库检索语句的最长字符数。
-pub const MAX_KNOWLEDGE_QUERY_CHARS: usize = 512;
-/// 知识库检索可限定的来源数量上限。
-pub const MAX_KNOWLEDGE_NAMESPACES: usize = 64;
-/// 知识库检索语言过滤项数量上限。
-pub const MAX_KNOWLEDGE_FILTER_LANGS: usize = 8;
-/// 知识库检索路径前缀过滤的最长字符数。
-pub const MAX_KNOWLEDGE_PATH_PREFIX_CHARS: usize = 512;
 
 pub use self::definitions::definitions;
 pub use self::scope::{ToolScope, definitions_for_scope, infer_tool_scope};

@@ -9,7 +9,7 @@ mod mock;
 mod openai;
 mod sse;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -24,6 +24,8 @@ pub use sse::SseDecoder;
 const MAX_ATTEMPTS: u32 = 4;
 /// 首次重试等待毫秒；之后每次翻倍。
 const RETRY_BASE_DELAY_MS: u64 = 1000;
+/// 上游 `Retry-After` 头的单次最大等待上限（30 秒），防止恶意或异常超长头卡死 run。
+const MAX_RETRY_AFTER_MS: u64 = 30_000;
 /// 建立 TCP 连接的超时秒数。
 const CONNECT_TIMEOUT_SECS: u64 = 15;
 /// 单次请求（含流式读取）的总超时秒数。
@@ -161,6 +163,8 @@ pub enum ProviderError {
         status: u16,
         /// 截断后的响应体，便于排查。
         body: String,
+        /// 上游 `Retry-After` / `retry-after-ms` 建议等待毫秒（已按上限夹紧）。
+        retry_after_ms: Option<u64>,
     },
     /// 流式帧无法解析，或工具参数不是合法 JSON。
     #[error("AI 流解析失败：{0}")]
@@ -178,7 +182,7 @@ impl ProviderError {
     #[must_use]
     pub fn is_pool_exhausted(&self) -> bool {
         match self {
-            Self::Status { status, body } => {
+            Self::Status { status, body, .. } => {
                 // 网关统一的“无可用账号”文案；大小写不敏感，避免受上游措辞变化影响。
                 *status == 503 && body.to_ascii_lowercase().contains("no usable account")
             }
@@ -254,6 +258,9 @@ impl ProviderClient {
     }
 
     /// 构造客户端。`api_key` 为空视为配置错误。
+    ///
+    /// 多个供应商及热重载实例共享同一个进程级 `reqwest::Client`（内部 `Arc` 计数），
+    /// 避免重复建立 TLS 会话缓存与底层连接池。
     pub fn new(config: ProviderConfig) -> Result<Self, ProviderError> {
         if config.base_url.trim().is_empty() {
             return Err(ProviderError::Config("base_url 不能为空".to_owned()));
@@ -261,10 +268,7 @@ impl ProviderClient {
         if config.api_key.trim().is_empty() {
             return Err(ProviderError::Config("API key 为空，请设置对应的环境变量".to_owned()));
         }
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
-            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-            .build()?;
+        let http = shared_http_client()?;
         Ok(Self { http, config, mock: None })
     }
 
@@ -359,8 +363,8 @@ impl ProviderClient {
             match outcome {
                 Ok(turn) => return Ok(turn),
                 Err(error) if attempt < MAX_ATTEMPTS && !emitted && is_retryable(&error) => {
-                    // 指数退避：1s、2s、4s。
-                    let delay = RETRY_BASE_DELAY_MS.saturating_mul(1_u64 << (attempt - 1));
+                    // 优先遵循上游 Retry-After 头（已按上限夹紧），缺省退回指数退避 1s/2s/4s。
+                    let delay = retry_delay_ms(attempt, &error);
                     tracing::warn!(
                         provider = self.config.kind.as_str(),
                         attempt,
@@ -374,6 +378,56 @@ impl ProviderClient {
             }
         }
     }
+}
+
+/// 取进程级共享 HTTP 客户端（构造一次，所有供应商与热重载实例复用连接池与 TLS 会话）。
+fn shared_http_client() -> Result<reqwest::Client, ProviderError> {
+    static SHARED: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = SHARED.get() {
+        return Ok(client.clone());
+    }
+    let built = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .build()?;
+    Ok(SHARED.get_or_init(|| built).clone())
+}
+
+/// 计算本轮重试等待毫秒：优先使用上游 `Retry-After`，否则走 `1s * 2^(attempt-1)` 指数退避。
+fn retry_delay_ms(attempt: u32, error: &ProviderError) -> u64 {
+    if let ProviderError::Status { retry_after_ms: Some(ms), .. } = error {
+        return (*ms).clamp(1, MAX_RETRY_AFTER_MS);
+    }
+    RETRY_BASE_DELAY_MS.saturating_mul(1_u64 << attempt.saturating_sub(1).min(10))
+}
+
+/// 从 HTTP 响应头提取重试等待毫秒：优先 `retry-after-ms`，其次标准 `retry-after`（秒）。
+///
+/// 无法解析（如未知日期格式或非正数）返回 `None`，调用方退回本地指数退避；
+/// 超大数值统一夹到 [`MAX_RETRY_AFTER_MS`]，防止单次限流把 run 卡死数小时。
+pub(super) fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    if let Some(raw) = headers.get("retry-after-ms").and_then(|v| v.to_str().ok())
+        && let Ok(ms) = raw.trim().parse::<u64>()
+        && ms > 0
+    {
+        return Some(ms.min(MAX_RETRY_AFTER_MS));
+    }
+    if let Some(raw) = headers.get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()) {
+        let trimmed = raw.trim();
+        if let Ok(secs) = trimmed.parse::<u64>()
+            && secs > 0
+        {
+            return Some(secs.saturating_mul(1_000).min(MAX_RETRY_AFTER_MS));
+        }
+        if let Ok(secs) = trimmed.parse::<f64>()
+            && secs.is_finite()
+            && secs > 0.0
+        {
+            let ms = (secs * 1_000.0).ceil() as u64;
+            return Some(ms.clamp(1, MAX_RETRY_AFTER_MS));
+        }
+    }
+    None
 }
 
 /// 是否值得重试：网络错误或 429/5xx。
@@ -405,6 +459,6 @@ fn truncate_body(body: &str) -> String {
 }
 
 /// 统一的非 2xx 转错误。
-fn status_error(status: u16, body: &str) -> ProviderError {
-    ProviderError::Status { status, body: truncate_body(body) }
+fn status_error(status: u16, retry_after_ms: Option<u64>, body: &str) -> ProviderError {
+    ProviderError::Status { status, body: truncate_body(body), retry_after_ms }
 }

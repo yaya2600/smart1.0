@@ -369,8 +369,11 @@ fn assert_tool_shape(call: &ToolCall) -> Option<&Value> {
 /// 旧实现只当成普通 5xx 重试三次、耗时 15 秒，前端一直显示「正在重试」。
 #[test]
 fn pool_exhausted_503_is_recognised_and_not_retried() {
-    let error =
-        ProviderError::Status { status: 503, body: "no usable account for realm 'cn'".to_owned() };
+    let error = ProviderError::Status {
+        status: 503,
+        body: "no usable account for realm 'cn'".to_owned(),
+        retry_after_ms: None,
+    };
     assert!(error.is_pool_exhausted());
     // 快速失败：这类错误不进重试队列。
     assert!(!is_retryable(&error));
@@ -382,7 +385,11 @@ fn pool_exhausted_503_is_recognised_and_not_retried() {
 /// 不带账号语义的 503 仍按普通上游错误处理：保留原始返回体，继续重试。
 #[test]
 fn plain_503_keeps_original_message_and_stays_retryable() {
-    let error = ProviderError::Status { status: 503, body: "service unavailable".to_owned() };
+    let error = ProviderError::Status {
+        status: 503,
+        body: "service unavailable".to_owned(),
+        retry_after_ms: None,
+    };
     assert!(!error.is_pool_exhausted());
     assert!(is_retryable(&error));
     assert_eq!(error.operator_message(), error.to_string());
@@ -391,12 +398,55 @@ fn plain_503_keeps_original_message_and_stays_retryable() {
 /// 鉴权失败与限流各有独立文案，且都保留状态码方便核对。
 #[test]
 fn auth_and_rate_limit_have_dedicated_hints() {
-    let auth = ProviderError::Status { status: 401, body: "invalid api key".to_owned() };
+    let auth = ProviderError::Status {
+        status: 401,
+        body: "invalid api key".to_owned(),
+        retry_after_ms: None,
+    };
     assert!(auth.operator_message().contains("HTTP 401"));
     assert!(auth.operator_message().contains("AI Key"));
 
-    let limited = ProviderError::Status { status: 429, body: "slow down".to_owned() };
+    let limited = ProviderError::Status {
+        status: 429,
+        body: "slow down".to_owned(),
+        retry_after_ms: Some(2500),
+    };
     assert!(limited.operator_message().contains("HTTP 429"));
-    // 限流是短时现象，仍然值得重试。
+    // 限流是短时现象，仍然值得重试，且退避时长优先遵循 Retry-After。
     assert!(is_retryable(&limited));
+    assert_eq!(retry_delay_ms(1, &limited), 2500);
+}
+
+/// Retry-After 头支持整数秒、浮点秒与 retry-after-ms，并受 30 秒上限保护。
+#[test]
+fn parse_retry_after_header_supports_ms_seconds_and_caps_extremes() {
+    use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+
+    let mut h_ms = HeaderMap::new();
+    h_ms.insert("retry-after-ms", HeaderValue::from_static("1500"));
+    h_ms.insert(RETRY_AFTER, HeaderValue::from_static("9"));
+    assert_eq!(parse_retry_after_ms(&h_ms), Some(1500), "优先使用更精细的 retry-after-ms");
+
+    let mut h_sec = HeaderMap::new();
+    h_sec.insert(RETRY_AFTER, HeaderValue::from_static("5"));
+    assert_eq!(parse_retry_after_ms(&h_sec), Some(5_000));
+
+    let mut h_float = HeaderMap::new();
+    h_float.insert(RETRY_AFTER, HeaderValue::from_static("1.25"));
+    assert_eq!(parse_retry_after_ms(&h_float), Some(1_250));
+
+    let mut h_huge = HeaderMap::new();
+    h_huge.insert(RETRY_AFTER, HeaderValue::from_static("3600"));
+    assert_eq!(parse_retry_after_ms(&h_huge), Some(MAX_RETRY_AFTER_MS), "超大值必须夹紧到上限");
+
+    let mut h_bad = HeaderMap::new();
+    h_bad.insert(RETRY_AFTER, HeaderValue::from_static("not-a-number"));
+    assert_eq!(parse_retry_after_ms(&h_bad), None);
+
+    // 无 Retry-After 时回落指数退避 1s / 2s / 4s。
+    let fallback =
+        ProviderError::Status { status: 429, body: "rate limit".to_owned(), retry_after_ms: None };
+    assert_eq!(retry_delay_ms(1, &fallback), 1_000);
+    assert_eq!(retry_delay_ms(2, &fallback), 2_000);
+    assert_eq!(retry_delay_ms(3, &fallback), 4_000);
 }

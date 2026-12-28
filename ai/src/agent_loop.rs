@@ -1315,6 +1315,7 @@ mod tests {
         let error = LoopError::Provider(ProviderError::Status {
             status: 503,
             body: "no usable account for realm 'cn'".to_owned(),
+            retry_after_ms: None,
         });
         // 停止原因仍是稳定的 provider_error，前端语义不变。
         assert_eq!(error.stop_reason(), StopReason::ProviderError);

@@ -190,3 +190,22 @@ fn definitions_for_scope_prunes_unrelated_protocol_tools() {
     assert!(!rdp_names.contains(TOOL_REMOTE_SSH_OPEN));
     assert!(!rdp_names.contains(TOOL_REMOTE_SFTP_LIST));
 }
+
+/// 废弃重复工具 `knowledge_search` 不再暴露给模型，但执行层仍保留兼容转发至 `memory_search`。
+#[tokio::test]
+async fn knowledge_search_hidden_from_definitions_but_still_aliased_on_call() {
+    let names: std::collections::HashSet<String> =
+        definitions().into_iter().map(|tool| tool.name).collect();
+    assert!(names.contains(TOOL_MEMORY_SEARCH));
+    assert!(
+        !names.contains(TOOL_KNOWLEDGE_SEARCH),
+        "已下线的重复工具 knowledge_search 不应再出现在工具清单里"
+    );
+
+    // 未绑定记忆库时调用别名应转发到 memory_search 返回 MEMORY_UNAVAILABLE，而非「未知工具」。
+    let context = ToolContext::new("tester", 4096);
+    let err = call(&NoopCore, &context, TOOL_KNOWLEDGE_SEARCH, &json!({ "query": "test" }))
+        .await
+        .expect_err("未绑定记忆库应返回 MEMORY_UNAVAILABLE");
+    assert_eq!(err.code, "MEMORY_UNAVAILABLE");
+}
