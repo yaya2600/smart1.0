@@ -577,6 +577,49 @@ fn empty_providers_with_api_key_env_starts_in_disabled_state() {
         let status = runtime.status_view();
         assert!(!status.available, "无供应商时 AI 应处于未启用态");
         assert!(status.providers.is_empty(), "不应合成幽灵 default 供应商");
-        assert!(runtime.disabled_reason.is_some(), "未启用态应给出可读提示");
+        let disabled_reason =
+            runtime.runtime.read().unwrap_or_else(|p| p.into_inner()).disabled_reason.clone();
+        assert!(disabled_reason.is_some(), "未启用态应给出可读提示");
     });
+}
+
+/// 运行期热重载成功时立即生效，配置非法时保留旧状态不变。
+#[test]
+fn reload_switches_providers_and_preserves_old_state_on_error() {
+    let runtime = AiRuntime::disabled();
+    assert!(!runtime.available());
+
+    let valid_spec = AiProviderConfig {
+        id: "p1".to_owned(),
+        label: "主服务".to_owned(),
+        kind: "openai".to_owned(),
+        base_url: "https://api.example.com/v1".to_owned(),
+        api_key_env: "NON_EXISTENT_TEST_ENV_KEY_XYZ".to_owned(),
+        api_key_file: String::new(),
+        models: vec!["m1".to_owned()],
+        default_model: "m1".to_owned(),
+        max_tokens: 4096,
+        context_window_tokens: None,
+        output_reserve_tokens: None,
+        input_price_per_million: None,
+        output_price_per_million: None,
+        cached_input_price_per_million: None,
+    };
+    let mut secrets = HashMap::new();
+    secrets.insert("p1".to_owned(), "sk-hot-reload-1234".to_owned());
+    runtime
+        .reload(AiConfig::from_providers(vec![valid_spec.clone()], "p1".to_owned()), Some(&secrets))
+        .expect("合法配置热重载应成功");
+    assert!(runtime.available());
+    assert_eq!(runtime.status_view().default_provider.as_deref(), Some("p1"));
+
+    // 非法协议类型应被拒绝且不破坏当前可用状态。
+    let mut broken = valid_spec;
+    broken.kind = "unknown_proto".to_owned();
+    assert!(
+        runtime
+            .reload(AiConfig::from_providers(vec![broken], "p1".to_owned()), Some(&secrets))
+            .is_err()
+    );
+    assert!(runtime.available(), "非法重载失败后必须保留旧配置");
 }

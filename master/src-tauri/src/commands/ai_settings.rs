@@ -71,7 +71,7 @@ pub async fn ai_settings_set(state: State<'_, Arc<Core>>, payload: Value) -> Res
         .await
         .map_err(db_error)?;
 
-    Ok(json!({ "restartRequired": true, "defaultProvider": outcome.default_provider }))
+    Ok(json!({ "restartRequired": false, "defaultProvider": outcome.default_provider }))
 }
 
 /// 数据库错误统一前缀，便于前端区分“参数错”与“存储失败”。

@@ -130,16 +130,67 @@ struct ProviderEntry {
     unavailable_reason: Option<String>,
 }
 
-/// 内置 AI 运行时：供应商目录、run 表、会话表。
-pub struct AiRuntime {
+/// 可热重载的运行时配置快照：供应商目录、默认项与预算参数。
+///
+/// 由 `std::sync::RwLock` 保护，只做纯内存读/替换且不跨 `.await`；
+/// 正在进行的 run 已各自克隆了 `Arc<ProviderClient>` 与 `AiConfig`，
+/// 热重载时不会打断在途请求，下一轮新 run 即刻生效。
+struct RuntimeConfig {
     /// 已加载的供应商；空表示未配置。
     providers: Vec<ProviderEntry>,
     /// 默认供应商 ID。
     default_provider: Option<String>,
-    /// profile 配置。
+    /// profile / 设置页合并后的配置。
     config: Option<AiConfig>,
     /// 整体不可用原因，供接口返回明确错误。
     disabled_reason: Option<String>,
+}
+
+impl RuntimeConfig {
+    /// 构造禁用态快照。
+    fn disabled() -> Self {
+        Self {
+            providers: Vec::new(),
+            default_provider: None,
+            config: None,
+            disabled_reason: Some(DISABLED_REASON_NOT_CONFIGURED.to_owned()),
+        }
+    }
+
+    /// 是否至少有一个可用供应商。
+    fn available(&self) -> bool {
+        self.providers.iter().any(|provider| provider.client.is_some())
+    }
+}
+
+/// 解析好的供应商调用参数（一次读锁内提取，避免锁跨 await）。
+struct ResolvedProvider {
+    /// 已构造好的 HTTP 客户端。
+    client: Arc<ProviderClient>,
+    /// 供应商 ID。
+    provider_id: String,
+    /// 最终选定的模型名。
+    model_name: String,
+    /// 协议能力矩阵。
+    capabilities: ProviderCapabilities,
+    /// profile 覆盖的上下文窗口。
+    context_window_tokens: Option<usize>,
+    /// profile 覆盖的输出预留。
+    output_reserve_tokens: Option<usize>,
+    /// 输入 token 单价。
+    input_price_per_million: Option<f64>,
+    /// 输出 token 单价。
+    output_price_per_million: Option<f64>,
+    /// 缓存命中输入 token 单价。
+    cached_input_price_per_million: Option<f64>,
+}
+
+/// 内置 AI 运行时：供应商目录、run 表、会话表。
+pub struct AiRuntime {
+    /// 可热重载的配置与供应商池。
+    runtime: std::sync::RwLock<RuntimeConfig>,
+    /// 相对 `ApiKeyFile` 的基准目录列表；热重载时沿用启动期目录。
+    base_dirs: Vec<std::path::PathBuf>,
     /// 活跃与历史 run。
     runs: RwLock<HashMap<String, Arc<RunHandle>>>,
     /// 按 session_id 保存的对话历史（进程内缓存）。
@@ -181,11 +232,12 @@ impl AiRuntime {
 
 impl std::fmt::Debug for AiRuntime {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let guard = self.runtime.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         formatter
             .debug_struct("AiRuntime")
-            .field("available", &self.available())
-            .field("providers", &self.providers.len())
-            .field("disabled_reason", &self.disabled_reason)
+            .field("available", &guard.available())
+            .field("providers", &guard.providers.len())
+            .field("disabled_reason", &guard.disabled_reason)
             .finish_non_exhaustive()
     }
 }
@@ -193,14 +245,142 @@ impl std::fmt::Debug for AiRuntime {
 /// 未配置模型服务时的统一提示；界面「系统设置 · 模型服务」就是唯一入口。
 const DISABLED_REASON_NOT_CONFIGURED: &str = "系统设置 · 模型服务未配置";
 
+/// 按 [`AiConfig`]、基准目录与密钥覆盖表构造一份运行时配置快照。
+///
+/// 启动构造与运行期热重载共用同一套解析与校验逻辑，保证行为严格一致。
+fn build_runtime_config(
+    config: AiConfig,
+    base_dirs: &[std::path::PathBuf],
+    secret_override: Option<&HashMap<String, String>>,
+) -> Result<RuntimeConfig, TeamserverError> {
+    // 统一成“供应商规格”列表：旧版单块视为一个 ID 为 default 的供应商。
+    // 只有旧版单供应商确实填了 `base_url` 时才合成 default；若新版设置页仅保存预算
+    // 或清空了所有供应商（`providers` 与 `base_url` 均为空），不能合成空 `base_url`
+    // 的幽灵供应商，否则环境里有 `RC_AI_API_KEY` 时会在 `ProviderClient::new` 直接崩启动。
+    let specs: Vec<AiProviderConfig> = if config.providers.is_empty() {
+        if config.base_url.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![AiProviderConfig {
+                id: "default".to_owned(),
+                label: "默认".to_owned(),
+                kind: config.provider.clone(),
+                base_url: config.base_url.clone(),
+                api_key_env: config.api_key_env.clone(),
+                api_key_file: config.api_key_file.clone(),
+                models: vec![config.model.clone()],
+                default_model: config.model.clone(),
+                max_tokens: config.max_tokens,
+                // 旧版单供应商配置没有这些新字段，统一按“未配置”处理。
+                context_window_tokens: None,
+                output_reserve_tokens: None,
+                input_price_per_million: None,
+                output_price_per_million: None,
+                cached_input_price_per_million: None,
+            }]
+        }
+    } else {
+        config.providers.clone()
+    };
+
+    let mut providers: Vec<ProviderEntry> = Vec::with_capacity(specs.len());
+    let mut any_available = false;
+    for spec in specs {
+        let id = spec.id.trim().to_owned();
+        let kind = ProviderKind::parse(&spec.kind)
+            .map_err(|error| TeamserverError::Internal(format!("Ai.Providers `{id}`：{error}")))?;
+        // 密钥来源顺序：环境变量 → 设置页明文密钥 → 凭证文件。三者都没有
+        // 时该供应商保持“已声明但不可用”，不影响其他供应商。
+        let db_secret = secret_override.and_then(|map| map.get(&id)).map(String::as_str);
+        let (client, unavailable_reason) =
+            match resolve_api_key(&spec.api_key_env, db_secret, &spec.api_key_file, base_dirs) {
+                Ok(Some(api_key)) => {
+                    let client = ProviderClient::new(ProviderConfig {
+                        kind,
+                        base_url: spec.base_url.clone(),
+                        api_key,
+                        max_tokens: spec.max_tokens,
+                    })
+                    .map_err(|error| {
+                        TeamserverError::Internal(format!("Ai.Providers `{id}`：{error}"))
+                    })?;
+                    (Some(Arc::new(client)), None)
+                }
+                Ok(None) => {
+                    let reason = format!(
+                        "供应商 `{id}` 未配置密钥：环境变量 `{}` 为空且未指定 ApiKeyFile",
+                        spec.api_key_env
+                    );
+                    warn!("{reason}，该供应商不可用");
+                    (None, Some(reason))
+                }
+                Err(detail) => {
+                    let reason = format!("供应商 `{id}` 密钥读取失败：{detail}");
+                    warn!("{reason}，该供应商不可用");
+                    (None, Some(reason))
+                }
+            };
+        any_available |= client.is_some();
+
+        let label =
+            if spec.label.trim().is_empty() { id.clone() } else { spec.label.trim().to_owned() };
+        providers.push(ProviderEntry {
+            id,
+            label,
+            kind: kind.as_str().to_owned(),
+            models: spec
+                .models
+                .iter()
+                .map(|model| model.trim().to_owned())
+                .filter(|model| !model.is_empty())
+                .collect(),
+            default_model: spec.default_model.trim().to_owned(),
+            context_window_tokens: spec.context_window_tokens,
+            output_reserve_tokens: spec.output_reserve_tokens,
+            input_price_per_million: spec.input_price_per_million,
+            output_price_per_million: spec.output_price_per_million,
+            cached_input_price_per_million: spec.cached_input_price_per_million,
+            capabilities: kind.capabilities(),
+            client,
+            unavailable_reason,
+        });
+    }
+
+    if config.required && !any_available {
+        let ids: Vec<&str> = providers.iter().map(|provider| provider.id.as_str()).collect();
+        return Err(TeamserverError::Internal(format!(
+            "AI 已配置 Required=true，但没有任何可用供应商（{}）",
+            ids.join(", ")
+        )));
+    }
+
+    let default_provider = {
+        let requested = config.default_provider.trim();
+        if !requested.is_empty() && providers.iter().any(|provider| provider.id == requested) {
+            Some(requested.to_owned())
+        } else {
+            providers.first().map(|provider| provider.id.clone())
+        }
+    };
+
+    let disabled_reason = (!any_available).then(|| {
+        let joined = providers
+            .iter()
+            .filter_map(|provider| provider.unavailable_reason.clone())
+            .collect::<Vec<_>>()
+            .join("；");
+        if joined.is_empty() { "尚未配置 AI 供应商".to_owned() } else { joined }
+    });
+
+    Ok(RuntimeConfig { providers, default_provider, config: Some(config), disabled_reason })
+}
+
 impl AiRuntime {
     /// 构造禁用状态的运行时；测试与未配置 AI 的部署都走这里。
     pub fn disabled() -> Self {
         Self {
-            providers: Vec::new(),
-            default_provider: None,
-            config: None,
-            disabled_reason: Some(DISABLED_REASON_NOT_CONFIGURED.to_owned()),
+            runtime: std::sync::RwLock::new(RuntimeConfig::disabled()),
+            base_dirs: Vec::new(),
             runs: RwLock::new(HashMap::new()),
             sessions: Arc::new(RwLock::new(HashMap::new())),
             chat_store: None,
@@ -317,135 +497,11 @@ impl AiRuntime {
             }
         }
 
-        // 统一成“供应商规格”列表：旧版单块视为一个 ID 为 default 的供应商。
-        // 只有旧版单供应商确实填了 `base_url` 时才合成 default；若新版设置页仅保存预算
-        // 或清空了所有供应商（`providers` 与 `base_url` 均为空），不能合成空 `base_url`
-        // 的幽灵供应商，否则环境里有 `RC_AI_API_KEY` 时会在 `ProviderClient::new` 直接崩启动。
-        let specs: Vec<AiProviderConfig> = if config.providers.is_empty() {
-            if config.base_url.trim().is_empty() {
-                Vec::new()
-            } else {
-                vec![AiProviderConfig {
-                    id: "default".to_owned(),
-                    label: "默认".to_owned(),
-                    kind: config.provider.clone(),
-                    base_url: config.base_url.clone(),
-                    api_key_env: config.api_key_env.clone(),
-                    api_key_file: config.api_key_file.clone(),
-                    models: vec![config.model.clone()],
-                    default_model: config.model.clone(),
-                    max_tokens: config.max_tokens,
-                    // 旧版单供应商配置没有这些新字段，统一按“未配置”处理。
-                    context_window_tokens: None,
-                    output_reserve_tokens: None,
-                    input_price_per_million: None,
-                    output_price_per_million: None,
-                    cached_input_price_per_million: None,
-                }]
-            }
-        } else {
-            config.providers.clone()
-        };
-
-        let mut providers: Vec<ProviderEntry> = Vec::with_capacity(specs.len());
-        let mut any_available = false;
-        for spec in specs {
-            let id = spec.id.trim().to_owned();
-            let kind = ProviderKind::parse(&spec.kind).map_err(|error| {
-                TeamserverError::Internal(format!("Ai.Providers `{id}`：{error}"))
-            })?;
-            // 密钥来源顺序：环境变量 → 设置页明文密钥 → 凭证文件。三者都没有
-            // 时该供应商保持“已声明但不可用”，不影响其他供应商。
-            let db_secret = secret_override.and_then(|map| map.get(&id)).map(String::as_str);
-            let (client, unavailable_reason) =
-                match resolve_api_key(&spec.api_key_env, db_secret, &spec.api_key_file, &base_dirs)
-                {
-                    Ok(Some(api_key)) => {
-                        let client = ProviderClient::new(ProviderConfig {
-                            kind,
-                            base_url: spec.base_url.clone(),
-                            api_key,
-                            max_tokens: spec.max_tokens,
-                        })
-                        .map_err(|error| {
-                            TeamserverError::Internal(format!("Ai.Providers `{id}`：{error}"))
-                        })?;
-                        (Some(Arc::new(client)), None)
-                    }
-                    Ok(None) => {
-                        let reason = format!(
-                            "供应商 `{id}` 未配置密钥：环境变量 `{}` 为空且未指定 ApiKeyFile",
-                            spec.api_key_env
-                        );
-                        warn!("{reason}，该供应商不可用");
-                        (None, Some(reason))
-                    }
-                    Err(detail) => {
-                        let reason = format!("供应商 `{id}` 密钥读取失败：{detail}");
-                        warn!("{reason}，该供应商不可用");
-                        (None, Some(reason))
-                    }
-                };
-            any_available |= client.is_some();
-
-            let label = if spec.label.trim().is_empty() {
-                id.clone()
-            } else {
-                spec.label.trim().to_owned()
-            };
-            providers.push(ProviderEntry {
-                id,
-                label,
-                kind: kind.as_str().to_owned(),
-                models: spec
-                    .models
-                    .iter()
-                    .map(|model| model.trim().to_owned())
-                    .filter(|model| !model.is_empty())
-                    .collect(),
-                default_model: spec.default_model.trim().to_owned(),
-                context_window_tokens: spec.context_window_tokens,
-                output_reserve_tokens: spec.output_reserve_tokens,
-                input_price_per_million: spec.input_price_per_million,
-                output_price_per_million: spec.output_price_per_million,
-                cached_input_price_per_million: spec.cached_input_price_per_million,
-                capabilities: kind.capabilities(),
-                client,
-                unavailable_reason,
-            });
-        }
-
-        if config.required && !any_available {
-            let ids: Vec<&str> = providers.iter().map(|provider| provider.id.as_str()).collect();
-            return Err(TeamserverError::Internal(format!(
-                "AI 已配置 Required=true，但没有任何可用供应商（{}）",
-                ids.join(", ")
-            )));
-        }
-
-        let default_provider = {
-            let requested = config.default_provider.trim();
-            if !requested.is_empty() && providers.iter().any(|provider| provider.id == requested) {
-                Some(requested.to_owned())
-            } else {
-                providers.first().map(|provider| provider.id.clone())
-            }
-        };
-
-        let disabled_reason = (!any_available).then(|| {
-            let joined = providers
-                .iter()
-                .filter_map(|provider| provider.unavailable_reason.clone())
-                .collect::<Vec<_>>()
-                .join("；");
-            if joined.is_empty() { "尚未配置 AI 供应商".to_owned() } else { joined }
-        });
+        let runtime_config = build_runtime_config(config, &base_dirs, secret_override)?;
 
         Ok(Self {
-            providers,
-            default_provider,
-            config: Some(config),
-            disabled_reason,
+            runtime: std::sync::RwLock::new(runtime_config),
+            base_dirs,
             runs: RwLock::new(HashMap::new()),
             sessions: Arc::new(RwLock::new(HashMap::new())),
             chat_store: None,
@@ -459,6 +515,36 @@ impl AiRuntime {
         })
     }
 
+    /// 热重载 AI 供应商、密钥与预算配置，无需重启进程。
+    ///
+    /// 先完整构建并校验新配置，失败时保留原配置不变；成功后再原子切换内存快照。
+    /// 已在运行中的 run 持有独立克隆的 `ProviderClient` 与 `AiConfig`，不受影响。
+    ///
+    /// # Errors
+    ///
+    /// 新配置里存在未知协议类型、非法 URL 或 `Required=true` 且无可用供应商时返回错误。
+    pub fn reload(
+        &self,
+        config: AiConfig,
+        secret_override: Option<&HashMap<String, String>>,
+    ) -> Result<(), TeamserverError> {
+        let next = build_runtime_config(config, &self.base_dirs, secret_override)?;
+        let provider_count = next.providers.len();
+        let available = next.available();
+        let default_provider = next.default_provider.clone();
+        {
+            let mut guard = self.runtime.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = next;
+        }
+        info!(
+            providers = provider_count,
+            available,
+            default_provider = ?default_provider,
+            "AI 运行时配置已热重载"
+        );
+        Ok(())
+    }
+
     /// 解析供应商与模型：显式请求优先，其次 profile 默认值，最后回落到目录第一项。
     ///
     /// run 与蒸馏共用这一套规则，避免两个入口对同一个模型名给出不同结果。
@@ -466,32 +552,33 @@ impl AiRuntime {
         &self,
         provider: Option<String>,
         model: Option<String>,
-    ) -> Result<(Arc<ProviderClient>, String, String), AiRunError> {
-        if self.config.is_none() {
+    ) -> Result<(AiConfig, ResolvedProvider), AiRunError> {
+        let guard = self.runtime.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(config) = guard.config.clone() else {
             return Err(AiRunError::Disabled(DISABLED_REASON_NOT_CONFIGURED.to_owned()));
-        }
-        if self.providers.is_empty() {
+        };
+        if guard.providers.is_empty() {
             return Err(AiRunError::Disabled(
-                self.disabled_reason.clone().unwrap_or_else(|| "AI 未启用".to_owned()),
+                guard.disabled_reason.clone().unwrap_or_else(|| "AI 未启用".to_owned()),
             ));
         }
 
         let requested_provider = provider.as_deref().map(str::trim).filter(|id| !id.is_empty());
         let provider_id = match requested_provider {
             Some(id) => {
-                if !self.providers.iter().any(|entry| entry.id == id) {
+                if !guard.providers.iter().any(|entry| entry.id == id) {
                     return Err(AiRunError::UnknownProvider(id.to_owned()));
                 }
                 id.to_owned()
             }
-            None => self
+            None => guard
                 .default_provider
                 .clone()
-                .filter(|id| self.providers.iter().any(|entry| entry.id == *id))
-                .or_else(|| self.providers.first().map(|entry| entry.id.clone()))
+                .filter(|id| guard.providers.iter().any(|entry| entry.id == *id))
+                .or_else(|| guard.providers.first().map(|entry| entry.id.clone()))
                 .ok_or_else(|| AiRunError::Disabled("没有任何已配置的供应商".to_owned()))?,
         };
-        let entry = self
+        let entry = guard
             .providers
             .iter()
             .find(|entry| entry.id == provider_id)
@@ -526,7 +613,20 @@ impl AiRuntime {
                     .unwrap_or_else(|| format!("供应商 `{}` 不可用", entry.id)),
             ));
         };
-        Ok((client, entry.id.clone(), model_name))
+        Ok((
+            config,
+            ResolvedProvider {
+                client,
+                provider_id: entry.id.clone(),
+                model_name,
+                capabilities: entry.capabilities,
+                context_window_tokens: entry.context_window_tokens,
+                output_reserve_tokens: entry.output_reserve_tokens,
+                input_price_per_million: entry.input_price_per_million,
+                output_price_per_million: entry.output_price_per_million,
+                cached_input_price_per_million: entry.cached_input_price_per_million,
+            },
+        ))
     }
 
     /// 知识库是否可用；master 用它决定是否显示“蒸馏 / 知识库”入口。
@@ -606,7 +706,9 @@ impl AiRuntime {
             ));
         }
 
-        let (client, provider_name, model_name) = self.resolve_provider(provider, model)?;
+        let (_, resolved) = self.resolve_provider(provider, model)?;
+        let (client, provider_name, model_name) =
+            (resolved.client, resolved.provider_id, resolved.model_name);
         let transcript = render_transcript(&history, MAX_DISTILL_TRANSCRIPT_CHARS);
         let messages = vec![ChatMessage::user_text(format!(
             "以下是需要蒸馏的会话记录：
@@ -753,15 +855,16 @@ impl AiRuntime {
 
     /// 是否至少有一个供应商可用。
     pub fn available(&self) -> bool {
-        self.providers.iter().any(|provider| provider.client.is_some())
+        self.runtime.read().unwrap_or_else(|poisoned| poisoned.into_inner()).available()
     }
 
     /// 状态接口视图。
     pub fn status_view(&self) -> AiStatusView {
+        let guard = self.runtime.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         AiStatusView {
-            available: self.available(),
-            default_provider: self.default_provider.clone(),
-            providers: self
+            available: guard.available(),
+            default_provider: guard.default_provider.clone(),
+            providers: guard
                 .providers
                 .iter()
                 .map(|provider| AiProviderStatus {
@@ -776,7 +879,7 @@ impl AiRuntime {
                 .collect(),
             knowledge: self.knowledge_available(),
             memory: self.memory_available(),
-            auto_distill: self.config.as_ref().is_some_and(|config| config.auto_distill),
+            auto_distill: guard.config.as_ref().is_some_and(|config| config.auto_distill),
             skills: self.skill_registry.cached_len(),
         }
     }
@@ -838,20 +941,16 @@ impl AiRuntime {
         options: StartRequestOptions,
         core: Arc<dyn CoreDispatch>,
     ) -> Result<RunSnapshot, AiRunError> {
-        let Some(config) = self.config.clone() else {
-            return Err(AiRunError::Disabled(DISABLED_REASON_NOT_CONFIGURED.to_owned()));
-        };
         if instruction.trim().is_empty() {
             return Err(AiRunError::Internal("instruction 不能为空".to_owned()));
         }
-        if self.providers.is_empty() {
-            return Err(AiRunError::Disabled(
-                self.disabled_reason.clone().unwrap_or_else(|| "AI 未启用".to_owned()),
-            ));
-        }
 
-        // 预算档位：显式请求优先，其次系统设置里保存的 ContextTier（启动时已写回
-        // cfg）；无法识别的档位回落到标准档。
+        // 供应商与模型：在同一次读锁内拿到配置快照与供应商条目，避免热重载中间态。
+        let (config, resolved) = self.resolve_provider(options.provider, options.model)?;
+        let (provider_client, provider_name, model_name) =
+            (resolved.client, resolved.provider_id, resolved.model_name);
+
+        // 预算档位：显式请求优先，其次系统设置里保存的 ContextTier；无法识别的档位回落到标准档。
         let tier = match options.tier {
             Some(tier) => tier,
             None => BudgetTier::parse(&config.context_tier).unwrap_or_else(|| {
@@ -860,25 +959,14 @@ impl AiRuntime {
             }),
         };
 
-        // 供应商与模型：run 与蒸馏共用同一套解析规则。
-        let (provider_client, provider_name, model_name) =
-            self.resolve_provider(options.provider, options.model)?;
-        // 预算字段不在 `ProviderClient` 上，按 ID 回查条目；上面已保证它存在。
-        let entry = self
-            .providers
-            .iter()
-            .find(|entry| entry.id == provider_name)
-            .ok_or_else(|| AiRunError::UnknownProvider(provider_name.clone()))?;
         // 真实窗口 = min(协议能力, 供应商覆盖值, 系统设置里的全局上限)，任何一层都不能被放大。
-        // 这里的 `config.max_context_tokens` 与下面的 `config.max_run_cost_usd` 都来自
-        // 设置表 `ai.budget.*`，启动时已由 boot 写回 cfg。
         let capability_window =
-            usize::try_from(entry.capabilities.max_context_tokens).unwrap_or(usize::MAX);
+            usize::try_from(resolved.capabilities.max_context_tokens).unwrap_or(usize::MAX);
         let context_window_tokens = capability_window
-            .min(entry.context_window_tokens.unwrap_or(usize::MAX))
+            .min(resolved.context_window_tokens.unwrap_or(usize::MAX))
             .min(config.max_context_tokens);
         let output_reserve_tokens =
-            entry.output_reserve_tokens.unwrap_or(DEFAULT_RESERVE_OUTPUT_TOKENS);
+            resolved.output_reserve_tokens.unwrap_or(DEFAULT_RESERVE_OUTPUT_TOKENS);
         let effective_input_tokens =
             effective_input_budget(tier, context_window_tokens, output_reserve_tokens);
 
@@ -911,17 +999,17 @@ impl AiRuntime {
         }
 
         // 未配置任何单价时费用闸门恒为 0；token 用量照常记录。
-        let pricing = if entry.input_price_per_million.is_none()
-            && entry.output_price_per_million.is_none()
-            && entry.cached_input_price_per_million.is_none()
+        let pricing = if resolved.input_price_per_million.is_none()
+            && resolved.output_price_per_million.is_none()
+            && resolved.cached_input_price_per_million.is_none()
         {
             info!(provider = %provider_name, "供应商未配置单价，费用闸门不生效");
             Pricing::new(0.0, 0.0, 0.0)
         } else {
             Pricing::new(
-                entry.input_price_per_million.unwrap_or(0.0),
-                entry.output_price_per_million.unwrap_or(0.0),
-                entry.cached_input_price_per_million.unwrap_or(0.0),
+                resolved.input_price_per_million.unwrap_or(0.0),
+                resolved.output_price_per_million.unwrap_or(0.0),
+                resolved.cached_input_price_per_million.unwrap_or(0.0),
             )
         };
         let cost_limit_usd = config.max_run_cost_usd;

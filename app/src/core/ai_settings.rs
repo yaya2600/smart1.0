@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use red_cell_common::config::{AiBudgetConfig, AiProviderConfig};
+use red_cell_common::config::{AiBudgetConfig, AiConfig, AiProviderConfig};
 use smartlink_core::database::TeamserverError;
 use tracing::{info, warn};
 
@@ -175,12 +175,26 @@ impl Core {
             false
         };
 
+        // 组装最新 AI 配置与密钥表并立即热重载运行时，无需重启进程。
+        let effective_budget = self.load_effective_ai_budget().await?;
+        let mut merged_ai = match self.cfg.ai.clone() {
+            Some(mut ai) => {
+                ai.providers = configs.clone();
+                ai.default_provider = effective_default.clone();
+                ai
+            }
+            None => AiConfig::from_providers(configs.clone(), effective_default.clone()),
+        };
+        effective_budget.apply_to(&mut merged_ai);
+        let latest_secrets = settings.load_ai_secrets().await?;
+        self.ai.reload(merged_ai, Some(&latest_secrets))?;
+
         info!(
             providers = configs.len(),
             default_provider = %effective_default,
             cleared_secrets = stale.len(),
             budget_saved,
-            "AI 设置已保存（密钥明文落库，重启后生效）"
+            "AI 设置已保存并热生效"
         );
         Ok(AiSettingsSaveOutcome {
             default_provider: effective_default,
@@ -243,6 +257,8 @@ mod tests {
             .expect("保存应成功");
         assert_eq!(outcome.default_provider, "openai", "不存在的默认项应回落到首项");
         assert!(outcome.budget_saved);
+        assert!(core.ai.available(), "保存供应商与密钥后运行时应立即热生效");
+        assert_eq!(core.ai.status_view().default_provider.as_deref(), Some("openai"));
 
         let snap = core.load_ai_settings().await.expect("读取应成功");
         assert_eq!(snap.providers.len(), 1);
@@ -251,7 +267,7 @@ mod tests {
             Some(&AiSecretStatus { has_key: true, tail4: Some("9876".to_owned()) })
         );
 
-        // 清空供应商列表时，旧密钥必须被一并清理。
+        // 清空供应商列表时，旧密钥必须被一并清理，运行时立即切回不可用。
         let cleared = core
             .save_ai_settings(AiSettingsSaveInput {
                 providers: Vec::new(),
@@ -262,6 +278,7 @@ mod tests {
             .await
             .expect("清空保存应成功");
         assert_eq!(cleared.cleared_secrets, 1);
+        assert!(!core.ai.available(), "清空供应商后运行时应立即切回不可用");
         assert!(core.db.settings().load_ai_secrets().await.expect("读取密钥表").is_empty());
     }
 }
