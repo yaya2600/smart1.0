@@ -14,6 +14,7 @@ pub mod mcp;
 pub mod memory;
 /// 感知阶梯：把一帧画面按五档压缩成模型可读产物（纯逻辑，不碰网络/DB/Tauri）。
 pub mod perception;
+pub mod primitives;
 pub mod provider;
 pub mod redact;
 pub mod results;
@@ -35,6 +36,7 @@ pub use memory::{
     DistilledMemory, MAX_INJECTED_MEMORY, MemoryEntry, MemoryKind, MemoryScope, MemorySource,
     MemoryStore, MemoryTrust, MemoryWriteOutcome, MergeHint, NewMemory,
 };
+pub use primitives::budget::BudgetTier;
 pub use provider::{ProviderClient, ProviderConfig, ProviderError, ProviderKind};
 pub use risk::{RiskAssessment, assess};
 pub use run_store::{RunEventRecord, RunRecord, RunStore};

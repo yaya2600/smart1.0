@@ -16,8 +16,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::budget::{BudgetStatus, ContextBudget, estimate_message_tokens, estimate_text_tokens};
-use crate::compress::{SummaryBudget, merge_summaries};
+use super::budget::{BudgetStatus, ContextBudget, estimate_message_tokens, estimate_text_tokens};
+use super::compress::{SummaryBudget, merge_summaries};
 
 /// 默认保留的近期原文条数：4 条足够覆盖“上一问、上一答、上一次工具调用与结果”。
 pub const DEFAULT_PRESERVE_RECENT_MESSAGES: usize = 4;

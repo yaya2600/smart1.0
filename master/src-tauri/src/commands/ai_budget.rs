@@ -7,13 +7,11 @@
 
 use red_cell_common::config::AiBudgetConfig;
 use serde_json::{Value, json};
+use smartlink_core::ai::BudgetTier;
 
-/// 允许的上下文档位。
-///
-/// master 只依赖 `red-cell-common`，拿不到 `ai-core` 的 `BudgetTier` 枚举，
-/// 所以在这里硬编码白名单；取值必须与 `ai-core/src/budget.rs` 的
-/// `BudgetTier::parse` 保持一致（standard / extended / deep）。
-pub(super) const BUDGET_TIERS: [&str; 3] = ["standard", "extended", "deep"];
+/// 允许的上下文档位展示列表；校验直接复用 `smartlink_core::ai::BudgetTier::parse`。
+pub(super) const BUDGET_TIERS: [&str; 3] =
+    [BudgetTier::Standard.as_str(), BudgetTier::Extended.as_str(), BudgetTier::Deep.as_str()];
 
 /// 预算四项 → 前端 camelCase JSON。
 pub(super) fn budget_to_json(budget: &AiBudgetConfig) -> Value {
@@ -46,10 +44,10 @@ pub(super) fn parse_budget(
         None => fallback.context_tier.clone(),
         Some(raw) => {
             let tier = raw.as_str().map(str::trim).map(str::to_ascii_lowercase).unwrap_or_default();
-            if !BUDGET_TIERS.contains(&tier.as_str()) {
+            let Some(parsed) = BudgetTier::parse(&tier) else {
                 return Err(format!("INVALID_ARGS: 上下文档位必须是 {}", BUDGET_TIERS.join(" / ")));
-            }
-            tier
+            };
+            parsed.as_str().to_owned()
         }
     };
 

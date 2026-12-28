@@ -2,7 +2,7 @@
 //!
 //! 从 `run.rs` 拆出，使运行时编排与数据结构清晰分离。
 
-use ai_core::budget::BudgetTier;
+use crate::primitives::budget::BudgetTier;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

@@ -9,8 +9,8 @@
 //! 1. 裁剪边界不能落在 `ToolResult` 上，否则模型会看到“没有对应调用的结果”；
 //! 2. 摘要必须按预算压缩，不能让“压缩”本身把上下文撑大。
 
-use ai_core::budget::{estimate_message_tokens, estimate_text_tokens};
-use ai_core::compress::{SummaryBudget, compress_summary};
+use crate::primitives::budget::{estimate_message_tokens, estimate_text_tokens};
+use crate::primitives::compress::{SummaryBudget, compress_summary};
 
 use super::types::{ChatMessage, ChatRole, MessageBlock};
 

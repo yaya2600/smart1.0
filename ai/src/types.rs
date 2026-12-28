@@ -235,7 +235,7 @@ pub struct TokenUsage {
     pub cached_input_tokens: u32,
 }
 
-impl From<TokenUsage> for ai_core::budget::TokenUsage {
+impl From<TokenUsage> for crate::primitives::budget::TokenUsage {
     fn from(value: TokenUsage) -> Self {
         Self {
             input_tokens: value.input_tokens,

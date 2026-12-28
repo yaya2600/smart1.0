@@ -18,7 +18,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ai_core::budget::{BudgetTier, DEFAULT_RESERVE_OUTPUT_TOKENS, Pricing, effective_input_budget};
+use crate::primitives::budget::{
+    BudgetTier, DEFAULT_RESERVE_OUTPUT_TOKENS, Pricing, effective_input_budget,
+};
 use red_cell_common::config::{AiConfig, AiProviderConfig, Profile};
 use serde_json::Value;
 use tokio::sync::{RwLock, broadcast, watch};
@@ -1398,7 +1400,7 @@ async fn drive(
     let (status, output, error, stop_reason, usage) = match outcome {
         Ok(Ok(result)) => {
             let LoopOutcome { text, usage: turn_usage, stop_reason } = result;
-            let estimated_cost_usd = ai_core::budget::TokenUsage::from(turn_usage)
+            let estimated_cost_usd = crate::primitives::budget::TokenUsage::from(turn_usage)
                 .estimate_cost(pricing)
                 .total_cost_usd();
             info!(

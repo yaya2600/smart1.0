@@ -13,8 +13,6 @@ workspace = true
 [dependencies]
 # 领域模型与协议（AiConfig / Profile / ToolError / 命令 ID 等）。
 red-cell-common = { path = "../common" }
-# AI 纯逻辑层（预算、循环护栏、结果压缩）。
-ai-core = { path = "../ai-core" }
 # 会话、run、知识库与长期记忆的 SQLite 持久化。
 smartlink-database = { path = "../database" }
 # 远程工具层（SSH / SFTP / RDP 输入与日志 target）。

@@ -7,14 +7,14 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use ai_core::budget::{
+use crate::primitives::budget::{
     BudgetTier, DEFAULT_RESERVE_OUTPUT_TOKENS, NEAR_LIMIT_PERCENT, Pricing,
     STANDARD_CONTEXT_LIMIT_TOKENS, effective_input_budget,
 };
-use ai_core::loop_guard::{
+use crate::primitives::loop_guard::{
     DEFAULT_MAX_REPEATED_CALLS, LoopGuard, LoopViolation, ProgressState, text_signature,
 };
-use ai_core::result_view::{ResultViewConfig, render as render_result_view};
+use crate::primitives::result_view::{ResultViewConfig, render as render_result_view};
 use futures_util::stream::{self, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -865,7 +865,7 @@ fn ensure_run_budget(
         return Err(LoopError::TokenBudgetExceeded { limit: config.max_run_tokens });
     }
     if let Some(limit_usd) = config.cost_limit_usd {
-        let used_usd = ai_core::budget::TokenUsage::from(*usage)
+        let used_usd = crate::primitives::budget::TokenUsage::from(*usage)
             .estimate_cost(config.pricing)
             .total_cost_usd();
         if used_usd >= limit_usd {

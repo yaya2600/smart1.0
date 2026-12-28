@@ -1,7 +1,7 @@
 # M2 Golden 评测（上下文 / 双预算 / 循环护栏）
 
 本目录是 M2 里程碑（`.13`–`.17`）的本地验收套件：用**脚本化回放**驱动真实的
-`ai-core` 原语，检查上下文装配、压缩、双预算与循环护栏是否按设计收口。
+`smartlink-ai::primitives` 原语，检查上下文装配、压缩、双预算与循环护栏是否按设计收口。
 不调用真实 LLM，不访问网络，结果可重复。
 
 ## 一条命令跑完
@@ -9,7 +9,7 @@
 在仓库根目录执行：
 
 ```powershell
-cargo run -p ai-core --example golden_runner -- automatic-test/ai/cases
+cargo run -p smartlink-ai --example golden_runner -- automatic-test/ai/cases
 ```
 
 - 用例：`automatic-test/ai/cases/golden.jsonl`，一行一个 JSON 用例，共 15 个。

@@ -3,13 +3,13 @@
 //! 用法（仓库根目录）：
 //!
 //! ```text
-//! cargo run -p ai-core --example golden_runner -- automatic-test/ai/cases
+//! cargo run -p smartlink-ai --example golden_runner -- automatic-test/ai/cases
 //! ```
 //!
 //! 设计边界：
 //! - 用例是**脚本化回放**，不调用真实 LLM 或网络：每轮模型输出与工具响应
 //!   都由 JSONL 固定，保证结果可重复；
-//! - 仍然走真实的 `ai-core` 原语（上下文装配、压缩、预算、循环护栏、
+//! - 仍然走真实的 `smartlink-ai::primitives` 原语（上下文装配、压缩、预算、循环护栏、
 //!   结果视图），所以测的是运行时约束，不是模型智商；
 //! - 指标与验收口径见 `automatic-test/ai/README.md`。
 
@@ -19,12 +19,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ai_core::budget::{ContextBudget, NEAR_LIMIT_PERCENT, estimate_text_tokens};
-use ai_core::context::{CompactionConfig, ContextMessage, ContextWindow, Role};
-use ai_core::loop_guard::{LoopGuard, LoopViolation, call_signature};
-use ai_core::result_view::{ResultViewConfig, render};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use smartlink_ai::primitives::budget::{ContextBudget, NEAR_LIMIT_PERCENT, estimate_text_tokens};
+use smartlink_ai::primitives::context::{CompactionConfig, ContextMessage, ContextWindow, Role};
+use smartlink_ai::primitives::loop_guard::{LoopGuard, LoopViolation, call_signature};
+use smartlink_ai::primitives::result_view::{ResultViewConfig, render};
 
 /// 默认上下文窗口；与 `common` 配置的默认值保持一致。
 const DEFAULT_CONTEXT_TOKENS: usize = 100_000;
