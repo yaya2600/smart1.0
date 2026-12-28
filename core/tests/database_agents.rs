@@ -1,7 +1,5 @@
 use serde_json::json;
-use smartlink_core::database::{
-    AgentResponseRecord, Database, LinkRecord, LootRecord, TeamserverError,
-};
+use smartlink_core::database::{AgentResponseRecord, Database, LootRecord, TeamserverError};
 use std::sync::Arc;
 use tempfile::TempDir;
 
@@ -120,35 +118,6 @@ async fn agent_repository_listener_bound_updates_fail_for_missing_agents()
     ));
 
     assert!(repository.get_persisted(missing_agent.agent_id).await?.is_none());
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn link_repository_supports_parent_child_queries() -> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    let agents = database.agents();
-    let links = database.links();
-    let parent = sample_agent(0x1000_0001);
-    let child = sample_agent(0x1000_0002);
-
-    agents.create(&parent).await?;
-    agents.create(&child).await?;
-
-    links
-        .create(LinkRecord { parent_agent_id: parent.agent_id, link_agent_id: child.agent_id })
-        .await?;
-
-    assert!(links.exists(parent.agent_id, child.agent_id).await?);
-    assert_eq!(links.parent_of(child.agent_id).await?, Some(parent.agent_id));
-    assert_eq!(links.children_of(parent.agent_id).await?, vec![child.agent_id]);
-    assert_eq!(
-        links.list().await?,
-        vec![LinkRecord { parent_agent_id: parent.agent_id, link_agent_id: child.agent_id }]
-    );
-
-    links.delete(parent.agent_id, child.agent_id).await?;
-    assert!(!links.exists(parent.agent_id, child.agent_id).await?);
 
     Ok(())
 }
@@ -400,76 +369,6 @@ async fn agent_delete_cascades_to_agent_response_rows() -> Result<(), Teamserver
 }
 
 #[tokio::test]
-async fn agent_delete_cascades_to_link_rows() -> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    let agents = database.agents();
-    let links = database.links();
-    let parent = sample_agent(0x3300_0003);
-    let child = sample_agent(0x3300_0004);
-
-    agents.create(&parent).await?;
-    agents.create(&child).await?;
-
-    links
-        .create(LinkRecord { parent_agent_id: parent.agent_id, link_agent_id: child.agent_id })
-        .await?;
-
-    assert!(
-        links.exists(parent.agent_id, child.agent_id).await?,
-        "link should exist before parent agent delete"
-    );
-
-    // Deleting the parent agent should cascade-delete the link.
-    agents.delete(parent.agent_id).await?;
-
-    assert!(
-        !links.exists(parent.agent_id, child.agent_id).await?,
-        "link row should be cascade-deleted when parent agent is deleted"
-    );
-    assert!(
-        links.children_of(parent.agent_id).await?.is_empty(),
-        "children_of should return empty after parent cascade delete"
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn child_agent_delete_also_cascades_link_row() -> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    let agents = database.agents();
-    let links = database.links();
-    let parent = sample_agent(0x3300_0005);
-    let child = sample_agent(0x3300_0006);
-
-    agents.create(&parent).await?;
-    agents.create(&child).await?;
-
-    links
-        .create(LinkRecord { parent_agent_id: parent.agent_id, link_agent_id: child.agent_id })
-        .await?;
-
-    assert!(
-        links.exists(parent.agent_id, child.agent_id).await?,
-        "link should exist before child agent delete"
-    );
-
-    // Deleting the child agent should also cascade-delete the link.
-    agents.delete(child.agent_id).await?;
-
-    assert!(
-        !links.exists(parent.agent_id, child.agent_id).await?,
-        "link row should be cascade-deleted when child agent is deleted"
-    );
-    assert!(
-        links.parent_of(child.agent_id).await?.is_none(),
-        "parent_of should return None after child cascade delete"
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
 async fn agent_list_active_returns_only_active_agents() -> Result<(), TeamserverError> {
     let database = test_database().await?;
     let repository = database.agents();
@@ -650,85 +549,6 @@ async fn agent_list_active_with_corrupt_row_returns_error() -> Result<(), Teamse
 }
 
 #[tokio::test]
-async fn link_repository_rejects_duplicate_insert() -> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    let agents = database.agents();
-    let links = database.links();
-    let parent = sample_agent(0x5500_0001);
-    let child = sample_agent(0x5500_0002);
-
-    agents.create(&parent).await?;
-    agents.create(&child).await?;
-
-    let link = LinkRecord { parent_agent_id: parent.agent_id, link_agent_id: child.agent_id };
-    links.create(link).await?;
-
-    let error = links.create(link).await.expect_err("duplicate link insert should fail");
-
-    assert!(matches!(error, TeamserverError::Database(_)));
-    let TeamserverError::Database(sqlx::Error::Database(database_error)) = &error else {
-        panic!("expected sqlite database error for duplicate link insert");
-    };
-    assert_eq!(database_error.code().as_deref(), Some("1555"));
-
-    // The original link must still be intact.
-    assert!(links.exists(parent.agent_id, child.agent_id).await?);
-    assert_eq!(links.list().await?.len(), 1);
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn link_repository_rejects_missing_parent_agent() -> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    let agents = database.agents();
-    let links = database.links();
-    let child = sample_agent(0x5500_0003);
-
-    agents.create(&child).await?;
-
-    let error = links
-        .create(LinkRecord { parent_agent_id: 0xDEAD_FFFF, link_agent_id: child.agent_id })
-        .await
-        .expect_err("link with missing parent agent should fail");
-
-    assert!(
-        matches!(error, TeamserverError::Database(_)),
-        "expected Database error for missing parent, got: {error:?}"
-    );
-
-    // No link should have been stored.
-    assert!(links.list().await?.is_empty());
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn link_repository_rejects_missing_child_agent() -> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    let agents = database.agents();
-    let links = database.links();
-    let parent = sample_agent(0x5500_0004);
-
-    agents.create(&parent).await?;
-
-    let error = links
-        .create(LinkRecord { parent_agent_id: parent.agent_id, link_agent_id: 0xDEAD_FFFE })
-        .await
-        .expect_err("link with missing child agent should fail");
-
-    assert!(
-        matches!(error, TeamserverError::Database(_)),
-        "expected Database error for missing child, got: {error:?}"
-    );
-
-    // No link should have been stored.
-    assert!(links.list().await?.is_empty());
-
-    Ok(())
-}
-
-#[tokio::test]
 async fn agent_duplicate_primary_key_returns_constraint_error() -> Result<(), TeamserverError> {
     let database = test_database().await?;
     let agents = database.agents();
@@ -884,29 +704,6 @@ async fn concurrent_duplicate_agent_inserts_only_one_succeeds() -> Result<(), Te
 
     let stored = database.agents().list().await?;
     assert_eq!(stored.len(), 1);
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn link_create_after_pool_close_returns_connection_error() -> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    let agents = database.agents();
-    let links = database.links();
-
-    let parent = sample_agent(0xCE00_0060);
-    let child = sample_agent(0xCE00_0061);
-    agents.create(&parent).await?;
-    agents.create(&child).await?;
-
-    database.close().await;
-
-    let err = links
-        .create(LinkRecord { parent_agent_id: parent.agent_id, link_agent_id: child.agent_id })
-        .await
-        .expect_err("link create after close should fail");
-
-    assert!(matches!(err, TeamserverError::Database(_)));
 
     Ok(())
 }

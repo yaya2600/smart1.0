@@ -610,7 +610,6 @@ async fn empty_ecdh_session_packet_dequeues_pending_job() {
     use red_cell_common::demon::DemonMessage;
 
     use smartlink_core::Job;
-    use smartlink_core::SocketRelayManager;
 
     let (db, repo) = test_ecdh_db().await;
     let conn_id = red_cell_common::crypto::ecdh::ConnectionId::generate().expect("conn_id");
@@ -639,9 +638,7 @@ async fn empty_ecdh_session_packet_dequeues_pending_job() {
     registry.enqueue_job(agent_id, job.clone()).await.expect("enqueue");
 
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), db, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), db);
 
     // 空 payload 的实际轮询帧：seq 在明文头里，内层没有 package。
     let body = seal_session_packet(&session_key, agent_id, 1, b"").expect("seal");

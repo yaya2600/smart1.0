@@ -10,8 +10,7 @@ async fn token_make_callback_success_and_empty() -> Result<(), Box<dyn std::erro
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::Make));
@@ -45,8 +44,7 @@ async fn token_getuid_callback_elevated_and_normal() -> Result<(), Box<dyn std::
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::GetUid));
@@ -84,8 +82,7 @@ async fn token_make_success_emits_good_type() -> Result<(), Box<dyn std::error::
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::Make));
@@ -108,8 +105,7 @@ async fn token_make_empty_payload_emits_error_type() -> Result<(), Box<dyn std::
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::Make));
@@ -134,8 +130,7 @@ async fn token_getuid_elevated_emits_admin_suffix() -> Result<(), Box<dyn std::e
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     // Elevated user
     let mut payload = Vec::new();

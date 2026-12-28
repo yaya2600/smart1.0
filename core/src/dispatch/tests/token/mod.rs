@@ -15,7 +15,7 @@ pub(super) use super::super::token::{
 };
 pub(super) use super::super::{CallbackParser, CommandDispatchError, CommandDispatcher};
 pub(super) use super::common::*;
-pub(super) use crate::{AgentRegistry, Database, EventBus, SocketRelayManager};
+pub(super) use crate::{AgentRegistry, Database, EventBus};
 pub(super) use red_cell_common::app_event::AppEvent;
 pub(super) use red_cell_common::demon::{DemonCommand, DemonTokenCommand};
 pub(super) use serde_json::Value;

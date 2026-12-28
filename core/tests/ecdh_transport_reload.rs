@@ -18,9 +18,7 @@ use red_cell_common::AgentRecord;
 use red_cell_common::crypto::ConnectionId;
 use red_cell_common::demon::{DemonCommand, DemonMessage};
 use smartlink_core::dispatch::CommandDispatcher;
-use smartlink_core::{
-    AgentRegistry, Database, EventBus, Job, SocketRelayManager, database::TeamserverError,
-};
+use smartlink_core::{AgentRegistry, Database, EventBus, Job, database::TeamserverError};
 
 fn sample_agent(agent_id: u32) -> AgentRecord {
     AgentRecord {
@@ -154,9 +152,7 @@ async fn queued_job_for_restored_ecdh_agent_dispatches_plaintext()
         .await?;
 
     let events = EventBus::new(8);
-    let sockets = SocketRelayManager::new(reloaded.clone(), events.clone());
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(reloaded.clone(), events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(reloaded.clone(), events, database);
 
     // --- Phase 3: dispatch CommandGetJob and inspect the returned bytes ---
     let response_bytes = dispatcher

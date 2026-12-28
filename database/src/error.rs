@@ -69,12 +69,6 @@ pub enum TeamserverError {
         /// Invalid state string.
         state: String,
     },
-    /// Returned when a requested pivot relationship is invalid.
-    #[error("invalid pivot link: {message}")]
-    InvalidPivotLink {
-        /// Human-readable validation failure.
-        message: String,
-    },
     /// Returned when a buffer exceeds the 4 GiB length-prefix limit of the Demon wire format.
     #[error("payload too large: {length} bytes exceeds u32::MAX")]
     PayloadTooLarge {

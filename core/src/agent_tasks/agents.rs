@@ -11,7 +11,7 @@ use red_cell_common::operator::{AgentTaskInfo, FlatInfo};
 use crate::agent_tasks::command_enc::{
     build_jobs, flat_info_string, note_from_task, parse_agent_id,
 };
-use crate::{AgentRegistry, EventBus, SocketRelayManager};
+use crate::{AgentRegistry, EventBus};
 
 use super::AgentCommandError;
 
@@ -22,7 +22,6 @@ use super::AgentCommandError;
 /// 单用户模式下固定为 master 侧传入的用户名。
 pub async fn execute_agent_task(
     registry: &AgentRegistry,
-    _sockets: &SocketRelayManager,
     events: &EventBus,
     actor: &str,
     mut event: EventPayload<AgentTaskInfo>,
@@ -70,10 +69,9 @@ pub async fn execute_agent_task(
     Ok(queued_jobs)
 }
 
-/// 处理 agent 下线/移除：清理注册表与 socket 中继，并广播移除事件。
+/// 处理 agent 下线/移除：清理注册表并广播移除事件。
 pub async fn handle_agent_remove(
     registry: &AgentRegistry,
-    sockets: &SocketRelayManager,
     events: &EventBus,
     event: EventPayload<FlatInfo>,
 ) -> Result<(), AgentCommandError> {
@@ -84,7 +82,6 @@ pub async fn handle_agent_remove(
 
     match registry.remove(agent_id).await {
         Ok(_) => {
-            sockets.remove_agent(agent_id).await;
             events.broadcast(AppEvent::AgentRemove(event));
         }
         Err(error) => {

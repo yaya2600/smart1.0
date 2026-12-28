@@ -192,16 +192,7 @@ impl AgentRegistry {
         reason: impl Into<String>,
     ) -> Result<(), TeamserverError> {
         let reason = reason.into();
-        self.mark_subtree_member_dead(agent_id, &reason).await?;
-
-        let descendants = self.child_subtree(agent_id).await;
-        for child_id in descendants {
-            self.mark_subtree_member_dead(child_id, "pivot parent disconnected").await?;
-            self.clear_links_for_agent(child_id).await?;
-            self.purge_request_contexts(child_id).await;
-        }
-
-        self.clear_links_for_agent(agent_id).await?;
+        self.mark_member_dead(agent_id, &reason).await?;
         self.purge_request_contexts(agent_id).await;
         Ok(())
     }

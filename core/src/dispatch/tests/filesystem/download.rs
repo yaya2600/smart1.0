@@ -9,10 +9,8 @@ async fn builtin_filesystem_download_handler_persists_loot_and_progress()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xABCD_EF11, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database.clone(), sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database.clone());
 
     let file_id = 0x33_u32;
     let remote_path = "C:\\Temp\\sam.dump";
@@ -98,10 +96,8 @@ async fn builtin_filesystem_download_handler_accumulates_multi_chunk_downloads_u
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xABCD_EF12, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database.clone(), sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database.clone());
 
     let file_id = 0x34_u32;
     let remote_path = "C:\\Temp\\partial.dump";
@@ -195,10 +191,8 @@ async fn builtin_filesystem_download_handler_rejects_writes_without_open()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xABCD_EF13, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database.clone(), sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database.clone());
 
     let error = dispatcher
         .dispatch(
@@ -626,10 +620,8 @@ async fn builtin_beacon_file_callbacks_reassemble_downloads()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xABCD_EF21, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database.clone(), sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database.clone());
 
     let file_id = 0x55_u32;
     let remote_path = "C:\\Windows\\Temp\\note.txt";
@@ -687,10 +679,8 @@ async fn builtin_beacon_file_callbacks_accumulate_partial_downloads_until_close(
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xABCD_EF22, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database.clone(), sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database.clone());
 
     let file_id = 0x56_u32;
     let remote_path = "C:\\Windows\\Temp\\partial.txt";
@@ -785,10 +775,8 @@ async fn builtin_beacon_file_callbacks_reject_writes_without_open()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xABCD_EF23, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database.clone(), sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database.clone());
 
     let error = dispatcher
         .dispatch(

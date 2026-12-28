@@ -4,7 +4,7 @@
 use super::super::*;
 
 #[test]
-fn parses_teamserver_download_and_pivot_limits() {
+fn parses_teamserver_download_limits() {
     let profile = Profile::parse(
         r#"
             Teamserver {
@@ -12,7 +12,6 @@ fn parses_teamserver_download_and_pivot_limits() {
               Port = 40056
               MaxConcurrentDownloadsPerAgent = 8
               MaxAggregateDownloadBytes = 268435456
-              MaxPivotChainDepth = 5
             }
 
             Operators {
@@ -28,11 +27,10 @@ fn parses_teamserver_download_and_pivot_limits() {
 
     assert_eq!(profile.teamserver.max_concurrent_downloads_per_agent, Some(8));
     assert_eq!(profile.teamserver.max_aggregate_download_bytes, Some(268_435_456));
-    assert_eq!(profile.teamserver.max_pivot_chain_depth, Some(5));
 }
 
 #[test]
-fn parses_teamserver_download_and_pivot_limits_defaults_to_none_when_absent() {
+fn parses_teamserver_download_limits_defaults_to_none_when_absent() {
     let profile = Profile::parse(
         r#"
             Teamserver {
@@ -53,7 +51,6 @@ fn parses_teamserver_download_and_pivot_limits_defaults_to_none_when_absent() {
 
     assert_eq!(profile.teamserver.max_concurrent_downloads_per_agent, None);
     assert_eq!(profile.teamserver.max_aggregate_download_bytes, None);
-    assert_eq!(profile.teamserver.max_pivot_chain_depth, None);
 }
 
 #[test]

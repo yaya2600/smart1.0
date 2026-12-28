@@ -59,15 +59,9 @@ fn task_meta() -> EventMeta {
 /// 上传会被拆成若干 MemFile 分块加一条收尾的 `CommandFs/Upload`，所以
 /// 返回值可能是多条；下载与普通命令一样只有一条。
 async fn enqueue_task(core: &Core, info: AgentTaskInfo) -> Result<usize, ToolError> {
-    execute_agent_task(
-        &core.agents,
-        &core.sockets,
-        &core.bus,
-        LOCAL_ACTOR,
-        EventPayload::new(task_meta(), info),
-    )
-    .await
-    .map_err(|error| ToolError::api(AGENT_TASK_FAILED, error.to_string()))
+    execute_agent_task(&core.agents, &core.bus, LOCAL_ACTOR, EventPayload::new(task_meta(), info))
+        .await
+        .map_err(|error| ToolError::api(AGENT_TASK_FAILED, error.to_string()))
 }
 
 /// 直接按原始字节把文件上传到 agent 侧路径（零 Base64 编解码）。

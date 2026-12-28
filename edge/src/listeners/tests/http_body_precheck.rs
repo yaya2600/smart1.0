@@ -47,8 +47,7 @@ async fn http_listener_rejects_demon_packet_at_pre_filter() -> Result<(), Box<dy
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database.clone(), registry.clone(), events.clone(), sockets);
+    let manager = ListenerManager::new(database.clone(), registry.clone(), events.clone());
     let port = available_port()?;
 
     let config = ListenerConfig::from(HttpListenerConfig {

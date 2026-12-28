@@ -637,15 +637,9 @@ async fn with_max_download_bytes_exposes_registry_and_shutdown_handles_and_drain
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
 
-    let manager = ListenerManager::with_max_download_bytes(
-        database,
-        registry.clone(),
-        events,
-        sockets,
-        1024 * 1024,
-    );
+    let manager =
+        ListenerManager::with_max_download_bytes(database, registry.clone(), events, 1024 * 1024);
 
     // agent_registry() must return the same underlying handle: an insert via the returned
     // registry is visible through the original handle.
@@ -721,9 +715,8 @@ async fn cleanup_hook_installed_by_with_max_download_bytes_fires_on_agent_remova
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let manager =
-        ListenerManager::with_max_download_bytes(database, registry.clone(), events, sockets, 1024);
+        ListenerManager::with_max_download_bytes(database, registry.clone(), events, 1024);
 
     // Register a spy hook after construction to confirm the full cleanup chain fires.
     // Hooks run in registration order: the download-drain hook runs first, then the spy.
@@ -771,14 +764,8 @@ async fn ecdh_sessions_purged_on_agent_removal() -> Result<(), ListenerManagerEr
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let _manager = ListenerManager::with_max_download_bytes(
-        database.clone(),
-        registry.clone(),
-        events,
-        sockets,
-        1024,
-    );
+    let _manager =
+        ListenerManager::with_max_download_bytes(database.clone(), registry.clone(), events, 1024);
 
     let agent_id: u32 = 0xABCD_1234;
     let agent = sample_agent_info(agent_id, test_key(0x11), test_iv(0x22));
@@ -920,25 +907,6 @@ async fn listener_manager_with_max_aggregate_download_bytes_stores_limit() {
     );
 }
 
-/// `with_max_pivot_chain_depth` stores the supplied depth so it is passed to
-/// each dispatcher created when a listener is spawned.
-#[tokio::test]
-async fn listener_manager_with_max_pivot_chain_depth_stores_depth() {
-    use smartlink_core::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH;
-    let mgr = manager().await.expect("manager must build");
-    assert_eq!(
-        mgr.max_pivot_chain_depth, DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-        "default depth must equal the hardcoded constant"
-    );
-
-    let custom_depth: usize = 3;
-    let mgr = mgr.with_max_pivot_chain_depth(custom_depth);
-    assert_eq!(
-        mgr.max_pivot_chain_depth, custom_depth,
-        "builder must override the pivot chain depth"
-    );
-}
-
 // ── P20：停止监听器必须断开已建立连接并释放端口 ──────────────────────────
 
 /// 回归用例：`stop` 必须通过 `axum_server::Handle::shutdown()` 关停传输面。
@@ -958,8 +926,7 @@ async fn stop_listener_closes_live_connections_and_marks_agents_offline()
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry.clone(), events, sockets);
+    let manager = ListenerManager::new(database, registry.clone(), events);
 
     // 绑定一个归属该监听器的会话，用于验证停止后会被立即摘除。
     let agent_id: u32 = 0x0BAD_F00D;

@@ -9,8 +9,7 @@ async fn http_listener_returns_fake_404_for_non_matching_requests()
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database.clone(), registry, events, sockets);
+    let manager = ListenerManager::new(database.clone(), registry, events);
     let port = available_port()?;
     let agent_id = 0x1234_5678;
     let config = ListenerConfig::from(HttpListenerConfig {
@@ -83,8 +82,7 @@ async fn http_listener_binds_and_serves_ipv6_loopback() -> Result<(), Box<dyn st
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database, registry, events, sockets);
+    let manager = ListenerManager::new(database, registry, events);
 
     // 部分环境禁用 IPv6 loopback：绑定失败时跳过，不误报失败。
     let probe = match std::net::TcpListener::bind("[::1]:0") {
@@ -152,8 +150,7 @@ async fn https_listener_generates_tls_and_accepts_requests()
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let manager = ListenerManager::new(database.clone(), registry, events, sockets);
+    let manager = ListenerManager::new(database.clone(), registry, events);
     let port = available_port()?;
     let agent_id = 1;
     let config = ListenerConfig::from(HttpListenerConfig {

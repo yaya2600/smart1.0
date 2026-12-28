@@ -297,15 +297,9 @@ fn parse_agent_or_invalid(agent_id: &str) -> Result<u32, ToolError> {
 
 /// 把一条 agent 任务交给 core 编码并入队，返回实际入队的 job 数量。
 async fn enqueue_task(core: &Core, info: AgentTaskInfo) -> Result<usize, ToolError> {
-    execute_agent_task(
-        &core.agents,
-        &core.sockets,
-        &core.bus,
-        LOCAL_ACTOR,
-        EventPayload::new(task_meta(), info),
-    )
-    .await
-    .map_err(|error| ToolError::api(AGENT_TASK_FAILED, error.to_string()))
+    execute_agent_task(&core.agents, &core.bus, LOCAL_ACTOR, EventPayload::new(task_meta(), info))
+        .await
+        .map_err(|error| ToolError::api(AGENT_TASK_FAILED, error.to_string()))
 }
 
 /// 读取某条任务已经落库的应答行。
@@ -466,21 +460,16 @@ async fn enqueue_kill(core: &Core, agent_id: u32) -> Result<(String, usize), Too
 /// 删除 agent 的服务端记录并广播移除事件。
 ///
 /// 复用 `handle_agent_remove`：它内部会走 `AgentRegistry::remove`（清链路、
-/// 清请求上下文、删内存项与数据库行、跑清理钩子），再清 socket 中继并广播
+/// 清请求上下文、删内存项与数据库行、跑清理钩子），并广播
 /// `AppEvent::AgentRemove`，不重复实现一遍生命周期。
 async fn remove_agent(core: &Core, hex_id: &str) -> Result<(), ToolError> {
     let mut info = FlatInfo::default();
     info.fields.insert(AGENT_ID_FIELD.to_owned(), Value::String(hex_id.to_owned()));
     info.fields.insert(DEMON_ID_FIELD.to_owned(), Value::String(hex_id.to_owned()));
 
-    handle_agent_remove(
-        &core.agents,
-        &core.sockets,
-        &core.bus,
-        EventPayload::new(task_meta(), info),
-    )
-    .await
-    .map_err(|error| ToolError::api(AGENT_REMOVE_FAILED, error.to_string()))
+    handle_agent_remove(&core.agents, &core.bus, EventPayload::new(task_meta(), info))
+        .await
+        .map_err(|error| ToolError::api(AGENT_REMOVE_FAILED, error.to_string()))
 }
 
 /// 把强类型结果序列化成会话命令要求的 JSON；失败只可能来自结构实现错误。

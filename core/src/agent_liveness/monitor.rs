@@ -9,7 +9,6 @@ use time::OffsetDateTime;
 
 use crate::agents::AgentRegistry;
 use crate::events::EventBus;
-use crate::sockets::SocketRelayManager;
 
 use super::config::AgentLivenessConfig;
 use super::sweep::sweep_dead_agents_at;
@@ -46,7 +45,6 @@ impl AgentLivenessMonitor {
 #[must_use]
 pub fn spawn_agent_liveness_monitor(
     registry: AgentRegistry,
-    sockets: SocketRelayManager,
     events: EventBus,
     profile: &Profile,
 ) -> AgentLivenessMonitor {
@@ -61,7 +59,6 @@ pub fn spawn_agent_liveness_monitor(
                 _ = ticker.tick() => {
                     if let Err(error) = sweep_dead_agents_at(
                         &registry,
-                        &sockets,
                         &events,
                         config,
                         OffsetDateTime::now_utc(),

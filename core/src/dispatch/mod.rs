@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::DEFAULT_MAX_DOWNLOAD_BYTES;
-use crate::{AgentRegistry, DemonCallbackPackage, EventBus, SocketRelayManager};
+use crate::{AgentRegistry, DemonCallbackPackage, EventBus};
 
 mod assembly;
 mod bof_chunks;
@@ -63,8 +63,6 @@ pub(crate) use filesystem::handle_filesystem_callback;
 pub(crate) use screen_input::handle_screen_input_callback;
 pub(crate) use transfer::handle_mem_file_callback;
 pub(crate) use transfer::handle_transfer_callback;
-
-pub use context::DEFAULT_MAX_PIVOT_CHAIN_DEPTH;
 
 // Flatten the context types and constants into this module's namespace so submodules
 // can reach them via `super::Foo`.  None of these are used directly within mod.rs itself —

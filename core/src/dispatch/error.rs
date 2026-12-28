@@ -70,16 +70,6 @@ pub enum CommandDispatchError {
         /// Configured maximum number of concurrent in-progress downloads allowed per agent.
         max_concurrent: usize,
     },
-    /// A pivot command callback was nested deeper than `MAX_PIVOT_CHAIN_DEPTH`.
-    #[error(
-        "pivot dispatch depth {depth} exceeds maximum ({max_depth}); possible recursive envelope attack"
-    )]
-    PivotDispatchDepthExceeded {
-        /// The depth that was rejected.
-        depth: usize,
-        /// The configured maximum allowed depth.
-        max_depth: usize,
-    },
     /// No handler is registered for the command identifier carried by the callback.
     #[error(
         "no handler registered for command 0x{command_id:08X} from agent 0x{agent_id:08X} (request 0x{request_id:08X})"

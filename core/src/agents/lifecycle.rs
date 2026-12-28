@@ -151,7 +151,6 @@ impl AgentRegistry {
     /// Remove an agent from memory and SQLite.
     #[instrument(skip(self), fields(agent_id = format_args!("0x{:08X}", agent_id)))]
     pub async fn remove(&self, agent_id: u32) -> Result<AgentRecord, TeamserverError> {
-        self.clear_links_for_agent(agent_id).await?;
         self.purge_request_contexts(agent_id).await;
         let entry = {
             let mut entries = self.entries.write().await;

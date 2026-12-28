@@ -52,7 +52,7 @@ async fn database_runs_migrations_for_all_tables() -> Result<(), TeamserverError
 
     assert!(tables.iter().any(|name| name == "ts_agents"));
     assert!(tables.iter().any(|name| name == "ts_listeners"));
-    assert!(tables.iter().any(|name| name == "ts_links"));
+    assert!(!tables.iter().any(|name| name == "ts_links"), "pivot link table must be dropped");
     assert!(tables.iter().any(|name| name == "ts_loot"));
     assert!(tables.iter().any(|name| name == "ts_agent_responses"));
     assert!(!tables.iter().any(|name| name == "ts_audit_log"));

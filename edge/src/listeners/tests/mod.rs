@@ -15,7 +15,6 @@ use reqwest::Client;
 use smartlink_core::AgentRegistry;
 use smartlink_core::Database;
 use smartlink_core::EventBus;
-use smartlink_core::SocketRelayManager;
 use smartlink_core::database::PersistedListenerState;
 use tokio::time::sleep;
 
@@ -102,8 +101,7 @@ async fn manager() -> Result<ListenerManager, ListenerManagerError> {
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    Ok(ListenerManager::new(database, registry, events, sockets))
+    Ok(ListenerManager::new(database, registry, events))
 }
 
 /// Return a port that is free on 127.0.0.1 and is unique across all concurrent callers

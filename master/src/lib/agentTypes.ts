@@ -12,7 +12,7 @@ export interface AgentTaskQueued {
   agent_id: string;
   /** 本机 Core 生成的任务 id（调用方不传 TaskID 时自动分配）。 */
   task_id: string;
-  /** 实际入队的作业条数（ pivots 展开后可能大于 1）。 */
+  /** 实际入队的作业条数。 */
   queued_jobs: number;
 }
 

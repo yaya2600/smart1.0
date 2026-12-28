@@ -20,7 +20,6 @@ pub mod ecdh;
 pub mod error;
 pub mod health;
 pub mod jobs;
-pub mod links;
 pub mod listeners;
 pub mod loot;
 pub mod loot_ops;
@@ -54,7 +53,6 @@ pub use jobs::{
     AgentResponseRecord, AgentResponseRepository, PayloadBuildRecord, PayloadBuildRepository,
     PayloadBuildSummary,
 };
-pub use links::{LinkRecord, LinkRepository};
 pub use listeners::{
     ListenerRepository, ListenerStatus, PersistedListener, PersistedListenerState,
 };
@@ -427,12 +425,6 @@ impl Database {
     #[must_use]
     pub fn listeners(&self) -> ListenerRepository {
         ListenerRepository::new(self.pool.clone())
-    }
-
-    /// Access pivot-link persistence methods.
-    #[must_use]
-    pub fn links(&self) -> LinkRepository {
-        LinkRepository::new(self.pool.clone())
     }
 
     /// Access captured-loot persistence methods.

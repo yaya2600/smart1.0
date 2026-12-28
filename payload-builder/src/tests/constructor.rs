@@ -12,7 +12,6 @@ fn constructor_test_profile(compiler_x64: &Path, compiler_x86: &Path, nasm: &Pat
             max_concurrent_downloads_per_agent: None,
             max_aggregate_download_bytes: None,
             max_registered_agents: None,
-            max_pivot_chain_depth: None,
             drain_timeout_secs: None,
             agent_timeout_secs: None,
             logging: None,

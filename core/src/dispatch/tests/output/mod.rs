@@ -15,7 +15,7 @@ use super::super::{
     CommandDispatchError, CommandDispatcher, LootContext, extract_credentials,
     looks_like_credential_line, looks_like_inline_secret, looks_like_pwdump_hash, loot_context,
 };
-use crate::{AgentRegistry, Database, EventBus, Job, SocketRelayManager, TeamserverError};
+use crate::{AgentRegistry, Database, EventBus, Job, TeamserverError};
 use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::{
     DemonCallback, DemonCallbackError, DemonCommand, DemonConfigKey, DemonInfoClass,
@@ -72,14 +72,4 @@ pub(super) async fn setup() -> (AgentRegistry, EventBus) {
     let events = EventBus::new(16);
     registry.insert(sample_agent()).await.expect("insert sample agent");
     (registry, events)
-}
-
-/// Build registry + event bus + socket relay manager with a pre-registered sample agent.
-pub(super) async fn setup_with_sockets() -> (AgentRegistry, EventBus, SocketRelayManager) {
-    let db = Database::connect_in_memory().await.expect("in-memory db must succeed");
-    let registry = AgentRegistry::new(db);
-    let events = EventBus::new(16);
-    registry.insert(sample_agent()).await.expect("insert sample agent");
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    (registry, events, sockets)
 }

@@ -29,7 +29,6 @@ use smartlink_core::DEFAULT_MAX_DOWNLOAD_BYTES;
 use smartlink_core::Database;
 use smartlink_core::ListenerRepository;
 use smartlink_core::ShutdownController;
-use smartlink_core::SocketRelayManager;
 use smartlink_core::TeamserverError;
 use smartlink_core::database::ListenerStatus;
 use smartlink_core::dispatch::DownloadTracker;
@@ -104,7 +103,6 @@ pub struct ListenerManager {
     pub(super) database: Database,
     pub(super) agent_registry: AgentRegistry,
     pub(super) events: EventBus,
-    pub(super) sockets: SocketRelayManager,
     pub(super) downloads: DownloadTracker,
     pub(super) shutdown: ShutdownController,
     pub(super) active_handles: Arc<RwLock<BTreeMap<String, JoinHandle<()>>>>,
@@ -128,29 +126,13 @@ pub struct ListenerManager {
     /// These tasks poll the cert file's mtime and call `reload_from_pem` automatically
     /// when the file changes.  They are aborted when the associated listener stops.
     pub(super) watcher_handles: Arc<RwLock<HashMap<String, JoinHandle<()>>>>,
-    /// Maximum pivot-chain dispatch nesting depth passed to all dispatchers.
-    ///
-    /// Sourced from `TeamserverConfig.max_pivot_chain_depth`; defaults to
-    /// [`smartlink_core::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH`] when absent.
-    pub(super) max_pivot_chain_depth: usize,
 }
 
 impl ListenerManager {
     /// Build a listener manager backed by `database`.
     #[must_use]
-    pub fn new(
-        database: Database,
-        agent_registry: AgentRegistry,
-        events: EventBus,
-        sockets: SocketRelayManager,
-    ) -> Self {
-        Self::with_max_download_bytes(
-            database,
-            agent_registry,
-            events,
-            sockets,
-            DEFAULT_MAX_DOWNLOAD_BYTES,
-        )
+    pub fn new(database: Database, agent_registry: AgentRegistry, events: EventBus) -> Self {
+        Self::with_max_download_bytes(database, agent_registry, events, DEFAULT_MAX_DOWNLOAD_BYTES)
     }
 
     /// Build a listener manager backed by `database` with a custom per-download memory cap.
@@ -159,7 +141,6 @@ impl ListenerManager {
         database: Database,
         agent_registry: AgentRegistry,
         events: EventBus,
-        sockets: SocketRelayManager,
         max_download_bytes: u64,
     ) -> Self {
         let downloads = DownloadTracker::from_max_download_bytes(max_download_bytes);
@@ -188,7 +169,6 @@ impl ListenerManager {
             database,
             agent_registry,
             events,
-            sockets,
             downloads,
             shutdown: ShutdownController::new(),
             active_handles: Arc::new(RwLock::new(BTreeMap::new())),
@@ -196,7 +176,6 @@ impl ListenerManager {
             operations: Arc::new(Mutex::new(())),
             tls_configs: Arc::new(RwLock::new(HashMap::new())),
             watcher_handles: Arc::new(RwLock::new(HashMap::new())),
-            max_pivot_chain_depth: smartlink_core::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
         }
     }
 
@@ -216,20 +195,6 @@ impl ListenerManager {
     pub fn with_max_aggregate_download_bytes(mut self, limit: u64) -> Self {
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
         self.downloads = self.downloads.with_max_aggregate_bytes(limit);
-        self
-    }
-
-    /// Override the maximum pivot-chain dispatch nesting depth.
-    ///
-    /// When an inbound callback tunnels commands through a pivot chain, the
-    /// dispatch depth is incremented on each recursive hop. If this limit is
-    /// reached the dispatch is rejected and an error event is broadcast to
-    /// operators.
-    ///
-    /// Must be called before any listeners are started.
-    #[must_use]
-    pub fn with_max_pivot_chain_depth(mut self, depth: usize) -> Self {
-        self.max_pivot_chain_depth = depth;
         self
     }
 

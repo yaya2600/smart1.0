@@ -2,22 +2,13 @@
 
 use red_cell_common::AgentRecord;
 use red_cell_common::app_event::{AppEvent, EventMeta, EventPayload};
-use red_cell_common::operator::{AgentInfo as OperatorAgentInfo, AgentPivotsInfo, AgentUpdateInfo};
+use red_cell_common::operator::{AgentInfo as OperatorAgentInfo, AgentUpdateInfo};
 use serde_json::Value;
 
-use crate::agents::PivotInfo;
-use crate::sockets::AgentSocketSnapshot;
-
-pub fn agent_new_event(
-    listener_name: &str,
-    magic_value: u32,
-    agent: &AgentRecord,
-    pivots: &PivotInfo,
-    sockets: AgentSocketSnapshot,
-) -> AppEvent {
+pub fn agent_new_event(listener_name: &str, magic_value: u32, agent: &AgentRecord) -> AppEvent {
     AppEvent::AgentNew(Box::new(EventPayload::new(
         EventMeta::teamserver(agent.last_call_in.clone()).with_one_time(),
-        operator_agent_info(listener_name, magic_value, agent, pivots, sockets),
+        operator_agent_info(listener_name, magic_value, agent),
     )))
 }
 
@@ -26,12 +17,10 @@ pub fn agent_reregistered_event(
     listener_name: &str,
     magic_value: u32,
     agent: &AgentRecord,
-    pivots: &PivotInfo,
-    sockets: AgentSocketSnapshot,
 ) -> AppEvent {
     AppEvent::AgentReregistered(Box::new(EventPayload::new(
         EventMeta::teamserver(agent.last_call_in.clone()).with_one_time(),
-        operator_agent_info(listener_name, magic_value, agent, pivots, sockets),
+        operator_agent_info(listener_name, magic_value, agent),
     )))
 }
 
@@ -47,12 +36,7 @@ pub fn operator_agent_info(
     listener_name: &str,
     magic_value: u32,
     agent: &AgentRecord,
-    pivots: &PivotInfo,
-    sockets: AgentSocketSnapshot,
 ) -> OperatorAgentInfo {
-    let parent = pivots.parent.map(|agent_id| format!("{agent_id:08X}"));
-    let links = pivots.children.iter().map(|agent_id| format!("{agent_id:08X}")).collect();
-
     OperatorAgentInfo {
         active: agent.active.to_string(),
         background_check: false,
@@ -69,8 +53,6 @@ pub fn operator_agent_info(
         os_arch: agent.os_arch.clone(),
         os_build: agent.os_build.to_string(),
         os_version: agent.os_version.clone(),
-        pivots: AgentPivotsInfo { parent: parent.clone(), links },
-        port_fwds: sockets.port_fwds,
         process_arch: agent.process_arch.clone(),
         process_name: agent.process_name.clone(),
         process_pid: agent.process_pid.to_string(),
@@ -82,20 +64,14 @@ pub fn operator_agent_info(
         sleep_jitter: Value::from(agent.sleep_jitter),
         kill_date: agent.kill_date.map_or(Value::Null, Value::from),
         working_hours: agent.working_hours.map_or(Value::Null, Value::from),
-        socks_cli: sockets.socks_cli,
-        socks_cli_mtx: None,
-        socks_svr: sockets.socks_svr,
         tasked_once: false,
         username: agent.username.clone(),
-        pivot_parent: parent.unwrap_or_default(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{agent_mark_event, agent_new_event, agent_reregistered_event, operator_agent_info};
-    use crate::agents::PivotInfo;
-    use crate::sockets::AgentSocketSnapshot;
     use red_cell_common::AgentRecord;
     use red_cell_common::app_event::AppEvent;
 
@@ -132,62 +108,10 @@ mod tests {
     }
 
     #[test]
-    fn operator_agent_info_preserves_parent_and_child_pivots() {
-        let agent = sample_agent(0x1112_1314);
-        let pivots =
-            PivotInfo { parent: Some(0x0102_0304), children: vec![0x2122_2324, 0x3132_3334] };
-
-        let info = operator_agent_info(
-            "smb",
-            0xDEAD_BEEF,
-            &agent,
-            &pivots,
-            AgentSocketSnapshot::default(),
-        );
-
-        assert_eq!(info.listener, "smb");
-        assert_eq!(info.magic_value, "deadbeef");
-        assert_eq!(info.pivots.parent.as_deref(), Some("01020304"));
-        assert_eq!(info.pivots.links, vec!["21222324".to_owned(), "31323334".to_owned()]);
-        assert_eq!(info.pivot_parent, "01020304");
-    }
-
-    #[test]
-    fn operator_agent_info_with_no_parent_or_children_leaves_pivot_fields_empty() {
-        let agent = sample_agent(0x1112_1314);
-        let pivots = PivotInfo { parent: None, children: vec![] };
-
-        let info = operator_agent_info(
-            "http",
-            0xDEAD_BEEF,
-            &agent,
-            &pivots,
-            AgentSocketSnapshot::default(),
-        );
-
-        assert!(
-            info.pivot_parent.is_empty(),
-            "pivot_parent must be empty string when parent is None"
-        );
-        assert!(info.pivots.parent.is_none(), "pivots.parent must be None when no parent supplied");
-        assert!(
-            info.pivots.links.is_empty(),
-            "pivots.links must be empty when no children supplied"
-        );
-    }
-
-    #[test]
     fn agent_new_event_uses_shared_operator_agent_info() {
         let agent = sample_agent(0x1112_1314);
-        let pivots = PivotInfo { parent: Some(0x0102_0304), children: vec![] };
 
-        let event = agent_new_event(
-            "http-main",
-            0x1234_5678,
-            &agent,
-            &pivots,
-            AgentSocketSnapshot::default(),
-        );
+        let event = agent_new_event("http-main", 0x1234_5678, &agent);
 
         let AppEvent::AgentNew(message) = event else {
             panic!("expected AgentNew event");
@@ -195,22 +119,13 @@ mod tests {
         assert_eq!(message.meta.timestamp, agent.last_call_in);
         assert_eq!(message.info.listener, "http-main");
         assert_eq!(message.info.name_id, "11121314");
-        assert_eq!(message.info.pivots.parent.as_deref(), Some("01020304"));
-        assert_eq!(message.info.pivot_parent, "01020304");
     }
 
     #[test]
     fn agent_reregistered_event_uses_reregistered_variant() {
         let agent = sample_agent(0x1112_1314);
-        let pivots = PivotInfo { parent: Some(0x0102_0304), children: vec![] };
 
-        let event = agent_reregistered_event(
-            "http-main",
-            0x1234_5678,
-            &agent,
-            &pivots,
-            AgentSocketSnapshot::default(),
-        );
+        let event = agent_reregistered_event("http-main", 0x1234_5678, &agent);
 
         let AppEvent::AgentReregistered(message) = &event else {
             panic!("expected AgentReregistered event");
@@ -225,22 +140,14 @@ mod tests {
         assert_eq!(message.meta.one_time, "true");
         assert_eq!(message.info.listener, "http-main");
         assert_eq!(message.info.name_id, "11121314");
-        assert_eq!(message.info.pivots.parent.as_deref(), Some("01020304"));
     }
 
     #[test]
     fn operator_agent_info_with_inactive_agent_serializes_active_field_as_false() {
         let mut agent = sample_agent(0x1112_1314);
         agent.active = false;
-        let pivots = PivotInfo { parent: None, children: vec![] };
 
-        let info = operator_agent_info(
-            "http",
-            0xDEAD_BEEF,
-            &agent,
-            &pivots,
-            AgentSocketSnapshot::default(),
-        );
+        let info = operator_agent_info("http", 0xDEAD_BEEF, &agent);
 
         assert_eq!(info.active, "false");
     }
@@ -279,15 +186,8 @@ mod tests {
     fn operator_agent_info_os_build_is_populated_from_agent_record() {
         let mut agent = sample_agent(0x1112_1314);
         agent.os_build = 22000;
-        let pivots = PivotInfo { parent: None, children: vec![] };
 
-        let info = operator_agent_info(
-            "http",
-            0xDEAD_BEEF,
-            &agent,
-            &pivots,
-            AgentSocketSnapshot::default(),
-        );
+        let info = operator_agent_info("http", 0xDEAD_BEEF, &agent);
 
         assert_eq!(info.os_build, "22000", "os_build must be the build number string");
     }
@@ -296,15 +196,8 @@ mod tests {
     fn operator_agent_info_os_build_zero_serializes_as_zero_string() {
         let mut agent = sample_agent(0x1112_1314);
         agent.os_build = 0;
-        let pivots = PivotInfo { parent: None, children: vec![] };
 
-        let info = operator_agent_info(
-            "http",
-            0xDEAD_BEEF,
-            &agent,
-            &pivots,
-            AgentSocketSnapshot::default(),
-        );
+        let info = operator_agent_info("http", 0xDEAD_BEEF, &agent);
 
         assert_eq!(info.os_build, "0");
     }
@@ -312,15 +205,8 @@ mod tests {
     #[test]
     fn operator_agent_info_process_path_differs_from_process_name() {
         let agent = sample_agent(0x1112_1314);
-        let pivots = PivotInfo { parent: None, children: vec![] };
 
-        let info = operator_agent_info(
-            "http",
-            0xDEAD_BEEF,
-            &agent,
-            &pivots,
-            AgentSocketSnapshot::default(),
-        );
+        let info = operator_agent_info("http", 0xDEAD_BEEF, &agent);
 
         assert_eq!(info.process_name, "explorer.exe");
         assert_eq!(info.process_path, "C:\\Windows\\explorer.exe");
@@ -338,16 +224,8 @@ mod tests {
     #[test]
     fn operator_agent_info_serialized_json_keys_match_havoc_wire_protocol() {
         let agent = sample_agent(0x1112_1314);
-        let pivots =
-            PivotInfo { parent: Some(0x0102_0304), children: vec![0x2122_2324, 0x3132_3334] };
 
-        let info = operator_agent_info(
-            "http-main",
-            0xDEAD_BEEF,
-            &agent,
-            &pivots,
-            AgentSocketSnapshot::default(),
-        );
+        let info = operator_agent_info("http-main", 0xDEAD_BEEF, &agent);
         let json = serde_json::to_value(&info).expect("AgentInfo must serialize to JSON");
         let obj = json.as_object().expect("serialized AgentInfo must be a JSON object");
 
@@ -384,21 +262,10 @@ mod tests {
         assert_eq!(obj["KillDate"], 1_893_456_000);
         assert_eq!(obj["WorkingHours"], 0b101010);
 
-        // Pivot fields
-        assert_eq!(obj["PivotParent"], "01020304");
-        let pivots_obj = obj["Pivots"].as_object().expect("Pivots must be a JSON object");
-        assert_eq!(pivots_obj["Parent"], "01020304");
-        assert_eq!(pivots_obj["Links"], serde_json::json!(["21222324", "31323334"]));
-
         // Boolean / state fields
         assert_eq!(obj["BackgroundCheck"], false);
         assert_eq!(obj["TaskedOnce"], false);
         assert_eq!(obj["Elevated"], true);
-
-        // Collection fields
-        assert_eq!(obj["PortFwds"], serde_json::json!([]));
-        assert_eq!(obj["SocksCli"], serde_json::json!([]));
-        assert_eq!(obj["SocksSvr"], serde_json::json!([]));
 
         // Verify no unexpected keys are present — the full set of required keys.
         let expected_keys: std::collections::BTreeSet<&str> = [
@@ -417,8 +284,6 @@ mod tests {
             "OSArch",
             "OSBuild",
             "OSVersion",
-            "Pivots",
-            "PortFwds",
             "ProcessArch",
             "ProcessName",
             "ProcessPID",
@@ -429,11 +294,8 @@ mod tests {
             "SleepJitter",
             "KillDate",
             "WorkingHours",
-            "SocksCli",
-            "SocksSvr",
             "TaskedOnce",
             "Username",
-            "PivotParent",
         ]
         .iter()
         .copied()
@@ -451,10 +313,8 @@ mod tests {
     #[test]
     fn agent_new_event_message_head_has_session_event_teamserver_user_and_one_time_true() {
         let agent = sample_agent(0x1112_1314);
-        let pivots = PivotInfo { parent: None, children: vec![] };
 
-        let event =
-            agent_new_event("http", 0xDEAD_BEEF, &agent, &pivots, AgentSocketSnapshot::default());
+        let event = agent_new_event("http", 0xDEAD_BEEF, &agent);
 
         let AppEvent::AgentNew(message) = &event else {
             panic!("expected AgentNew event");
@@ -501,10 +361,8 @@ mod tests {
     #[test]
     fn agent_new_event_includes_kill_date_and_working_hours_when_present() {
         let agent = sample_agent(0x1112_1314);
-        let pivots = PivotInfo { parent: None, children: vec![] };
 
-        let event =
-            agent_new_event("http", 0xDEAD_BEEF, &agent, &pivots, AgentSocketSnapshot::default());
+        let event = agent_new_event("http", 0xDEAD_BEEF, &agent);
 
         let AppEvent::AgentNew(message) = event else {
             panic!("expected AgentNew event");
@@ -526,10 +384,8 @@ mod tests {
         let mut agent = sample_agent(0x1112_1314);
         agent.kill_date = None;
         agent.working_hours = None;
-        let pivots = PivotInfo { parent: None, children: vec![] };
 
-        let event =
-            agent_new_event("http", 0xDEAD_BEEF, &agent, &pivots, AgentSocketSnapshot::default());
+        let event = agent_new_event("http", 0xDEAD_BEEF, &agent);
 
         let AppEvent::AgentNew(message) = event else {
             panic!("expected AgentNew event");
@@ -547,28 +403,17 @@ mod tests {
     }
 
     /// When `note` is non-empty, the `Note` key must appear in the serialized JSON.
-    /// When `SocksCliMtx` is `Some`, it must also appear. These fields use
-    /// `skip_serializing_if` and could silently vanish if the condition is wrong.
     #[test]
     fn operator_agent_info_conditional_fields_appear_when_populated() {
         let mut agent = sample_agent(0x1112_1314);
         agent.note = "high-value target".to_owned();
-        let pivots = PivotInfo { parent: None, children: vec![] };
 
-        let mut info = operator_agent_info(
-            "http",
-            0xDEAD_BEEF,
-            &agent,
-            &pivots,
-            AgentSocketSnapshot::default(),
-        );
-        info.socks_cli_mtx = Some(serde_json::Value::String("mutex-1".to_owned()));
+        let info = operator_agent_info("http", 0xDEAD_BEEF, &agent);
 
         let json = serde_json::to_value(&info).expect("AgentInfo must serialize to JSON");
         let obj = json.as_object().expect("serialized AgentInfo must be a JSON object");
 
         assert_eq!(obj["Note"], "high-value target", "Note must appear when non-empty");
-        assert_eq!(obj["SocksCliMtx"], "mutex-1", "SocksCliMtx must appear when Some");
     }
 
     /// Verify that `AgentUpdateInfo` serialized JSON keys match the Havoc wire protocol.
@@ -611,15 +456,8 @@ mod tests {
     fn operator_agent_info_some_kill_date_and_working_hours_produce_numeric_values() {
         let agent = sample_agent(0x1112_1314);
         // sample_agent sets kill_date = Some(1_893_456_000), working_hours = Some(0b101010)
-        let pivots = PivotInfo { parent: None, children: vec![] };
 
-        let info = operator_agent_info(
-            "http",
-            0xDEAD_BEEF,
-            &agent,
-            &pivots,
-            AgentSocketSnapshot::default(),
-        );
+        let info = operator_agent_info("http", 0xDEAD_BEEF, &agent);
 
         assert_eq!(
             info.kill_date,
@@ -638,15 +476,8 @@ mod tests {
         let mut agent = sample_agent(0x1112_1314);
         agent.kill_date = None;
         agent.working_hours = None;
-        let pivots = PivotInfo { parent: None, children: vec![] };
 
-        let info = operator_agent_info(
-            "http",
-            0xDEAD_BEEF,
-            &agent,
-            &pivots,
-            AgentSocketSnapshot::default(),
-        );
+        let info = operator_agent_info("http", 0xDEAD_BEEF, &agent);
 
         assert_eq!(
             info.kill_date,
@@ -658,23 +489,5 @@ mod tests {
             serde_json::Value::Null,
             "working_hours must be Value::Null when None"
         );
-    }
-
-    #[test]
-    fn operator_agent_info_socket_snapshot_populates_port_fwds_socks_svr_socks_cli() {
-        let agent = sample_agent(0x1112_1314);
-        let pivots = PivotInfo::default();
-
-        let snapshot = AgentSocketSnapshot {
-            port_fwds: vec!["127.0.0.1:8080 -> 10.0.0.1:80".to_owned()],
-            socks_svr: vec!["127.0.0.1:1080".to_owned()],
-            socks_cli: vec!["example.com:443 [connected]".to_owned()],
-        };
-
-        let info = operator_agent_info("http", 0xDEAD_BEEF, &agent, &pivots, snapshot);
-
-        assert_eq!(info.port_fwds, vec!["127.0.0.1:8080 -> 10.0.0.1:80".to_owned()]);
-        assert_eq!(info.socks_svr, vec!["127.0.0.1:1080".to_owned()]);
-        assert_eq!(info.socks_cli, vec!["example.com:443 [connected]".to_owned()]);
     }
 }

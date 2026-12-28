@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::{
     AgentRegistry, BuiltinHandlerDependencies, CommandDispatcher, DEFAULT_MAX_DOWNLOAD_BYTES,
-    DEFAULT_MAX_PIVOT_CHAIN_DEPTH, DownloadTracker, EventBus, SocketRelayManager,
+    DownloadTracker, EventBus,
 };
 use crate::Database;
 
@@ -31,13 +31,11 @@ impl CommandDispatcher {
         registry: AgentRegistry,
         events: EventBus,
         database: Database,
-        sockets: SocketRelayManager,
     ) -> Self {
         Self::with_builtin_handlers_and_max_download_bytes(
             registry,
             events,
             database,
-            sockets,
             DEFAULT_MAX_DOWNLOAD_BYTES,
         )
     }
@@ -48,27 +46,21 @@ impl CommandDispatcher {
         registry: AgentRegistry,
         events: EventBus,
         database: Database,
-        sockets: SocketRelayManager,
         max_download_bytes: u64,
     ) -> Self {
         Self::with_builtin_handlers_and_downloads(
             registry,
             events,
             database,
-            sockets,
             DownloadTracker::from_max_download_bytes(max_download_bytes),
-            DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn with_builtin_handlers_and_downloads(
         registry: AgentRegistry,
         events: EventBus,
         database: Database,
-        sockets: SocketRelayManager,
         downloads: DownloadTracker,
-        max_pivot_chain_depth: usize,
     ) -> Self {
         let mut dispatcher = Self::with_downloads(downloads);
         dispatcher.register_builtin_handlers(
@@ -76,10 +68,7 @@ impl CommandDispatcher {
                 registry,
                 events,
                 database,
-                sockets,
                 downloads: dispatcher.downloads.clone(),
-                pivot_dispatch_depth: 0,
-                max_pivot_chain_depth,
             },
             true,
         );

@@ -3,7 +3,7 @@
 use super::common::*;
 
 use super::super::CommandDispatcher;
-use crate::{AgentRegistry, Database, EventBus, SocketRelayManager};
+use crate::{AgentRegistry, Database, EventBus};
 use red_cell_common::app_event::AppEvent;
 use red_cell_common::demon::{
     DemonCommand, DemonFilesystemCommand, DemonKerberosCommand, DemonNetCommand,
@@ -21,8 +21,7 @@ async fn builtin_kerberos_klist_handler_formats_ticket_output()
     registry.insert(sample_agent_info(0x0102_0304, test_key(0x12), test_iv(0x34))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonKerberosCommand::Klist));
@@ -74,16 +73,11 @@ async fn builtin_net_and_transfer_handlers_format_operator_output()
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::new(16);
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let agent = sample_agent_info(0x1122_3344, test_key(0x12), test_iv(0x34));
     registry.insert(agent).await?;
 
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events.clone(),
-        database,
-        sockets,
-    );
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), database);
     let mut receiver = events.subscribe();
 
     let mut open = Vec::new();
@@ -143,16 +137,11 @@ async fn net_sessions_two_rows_produces_formatted_table() -> Result<(), Box<dyn 
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::new(16);
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let agent = sample_agent_info(0x1122_3344, test_key(0x12), test_iv(0x34));
     registry.insert(agent).await?;
 
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events.clone(),
-        database,
-        sockets,
-    );
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), database);
     let mut receiver = events.subscribe();
 
     let mut payload = Vec::new();
@@ -193,16 +182,11 @@ async fn net_share_one_row_contains_name_and_path() -> Result<(), Box<dyn std::e
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::new(16);
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let agent = sample_agent_info(0x1122_3344, test_key(0x12), test_iv(0x34));
     registry.insert(agent).await?;
 
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events.clone(),
-        database,
-        sockets,
-    );
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), database);
     let mut receiver = events.subscribe();
 
     let mut payload = Vec::new();
@@ -236,16 +220,11 @@ async fn net_logons_lists_each_username() -> Result<(), Box<dyn std::error::Erro
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::new(16);
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let agent = sample_agent_info(0x1122_3344, test_key(0x12), test_iv(0x34));
     registry.insert(agent).await?;
 
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events.clone(),
-        database,
-        sockets,
-    );
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), database);
     let mut receiver = events.subscribe();
 
     let mut payload = Vec::new();
@@ -278,16 +257,11 @@ async fn net_group_two_rows_contains_both_names() -> Result<(), Box<dyn std::err
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::new(16);
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let agent = sample_agent_info(0x1122_3344, test_key(0x12), test_iv(0x34));
     registry.insert(agent).await?;
 
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events.clone(),
-        database,
-        sockets,
-    );
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), database);
     let mut receiver = events.subscribe();
 
     let mut payload = Vec::new();
@@ -319,16 +293,11 @@ async fn net_localgroup_two_rows_contains_both_names() -> Result<(), Box<dyn std
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::new(16);
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let agent = sample_agent_info(0x1122_3344, test_key(0x12), test_iv(0x34));
     registry.insert(agent).await?;
 
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events.clone(),
-        database,
-        sockets,
-    );
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), database);
     let mut receiver = events.subscribe();
 
     let mut payload = Vec::new();
@@ -360,16 +329,11 @@ async fn net_domain_nonempty_reports_domain_name() -> Result<(), Box<dyn std::er
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::new(16);
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let agent = sample_agent_info(0x1122_3344, test_key(0x12), test_iv(0x34));
     registry.insert(agent).await?;
 
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events.clone(),
-        database,
-        sockets,
-    );
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), database);
     let mut receiver = events.subscribe();
 
     let mut payload = Vec::new();
@@ -395,16 +359,11 @@ async fn net_domain_empty_reports_not_joined() -> Result<(), Box<dyn std::error:
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::new(16);
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let agent = sample_agent_info(0x1122_3344, test_key(0x12), test_iv(0x34));
     registry.insert(agent).await?;
 
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events.clone(),
-        database,
-        sockets,
-    );
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), database);
     let mut receiver = events.subscribe();
 
     let mut payload = Vec::new();
@@ -430,16 +389,11 @@ async fn net_computer_broadcasts_computer_list() -> Result<(), Box<dyn std::erro
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::new(16);
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let agent = sample_agent_info(0x1122_3344, test_key(0x12), test_iv(0x34));
     registry.insert(agent).await?;
 
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events.clone(),
-        database,
-        sockets,
-    );
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), database);
     let mut receiver = events.subscribe();
 
     let mut payload = Vec::new();
@@ -478,16 +432,11 @@ async fn net_dclist_broadcasts_dc_list() -> Result<(), Box<dyn std::error::Error
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::new(16);
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let agent = sample_agent_info(0x1122_3344, test_key(0x12), test_iv(0x34));
     registry.insert(agent).await?;
 
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events.clone(),
-        database,
-        sockets,
-    );
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), database);
     let mut receiver = events.subscribe();
 
     let mut payload = Vec::new();

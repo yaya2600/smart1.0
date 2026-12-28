@@ -220,10 +220,8 @@ impl ListenerManager {
                     self.agent_registry.clone(),
                     self.events.clone(),
                     self.database.clone(),
-                    self.sockets.clone(),
                     self.downloads.clone(),
                     self.shutdown.clone(),
-                    self.max_pivot_chain_depth,
                     self.tls_configs.clone(),
                     self.watcher_handles.clone(),
                 )

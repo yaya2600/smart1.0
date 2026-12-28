@@ -13,7 +13,7 @@ pub(super) use super::super::process::{
 };
 pub(super) use super::super::{CommandDispatchError, CommandDispatcher};
 pub(super) use super::common::*;
-pub(super) use crate::{AgentRegistry, Database, EventBus, SocketRelayManager, TeamserverError};
+pub(super) use crate::{AgentRegistry, Database, EventBus, TeamserverError};
 pub(super) use red_cell_common::app_event::AppEvent;
 pub(super) use red_cell_common::demon::{
     DemonCallbackError, DemonCommand, DemonInfoClass, DemonInjectError, DemonProcessCommand,

@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use super::super::{AgentRegistry, PivotInfo};
+use super::super::AgentRegistry;
 use super::{sample_agent, test_database};
-use crate::database::{LinkRecord, TeamserverError};
+use crate::database::TeamserverError;
 
 #[tokio::test]
 async fn new_starts_empty() -> Result<(), TeamserverError> {
@@ -35,29 +35,6 @@ async fn load_restores_persisted_listener_name() -> Result<(), TeamserverError> 
     let registry = AgentRegistry::load(database).await?;
 
     assert_eq!(registry.listener_name(agent.agent_id).await.as_deref(), Some("http-main"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn load_restores_persisted_pivot_links() -> Result<(), TeamserverError> {
-    let database = test_database().await?;
-    let parent = sample_agent(0x1000_1010);
-    let child = sample_agent(0x1000_2020);
-    database.agents().create(&parent).await?;
-    database.agents().create(&child).await?;
-    database
-        .links()
-        .create(LinkRecord { parent_agent_id: parent.agent_id, link_agent_id: child.agent_id })
-        .await?;
-
-    let registry = AgentRegistry::load(database).await?;
-
-    assert_eq!(registry.parent_of(child.agent_id).await, Some(parent.agent_id));
-    assert_eq!(registry.children_of(parent.agent_id).await, vec![child.agent_id]);
-    assert_eq!(
-        registry.pivots(child.agent_id).await,
-        PivotInfo { parent: Some(parent.agent_id), children: Vec::new() }
-    );
     Ok(())
 }
 

@@ -10,8 +10,7 @@ async fn token_list_callback_formats_vault_table() -> Result<(), Box<dyn std::er
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::List));
@@ -39,8 +38,7 @@ async fn token_list_callback_empty_vault() -> Result<(), Box<dyn std::error::Err
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::List));
@@ -60,8 +58,7 @@ async fn token_list_multiple_types_formats_correctly() -> Result<(), Box<dyn std
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonTokenCommand::List));
@@ -118,8 +115,7 @@ async fn token_list_callback_rejects_truncated_row() -> Result<(), Box<dyn std::
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     // Build a List payload with one complete row followed by a truncated second row.
     let mut payload = Vec::new();

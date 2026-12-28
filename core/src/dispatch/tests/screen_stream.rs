@@ -6,7 +6,7 @@ use red_cell_common::demon::{DemonCommand, ScreenFrame, ScreenFrameFlags};
 
 use crate::dispatch::CommandDispatcher;
 use crate::frame_sink::FrameSink;
-use crate::{AgentRegistry, Database, EventBus, SocketRelayManager};
+use crate::{AgentRegistry, Database, EventBus};
 
 /// 给调度器喂一帧 2590，断言帧进了通道、数据库和 EventBus 都没有被碰。
 #[tokio::test]
@@ -15,13 +15,8 @@ async fn screen_stream_callback_uses_frame_channel_only() -> Result<(), Box<dyn 
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry,
-        events.clone(),
-        database.clone(),
-        sockets,
-    );
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers(registry, events.clone(), database.clone());
 
     // 用固定但不常见的 agent ID，避免与其他用例共用全局通道时互相干扰。
     let agent_id = 0x5C12_3456;

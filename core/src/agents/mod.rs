@@ -4,18 +4,16 @@ mod crypto;
 mod jobs;
 mod lifecycle;
 mod packet_ring;
-mod pivot;
 mod query;
 
 mod seq;
 mod state;
 
 pub use jobs::{Job, JobContext, QueuedJob};
-pub use pivot::PivotInfo;
 pub use state::TransferLease;
 pub use state::{TRANSFER_LEASE_MAX_AGE, TransferLeaseTable};
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -100,15 +98,6 @@ pub const DEFAULT_MAX_REGISTERED_AGENTS: usize = 10_000;
 /// [`TeamserverError::QueueFull`] so that a misbehaving or compromised operator
 /// cannot cause unbounded heap growth on the teamserver.
 pub const MAX_JOB_QUEUE_DEPTH: usize = 1_000;
-/// Maximum allowed depth of a pivot chain (ancestor hops from a leaf to the root).
-///
-/// A compromised or misbehaving agent could register arbitrarily deep SMB pivot
-/// chains. Every `enqueue_job` call for a pivoted agent calls `build_pivot_job`,
-/// which acquires one read-lock per hop; without a cap this is O(depth) work
-/// per dispatch. Limiting the chain to 16 hops bounds that cost while allowing
-/// realistic multi-hop topologies.
-pub const MAX_PIVOT_CHAIN_DEPTH: usize = 16;
-
 type AgentCleanupFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 type AgentCleanupHook = Arc<dyn Fn(u32) -> AgentCleanupFuture + Send + Sync + 'static>;
 
@@ -131,10 +120,7 @@ fn unix_secs_to_lockout_instant(unix_secs: Option<i64>) -> Option<Instant> {
 #[derive(Clone)]
 pub struct AgentRegistry {
     repository: crate::database::AgentRepository,
-    link_repository: crate::database::LinkRepository,
     entries: Arc<RwLock<HashMap<u32, Arc<AgentEntry>>>>,
-    parent_links: Arc<RwLock<HashMap<u32, u32>>>,
-    child_links: Arc<RwLock<HashMap<u32, BTreeSet<u32>>>>,
     request_contexts: Arc<RwLock<HashMap<(u32, u32), JobContext>>>,
     cleanup_hooks: Arc<StdMutex<Vec<AgentCleanupHook>>>,
     /// 正在进行的入站大包传输租约（agent_id → 未释放租约的开始时刻）。
@@ -160,10 +146,7 @@ impl std::fmt::Debug for AgentRegistry {
         formatter
             .debug_struct("AgentRegistry")
             .field("repository", &self.repository)
-            .field("link_repository", &self.link_repository)
             .field("entries", &self.entries)
-            .field("parent_links", &self.parent_links)
-            .field("child_links", &self.child_links)
             .field("request_contexts", &self.request_contexts)
             .field("max_registered_agents", &self.max_registered_agents)
             .finish_non_exhaustive()
@@ -182,10 +165,7 @@ impl AgentRegistry {
     pub fn with_max_registered_agents(database: Database, max_registered_agents: usize) -> Self {
         Self {
             repository: database.agents(),
-            link_repository: database.links(),
             entries: Arc::new(RwLock::new(HashMap::new())),
-            parent_links: Arc::new(RwLock::new(HashMap::new())),
-            child_links: Arc::new(RwLock::new(HashMap::new())),
             request_contexts: Arc::new(RwLock::new(HashMap::new())),
             cleanup_hooks: Arc::new(StdMutex::new(Vec::new())),
             transfer_leases: Arc::new(StdMutex::new(TransferLeaseTable::new())),
@@ -262,10 +242,7 @@ impl AgentRegistry {
         let ecdh_agent_ids = database.ecdh().list_agent_ids_with_sessions().await?;
 
         let registry = Self::with_max_registered_agents(database.clone(), max_registered_agents);
-        let links = database.links().list().await?;
         let mut entries = registry.entries.write().await;
-        let mut parent_links = registry.parent_links.write().await;
-        let mut child_links = registry.child_links.write().await;
 
         for agent in agents {
             let ecdh_transport = ecdh_agent_ids.contains(&agent.info.agent_id);
@@ -286,14 +263,7 @@ impl AgentRegistry {
             );
         }
 
-        for link in links {
-            parent_links.insert(link.link_agent_id, link.parent_agent_id);
-            child_links.entry(link.parent_agent_id).or_default().insert(link.link_agent_id);
-        }
-
         drop(entries);
-        drop(parent_links);
-        drop(child_links);
         Ok(registry)
     }
 
@@ -335,11 +305,7 @@ impl AgentRegistry {
         result
     }
 
-    async fn mark_subtree_member_dead(
-        &self,
-        agent_id: u32,
-        reason: &str,
-    ) -> Result<(), TeamserverError> {
+    async fn mark_member_dead(&self, agent_id: u32, reason: &str) -> Result<(), TeamserverError> {
         let entry =
             self.entry(agent_id).await.ok_or(TeamserverError::AgentNotFound { agent_id })?;
 
@@ -350,7 +316,7 @@ impl AgentRegistry {
         };
 
         // 只有在线的代理才把“最后一次回连时间”定格到当下。
-        // 已经离线的代理（重复清理、pivot 父节点连带下线）保持旧时间不变，
+        // 已经离线的代理（重复清理）保持旧时间不变，
         // 否则陈年死会话会被刷出一个假的回连时间。
         let ended_at = if prev_active {
             match OffsetDateTime::now_utc().format(&Rfc3339) {

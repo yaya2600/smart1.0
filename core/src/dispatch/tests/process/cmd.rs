@@ -11,8 +11,7 @@ async fn builtin_process_list_handler_broadcasts_formatted_agent_response()
     registry.insert(sample_agent_info(0xDEAD_BEEF, test_key(0x10), test_iv(0x20))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, 0);
@@ -57,8 +56,7 @@ async fn builtin_process_kill_and_token_handlers_broadcast_agent_responses()
     registry.insert(sample_agent_info(0xAABB_CCDD, test_key(0x21), test_iv(0x31))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let kill_payload = [
         u32::from(DemonProcessCommand::Kill).to_le_bytes(),
@@ -106,8 +104,7 @@ async fn builtin_shellcode_handler_broadcasts_agent_response()
     registry.insert(sample_agent_info(0x0102_0304, test_key(0x55), test_iv(0x66))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     dispatcher
         .dispatch(
@@ -138,8 +135,7 @@ async fn builtin_process_modules_handler_broadcasts_module_list()
     registry.insert(sample_agent_info(0xAABB_CCDD, test_key(0x21), test_iv(0x31))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonProcessCommand::Modules));
@@ -183,8 +179,7 @@ async fn builtin_process_grep_handler_broadcasts_matching_processes()
     registry.insert(sample_agent_info(0x1122_3344, test_key(0x22), test_iv(0x32))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonProcessCommand::Grep));
@@ -224,8 +219,7 @@ async fn builtin_process_memory_handler_broadcasts_memory_regions()
     registry.insert(sample_agent_info(0xDEAD_BEEF, test_key(0x10), test_iv(0x20))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonProcessCommand::Memory));
@@ -275,8 +269,7 @@ async fn builtin_process_modules_handler_handles_empty_module_list()
     registry.insert(sample_agent_info(0xCAFE_BABE, test_key(0x23), test_iv(0x33))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonProcessCommand::Modules));
@@ -305,8 +298,7 @@ async fn builtin_inject_dll_handler_broadcasts_success() -> Result<(), Box<dyn s
     registry.insert(sample_agent_info(0xBEEF_0001, test_key(0x71), test_iv(0x81))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     dispatcher
         .dispatch(
@@ -336,8 +328,7 @@ async fn builtin_inject_dll_handler_broadcasts_error() -> Result<(), Box<dyn std
     registry.insert(sample_agent_info(0xBEEF_0002, test_key(0x72), test_iv(0x82))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     dispatcher
         .dispatch(
@@ -368,8 +359,7 @@ async fn builtin_inject_dll_handler_broadcasts_arch_mismatch()
     registry.insert(sample_agent_info(0xBEEF_0003, test_key(0x73), test_iv(0x83))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     dispatcher
         .dispatch(
@@ -398,8 +388,7 @@ async fn builtin_spawn_dll_handler_broadcasts_success() -> Result<(), Box<dyn st
     registry.insert(sample_agent_info(0xBEEF_0010, test_key(0x74), test_iv(0x84))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     dispatcher
         .dispatch(
@@ -429,8 +418,7 @@ async fn builtin_spawn_dll_handler_broadcasts_error() -> Result<(), Box<dyn std:
     registry.insert(sample_agent_info(0xBEEF_0011, test_key(0x75), test_iv(0x85))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     dispatcher
         .dispatch(
@@ -461,13 +449,7 @@ async fn builtin_exit_handler_marks_agent_dead_and_broadcasts_events()
     registry.insert(sample_agent_info(0xAABB_CCDD, test_key(0x41), test_iv(0x24))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events,
-        database,
-        sockets.clone(),
-    );
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry.clone(), events, database);
 
     dispatcher
         .dispatch(0xAABB_CCDD, u32::from(DemonCommand::CommandExit), 40, &1_u32.to_le_bytes())
@@ -504,9 +486,7 @@ async fn builtin_exit_handler_process_exit_broadcasts_process_message()
     registry.insert(sample_agent_info(0xBBCC_DD01, test_key(0x51), test_iv(0x34))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry.clone(), events, database);
 
     dispatcher
         .dispatch(0xBBCC_DD01, u32::from(DemonCommand::CommandExit), 42, &2_u32.to_le_bytes())
@@ -545,9 +525,7 @@ async fn builtin_exit_handler_unknown_method_broadcasts_generic_message()
     registry.insert(sample_agent_info(0xBBCC_DD02, test_key(0x52), test_iv(0x35))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry.clone(), events, database);
 
     dispatcher
         .dispatch(0xBBCC_DD02, u32::from(DemonCommand::CommandExit), 43, &0x99_u32.to_le_bytes())
@@ -581,13 +559,7 @@ async fn builtin_kill_date_handler_marks_agent_dead_and_broadcasts_response()
     registry.insert(sample_agent_info(0x1020_3040, test_key(0x42), test_iv(0x25))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events,
-        database,
-        sockets.clone(),
-    );
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry.clone(), events, database);
 
     dispatcher.dispatch(0x1020_3040, u32::from(DemonCommand::CommandKillDate), 41, &[]).await?;
 
@@ -613,8 +585,7 @@ async fn builtin_demon_info_handler_formats_memory_and_process_messages()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonInfoClass::MemAlloc));
@@ -671,8 +642,7 @@ async fn builtin_command_error_handler_broadcasts_win32_and_token_messages()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonCallbackError::Win32));
@@ -712,8 +682,7 @@ async fn command_error_handler_win32_unknown_code_and_token_non_0x1_status()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     // Case 1: Win32 with an unknown error code (no name lookup hit)
     let mut payload = Vec::new();
@@ -758,8 +727,7 @@ async fn command_error_handler_coffee_and_unknown_class_broadcast_nothing()
     registry.insert(sample_agent_info(0xCAFE_BABE, test_key(0x77), test_iv(0x88))).await?;
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     // Case 3: Coffee — should return Ok(None) with no broadcast
     let mut payload = Vec::new();

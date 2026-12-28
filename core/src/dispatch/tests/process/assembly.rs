@@ -12,16 +12,11 @@ async fn builtin_sleep_and_ppid_handlers_update_state_and_broadcast()
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::new(16);
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let agent = sample_agent_info(0xCAFEBABE, test_key(0x66), test_iv(0x77));
     registry.insert(agent).await?;
 
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events.clone(),
-        database,
-        sockets,
-    );
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), database);
     let mut receiver = events.subscribe();
 
     let mut sleep_payload = Vec::new();
@@ -76,16 +71,11 @@ async fn inline_execute_bof_output_broadcasts_agent_response()
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::new(16);
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let agent = sample_agent_info(0xB0B1B2B3, test_key(0x11), test_iv(0x22));
     registry.insert(agent).await?;
 
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events.clone(),
-        database,
-        sockets,
-    );
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), database);
     let mut receiver = events.subscribe();
 
     // BOF_CALLBACK_OUTPUT (0x00): standard output from the BOF
@@ -199,14 +189,9 @@ async fn sleep_callback_returns_agent_not_found_for_unregistered_agent()
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::new(16);
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
 
-    let dispatcher = CommandDispatcher::with_builtin_handlers(
-        registry.clone(),
-        events.clone(),
-        database,
-        sockets,
-    );
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers(registry.clone(), events.clone(), database);
     let mut receiver = events.subscribe();
 
     // Build a valid CommandSleep payload: delay=60, jitter=15

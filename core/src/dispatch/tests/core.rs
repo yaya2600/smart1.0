@@ -2,7 +2,7 @@
 
 use super::common::*;
 use crate::dispatch::{CommandDispatchError, CommandDispatcher, DownloadTracker};
-use crate::{AgentRegistry, Database, EventBus, Job, SocketRelayManager};
+use crate::{AgentRegistry, Database, EventBus, Job};
 use red_cell_common::demon::{DemonCommand, DemonMessage};
 
 #[tokio::test]
@@ -102,9 +102,7 @@ async fn builtin_get_job_handler_serializes_and_drains_jobs()
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry.clone(), events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry.clone(), events, database);
     let key = test_key(0x55);
     let iv = test_iv(0x22);
     let agent_id = 0x5566_7788;
@@ -145,18 +143,11 @@ async fn with_builtin_handlers_and_downloads_registers_all_builtin_commands()
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
 
     let custom_cap: usize = 2048;
     let tracker = DownloadTracker::new(custom_cap);
-    let dispatcher = CommandDispatcher::with_builtin_handlers_and_downloads(
-        registry,
-        events,
-        database,
-        sockets,
-        tracker,
-        crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
-    );
+    let dispatcher =
+        CommandDispatcher::with_builtin_handlers_and_downloads(registry, events, database, tracker);
 
     let expected_commands = [
         DemonCommand::CommandGetJob,
@@ -210,16 +201,13 @@ async fn with_builtin_handlers_and_downloads_dispatches_known_builtin_command()
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
 
     let tracker = DownloadTracker::new(4096);
     let dispatcher = CommandDispatcher::with_builtin_handlers_and_downloads(
         registry.clone(),
         events,
         database,
-        sockets,
         tracker,
-        crate::dispatch::DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
     );
 
     assert!(dispatcher.handles_command(u32::from(DemonCommand::CommandGetJob)));

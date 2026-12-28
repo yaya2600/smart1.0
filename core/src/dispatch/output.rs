@@ -4,7 +4,7 @@ use red_cell_common::demon::{DemonCallbackError, DemonCommand, DemonConfigKey, D
 
 use crate::agent_events::agent_mark_event;
 use crate::events::broadcast_teamserver_warning;
-use crate::{AgentRegistry, Database, EventBus, SocketRelayManager, TeamserverError};
+use crate::{AgentRegistry, Database, EventBus, TeamserverError};
 
 use super::checkin::decode_working_hours;
 use super::process::format_memory_protect;
@@ -140,7 +140,6 @@ pub(super) async fn handle_command_error_callback(
 
 pub(super) async fn handle_exit_callback(
     registry: &AgentRegistry,
-    sockets: &SocketRelayManager,
     events: &EventBus,
     agent_id: u32,
     request_id: u32,
@@ -156,7 +155,6 @@ pub(super) async fn handle_exit_callback(
 
     mark_agent_dead_and_broadcast(
         registry,
-        sockets,
         events,
         agent_id,
         u32::from(DemonCommand::CommandExit),
@@ -168,7 +166,6 @@ pub(super) async fn handle_exit_callback(
 
 pub(super) async fn handle_kill_date_callback(
     registry: &AgentRegistry,
-    sockets: &SocketRelayManager,
     events: &EventBus,
     agent_id: u32,
     request_id: u32,
@@ -176,7 +173,6 @@ pub(super) async fn handle_kill_date_callback(
 ) -> Result<Option<Vec<u8>>, CommandDispatchError> {
     mark_agent_dead_and_broadcast(
         registry,
-        sockets,
         events,
         agent_id,
         u32::from(DemonCommand::CommandKillDate),
@@ -188,7 +184,6 @@ pub(super) async fn handle_kill_date_callback(
 
 pub(super) async fn mark_agent_dead_and_broadcast(
     registry: &AgentRegistry,
-    sockets: &SocketRelayManager,
     events: &EventBus,
     agent_id: u32,
     command_id: u32,
@@ -196,7 +191,6 @@ pub(super) async fn mark_agent_dead_and_broadcast(
     message: &str,
 ) -> Result<Option<Vec<u8>>, CommandDispatchError> {
     registry.mark_dead(agent_id, message).await?;
-    sockets.remove_agent(agent_id).await;
     if let Some(agent) = registry.get(agent_id).await {
         events.broadcast(agent_mark_event(&agent));
     }

@@ -107,11 +107,10 @@ fn exit_payload(exit_method: u32) -> Vec<u8> {
 
 #[tokio::test]
 async fn exit_callback_thread_exit_marks_agent_dead() {
-    let (registry, events, sockets) = setup_with_sockets().await;
+    let (registry, events) = setup().await;
     let payload = exit_payload(1);
 
-    let result =
-        handle_exit_callback(&registry, &sockets, &events, AGENT_ID, REQUEST_ID, &payload).await;
+    let result = handle_exit_callback(&registry, &events, AGENT_ID, REQUEST_ID, &payload).await;
     assert!(result.is_ok());
     assert_eq!(result.expect("unwrap"), None);
 
@@ -126,10 +125,10 @@ async fn exit_callback_thread_exit_marks_agent_dead() {
 
 #[tokio::test]
 async fn exit_callback_process_exit_marks_agent_dead() {
-    let (registry, events, sockets) = setup_with_sockets().await;
+    let (registry, events) = setup().await;
     let payload = exit_payload(2);
 
-    handle_exit_callback(&registry, &sockets, &events, AGENT_ID, REQUEST_ID, &payload)
+    handle_exit_callback(&registry, &events, AGENT_ID, REQUEST_ID, &payload)
         .await
         .expect("handler must succeed");
 
@@ -144,10 +143,10 @@ async fn exit_callback_process_exit_marks_agent_dead() {
 
 #[tokio::test]
 async fn exit_callback_unknown_method_marks_agent_dead_generic() {
-    let (registry, events, sockets) = setup_with_sockets().await;
+    let (registry, events) = setup().await;
     let payload = exit_payload(99);
 
-    handle_exit_callback(&registry, &sockets, &events, AGENT_ID, REQUEST_ID, &payload)
+    handle_exit_callback(&registry, &events, AGENT_ID, REQUEST_ID, &payload)
         .await
         .expect("handler must succeed");
 
@@ -158,11 +157,11 @@ async fn exit_callback_unknown_method_marks_agent_dead_generic() {
 
 #[tokio::test]
 async fn exit_callback_broadcasts_mark_and_response() {
-    let (registry, events, sockets) = setup_with_sockets().await;
+    let (registry, events) = setup().await;
     let mut rx = events.subscribe();
     let payload = exit_payload(1);
 
-    handle_exit_callback(&registry, &sockets, &events, AGENT_ID, REQUEST_ID, &payload)
+    handle_exit_callback(&registry, &events, AGENT_ID, REQUEST_ID, &payload)
         .await
         .expect("handler must succeed");
 
@@ -184,11 +183,10 @@ async fn exit_callback_broadcasts_mark_and_response() {
 
 #[tokio::test]
 async fn exit_callback_empty_payload_returns_error() {
-    let (registry, events, sockets) = setup_with_sockets().await;
+    let (registry, events) = setup().await;
     let payload = Vec::new();
 
-    let result =
-        handle_exit_callback(&registry, &sockets, &events, AGENT_ID, REQUEST_ID, &payload).await;
+    let result = handle_exit_callback(&registry, &events, AGENT_ID, REQUEST_ID, &payload).await;
     let err = result.expect_err("empty payload must fail");
     assert!(
         matches!(err, CommandDispatchError::InvalidCallbackPayload { .. }),
@@ -198,10 +196,10 @@ async fn exit_callback_empty_payload_returns_error() {
 
 #[tokio::test]
 async fn kill_date_callback_marks_agent_dead() {
-    let (registry, events, sockets) = setup_with_sockets().await;
+    let (registry, events) = setup().await;
     let payload = Vec::new(); // kill date callback ignores payload
 
-    handle_kill_date_callback(&registry, &sockets, &events, AGENT_ID, REQUEST_ID, &payload)
+    handle_kill_date_callback(&registry, &events, AGENT_ID, REQUEST_ID, &payload)
         .await
         .expect("handler must succeed");
 
@@ -216,11 +214,11 @@ async fn kill_date_callback_marks_agent_dead() {
 
 #[tokio::test]
 async fn kill_date_callback_broadcasts_mark_and_response() {
-    let (registry, events, sockets) = setup_with_sockets().await;
+    let (registry, events) = setup().await;
     let mut rx = events.subscribe();
     let payload = Vec::new();
 
-    handle_kill_date_callback(&registry, &sockets, &events, AGENT_ID, REQUEST_ID, &payload)
+    handle_kill_date_callback(&registry, &events, AGENT_ID, REQUEST_ID, &payload)
         .await
         .expect("handler must succeed");
 
@@ -245,14 +243,12 @@ async fn exit_callback_nonexistent_agent_returns_error() {
     let db = Database::connect_in_memory().await.expect("in-memory db must succeed");
     let registry = AgentRegistry::new(db);
     let events = EventBus::new(8);
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let mut rx = events.subscribe();
     let nonexistent_id = 0xDEAD_FFFF;
     let payload = exit_payload(1);
 
     let result =
-        handle_exit_callback(&registry, &sockets, &events, nonexistent_id, REQUEST_ID, &payload)
-            .await;
+        handle_exit_callback(&registry, &events, nonexistent_id, REQUEST_ID, &payload).await;
     let err = result.expect_err("nonexistent agent must fail");
     assert!(
         matches!(err, CommandDispatchError::Registry(TeamserverError::AgentNotFound { .. })),
@@ -260,7 +256,6 @@ async fn exit_callback_nonexistent_agent_returns_error() {
     );
 
     // Drop all senders so the receiver closes, then verify no events were queued.
-    drop(sockets);
     drop(events);
     assert!(rx.recv().await.is_none(), "no events should be broadcast for a nonexistent agent");
 }
@@ -270,20 +265,12 @@ async fn kill_date_callback_nonexistent_agent_returns_error() {
     let db = Database::connect_in_memory().await.expect("in-memory db must succeed");
     let registry = AgentRegistry::new(db);
     let events = EventBus::new(8);
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let mut rx = events.subscribe();
     let nonexistent_id = 0xDEAD_FFFF;
     let payload = Vec::new();
 
-    let result = handle_kill_date_callback(
-        &registry,
-        &sockets,
-        &events,
-        nonexistent_id,
-        REQUEST_ID,
-        &payload,
-    )
-    .await;
+    let result =
+        handle_kill_date_callback(&registry, &events, nonexistent_id, REQUEST_ID, &payload).await;
     let err = result.expect_err("nonexistent agent must fail");
     assert!(
         matches!(err, CommandDispatchError::Registry(TeamserverError::AgentNotFound { .. })),
@@ -291,7 +278,6 @@ async fn kill_date_callback_nonexistent_agent_returns_error() {
     );
 
     // Drop all senders so the receiver closes, then verify no events were queued.
-    drop(sockets);
     drop(events);
     assert!(rx.recv().await.is_none(), "no events should be broadcast for a nonexistent agent");
 }

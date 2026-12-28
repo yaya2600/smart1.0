@@ -8,7 +8,6 @@ use smartlink_core::agents::{AgentRegistry, DEFAULT_MAX_REGISTERED_AGENTS};
 use smartlink_core::database::Database;
 use smartlink_core::events::EventBus;
 use smartlink_core::payload_builder::{PayloadBuildError, PayloadBuilderService};
-use smartlink_core::sockets::SocketRelayManager;
 use smartlink_edge::listeners::ListenerManager;
 use tracing::warn;
 
@@ -40,13 +39,11 @@ pub(super) fn build_listeners(
     database: &Database,
     agents: &AgentRegistry,
     bus: &EventBus,
-    sockets: &SocketRelayManager,
 ) -> ListenerManager {
     let base_listeners = ListenerManager::with_max_download_bytes(
         database.clone(),
         agents.clone(),
         bus.clone(),
-        sockets.clone(),
         profile.teamserver.max_download_bytes.unwrap_or(DEFAULT_MAX_DOWNLOAD_BYTES),
     );
 
@@ -58,10 +55,6 @@ pub(super) fn build_listeners(
     if let Some(limit) = profile.teamserver.max_aggregate_download_bytes {
         listeners = listeners.with_max_aggregate_download_bytes(limit);
     }
-    if let Some(depth) = profile.teamserver.max_pivot_chain_depth {
-        listeners = listeners.with_max_pivot_chain_depth(depth);
-    }
-
     listeners
 }
 

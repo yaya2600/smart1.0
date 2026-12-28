@@ -14,17 +14,6 @@ use serde_json::Value;
 /// unrelated to what the data model should accept.
 pub const MAX_AGENT_NOTE_LEN: usize = 4 * 1024;
 
-/// Agent pivot metadata.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentPivotsInfo {
-    /// Parent agent id, if present.
-    #[serde(rename = "Parent", default, skip_serializing_if = "Option::is_none")]
-    pub parent: Option<String>,
-    /// Child pivot links.
-    #[serde(rename = "Links", default)]
-    pub links: Vec<String>,
-}
-
 /// New agent/session payload.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentInfo {
@@ -58,10 +47,6 @@ pub struct AgentInfo {
     pub os_build: String,
     #[serde(rename = "OSVersion")]
     pub os_version: String,
-    #[serde(rename = "Pivots")]
-    pub pivots: AgentPivotsInfo,
-    #[serde(rename = "PortFwds", default)]
-    pub port_fwds: Vec<String>,
     #[serde(rename = "ProcessArch")]
     pub process_arch: String,
     #[serde(rename = "ProcessName")]
@@ -84,18 +69,10 @@ pub struct AgentInfo {
     pub kill_date: Value,
     #[serde(rename = "WorkingHours")]
     pub working_hours: Value,
-    #[serde(rename = "SocksCli", default)]
-    pub socks_cli: Vec<String>,
-    #[serde(rename = "SocksCliMtx", default, skip_serializing_if = "Option::is_none")]
-    pub socks_cli_mtx: Option<Value>,
-    #[serde(rename = "SocksSvr", default)]
-    pub socks_svr: Vec<String>,
     #[serde(rename = "TaskedOnce")]
     pub tasked_once: bool,
     #[serde(rename = "Username")]
     pub username: String,
-    #[serde(rename = "PivotParent")]
-    pub pivot_parent: String,
 }
 
 /// Agent task request payload.
@@ -201,7 +178,6 @@ mod tests {
             "OSArch": "",
             "OSBuild": "",
             "OSVersion": "",
-            "Pivots": {},
             "ProcessArch": "",
             "ProcessName": "",
             "ProcessPID": "",
@@ -214,16 +190,11 @@ mod tests {
             "WorkingHours": null,
             "TaskedOnce": false,
             "Username": "",
-            "PivotParent": ""
-            // PortFwds、Note、SocksCli、SocksCliMtx、SocksSvr 故意缺失，走 serde 默认值。
+            // Note 故意缺失，走 serde 默认值。
         });
 
         let info: AgentInfo = serde_json::from_value(value).expect("反序列化");
-        assert_eq!(info.port_fwds, Vec::<String>::new());
         assert_eq!(info.note, "");
-        assert_eq!(info.socks_cli, Vec::<String>::new());
-        assert_eq!(info.socks_cli_mtx, None);
-        assert_eq!(info.socks_svr, Vec::<String>::new());
         assert_eq!(info.sleep_delay, Value::Null);
         assert_eq!(info.kill_date, Value::Null);
     }

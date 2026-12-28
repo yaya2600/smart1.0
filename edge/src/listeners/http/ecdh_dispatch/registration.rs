@@ -13,7 +13,6 @@ use smartlink_core::Database;
 use smartlink_core::agent_events::agent_new_event;
 use smartlink_core::database::TeamserverError;
 use smartlink_core::events::EventBus;
-use smartlink_core::sockets::AgentSocketSnapshot;
 
 use smartlink_core::agent_metadata::parse_ecdh_agent_metadata;
 
@@ -119,14 +118,7 @@ pub(crate) async fn process_ecdh_registration(
     }
 
     // Emit events.
-    let pivots = registry.pivots(agent_id).await;
-    events.broadcast(agent_new_event(
-        listener_name,
-        0, // no plaintext magic for new protocol
-        &agent,
-        &pivots,
-        AgentSocketSnapshot::default(),
-    ));
+    events.broadcast(agent_new_event(listener_name, 0, &agent));
 
     Ok(EcdhResponse { payload: response, agent_id })
 }

@@ -9,7 +9,6 @@ async fn builtin_command_output_handler_captures_credentials_and_broadcasts_loot
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xABCD_EE01, test_key(0x11), test_iv(0x22))).await?;
     registry
         .enqueue_job(
@@ -25,8 +24,7 @@ async fn builtin_command_output_handler_captures_credentials_and_broadcasts_loot
             },
         )
         .await?;
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database.clone(), sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database.clone());
 
     let mut payload = Vec::new();
     add_bytes(&mut payload, b"Username : alice\nPassword : Sup3rSecret!\nDomain   : LAB");
@@ -211,7 +209,6 @@ async fn builtin_beacon_output_and_error_callbacks_persist_response_history()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xABCD_EE02, test_key(0x11), test_iv(0x22))).await?;
     registry
         .enqueue_job(
@@ -227,8 +224,7 @@ async fn builtin_beacon_output_and_error_callbacks_persist_response_history()
             },
         )
         .await?;
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database.clone(), sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database.clone());
 
     let mut output = Vec::new();
     add_u32(&mut output, u32::from(DemonCallback::Output));
@@ -277,10 +273,8 @@ async fn builtin_screenshot_handler_persists_loot_and_broadcasts_misc_fields()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xABCD_EF01, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher =
-        CommandDispatcher::with_builtin_handlers(registry, events, database.clone(), sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database.clone());
 
     let png = vec![0x89, b'P', b'N', b'G'];
     let payload = [1_u32.to_le_bytes().to_vec(), {

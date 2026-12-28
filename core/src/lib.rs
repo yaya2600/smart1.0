@@ -30,7 +30,6 @@ pub mod screen_udp;
 pub mod screen_udp_kcp_dispatch;
 mod screen_udp_kcp_lane;
 pub use smartlink_shutdown as shutdown;
-pub mod sockets;
 pub mod upload_session;
 
 pub use agent_liveness::{AgentLivenessMonitor, spawn_agent_liveness_monitor};
@@ -39,7 +38,7 @@ pub use agent_tasks::{
     AgentCommandError, build_jobs, build_memfile_chunk_job, build_upload_final_job,
     build_upload_jobs, execute_agent_task, handle_agent_remove, parse_agent_id,
 };
-pub use agents::{AgentRegistry, DEFAULT_MAX_REGISTERED_AGENTS, Job, PivotInfo, QueuedJob};
+pub use agents::{AgentRegistry, DEFAULT_MAX_REGISTERED_AGENTS, Job, QueuedJob};
 pub use ai::run::AiRuntime;
 pub use clock::{next_task_id, now_rfc3339};
 pub use database::backup::{DEFAULT_BACKUP_INTERVAL_SECS, DatabaseBackupScheduler};
@@ -64,7 +63,6 @@ pub use screen_udp::{
     screen_udp_endpoint, set_screen_udp_advertised_port,
 };
 pub use shutdown::{ActiveCallbackGuard, ShutdownController};
-pub use sockets::SocketRelayManager;
 pub use upload_session::{
     MAX_ACTIVE_UPLOAD_SESSIONS, MAX_UPLOAD_BYTES, MAX_UPLOAD_TEMP_BYTES,
     UPLOAD_QUEUE_LOW_WATERMARK, UploadPumpContext, UploadSessionError, UploadSessionSnapshot,

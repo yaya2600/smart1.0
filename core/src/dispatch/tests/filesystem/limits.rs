@@ -9,13 +9,11 @@ async fn builtin_beacon_file_callbacks_surface_over_limit_as_error_event()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xABCD_EF41, test_key(0x11), test_iv(0x22))).await?;
     let dispatcher = CommandDispatcher::with_builtin_handlers_and_max_download_bytes(
         registry,
         events,
         database.clone(),
-        sockets,
         4,
     );
 
@@ -83,16 +81,13 @@ async fn builtin_filesystem_download_handler_surfaces_concurrent_limit_as_error_
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xABCD_EF70, test_key(0x11), test_iv(0x22))).await?;
     let tracker = DownloadTracker::new(1024 * 1024).with_max_concurrent_per_agent(1);
     let dispatcher = CommandDispatcher::with_builtin_handlers_and_downloads(
         registry,
         events,
         database.clone(),
-        sockets,
         tracker,
-        DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
     );
 
     let file_id_1 = 0xB1_u32;
@@ -151,16 +146,13 @@ async fn builtin_beacon_file_callbacks_surface_concurrent_limit_as_error_event()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xABCD_EF71, test_key(0x11), test_iv(0x22))).await?;
     let tracker = DownloadTracker::new(1024 * 1024).with_max_concurrent_per_agent(1);
     let dispatcher = CommandDispatcher::with_builtin_handlers_and_downloads(
         registry,
         events,
         database.clone(),
-        sockets,
         tracker,
-        DEFAULT_MAX_PIVOT_CHAIN_DEPTH,
     );
 
     let file_id_1 = 0xC1_u32;
@@ -221,13 +213,11 @@ async fn with_builtin_handlers_and_max_download_bytes_happy_path()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xABCD_EF60, test_key(0x11), test_iv(0x22))).await?;
     let dispatcher = CommandDispatcher::with_builtin_handlers_and_max_download_bytes(
         registry,
         events,
         database.clone(),
-        sockets,
         512,
     );
 
@@ -290,13 +280,11 @@ async fn with_builtin_handlers_and_max_download_bytes_ceiling_exceeded()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xABCD_EF61, test_key(0x11), test_iv(0x22))).await?;
     let dispatcher = CommandDispatcher::with_builtin_handlers_and_max_download_bytes(
         registry,
         events,
         database.clone(),
-        sockets,
         8,
     );
 
@@ -356,13 +344,11 @@ async fn with_builtin_handlers_and_max_download_bytes_zero_ceiling()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xABCD_EF62, test_key(0x11), test_iv(0x22))).await?;
     let dispatcher = CommandDispatcher::with_builtin_handlers_and_max_download_bytes(
         registry,
         events,
         database.clone(),
-        sockets,
         0,
     );
 

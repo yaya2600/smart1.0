@@ -30,7 +30,6 @@ use smartlink_core::logging::LoggingGuard;
 use smartlink_core::payload_builder::PayloadBuilderService;
 use smartlink_core::remote::{RemoteProtocol, RemoteSessionInfo, TERMINAL_SESSION_RETENTION_MS};
 use smartlink_core::shutdown::ShutdownController;
-use smartlink_core::sockets::SocketRelayManager;
 use smartlink_core::upload_session::UploadSessionStore;
 use smartlink_edge::listeners::ListenerManager;
 use tracing::warn;
@@ -48,8 +47,6 @@ pub struct Core {
     pub bus: EventBus,
     /// 内存中的 agent 注册表，负责 job 队列与生命周期。
     pub agents: AgentRegistry,
-    /// Socket 中继（pivot / relay 链路）。
-    pub sockets: SocketRelayManager,
     /// HTTP(S) listener 管理器，Demon 协议的入口。
     pub listeners: ListenerManager,
     /// 全局唯一屏幕帧槽（`FrameSink::global()`）。
@@ -290,9 +287,7 @@ impl Core {
         .expect("空库加载 agent 注册表必须成功");
 
         let bus = EventBus::default();
-        let sockets = SocketRelayManager::new(agents.clone(), bus.clone());
-        let listeners =
-            ListenerManager::new(db.clone(), agents.clone(), bus.clone(), sockets.clone());
+        let listeners = ListenerManager::new(db.clone(), agents.clone(), bus.clone());
         let shutdown = listeners.shutdown_controller();
 
         // 两个远程仓储都只克隆连接池句柄；密钥在第一次读写凭据时才惰性解析。
@@ -304,7 +299,6 @@ impl Core {
             db,
             bus,
             agents,
-            sockets,
             listeners,
             screen: FrameSink::global(),
             ai: AiRuntime::disabled(),

@@ -46,7 +46,6 @@ use red_cell_common::crypto::ecdh::ListenerKeypair;
 use smartlink_core::AgentRegistry;
 use smartlink_core::Database;
 use smartlink_core::ShutdownController;
-use smartlink_core::SocketRelayManager;
 use smartlink_core::dispatch::CommandDispatcher;
 use smartlink_core::dispatch::DownloadTracker;
 use smartlink_core::events::EventBus;
@@ -90,10 +89,8 @@ impl HttpListenerState {
         registry: AgentRegistry,
         events: EventBus,
         database: Database,
-        sockets: SocketRelayManager,
         downloads: DownloadTracker,
         shutdown: ShutdownController,
-        max_pivot_chain_depth: usize,
         listener_keypair: Option<ListenerKeypair>,
     ) -> Result<Self, ListenerManagerError> {
         let method = parse_method(config)?;
@@ -125,9 +122,7 @@ impl HttpListenerState {
                 registry.clone(),
                 events.clone(),
                 database.clone(),
-                sockets,
                 downloads,
-                max_pivot_chain_depth,
             ),
             events,
             method,
@@ -184,10 +179,8 @@ pub(super) async fn spawn_http_listener_runtime(
     registry: AgentRegistry,
     events: EventBus,
     database: Database,
-    sockets: SocketRelayManager,
     downloads: DownloadTracker,
     shutdown: ShutdownController,
-    max_pivot_chain_depth: usize,
     tls_configs: Arc<RwLock<HashMap<String, RustlsConfig>>>,
     watcher_handles: Arc<RwLock<HashMap<String, JoinHandle<()>>>>,
 ) -> Result<HttpListenerRuntime, ListenerManagerError> {
@@ -212,10 +205,8 @@ pub(super) async fn spawn_http_listener_runtime(
         registry,
         events,
         database,
-        sockets,
         downloads,
         shutdown,
-        max_pivot_chain_depth,
         listener_keypair,
     )?);
     let address = red_cell_common::net::format_host_port(&config.host_bind, config.port_bind);

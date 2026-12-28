@@ -1,24 +1,20 @@
 use red_cell_common::demon::DemonCommand;
 
 use super::{
-    AgentRegistry, CommandDispatcher, DownloadTracker, EventBus, SocketRelayManager, assembly,
-    clipboard, filesystem, harvest, kerberos, screen_input, screen_stream, screenshot, transfer,
+    AgentRegistry, CommandDispatcher, DownloadTracker, EventBus, assembly, clipboard, filesystem,
+    harvest, kerberos, screen_input, screen_stream, screenshot, transfer,
 };
 use crate::Database;
 
 impl CommandDispatcher {
     /// Register handlers for I/O commands: Fs, Screenshot, Harvest, Transfer, Kerberos,
     /// MemFile, PackageDropped.
-    #[allow(clippy::too_many_arguments)]
     pub fn register_io_handlers(
         &mut self,
         registry: AgentRegistry,
         events: EventBus,
         database: Database,
         downloads: DownloadTracker,
-        _sockets: SocketRelayManager,
-        _pivot_dispatch_depth: usize,
-        _max_pivot_chain_depth: usize,
     ) {
         let fs_registry = registry.clone();
         let fs_events = events.clone();

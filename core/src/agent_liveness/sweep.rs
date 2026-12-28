@@ -8,13 +8,11 @@ use crate::agent_events::agent_mark_event;
 use crate::agents::AgentRegistry;
 use crate::database::TeamserverError;
 use crate::events::EventBus;
-use crate::sockets::SocketRelayManager;
 
 use super::config::{AgentLivenessConfig, StaleAgent};
 
 pub(super) async fn sweep_dead_agents_at(
     registry: &AgentRegistry,
-    sockets: &SocketRelayManager,
     events: &EventBus,
     config: AgentLivenessConfig,
     now: OffsetDateTime,
@@ -26,10 +24,6 @@ pub(super) async fn sweep_dead_agents_at(
         if mark_stale_agent_if_unchanged(registry, events, &stale_agent).await? {
             dead_agent_ids.push(stale_agent.agent_id);
         }
-    }
-
-    if !dead_agent_ids.is_empty() {
-        sockets.prune_stale_agents().await;
     }
 
     dead_agent_ids.sort_unstable();

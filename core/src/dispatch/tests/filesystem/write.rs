@@ -8,9 +8,8 @@ async fn builtin_filesystem_upload_broadcasts_info() -> Result<(), Box<dyn std::
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xF500_0001, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonFilesystemCommand::Upload));
@@ -37,9 +36,8 @@ async fn builtin_filesystem_cd_broadcasts_changed_directory()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xF500_0002, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonFilesystemCommand::Cd));
@@ -64,9 +62,8 @@ async fn builtin_filesystem_remove_file_broadcasts_info() -> Result<(), Box<dyn 
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xF500_0003, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     // Remove a file (is_dir = false = 0)
     let mut payload = Vec::new();
@@ -93,9 +90,8 @@ async fn builtin_filesystem_remove_directory_broadcasts_info()
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xF500_0004, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     // Remove a directory (is_dir = true = 1)
     let mut payload = Vec::new();
@@ -121,9 +117,8 @@ async fn builtin_filesystem_mkdir_broadcasts_info() -> Result<(), Box<dyn std::e
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xF500_0005, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonFilesystemCommand::Mkdir));
@@ -148,9 +143,8 @@ async fn builtin_filesystem_copy_success_broadcasts_good() -> Result<(), Box<dyn
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xF500_0006, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonFilesystemCommand::Copy));
@@ -180,9 +174,8 @@ async fn builtin_filesystem_copy_failure_broadcasts_error() -> Result<(), Box<dy
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xF500_0007, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonFilesystemCommand::Copy));
@@ -210,9 +203,8 @@ async fn builtin_filesystem_move_success_broadcasts_good() -> Result<(), Box<dyn
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xF500_0008, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonFilesystemCommand::Move));
@@ -242,9 +234,8 @@ async fn builtin_filesystem_move_failure_broadcasts_error() -> Result<(), Box<dy
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
     let mut receiver = events.subscribe();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     registry.insert(sample_agent_info(0xF500_0009, test_key(0x11), test_iv(0x22))).await?;
-    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database, sockets);
+    let dispatcher = CommandDispatcher::with_builtin_handlers(registry, events, database);
 
     let mut payload = Vec::new();
     add_u32(&mut payload, u32::from(DemonFilesystemCommand::Move));

@@ -37,7 +37,6 @@ use smartlink_core::frame_sink::FrameSink;
 use smartlink_core::logging::LoggingInitError;
 use smartlink_core::payload_builder::PayloadBuildError;
 use smartlink_core::preflight::PreflightError;
-use smartlink_core::sockets::SocketRelayManager;
 use smartlink_core::upload_session::UploadSessionStore;
 use smartlink_edge::listeners::ListenerManagerError;
 use tracing::info;
@@ -170,9 +169,8 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
 
     let db_backup = database::start_backup_scheduler(&profile, &database);
 
-    // 第四步：socket 中继 → listener 管理器 → payload 构建服务。
-    let sockets = SocketRelayManager::new(agents.clone(), bus.clone());
-    let listeners = runtime::build_listeners(&profile, &database, &agents, &bus, &sockets);
+    // 第四步：listener 管理器 → payload 构建服务。
+    let listeners = runtime::build_listeners(&profile, &database, &agents, &bus);
 
     // Demon payload 工具链（MinGW + NASM）是可选依赖：没装工具链的机器
     // 仍可正常跑 listener 和会话，只是 payload 生成返回「工具链不可用」。
@@ -189,8 +187,7 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
     install_default_crypto_provider();
 
     // 第六步：心跳存活监控、AI 运行时、屏幕 UDP 中继。
-    let liveness =
-        spawn_agent_liveness_monitor(agents.clone(), sockets.clone(), bus.clone(), &profile);
+    let liveness = spawn_agent_liveness_monitor(agents.clone(), bus.clone(), &profile);
 
     // AI 供应商的 ApiKeyFile 允许写相对路径；这里把数据目录一并传下去，
     // 否则双击 exe（cwd = exe 目录）时相对路径会解析到错误位置。
@@ -252,7 +249,6 @@ pub(super) async fn boot(options: BootOptions) -> Result<Core, BootError> {
         db: database,
         bus,
         agents,
-        sockets,
         listeners,
         screen: FrameSink::global(),
         ai,

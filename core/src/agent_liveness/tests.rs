@@ -10,7 +10,6 @@ use super::sweep::{collect_stale_agents, mark_stale_agent_if_unchanged, sweep_de
 use crate::agents::AgentRegistry;
 use crate::database::{Database, TeamserverError};
 use crate::events::EventBus;
-use crate::sockets::SocketRelayManager;
 
 fn sample_agent(agent_id: u32) -> red_cell_common::AgentRecord {
     red_cell_common::AgentRecord {
@@ -86,9 +85,8 @@ async fn spawn_agent_liveness_monitor_starts_and_shuts_down_cleanly() -> Result<
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
 
-    let monitor = spawn_agent_liveness_monitor(registry, sockets, events, &profile);
+    let monitor = spawn_agent_liveness_monitor(registry, events, &profile);
     tokio::task::yield_now().await;
 
     assert!(!monitor.task.is_finished());
@@ -105,9 +103,8 @@ async fn spawn_agent_liveness_monitor_handles_aggressive_timing_profile()
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
 
-    let monitor = spawn_agent_liveness_monitor(registry, sockets, events, &profile);
+    let monitor = spawn_agent_liveness_monitor(registry, events, &profile);
     tokio::task::yield_now().await;
 
     assert_eq!(config.sweep_interval, Duration::from_secs(1));
@@ -124,13 +121,11 @@ async fn spawn_agent_liveness_monitor_marks_stale_agents_dead_and_emits_side_eff
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let agent = sample_agent(0xC0DE_CAFE);
     registry.insert(agent.clone()).await?;
     let mut receiver = events.subscribe();
 
-    let monitor =
-        spawn_agent_liveness_monitor(registry.clone(), sockets.clone(), events.clone(), &profile);
+    let monitor = spawn_agent_liveness_monitor(registry.clone(), events.clone(), &profile);
 
     let event = timeout(Duration::from_secs(1), receiver.recv()).await.map_err(|_| {
         TeamserverError::InvalidPersistedValue {
@@ -192,14 +187,12 @@ async fn sweep_marks_stale_agents_dead_broadcasts_and_cleans_relay_state()
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let agent = sample_agent(0xDEAD_BEEF);
     registry.insert(agent.clone()).await?;
     let mut receiver = events.subscribe();
 
     let dead = sweep_dead_agents_at(
         &registry,
-        &sockets,
         &events,
         config,
         time::macros::datetime!(2026-03-10 10:00:15 UTC),
@@ -256,14 +249,12 @@ async fn sweep_uses_timeout_override_instead_of_sleep_delay() -> Result<(), Team
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let mut agent = sample_agent(0xFEED_FACE);
     agent.sleep_delay = 90;
     registry.insert(agent.clone()).await?;
 
     let dead = sweep_dead_agents_at(
         &registry,
-        &sockets,
         &events,
         config,
         time::macros::datetime!(2026-03-10 10:00:30 UTC),
@@ -299,14 +290,12 @@ async fn sweep_skips_agents_with_malformed_last_call_in() -> Result<(), Teamserv
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
     let mut agent = sample_agent(0xABCD_1234);
     agent.last_call_in = "not-a-timestamp".to_owned();
     registry.insert(agent.clone()).await?;
 
     let dead = sweep_dead_agents_at(
         &registry,
-        &sockets,
         &events,
         config,
         time::macros::datetime!(2026-03-10 10:00:15 UTC),
@@ -396,7 +385,6 @@ async fn sweep_mixed_liveness_only_marks_stale_agents_dead() -> Result<(), Teams
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
 
     // Stale: last_call_in is 20 s before `now` — exceeds the 15 s timeout.
     let mut stale_high = sample_agent(0x0000_0200);
@@ -415,7 +403,7 @@ async fn sweep_mixed_liveness_only_marks_stale_agents_dead() -> Result<(), Teams
     registry.insert(fresh.clone()).await?;
 
     let now = time::macros::datetime!(2026-03-10 10:00:16 UTC);
-    let dead = sweep_dead_agents_at(&registry, &sockets, &events, config, now).await?;
+    let dead = sweep_dead_agents_at(&registry, &events, config, now).await?;
 
     // Only the two stale agents must be returned, in ascending sorted order.
     assert_eq!(dead, vec![stale_low.agent_id, stale_high.agent_id]);
@@ -589,7 +577,6 @@ async fn sweep_handles_non_utc_offset_timestamps_correctly() -> Result<(), Teams
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
 
     let mut agent = sample_agent(0x0FF5_E700);
     agent.last_call_in = "2026-03-10T15:30:00+05:30".to_owned();
@@ -598,7 +585,6 @@ async fn sweep_handles_non_utc_offset_timestamps_correctly() -> Result<(), Teams
     // Sweep at 10:00:14Z — 14 s elapsed, within the 15 s timeout → agent stays alive.
     let dead = sweep_dead_agents_at(
         &registry,
-        &sockets,
         &events,
         config,
         time::macros::datetime!(2026-03-10 10:00:14 UTC),
@@ -615,7 +601,6 @@ async fn sweep_handles_non_utc_offset_timestamps_correctly() -> Result<(), Teams
     // Sweep at 10:00:16Z — 16 s elapsed, exceeds the 15 s timeout → agent marked dead.
     let dead = sweep_dead_agents_at(
         &registry,
-        &sockets,
         &events,
         config,
         time::macros::datetime!(2026-03-10 10:00:16 UTC),
@@ -642,7 +627,6 @@ async fn sweep_handles_negative_utc_offset_timestamps_correctly() -> Result<(), 
     let database = Database::connect_in_memory().await?;
     let registry = AgentRegistry::new(database.clone());
     let events = EventBus::default();
-    let sockets = SocketRelayManager::new(registry.clone(), events.clone());
 
     let mut agent = sample_agent(0x0FF5_E701);
     agent.last_call_in = "2026-03-10T02:00:00-08:00".to_owned();
@@ -651,7 +635,6 @@ async fn sweep_handles_negative_utc_offset_timestamps_correctly() -> Result<(), 
     // 14 s elapsed → alive
     let dead = sweep_dead_agents_at(
         &registry,
-        &sockets,
         &events,
         config,
         time::macros::datetime!(2026-03-10 10:00:14 UTC),
@@ -662,7 +645,6 @@ async fn sweep_handles_negative_utc_offset_timestamps_correctly() -> Result<(), 
     // 16 s elapsed → dead
     let dead = sweep_dead_agents_at(
         &registry,
-        &sockets,
         &events,
         config,
         time::macros::datetime!(2026-03-10 10:00:16 UTC),
