@@ -236,8 +236,11 @@ impl Core {
                 "关机等待回调排空超时，仍有回调未完成"
             );
         }
-        // 通知 AI run 取消、中止上传泵与未结束后台任务，再关闭数据库连接池。
+        // 通知 AI run 取消、回收活跃 MCP 子进程、中止上传泵与未结束后台任务，再关闭数据库连接池。
         self.ai.shutdown();
+        if let Some(hub) = smartlink_core::ai::McpHub::current() {
+            hub.shutdown_all().await;
+        }
         self.uploads.shutdown();
         self.db.close().await;
     }

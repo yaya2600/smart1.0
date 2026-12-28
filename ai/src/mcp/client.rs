@@ -10,8 +10,10 @@
 //!    自己的工具，不 panic、不拖累其它服务器，也不影响 AI 主循环。
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::Duration;
 
+use futures_util::stream::{self, StreamExt};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -29,6 +31,12 @@ use super::transport::{Connection, MCP_ERROR_TIMEOUT, MCP_UNSUPPORTED_TRANSPORT}
 
 /// 进程内共享实例；单用户形态下全局一份即可。
 static GLOBAL_HUB: OnceLock<Arc<McpHub>> = OnceLock::new();
+
+/// 全量刷新时的最大并发连接数，避免多台服务器串行等待超时。
+const MAX_CONCURRENT_MCP_REFRESH: usize = 4;
+
+/// 停机回收单条 MCP 连接的等待上限，防止僵死子进程拖住主进程退出。
+const MCP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 服务器连接状态；序列化值必须与 `master/src/lib/mcpApi.ts` 保持一致。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -87,20 +95,17 @@ struct ServerSnapshot {
     last_error: Option<String>,
 }
 
-/// 一条活连接；刷新时整体替换，失败时整体丢弃。
-struct LiveServer {
-    /// 传输对象；同一服务器同一时刻只有这一条。
-    connection: Connection,
-}
+/// 单台服务器的活连接句柄：每台服务器一把独立异步锁，调用 A 时绝不阻塞 B。
+type LiveConnection = Arc<AsyncMutex<Connection>>;
 
 /// 所有已执行 configure 的入口都从这里拿共享实例。
 pub struct McpHub {
     /// 设置表读写入口；池克隆很便宜。
     settings: SettingsRepository,
-    /// 活连接；按服务器名索引。
-    live: AsyncMutex<HashMap<String, LiveServer>>,
-    /// 展示快照；读多写少，用同步锁让 `tools()` 可以同步返回。
-    snapshot: StdMutex<RwLock<HashMap<String, ServerSnapshot>>>,
+    /// 活连接表；仅在查表/增删时短时间持锁，绝不跨网络/子进程 I/O 持锁。
+    live: AsyncMutex<HashMap<String, LiveConnection>>,
+    /// 展示快照；读多写少，用单层 `RwLock` 让 `tools()` 同步无阻塞返回。
+    snapshot: RwLock<HashMap<String, ServerSnapshot>>,
 }
 
 impl McpHub {
@@ -110,7 +115,7 @@ impl McpHub {
         Self {
             settings: SettingsRepository::new(pool),
             live: AsyncMutex::new(HashMap::new()),
-            snapshot: StdMutex::new(RwLock::new(HashMap::new())),
+            snapshot: RwLock::new(HashMap::new()),
         }
     }
 
@@ -222,10 +227,42 @@ impl McpHub {
             .into_iter()
             .filter(|config| name.as_deref().is_none_or(|target| config.name == target))
             .collect();
-        for config in targets {
-            self.refresh_one(&config).await;
+        if targets.len() <= 1 {
+            for config in targets {
+                self.refresh_one(&config).await;
+            }
+        } else {
+            stream::iter(targets)
+                .for_each_concurrent(MAX_CONCURRENT_MCP_REFRESH, |config| async move {
+                    self.refresh_one(&config).await;
+                })
+                .await;
         }
         self.list_servers().await
+    }
+
+    /// 停机回收全部活跃 MCP 连接（杀掉 stdio 子进程并清空连接池）。
+    ///
+    /// 幂等且带单连接超时保护，确保主进程退出时既不遗留孤儿 stdio 子进程，
+    /// 也不被僵死子进程无限卡住。
+    pub async fn shutdown_all(&self) {
+        let connections: Vec<(String, LiveConnection)> = {
+            let mut live = self.live.lock().await;
+            live.drain().collect()
+        };
+        if connections.is_empty() {
+            return;
+        }
+        let total = connections.len();
+        stream::iter(connections)
+            .for_each_concurrent(MAX_CONCURRENT_MCP_REFRESH, |(name, conn)| async move {
+                let mut guard = conn.lock().await;
+                if tokio::time::timeout(MCP_SHUTDOWN_TIMEOUT, guard.shutdown()).await.is_err() {
+                    warn!(server = %name, "MCP 连接停机回收超时，跳过等待");
+                }
+            })
+            .await;
+        info!(count = total, "MCP 活跃连接已全部停机回收");
     }
 
     // ─── 工具 ──────────────────────────────────────────────────────────────
@@ -275,9 +312,11 @@ impl McpHub {
             let _ = self.refresh(Some(server.to_owned())).await;
         }
 
-        let mut live = self.live.lock().await;
-        let Some(entry) = live.get_mut(server) else {
-            drop(live);
+        let conn_arc = {
+            let live = self.live.lock().await;
+            live.get(server).cloned()
+        };
+        let Some(conn_arc) = conn_arc else {
             let detail = self.last_error_of(server).unwrap_or_else(|| "连接不存在".to_owned());
             return Err(ToolError::new(
                 "MCP_UNAVAILABLE",
@@ -285,9 +324,18 @@ impl McpHub {
             ));
         };
 
-        match entry.connection.call_tool(raw_tool, args).await {
+        // 只锁当前服务器的单连接，不阻塞其它 MCP 服务器调用与刷新。
+        let call_outcome = {
+            let mut connection = conn_arc.lock().await;
+            let outcome = connection.call_tool(raw_tool, args).await;
+            if outcome.is_err() {
+                connection.shutdown().await;
+            }
+            outcome
+        };
+
+        match call_outcome {
             Ok(value) => {
-                drop(live);
                 let is_error = value.get("isError").and_then(Value::as_bool).unwrap_or(false);
                 // 结构化回包保留 MCP 的 isError 语义，交给模型自行判断；
                 // 传输层失败才映射成 ToolError。
@@ -299,8 +347,11 @@ impl McpHub {
                 })))
             }
             Err(err) => {
-                // 一条连接出错就整体丢弃，避免下一次调用继续卡在坏管道上。
-                live.remove(server);
+                // 仅当表里仍是这条出错的连接时才移除，避免误删并发刚重连的新连接。
+                let mut live = self.live.lock().await;
+                if live.get(server).is_some_and(|current| Arc::ptr_eq(current, &conn_arc)) {
+                    live.remove(server);
+                }
                 drop(live);
                 warn!(server, error = %err, "MCP 工具调用失败，连接已丢弃");
                 self.set_snapshot(
@@ -413,8 +464,14 @@ impl McpHub {
                     ServerSnapshot { status: McpServerStatus::Connected, tools, last_error: None },
                     false,
                 );
-                let mut live = self.live.lock().await;
-                live.insert(config.name.clone(), LiveServer { connection });
+                let replaced = {
+                    let mut live = self.live.lock().await;
+                    live.insert(config.name.clone(), Arc::new(AsyncMutex::new(connection)))
+                };
+                if let Some(old_conn) = replaced {
+                    let mut guard = old_conn.lock().await;
+                    guard.shutdown().await;
+                }
                 info!(server = %config.name, tool_count = count, "MCP 服务器已连接");
             }
             Err(err) => {
@@ -434,25 +491,25 @@ impl McpHub {
 
     /// 丢弃一台服务器的活连接并回收子进程。
     async fn drop_live(&self, name: &str) {
-        let mut live = self.live.lock().await;
-        let Some(mut server) = live.remove(name) else {
-            return;
+        let removed = {
+            let mut live = self.live.lock().await;
+            live.remove(name)
         };
-        drop(live);
-        server.connection.shutdown().await;
+        if let Some(conn) = removed {
+            let mut guard = conn.lock().await;
+            guard.shutdown().await;
+        }
     }
 
     /// 整表克隆快照；克隆成本与服务器数量成正比，单用户规模可忽略。
     fn snapshot_map(&self) -> HashMap<String, ServerSnapshot> {
-        let guard = self.snapshot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let read = guard.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let read = self.snapshot.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         read.clone()
     }
 
     /// 写一台服务器的快照；`remove` 为真时删除条目。
     fn set_snapshot(&self, name: &str, snapshot: ServerSnapshot, remove: bool) {
-        let guard = self.snapshot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut write = guard.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut write = self.snapshot.write().unwrap_or_else(|poisoned| poisoned.into_inner());
         if remove {
             write.remove(name);
         } else {
@@ -461,13 +518,13 @@ impl McpHub {
     }
 
     fn status_of(&self, name: &str) -> Option<McpServerStatus> {
-        let snapshots = self.snapshot_map();
-        snapshots.get(name).map(|snapshot| snapshot.status)
+        let read = self.snapshot.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        read.get(name).map(|snapshot| snapshot.status)
     }
 
     fn last_error_of(&self, name: &str) -> Option<String> {
-        let snapshots = self.snapshot_map();
-        snapshots.get(name).and_then(|snapshot| snapshot.last_error.clone())
+        let read = self.snapshot.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        read.get(name).and_then(|snapshot| snapshot.last_error.clone())
     }
 
     /// 拼展示态；停用的服务器不展示历史错误，避免误导。
@@ -509,4 +566,185 @@ fn discover_tool(config: &McpServerConfig, tool: &Value) -> Option<DiscoveredToo
             input_schema,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::SocketAddr;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::Barrier;
+
+    /// 起一个只监听回环的极简 HTTP MCP mock 服务；`call_barrier` 非空时 `tools/call` 需双端同时到达才返回。
+    async fn serve_mock_mcp(call_barrier: Option<Arc<Barrier>>) -> String {
+        let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .expect("应能绑定回环端口");
+        let addr = listener.local_addr().expect("应能读取监听地址");
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let barrier = call_barrier.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0_u8; 2048];
+                    let mut header_end = None;
+                    let mut content_len = 0_usize;
+                    loop {
+                        let Ok(n) = socket.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            let head = String::from_utf8_lossy(&buf[..pos]);
+                            for line in head.lines() {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.eq_ignore_ascii_case("content-length")
+                                {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                            header_end = Some(pos + 4);
+                        }
+                        if let Some(end) = header_end
+                            && buf.len() >= end + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let Some(end) = header_end else {
+                        return;
+                    };
+                    let req: Value =
+                        serde_json::from_slice(&buf[end..end + content_len]).unwrap_or(Value::Null);
+                    let id = req.get("id").cloned().unwrap_or(json!(1));
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let body = match method {
+                        "initialize" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "protocolVersion": "2024-11-05", "capabilities": {} }
+                        })
+                        .to_string(),
+                        "notifications/initialized" => String::new(),
+                        "tools/list" => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "tools": [{
+                                    "name": "ping",
+                                    "description": "mock ping",
+                                    "inputSchema": { "type": "object" }
+                                }]
+                            }
+                        })
+                        .to_string(),
+                        "tools/call" => {
+                            if let Some(b) = barrier
+                                && tokio::time::timeout(Duration::from_secs(2), b.wait())
+                                    .await
+                                    .is_err()
+                            {
+                                let err_body = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": { "code": -32000, "message": "并发屏障超时" }
+                                })
+                                .to_string();
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err_body}",
+                                    err_body.len()
+                                );
+                                let _ = socket.write_all(resp.as_bytes()).await;
+                                let _ = socket.shutdown().await;
+                                return;
+                            }
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{ "type": "text", "text": "pong" }],
+                                    "isError": false
+                                }
+                            })
+                            .to_string()
+                        }
+                        _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }).to_string(),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        format!("http://{addr}/mcp")
+    }
+
+    async fn test_hub() -> McpHub {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("内存库应能打开");
+        sqlx::query(include_str!("../../../database/migrations/20261119000000_ts_settings.sql"))
+            .execute(&pool)
+            .await
+            .expect("ts_settings 应能建表");
+        McpHub::new(pool)
+    }
+
+    /// 跨两台 MCP 服务器的并发调用互不阻塞（双端屏障必须同时到达），且停机回收清空连接表。
+    #[tokio::test]
+    async fn parallel_calls_across_servers_do_not_block_and_shutdown_clears_live() {
+        let barrier = Arc::new(Barrier::new(2));
+        let url_a = serve_mock_mcp(Some(Arc::clone(&barrier))).await;
+        let url_b = serve_mock_mcp(Some(Arc::clone(&barrier))).await;
+        let hub = test_hub().await;
+
+        hub.add_server(&json!({
+            "name": "srv_a",
+            "transport": "http",
+            "url": url_a,
+            "enabled": true
+        }))
+        .await
+        .expect("添加 srv_a 应成功");
+        hub.add_server(&json!({
+            "name": "srv_b",
+            "transport": "http",
+            "url": url_b,
+            "enabled": true
+        }))
+        .await
+        .expect("添加 srv_b 应成功");
+
+        // 全量并行刷新后两台均在线。
+        let views = hub.refresh(None).await.expect("全量刷新应成功");
+        assert_eq!(views.len(), 2);
+        assert!(views.iter().all(|v| v.status == McpServerStatus::Connected));
+
+        // 若 call_tool 仍持全局 live 锁，则两个调用无法同时抵达屏障而超时失败。
+        let empty = json!({});
+        let (res_a, res_b) = tokio::join!(
+            hub.call_tool("mcp__srv_a__ping", &empty),
+            hub.call_tool("mcp__srv_b__ping", &empty),
+        );
+        assert!(res_a.is_ok(), "srv_a 调用应成功：{res_a:?}");
+        assert!(res_b.is_ok(), "srv_b 调用应成功：{res_b:?}");
+
+        // 停机回收应清空所有活跃连接。
+        assert_eq!(hub.live.lock().await.len(), 2);
+        hub.shutdown_all().await;
+        assert!(hub.live.lock().await.is_empty(), "shutdown_all 后活跃连接表必须清空");
+    }
 }
