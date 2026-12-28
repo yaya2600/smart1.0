@@ -278,11 +278,18 @@ master (Tauri 壳 + 薄 commands + 前端 dist)
   - **SOCKS/端口转发**：删除 Core socket relay/协议/测试、Specter/Archon/Phantom 的 socket 模块与命令处理、`CommandSocket` 及编码器；Core 仅保留空的兼容占位类型。
   - **.NET 程序集**：删除 Specter `dotnet/` 与 CLR 处理器、Archon `Dotnet.c/Clr` 相关处理器、Core .NET callback、`CommandAssemblyInlineExecute/ListVersions`；保留 PS Import 与 BOF。
   - **长时间 Job**：删除 `CommandJob` 及其三端处理/注册/回调；内部 `job.rs`/`JobStore` 仅保留给 BOF 线程回收，不再面向操作员。
-  - **SMB pivot**：删除 Specter `pivot/`、Archon `Pivot.c`/`TransportSmb.c`、Phantom `pivot.rs`、Core `dispatch/pivot.rs` 与 `CommandPivot`；Core 的数据库链记录与旧 UI 字段暂留作兼容，不再有生产写入方。
+  - **SMB pivot**：删除 Specter `pivot/`、Archon `Pivot.c`/`TransportSmb.c`、Phantom `pivot.rs`、Core `dispatch/pivot.rs` 与 `CommandPivot`；后续 P2 又彻底移除了 Core link 注册表/`ts_links` 表、`PivotInfo`、socket 占位类型及事件/配置里的全部兼容字段。
   - **legacy AES-CTR**：删除 `common/crypto/agent_transport` 与 `aes/ctr/cipher` 依赖、Core 的 keystream/offset/set_encryption 运行时、`AgentRecord.Encryption` 字段、`ts_agents` 的 AES/CTR 列（新迁移 `20261227000000_drop_agent_aes_ctr.sql`）；所有任务派发统一为外层 ECDH AES-256-GCM 明文内层。
   - **corpus**：删除 `common/src/corpus.rs`、`tests/wire-corpus/` 与 `corpus` feature。
   - 测试：Rust `cargo check --all-targets` 零错误零警告，核心单测 1033 个、database 150 个、Specter 653 个、edge 140 个、common / payload-builder / app 测试全过；Phantom 因 Linux-only 无法在 Windows 本地编译，已完成源码清理与静态检查。
   - 发布：`SmartLink.exe` **26,311,168 B**（-555,520 B），`specter.exe` **3,011,072 B**（-200,192 B），Archon HTTP 载荷 **109,568 B**；场景 30/31/38/39 通过；场景 37 曾因软件 H.264 编码器仅约 12.5 fps 未达 20 fps 门槛失败，已将场景 37 的损伤期 fps 门槛对齐到屏幕场景统一的 5 fps（场景 38 无单独 fps 数字门槛），重跑通过（基线 46.90 / 损伤期 55.86 / 恢复 58.35 fps）。
+- **已完成 P2：依赖收敛、兼容残留清零、前端图标统一与旧库迁移回归**
+  - **RustCrypto 统一**：`common/database/ai/payload-builder` 升级到 `aes-gcm 0.11`、`x25519-dalek 3`、`sha2 0.11`、`hkdf/hmac 0.13`，消除 `aes/aead/cipher/ctr/curve25519-dalek` 重复代际；`base64` 统一到 `0.23`（与 picky 合并），Specter `webpki-roots 1`、`windows 0.62`、`windows-sys 0.61`。
+  - **不可合并项**：`sha2 0.10` 仍由 `sqlx-core` 引入，`hmac 0.12`/`der 0.7`/`digest 0.10` 来自 `ironrdp-pdu`/`picky`，`base64 0.22` 来自 `hyper-util`/`pem`，`windows 0.61` 来自 Tauri，保留上游约束。
+  - **兼容壳彻底移除**：删除 `core/src/sockets` 占位、`core/src/agents/pivot.rs`、`LinkRepository`、`ts_links`（新迁移 `20261228000000_drop_ts_links.sql`）、`AgentSocketSnapshot`/`PivotInfo`、dispatcher/liveness/edge/app 的 socket 与 pivot 深度参数，以及 operator 事件与 profile 的 `Pivots/PortFwds/Socks*/PivotParent/MaxPivotChainDepth` 字段。
+  - **前端**：统一文件浏览器（`UnifiedFileBrowser` + Agent FS/SFTP 适配器）、深色主题、路由懒加载此前已落地；本轮 `icons.tsx` 通用图标改为 `lucide-react` 薄包装，仅保留品牌标记与 AI 图标。`node --test` 464 项、`tsc --noEmit`、`vite build` 全过，`master/dist` 约 1.6 MB。
+  - **迁移回归**：新增构造旧 schema 后执行 `20261227000000_drop_agent_aes_ctr.sql` / `20261228000000_drop_ts_links.sql` 的回归测试，验证 AES/CTR 列与 `ts_links` 被清理。
+  - **验证与发布**：全部 Rust 测试通过（核心单测 1002、database 144、Specter 653、edge 139、app 148、payload 313、common 全过）；`SmartLink.exe` **26,192,896 B**（较清理前 -118,272 B），`specter.exe` **3,023,360 B**（windows 绑定升级略增 12,288 B），Archon HTTP 载荷 109,568 B；场景 30/31/37/38/39 全部通过（37：基线 49.11 / 损伤期 58.47 / 恢复 59.55 fps）；30 分钟长跑场景 40 **PASS**（31 采样点，RSS 约 35.3→38.4 MB、句柄约 401→389、GDI 15、USER 30–31、帧率稳定 53–59 fps，断链/视图周期动作全部成功，报告见 `automatic-test/runs/soak-20261228-155338/soak.md`）。
 - **下一步 P1（按收益排序）**：
   1. **Specter 剩余重复依赖**：`webpki-roots` 0.26 兼容壳升 `1`；`windows-sys` 0.59 升 `0.61` 与 `windows 0.61` 合并；评估 `x25519-dalek 3` 去掉 `getrandom 0.2/rand_core 0.6`。预期再省几十～百 KB。
   2. **master RustCrypto 版本统一**：把 `common`/`database` 的 `aes-gcm`、`x25519-dalek`、`sha2`、`hkdf`、`hmac` 升到与 `picky/ironrdp` 同一代（`aes-gcm 0.11`、`x25519-dalek 3`、`sha2 0.11`、`hkdf/hmac 0.13`），消除 `aes/aead/cipher/ghash/polyval/digest/der` 等重复运行时 crate；用现有 ECDH/SHA/AES-GCM 黄金向量测试兜底，预计省 0.3–0.7 MiB。
