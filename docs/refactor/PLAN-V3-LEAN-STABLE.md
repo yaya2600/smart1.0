@@ -297,12 +297,12 @@ master (Tauri 壳 + 薄 commands + 前端 dist)
   - **前端**：统一文件浏览器（`UnifiedFileBrowser` + Agent FS/SFTP 适配器）、深色主题、路由懒加载此前已落地；本轮 `icons.tsx` 通用图标改为 `lucide-react` 薄包装，仅保留品牌标记与 AI 图标。`node --test` 464 项、`tsc --noEmit`、`vite build` 全过，`master/dist` 约 1.6 MB。
   - **迁移回归**：新增构造旧 schema 后执行 `20261227000000_drop_agent_aes_ctr.sql` / `20261228000000_drop_ts_links.sql` 的回归测试，验证 AES/CTR 列与 `ts_links` 被清理。
   - **验证与发布**：全部 Rust 测试通过（核心单测 1002、database 144、Specter 653、edge 139、app 148、payload 313、common 全过）；`SmartLink.exe` **26,192,896 B**（较清理前 -118,272 B），`specter.exe` **3,023,360 B**（windows 绑定升级略增 12,288 B），Archon HTTP 载荷 109,568 B；场景 30/31/37/38/39 全部通过（37：基线 49.11 / 损伤期 58.47 / 恢复 59.55 fps）；30 分钟长跑场景 40 **PASS**（31 采样点，RSS 约 35.3→38.4 MB、句柄约 401→389、GDI 15、USER 30–31、帧率稳定 53–59 fps，断链/视图周期动作全部成功，报告见 `automatic-test/runs/soak-20261228-155338/soak.md`）。
+  - **链接器微调实测（2026-12-28）**：按 release 同等参数（`opt-level="z"`、`lto="fat"`、`codegen-units=1`、`strip=true`）用最小多 COMDAT 样本对比：Rust MSVC 默认 **116,224 B**，显式传 `/OPT:REF` + `/OPT:ICF` 仍为 **116,224 B**（0 收益），`/OPT:ICF=10` 亦无变化；对照组 `/OPT:NOICF` 为 118,272 B（+2,048 B）、`/OPT:NOREF` 为 119,296 B（+3,072 B），证实两个开关在 MSVC release 链接中已默认启用。结论：不修改 `.cargo/config.toml` 与 Specter 静态构建脚本，保留现状。
 - **下一步 P1（按收益排序）**：
   1. **Specter 剩余重复依赖**：`webpki-roots` 0.26 兼容壳升 `1`；`windows-sys` 0.59 升 `0.61` 与 `windows 0.61` 合并；评估 `x25519-dalek 3` 去掉 `getrandom 0.2/rand_core 0.6`。预期再省几十～百 KB。
   2. **master RustCrypto 版本统一**：把 `common`/`database` 的 `aes-gcm`、`x25519-dalek`、`sha2`、`hkdf`、`hmac` 升到与 `picky/ironrdp` 同一代（`aes-gcm 0.11`、`x25519-dalek 3`、`sha2 0.11`、`hkdf/hmac 0.13`），消除 `aes/aead/cipher/ghash/polyval/digest/der` 等重复运行时 crate；用现有 ECDH/SHA/AES-GCM 黄金向量测试兜底，预计省 0.3–0.7 MiB。
   3. **Windows 0.61/0.62 收敛**：评估 `russh/pageant` 与 Tauri 的 windows 绑定版本能否统一；做不到就保持，不为省几十 KB 引入上游版本冲突。
-  4. **链接器微调**：尝试 MSVC `/OPT:ICF` / `/OPT:REF` 并记录前后差值；无收益就回滚。
-  5. **前端资产预算**：`master/dist` 1.6 MB 继续按路由懒加载 + gzip 预算守住，不引入新重依赖；Tauri `brotli` 嵌入机制保持不变。
+  4. **前端资产预算**：`master/dist` 1.6 MB 继续按路由懒加载 + gzip 预算守住，不引入新重依赖；Tauri `brotli` 嵌入机制保持不变。
 - **退出标准**：Specter ≤ 3.0 MB、SmartLink ≤ 25 MB（若 P1 不达标则记录原因）；RDP/AI/MCP 功能不变；场景 30/31/37/38/39 全过。
 
 ---
