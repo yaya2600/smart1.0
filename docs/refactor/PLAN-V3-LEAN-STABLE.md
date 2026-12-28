@@ -40,6 +40,12 @@
 > - ✅ Phase 4 清理：core 删除经典 `core/src/demon` 解析层（净删约 6000 行，含旧单测），改用精简 `agent_metadata` 只保留 ECDH 元数据解析；Archon 删除 AES-CTR 回退、`ParserDecrypt`、`Config.AES` 与 `AesCrypt` 实现
 > - ✅ 验证与清理收尾（2026-12-27）：使用便携 w64devkit GCC 16 完整编译 Archon HTTP 生产配置（119 KB）与 SMB 配置（113 KB），并运行 ECDH C 测试 38/38 PASS；恢复上一轮误删的 `PackageTransmit`。删除失效的 `Demon.InitSecret/InitSecrets` 配置、payload manifest 哈希、载荷注入与三端 CLI/env 字段；删除 common 经典 `DemonEnvelope/DemonHeader` 与过时 fixture/fuzz 测试；core 集成测试补齐 `tempfile` 并通过；Native pivot 增加畸形帧/坏注册包/未关联子节点拒绝测试
 > - ✅ 发布回归（2026-12-27）：最终发布版 `SmartLink.exe` 26,882,560 B + `specter.exe` 4,162,048 B（release 保留 INFO 级关键运行日志，较 warn 级 +104 KB）；场景 30/31/37/38/39 全部 PASS（37 基线 47.65 fps、损伤 56.03 fps、恢复 58.85 fps；38 首帧 415 ms、二次 289 ms；39 纯 IPv6 基线 48.27 fps）
+> - ✅ AI 后端与架构专项优化（2026-12-28）：
+>   1. **协议与缓存**：同轮多 `tool_result` 聚合进单条 User 消息并在 Anthropic 侧兜底合并相邻同 role 消息；拆分 system 静态规则前缀与动态尾段，聚焦上下文改尾段追加；Anthropic 挂载 `cache_control` 断点（400 自动降级），OpenAI 兼容流式默认带 `stream_options.include_usage`（400 自动降级）；
+>   2. **热重载**：`AiRuntime` 供应商/密钥/预算收敛至 `RwLock<RuntimeConfig>` 并支持 `reload()`，`ai_settings_set` 即刻生效（`restartRequired: false`）；
+>   3. **记忆单轨**：删除 1,040 行 legacy `ai/src/knowledge.rs` 及 `AiRuntime::knowledge_*`，新增 `memory::distill` 承接自动蒸馏与跨作用域提示词注入；
+>   4. **并发与取消**：新增 `tools::is_read_only`，连续只读工具限并发（最多 6 路）按原序回填；工具执行期接入 `tokio::select!` 监听取消信号秒级中断；
+>   5. **Crate 合并与细节治理**：合并 `ai-core` 进入 `smartlink-ai::primitives`（`ai_budget.rs` 复用 `BudgetTier`，`golden_runner` 15/15 PASS）；支持供应商可选 `vision` 覆写、`results.rs` 32 MiB 总字节上限与 `sessions` 真 LRU 淘汰；`smartlink-ai` 375 测、`smartlink-app` 148 测、`red-cell-common` / `smartlink-database` / 前端 `tsc` + 464 测 + `vite build` 全部通过。
 > - ℹ️ 明确非目标：Phantom Linux `2590` 屏幕流与 KCP 实时通道（Linux 截图/命令已够用，不作为 Phase 4/5 验收项）
 > - ℹ️ 保留兼容：`ts_agents`/registry 的 `legacy_ctr`、`ctr_block_offset` 与 AES 密钥列仍保留用于旧数据库结构兼容，当前 ECDH/Native v3 路径不再使用其传输语义
 
