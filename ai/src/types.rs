@@ -169,7 +169,7 @@ impl ChatMessage {
         Self::tool_result_with_images(tool_use_id, content, is_error, Vec::new())
     }
 
-    /// 构造一条「文本 + 图片」的工具结果消息。
+    /// 构造一条承载单条「文本 + 图片」工具结果的用户消息。
     ///
     /// 图片按传入顺序贴在文本之后；没有图片时与 [`ChatMessage::tool_result`]
     /// 完全等价。
@@ -179,15 +179,21 @@ impl ChatMessage {
         is_error: bool,
         images: Vec<ToolImage>,
     ) -> Self {
-        Self {
-            role: ChatRole::User,
-            blocks: vec![MessageBlock::ToolResult {
-                tool_use_id: tool_use_id.into(),
-                content: content.into(),
-                is_error,
-                images,
-            }],
-        }
+        Self::tool_results(vec![MessageBlock::ToolResult {
+            tool_use_id: tool_use_id.into(),
+            content: content.into(),
+            is_error,
+            images,
+        }])
+    }
+
+    /// 构造一条承载整批工具结果的用户消息。
+    ///
+    /// Anthropic Messages API 要求同一轮的所有 `tool_result` 落在同一条 `user`
+    /// 消息里，不能拆成连续多条 `user` 消息；OpenAI 适配层也会把这里的每个块
+    /// 自动展开为独立的 `role: "tool"` 消息。
+    pub fn tool_results(blocks: Vec<MessageBlock>) -> Self {
+        Self { role: ChatRole::User, blocks }
     }
 
     /// 把模型这一轮的文本与工具调用固化成历史消息。

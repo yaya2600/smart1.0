@@ -1359,10 +1359,11 @@ async fn drive(
         effective_input_budget(tier, context_window_tokens, output_reserve_tokens);
     let (mut system, forced_plan) =
         build_system_prompt(core.as_ref(), &operator, &instruction).await;
-    // 界面聚焦对象放在系统提示最前面：system 每轮只装配一次、跨轮复用，天然只拼一次；
-    // 不进 instruction 与 messages，避免污染历史与自动蒸馏 transcript。
+    // 界面聚焦对象追加到动态尾段，绝不插在静态规则前面，以免每轮切换焦点击穿
+    // 上游 Prompt 前缀缓存；不进 instruction 与 messages，避免污染历史与蒸馏。
     if !attached_context.is_empty() {
-        system.insert_str(0, &render_attached_context(&attached_context));
+        system.push_str("\n\n");
+        system.push_str(&render_attached_context(&attached_context));
         info!(%run_id, count = attached_context.len(), "AI run 注入用户聚焦上下文");
     }
     // 按需注入领域手册：只挑与当前指令最相关的 1-2 篇。

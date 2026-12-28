@@ -16,6 +16,13 @@ use super::types::{ChatMessage, ChatRole, MessageBlock};
 
 /// 摘要标题；作为 system 提示的分节标记。
 pub const SUMMARY_SECTION_TITLE: &str = "[历史上下文摘要]";
+/// 静态系统提示前缀与动态上下文尾段的分界标记。
+///
+/// 稳定规则全部放在分界前，动态信息（在线 agent 列表、用户聚焦对象、
+/// 检索到的手册/记忆与压缩摘要）一律追加在分界后：
+/// 1. OpenAI / DeepSeek 自动前缀缓存能跨轮命中稳定前缀；
+/// 2. Anthropic 适配层据此只对稳定前缀挂 `cache_control`，避免每轮变动击穿缓存。
+pub const DYNAMIC_SYSTEM_BOUNDARY: &str = "\n<!-- dynamic-context -->\n";
 /// 每条被折叠消息在摘要里保留的预览字符数。
 pub const SUMMARY_PREVIEW_CHARS: usize = 120;
 /// 摘要允许的行数上限。

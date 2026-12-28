@@ -391,6 +391,8 @@ pub async fn run_loop(
 
         // 汇总本轮所有工具结果，作为“是否带来新证据”的签名。
         let mut round_evidence = String::new();
+        // 同一轮的所有 tool_result 必须聚合进同一条 user 消息，满足 Anthropic 契约。
+        let mut round_results: Vec<MessageBlock> = Vec::with_capacity(turn.tool_calls.len());
         // 本轮首个工具超时记在这里：批次内剩余工具照常执行完，
         // 保证每个 tool_use 都有对应的 tool_result，界面不会留下悬挂调用。
         let mut round_timeout: Option<(String, String)> = None;
@@ -407,7 +409,12 @@ pub async fn run_loop(
                     info!(tool = %call.name, call_id = %call.id, "复用已完成的工具调用结果");
                     round_evidence.push_str(&content.to_string());
                     handle.emit_tool_result(&call.id, &call.name, true, content).await;
-                    messages.push(ChatMessage::tool_result(&call.id, model_text, false));
+                    round_results.push(MessageBlock::ToolResult {
+                        tool_use_id: call.id.clone(),
+                        content: model_text,
+                        is_error: false,
+                        images: Vec::new(),
+                    });
                     continue;
                 }
                 ToolClaim::Unresolved { call_id, tool, status } => {
@@ -425,7 +432,12 @@ pub async fn run_loop(
                     round_evidence.push_str(&payload.to_string());
                     handle.finish_tool_call(&call.id, false, &payload).await;
                     handle.emit_tool_result(&call.id, &call.name, false, payload.clone()).await;
-                    messages.push(ChatMessage::tool_result(&call.id, payload.to_string(), true));
+                    round_results.push(MessageBlock::ToolResult {
+                        tool_use_id: call.id.clone(),
+                        content: payload.to_string(),
+                        is_error: true,
+                        images: Vec::new(),
+                    });
                     continue;
                 }
                 ToolClaim::Fresh => {}
@@ -467,9 +479,12 @@ pub async fn run_loop(
                     } else {
                         Vec::new()
                     };
-                    messages.push(ChatMessage::tool_result_with_images(
-                        &call.id, model_text, false, images,
-                    ));
+                    round_results.push(MessageBlock::ToolResult {
+                        tool_use_id: call.id.clone(),
+                        content: model_text,
+                        is_error: false,
+                        images,
+                    });
                 }
                 Err(error) => {
                     debug!(tool = %call.name, code = %error.code, "工具调用失败");
@@ -483,9 +498,17 @@ pub async fn run_loop(
                     // 明确失败可以重试；先落库，后续同参数调用会回到 Fresh。
                     handle.finish_tool_call(&call.id, false, &payload).await;
                     handle.emit_tool_result(&call.id, &call.name, false, payload.clone()).await;
-                    messages.push(ChatMessage::tool_result(&call.id, payload.to_string(), true));
+                    round_results.push(MessageBlock::ToolResult {
+                        tool_use_id: call.id.clone(),
+                        content: payload.to_string(),
+                        is_error: true,
+                        images: Vec::new(),
+                    });
                 }
             }
+        }
+        if !round_results.is_empty() {
+            messages.push(ChatMessage::tool_results(round_results));
         }
 
         // 本批次已全部回填 tool_result（界面没有悬挂调用），此时再终止本轮：
@@ -1102,5 +1125,62 @@ mod tests {
         assert_eq!(dropped, 0, "无更晚合法 User 起点时不得硬切出孤立 ToolResult");
         assert_eq!(kept.len(), 3);
         assert!(context_bridge::is_valid_history_start(&kept[0]));
+    }
+
+    /// 同一轮多个工具调用的回填结果必须聚合进单条 User 消息，满足 Anthropic 交替契约。
+    #[tokio::test]
+    async fn multi_tool_turn_aggregates_results_into_single_user_message() {
+        let provider = ProviderClient::new_mock(vec![
+            MockTurn::with_tools(
+                "",
+                vec![
+                    ToolCall {
+                        id: "call-a".to_owned(),
+                        name: "smartlink_api".to_owned(),
+                        input: json!({ "command": "agent.list" }),
+                    },
+                    ToolCall {
+                        id: "call-b".to_owned(),
+                        name: "smartlink_api".to_owned(),
+                        input: json!({ "command": "listener.list" }),
+                    },
+                ],
+                40,
+                12,
+            ),
+            MockTurn::text("汇总完成", 30, 8),
+        ]);
+        let handle = RunHandle::for_test("run-multi-tool", "local");
+        let mut messages = vec![ChatMessage::user_text("同时查 agent 与监听器")];
+        let config = LoopConfig { run_id: "run-multi-tool".to_owned(), ..LoopConfig::default() };
+
+        let outcome = run_loop(
+            &provider,
+            "mock-model",
+            &EchoCore,
+            "你是测试助手",
+            &mut messages,
+            &config,
+            false,
+            None,
+            &handle,
+            "local",
+        )
+        .await
+        .expect("多工具轮次应成功收尾");
+
+        assert_eq!(outcome.text, "汇总完成");
+        // 消息序列：User(指令) -> Assistant(2 tool_use) -> User(单条消息内 2 tool_result) -> Assistant(终答)
+        assert_eq!(messages.len(), 4, "两条工具结果必须合并进同一条 User 消息");
+        assert_eq!(messages[2].role, crate::types::ChatRole::User);
+        assert_eq!(messages[2].blocks.len(), 2);
+        assert!(matches!(
+            &messages[2].blocks[0],
+            MessageBlock::ToolResult { tool_use_id, .. } if tool_use_id == "call-a"
+        ));
+        assert!(matches!(
+            &messages[2].blocks[1],
+            MessageBlock::ToolResult { tool_use_id, .. } if tool_use_id == "call-b"
+        ));
     }
 }

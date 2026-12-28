@@ -31,10 +31,13 @@ pub(super) async fn complete(
     on_reasoning: &mut (dyn FnMut(&str) + Send),
 ) -> Result<AssistantTurn, ProviderError> {
     let url = endpoint(&config.base_url);
-    // 首轮遇到明确动作指令时强制模型调用工具；部分网关不认 required，
-    // 下面在收到 400 后会降级成 auto 重试一次。
+    // 首轮遇到明确动作指令时强制模型调用工具；同时请求流式末尾附带 usage，
+    // 便于精确触发费用闸门与 token 估算校准。部分兼容网关遇到不支持的字段会回 400，
+    // 下面按字段逐步降级重试，保证兼容性不倒退。
     let mut tool_choice = if force_tool_use { "required" } else { "auto" };
-    let mut body = build_body(config, model, system, messages, tools, tool_choice);
+    let mut include_stream_usage = true;
+    let mut body =
+        build_body(config, model, system, messages, tools, tool_choice, include_stream_usage);
 
     let mut response = http.post(&url).bearer_auth(&config.api_key).json(&body).send().await?;
 
@@ -45,7 +48,20 @@ pub(super) async fn complete(
             "上游不支持 tool_choice=required，降级为 auto 重试"
         );
         tool_choice = "auto";
-        body = build_body(config, model, system, messages, tools, tool_choice);
+        body =
+            build_body(config, model, system, messages, tools, tool_choice, include_stream_usage);
+        response = http.post(&url).bearer_auth(&config.api_key).json(&body).send().await?;
+    }
+
+    if include_stream_usage && response.status().as_u16() == 400 {
+        let detail = response.text().await.unwrap_or_default();
+        tracing::warn!(
+            detail = %detail,
+            "上游不支持 stream_options.include_usage，去掉该字段重试"
+        );
+        include_stream_usage = false;
+        body =
+            build_body(config, model, system, messages, tools, tool_choice, include_stream_usage);
         response = http.post(&url).bearer_auth(&config.api_key).json(&body).send().await?;
     }
 
@@ -96,6 +112,7 @@ fn build_body(
     messages: &[ChatMessage],
     tools: &[ToolDefinition],
     tool_choice: &str,
+    include_stream_usage: bool,
 ) -> Value {
     let mut wire_messages: Vec<Value> = Vec::new();
     if !system.trim().is_empty() {
@@ -111,6 +128,9 @@ fn build_body(
         "max_tokens": config.max_tokens,
         "stream": true,
     });
+    if include_stream_usage {
+        body["stream_options"] = json!({ "include_usage": true });
+    }
 
     if !tools.is_empty() {
         let wire_tools: Vec<Value> = tools
@@ -465,10 +485,11 @@ mod tests {
             false,
             vec![image],
         )];
-        let body = build_body(&config(), "gpt-test", "", &messages, &[], "auto");
+        let body = build_body(&config(), "gpt-test", "", &messages, &[], "auto", true);
         let wire = &body["messages"][0];
         assert_eq!(wire["role"], json!("tool"));
         assert_eq!(wire["tool_call_id"], json!("call_1"));
+        assert_eq!(body["stream_options"], json!({ "include_usage": true }));
         let parts = wire["content"].as_array().expect("有图时 content 必须是数组");
         assert_eq!(parts[0]["type"], json!("text"));
         assert_eq!(parts[1]["type"], json!("image_url"));
@@ -505,8 +526,9 @@ mod tests {
     #[test]
     fn tool_result_without_image_stays_string() {
         let messages = vec![ChatMessage::tool_result("call_2", "done", false)];
-        let body = build_body(&config(), "gpt-test", "", &messages, &[], "auto");
+        let body = build_body(&config(), "gpt-test", "", &messages, &[], "auto", false);
         let wire = &body["messages"][0];
         assert!(wire["content"].is_string(), "无图时 content 必须是字符串");
+        assert!(body.get("stream_options").is_none(), "关闭流式 usage 时不应带 stream_options");
     }
 }

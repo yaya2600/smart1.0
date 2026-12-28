@@ -9,6 +9,7 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 
 use super::{ProviderConfig, ProviderError, SseDecoder, status_error};
+use crate::context_bridge::DYNAMIC_SYSTEM_BOUNDARY;
 use crate::types::{
     AssistantTurn, ChatMessage, MessageBlock, TokenUsage, ToolCall, ToolDefinition,
 };
@@ -17,6 +18,8 @@ use crate::types::{
 const MESSAGES_PATH: &str = "/messages";
 /// Anthropic 要求的协议版本头。
 const ANTHROPIC_VERSION: &str = "2023-06-01";
+/// Prompt Caching 临时缓存标记值。
+const CACHE_CONTROL_EPHEMERAL: &str = "ephemeral";
 
 /// 发起一轮请求并聚合结果。
 /// 回调参数由上游统一传入；打包成结构体只会把参数搬运一遍，这里直接放行。
@@ -34,7 +37,8 @@ pub(super) async fn complete(
 ) -> Result<AssistantTurn, ProviderError> {
     let url = endpoint(&config.base_url);
     let mut forced = force_tool_use;
-    let mut body = build_body(config, model, system, messages, tools, forced);
+    let mut enable_cache = true;
+    let mut body = build_body(config, model, system, messages, tools, forced, enable_cache);
 
     let mut response = http
         .post(&url)
@@ -44,11 +48,27 @@ pub(super) async fn complete(
         .send()
         .await?;
 
+    // 兼容降级：部分第三方代理不接受 tool_choice=any 或 cache_control 块格式，
+    // 收到 400 时逐步降级重试，最多两次，不影晌正常上游。
     if forced && response.status().as_u16() == 400 {
         let detail = response.text().await.unwrap_or_default();
         tracing::warn!(detail = %detail, "上游不接受 tool_choice=any，降级为自动选择重试");
         forced = false;
-        body = build_body(config, model, system, messages, tools, forced);
+        body = build_body(config, model, system, messages, tools, forced, enable_cache);
+        response = http
+            .post(&url)
+            .header("x-api-key", &config.api_key)
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .json(&body)
+            .send()
+            .await?;
+    }
+
+    if enable_cache && response.status().as_u16() == 400 {
+        let detail = response.text().await.unwrap_or_default();
+        tracing::warn!(detail = %detail, "上游不接受 cache_control，降级为普通请求体重试");
+        enable_cache = false;
+        body = build_body(config, model, system, messages, tools, forced, enable_cache);
         response = http
             .post(&url)
             .header("x-api-key", &config.api_key)
@@ -101,6 +121,10 @@ fn endpoint(base_url: &str) -> String {
 }
 
 /// 构造请求体。
+///
+/// 合并相邻同角色消息以兼容旧存档中连续多条 `tool_result` 的 `user` 消息；
+/// 开启 `enable_cache` 时为稳定 system 前缀、最后一个工具定义及最后一条消息末尾块
+/// 挂载 Anthropic Prompt Caching 断点。
 fn build_body(
     config: &ProviderConfig,
     model: &str,
@@ -108,6 +132,7 @@ fn build_body(
     messages: &[ChatMessage],
     tools: &[ToolDefinition],
     force_tool_use: bool,
+    enable_cache: bool,
 ) -> Value {
     let mut wire_messages: Vec<Value> = Vec::new();
     for message in messages {
@@ -162,7 +187,25 @@ fn build_body(
         if content.is_empty() {
             continue;
         }
+        // Anthropic 要求 user / assistant 严格交替；相邻同角色消息合并内容块，
+        // 既兜底旧会话存档，也防止多工具结果拆条触发 400。
+        if let Some(last) = wire_messages.last_mut()
+            && last.get("role").and_then(Value::as_str) == Some(role)
+            && let Some(existing) = last.get_mut("content").and_then(Value::as_array_mut)
+        {
+            existing.extend(content);
+            continue;
+        }
         wire_messages.push(json!({ "role": role, "content": content }));
+    }
+
+    if enable_cache
+        && let Some(last_msg) = wire_messages.last_mut()
+        && let Some(blocks) = last_msg.get_mut("content").and_then(Value::as_array_mut)
+        && let Some(last_block) = blocks.last_mut()
+        && let Some(obj) = last_block.as_object_mut()
+    {
+        obj.insert("cache_control".to_owned(), json!({ "type": CACHE_CONTROL_EPHEMERAL }));
     }
 
     let mut body = json!({
@@ -173,11 +216,15 @@ fn build_body(
     });
 
     if !system.trim().is_empty() {
-        body["system"] = json!(system);
+        if enable_cache {
+            body["system"] = build_cached_system(system);
+        } else {
+            body["system"] = json!(system);
+        }
     }
 
     if !tools.is_empty() {
-        let wire_tools: Vec<Value> = tools
+        let mut wire_tools: Vec<Value> = tools
             .iter()
             .map(|tool| {
                 json!({
@@ -187,6 +234,12 @@ fn build_body(
                 })
             })
             .collect();
+        if enable_cache
+            && let Some(last_tool) = wire_tools.last_mut()
+            && let Some(obj) = last_tool.as_object_mut()
+        {
+            obj.insert("cache_control".to_owned(), json!({ "type": CACHE_CONTROL_EPHEMERAL }));
+        }
         body["tools"] = Value::Array(wire_tools);
         if force_tool_use {
             body["tool_choice"] = json!({ "type": "any" });
@@ -194,6 +247,34 @@ fn build_body(
     }
 
     body
+}
+
+/// 将 system 文本按稳定前缀 / 动态尾段切分为 Anthropic 块数组，仅对稳定前缀挂缓存断点。
+fn build_cached_system(system: &str) -> Value {
+    if let Some((stable, dynamic)) = system.split_once(DYNAMIC_SYSTEM_BOUNDARY) {
+        let mut blocks = Vec::with_capacity(2);
+        if !stable.trim().is_empty() {
+            blocks.push(json!({
+                "type": "text",
+                "text": stable,
+                "cache_control": { "type": CACHE_CONTROL_EPHEMERAL },
+            }));
+        }
+        if !dynamic.trim().is_empty() {
+            blocks.push(json!({
+                "type": "text",
+                "text": dynamic,
+            }));
+        }
+        if !blocks.is_empty() {
+            return Value::Array(blocks);
+        }
+    }
+    json!([{
+        "type": "text",
+        "text": system,
+        "cache_control": { "type": CACHE_CONTROL_EPHEMERAL },
+    }])
 }
 
 /// 流式聚合状态。
@@ -408,14 +489,16 @@ fn parse_full_response(body: &str) -> Result<AssistantTurn, ProviderError> {
     }
 
     let usage = value.get("usage");
+    let raw_input = usage.and_then(|u| u.get("input_tokens")).and_then(Value::as_u64).unwrap_or(0);
+    let cache_creation = usage
+        .and_then(|u| u.get("cache_creation_input_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     Ok(AssistantTurn {
         text,
         tool_calls,
         usage: TokenUsage {
-            input_tokens: usage
-                .and_then(|usage| usage.get("input_tokens"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as u32,
+            input_tokens: raw_input.saturating_add(cache_creation) as u32,
             output_tokens: usage
                 .and_then(|usage| usage.get("output_tokens"))
                 .and_then(Value::as_u64)
@@ -457,7 +540,7 @@ mod tests {
             false,
             vec![image],
         )];
-        let body = build_body(&config(), "claude-test", "", &messages, &[], false);
+        let body = build_body(&config(), "claude-test", "", &messages, &[], false, false);
         let block = &body["messages"][0]["content"][0];
         assert_eq!(block["type"], json!("tool_result"));
         let content = block["content"].as_array().expect("应翻译成块数组");
@@ -472,9 +555,59 @@ mod tests {
     #[test]
     fn tool_result_without_image_stays_string() {
         let messages = vec![ChatMessage::tool_result("call_2", "done", false)];
-        let body = build_body(&config(), "claude-test", "", &messages, &[], false);
+        let body = build_body(&config(), "claude-test", "", &messages, &[], false, false);
         let block = &body["messages"][0]["content"][0];
         assert!(block["content"].is_string(), "无图时 content 必须是字符串");
+    }
+
+    /// 相邻多条 user 工具结果必须合并为单条 user 消息，避免 Anthropic 报 400。
+    #[test]
+    fn consecutive_user_tool_results_are_merged() {
+        let messages = vec![
+            ChatMessage::tool_result("call_1", "r1", false),
+            ChatMessage::tool_result("call_2", "r2", false),
+        ];
+        let body = build_body(&config(), "claude-test", "", &messages, &[], false, false);
+        let wire_messages = body["messages"].as_array().expect("messages 必须是数组");
+        assert_eq!(wire_messages.len(), 1, "连续 user 消息必须合并为一条");
+        let blocks = wire_messages[0]["content"].as_array().expect("content 必须是数组");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["tool_use_id"], json!("call_1"));
+        assert_eq!(blocks[1]["tool_use_id"], json!("call_2"));
+    }
+
+    /// 启用缓存时：稳定 system 前缀、最后一个 tool 与末尾消息块均挂 cache_control，动态尾段不挂。
+    #[test]
+    fn prompt_caching_marks_stable_system_last_tool_and_last_message() {
+        let system = format!("静态规则{DYNAMIC_SYSTEM_BOUNDARY}动态 agent 列表");
+        let tools = vec![
+            ToolDefinition {
+                name: "t1".to_owned(),
+                description: "d1".to_owned(),
+                input_schema: json!({"type": "object"}),
+            },
+            ToolDefinition {
+                name: "t2".to_owned(),
+                description: "d2".to_owned(),
+                input_schema: json!({"type": "object"}),
+            },
+        ];
+        let messages = vec![ChatMessage::user_text("你好")];
+        let body = build_body(&config(), "claude-test", &system, &messages, &tools, false, true);
+
+        let sys_blocks = body["system"].as_array().expect("启用缓存时 system 应为块数组");
+        assert_eq!(sys_blocks.len(), 2);
+        assert_eq!(sys_blocks[0]["text"], json!("静态规则"));
+        assert_eq!(sys_blocks[0]["cache_control"], json!({"type": "ephemeral"}));
+        assert_eq!(sys_blocks[1]["text"], json!("动态 agent 列表"));
+        assert!(sys_blocks[1].get("cache_control").is_none());
+
+        assert!(body["tools"][0].get("cache_control").is_none());
+        assert_eq!(body["tools"][1]["cache_control"], json!({"type": "ephemeral"}));
+        assert_eq!(
+            body["messages"][0]["content"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
     }
 
     /// 流式 SSE `message_start` 中的 `cache_read_input_tokens` 与 `cache_creation_input_tokens` 必须进入 usage。
