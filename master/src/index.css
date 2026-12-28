@@ -809,6 +809,42 @@ svg {
   border: 1px solid var(--line);
   border-radius: var(--r-md);
 }
+/* 通用页签：总览筛选 / 日志切换 / AI 面板 / 工作台子页签共用同一套按钮样式 */
+.ui-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
+}
+.ui-tab:hover:not(:disabled) {
+  color: var(--text);
+}
+.ui-tab.is-active {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--accent-strong);
+  box-shadow: var(--shadow-1);
+}
+.ui-tab:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 /* 通用徽章：全站状态 / 类型 / 协议小胶囊共用同一套几何、字号与胶囊圆角 */
 .ui-badge {
   flex: none;
@@ -1020,26 +1056,9 @@ svg {
   background: var(--surface-3);
 }
 .seg {
-  display: inline-flex;
-  align-items: center;
   gap: 5px;
-  height: 28px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-3);
-  font-size: 12px;
   font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  transition:
-    background var(--dur-1) var(--ease),
-    color var(--dur-1) var(--ease),
-    box-shadow var(--dur-1) var(--ease);
-}
-.seg:hover {
-  color: var(--text);
+  position: relative;
 }
 /* 专色只在选中态出现，未选中统一辅助色，避免一行四五个颜色 */
 .seg.is-active[data-tab="windows"] {
@@ -1053,14 +1072,6 @@ svg {
 }
 .seg.is-active[data-tab="linux"] .seg-count {
   color: var(--amber);
-}
-.seg.is-active {
-  background: var(--surface);
-  color: var(--navy);
-  font-weight: 600;
-  box-shadow:
-    0 1px 2px var(--seg-shadow),
-    0 0 0 1px var(--seg-ring);
 }
 /* 页签数字：单独一层 inline-flex 居中，等宽数字防止翻页时宽度跳动 */
 .seg-count {
@@ -1078,9 +1089,6 @@ svg {
 }
 /* 相邻页签之间 1px 分隔线：把一排计数页签收成一个整体；
    选中页签与其右侧邻居不画线，避免竖线压在白色药丸边上 */
-.seg {
-  position: relative;
-}
 .seg + .seg::before {
   content: "";
   position: absolute;
@@ -4973,37 +4981,12 @@ svg {
   background: var(--surface-3);
 }
 .workbench-subtab-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   height: 24px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-3);
-  font-size: 12px;
   font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background var(--dur-1) var(--ease),
-    color var(--dur-1) var(--ease),
-    box-shadow var(--dur-1) var(--ease);
-}
-.workbench-subtab-pill:hover:not(:disabled) {
-  color: var(--text);
 }
 .workbench-subtab-pill.is-active {
-  background: var(--surface);
   color: var(--text);
   font-weight: 600;
-  box-shadow: var(--shadow-1);
-}
-.workbench-subtab-pill:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 /* 协议徽章沿用远程页的同一套配色，避免两处看起来像两种产品 */
 .workbench-body {
@@ -6580,28 +6563,6 @@ svg {
   border-bottom: 1px solid var(--line);
   background: var(--surface-2);
 }
-.ai-panel-tab {
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text-3);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  cursor: pointer;
-}
-.ai-panel-tab:hover {
-  background: var(--surface-3);
-  color: var(--text-2);
-}
-.ai-panel-tab.is-active {
-  background: var(--surface);
-  border-color: var(--line);
-  color: var(--accent);
-  box-shadow: var(--shadow-1);
-}
-
 .ai-panel-body {
   flex: 1;
   min-width: 0;

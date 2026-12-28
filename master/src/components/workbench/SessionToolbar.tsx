@@ -176,7 +176,7 @@ export function SessionToolbar({
                   aria-label={tab.label}
                   disabled={disabled}
                   title={tab.disabledReason ?? tab.label}
-                  className={active ? "workbench-subtab-pill is-active" : "workbench-subtab-pill"}
+                  className={active ? "ui-tab workbench-subtab-pill is-active" : "ui-tab workbench-subtab-pill"}
                   onClick={() => onSubTabChange(tab.id)}
                 >
                   {compactSubTabLabel(tab.label)}

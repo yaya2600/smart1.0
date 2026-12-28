@@ -54,7 +54,7 @@ export function OverviewHeader({
               key={tab.key}
               // data-tab 供 CSS 按系统 / 协议着色（Windows 蓝、Linux 橙、SSH / RDP 各自一色）
               data-tab={tab.key}
-              className={filter.tab === tab.key ? "seg is-active" : "seg"}
+              className={filter.tab === tab.key ? "ui-tab seg is-active" : "ui-tab seg"}
               role="tab"
               aria-selected={filter.tab === tab.key}
               tabIndex={filter.tab === tab.key ? 0 : -1}

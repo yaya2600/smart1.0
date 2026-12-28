@@ -26,7 +26,7 @@ export function Logs() {
           </span>
           <div className="segmented" role="tablist" aria-label="运行日志视图">
             <button
-              className={view === "logs" ? "seg is-active" : "seg"}
+              className={view === "logs" ? "ui-tab seg is-active" : "ui-tab seg"}
               role="tab"
               aria-selected={view === "logs"}
               onClick={() => setView("logs")}
@@ -34,7 +34,7 @@ export function Logs() {
               运行日志
             </button>
             <button
-              className={view === "events" ? "seg is-active" : "seg"}
+              className={view === "events" ? "ui-tab seg is-active" : "ui-tab seg"}
               role="tab"
               aria-selected={view === "events"}
               onClick={() => setView("events")}

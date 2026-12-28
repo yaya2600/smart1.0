@@ -166,7 +166,7 @@ export function Dock(props: DockProps) {
               type="button"
               role="tab"
               aria-selected={props.activeTab === tab.id}
-              className={props.activeTab === tab.id ? "ai-panel-tab is-active" : "ai-panel-tab"}
+              className={props.activeTab === tab.id ? "ui-tab is-active" : "ui-tab"}
               onClick={() => props.onTabChange(tab.id)}
             >
               {tab.label}
