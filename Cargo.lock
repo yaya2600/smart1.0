@@ -2719,7 +2719,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
- "webpki-roots 1.0.6",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -4329,7 +4329,7 @@ name = "phantom"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "libc",
  "png 0.18.1",
  "rand 0.9.2",
@@ -5079,7 +5079,7 @@ name = "red-cell-common"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
- "base64 0.22.1",
+ "base64 0.23.1",
  "getrandom 0.3.4",
  "hcl-rs",
  "hex",
@@ -5219,7 +5219,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams 0.4.2",
  "web-sys",
- "webpki-roots 1.0.6",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -6097,7 +6097,7 @@ name = "smartlink-ai"
 version = "0.1.0"
 dependencies = [
  "ai-core",
- "base64 0.22.1",
+ "base64 0.23.1",
  "futures-util",
  "hex",
  "image",
@@ -6123,7 +6123,7 @@ dependencies = [
 name = "smartlink-app"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "red-cell-common",
  "serde",
  "serde_json",
@@ -6140,7 +6140,7 @@ name = "smartlink-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "encoding_rs",
  "red-cell-common",
  "serde",
@@ -6171,7 +6171,7 @@ name = "smartlink-database"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
- "base64 0.22.1",
+ "base64 0.23.1",
  "getrandom 0.3.4",
  "red-cell-common",
  "serde",
@@ -6193,7 +6193,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "axum-server",
- "base64 0.22.1",
+ "base64 0.23.1",
  "futures-util",
  "http-body-util",
  "red-cell-common",
@@ -6248,7 +6248,7 @@ dependencies = [
 name = "smartlink-payload"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "getrandom 0.3.4",
  "hex",
  "red-cell-common",
@@ -6366,7 +6366,7 @@ name = "specter"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "cc",
  "rand 0.9.2",
  "red-cell-common",
@@ -6379,9 +6379,9 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "webpki-roots 0.26.11",
- "windows 0.61.3",
- "windows-sys 0.59.0",
+ "webpki-roots",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -8161,15 +8161,6 @@ dependencies = [
  "pkg-config",
  "soup3-sys",
  "system-deps",
-]
-
-[[package]]
-name = "webpki-roots"
-version = "0.26.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
-dependencies = [
- "webpki-roots 1.0.6",
 ]
 
 [[package]]

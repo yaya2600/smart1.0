@@ -26,7 +26,7 @@ todo = "deny"
 unwrap_used = "deny"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 red-cell-common = { path = "../../common", default-features = false }
 thiserror = "2.0"
 tokio = { version = "1", features = ["rt", "macros", "time", "net"] }
@@ -37,7 +37,7 @@ tracing = { version = "0.1", features = ["release_max_level_info"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi", "local-time"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-pemfile = "2"
-webpki-roots = "0.26"
+webpki-roots = "1"
 rand = "0.9"
 time = { version = "0.3", features = ["local-offset"] }
 anyhow = "1"
@@ -47,7 +47,7 @@ zeroize = { version = "1", features = ["derive"] }
 # Win32 API bindings for Windows-native metadata collection, token ops, etc.
 # 屏幕采集（S4 起）改用 `windows` crate：DXGI / D3D11 / Media Foundation 是
 # COM 接口，`windows-sys` 只有裸函数指针，手写 vtable 易错且难维护。
-windows = { version = "0.61", features = [
+windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D10",
@@ -73,7 +73,7 @@ windows = { version = "0.61", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
-windows-sys = { version = "0.59", features = [
+windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_NetManagement",

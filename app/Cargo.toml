@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 # 上传内容与远端路径的 base64 编解码（与 Demon 传输格式同源）。
-base64 = "0.22"
+base64 = "0.23"
 # 领域模型与 profile 配置（core / edge 的公共底座）。
 red-cell-common = { path = "../common" }
 # 业务核心：数据库、agent 注册表、payload、AI 运行时。

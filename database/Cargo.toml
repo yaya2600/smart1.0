@@ -18,7 +18,7 @@ smartlink-events = { path = "../events" }
 # 列级密钥加密（agent 会话密钥落库保护）。
 aes-gcm = "0.11"
 # 密文列与 ECDH 数据的 base64 编解码。
-base64 = "0.22"
+base64 = "0.23"
 # 主密钥 / 会话密钥的随机字节生成。
 getrandom = { version = "0.3", features = ["std"] }
 # 列明文缓冲用 Zeroizing 擦除。

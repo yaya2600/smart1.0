@@ -14,7 +14,7 @@ workspace = true
 # 领域模型与协议（ListenerConfig / DemonConfig / 载荷清单等）。
 red-cell-common = { path = "../common" }
 # Archon 监听器 ECDH 公钥的 base64 日志输出。
-base64 = "0.22"
+base64 = "0.23"
 # Archon 导出名与 magic 的随机种子。
 getrandom = { version = "0.3", features = ["std"] }
 # 构建请求配置解析与序列化。

@@ -42,7 +42,7 @@ tracing = "0.1"
 # run / 会话 ID 生成（v4 UUID）。
 uuid = { version = "1.18", features = ["v4"] }
 # 截图等二进制工具结果的 base64 编解码。
-base64 = "0.22"
+base64 = "0.23"
 # 工具错误与 provider 错误枚举。
 thiserror = "2.0"
 # 读屏帧缩放与解码。

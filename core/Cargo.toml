@@ -29,7 +29,7 @@ smartlink-remote = { path = "../remote" }
 smartlink-shutdown = { path = "../shutdown" }
 # 内置 AI 运行时（provider、run 状态机、会话与工具执行层）。
 smartlink-ai = { path = "../ai" }
-base64 = "0.22"
+base64 = "0.23"
 zeroize = "1"
 # Demon 解析器做密钥/序号一致性比较时必须常数时间，禁止短路比较。
 subtle = "2.6"

@@ -17,7 +17,7 @@ red-cell-common = { path = "../common" }
 smartlink-core = { path = "../core" }
 axum = { version = "0.8.8", default-features = false, features = ["http1", "json", "matched-path", "original-uri", "query", "tokio"] }
 axum-server = { version = "0.8.0", features = ["tls-rustls-no-provider"] }
-base64 = "0.22"
+base64 = "0.23"
 futures-util = "0.3"
 http-body-util = "0.1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }

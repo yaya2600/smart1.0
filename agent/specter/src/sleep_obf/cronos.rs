@@ -10,7 +10,7 @@ use std::mem;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::{
-    BOOLEAN, CloseHandle, FALSE, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+    CloseHandle, FALSE, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     IMAGE_FILE_HEADER, IMAGE_NT_HEADERS64, IMAGE_SECTION_HEADER,
@@ -152,7 +152,7 @@ unsafe impl Sync for ObfContext {}
 ///
 /// `param` must be a valid `*mut ObfContext` with a lifetime that covers
 /// the entire timer-queue sequence (guaranteed by `cronos_sleep`).
-unsafe extern "system" fn encrypt_callback(param: *mut c_void, _fired_due_to_timeout: BOOLEAN) {
+unsafe extern "system" fn encrypt_callback(param: *mut c_void, _fired_due_to_timeout: bool) {
     // SAFETY: param is always a valid *mut ObfContext (see cronos_sleep).
     let ctx = &*(param as *const ObfContext);
 
@@ -217,7 +217,7 @@ unsafe extern "system" fn encrypt_callback(param: *mut c_void, _fired_due_to_tim
 /// # Safety
 ///
 /// Same contract as `encrypt_callback`.
-unsafe extern "system" fn decrypt_callback(param: *mut c_void, _fired_due_to_timeout: BOOLEAN) {
+unsafe extern "system" fn decrypt_callback(param: *mut c_void, _fired_due_to_timeout: bool) {
     // SAFETY: param is always a valid *mut ObfContext (see cronos_sleep).
     let ctx = &*(param as *const ObfContext);
 
@@ -536,7 +536,7 @@ pub fn cronos_sleep(duration_ms: u64, heap_enc: bool) -> Result<(), CronosError>
         let ok = CreateTimerQueueTimer(
             &mut enc_timer,
             queue,
-            Some(encrypt_callback as unsafe extern "system" fn(*mut c_void, BOOLEAN)),
+            Some(encrypt_callback as unsafe extern "system" fn(*mut c_void, bool)),
             ctx_ptr,
             0, // due time (ms) — fire immediately
             0, // period — one-shot
@@ -557,7 +557,7 @@ pub fn cronos_sleep(duration_ms: u64, heap_enc: bool) -> Result<(), CronosError>
         let ok = CreateTimerQueueTimer(
             &mut dec_timer,
             queue,
-            Some(decrypt_callback as unsafe extern "system" fn(*mut c_void, BOOLEAN)),
+            Some(decrypt_callback as unsafe extern "system" fn(*mut c_void, bool)),
             ctx_ptr,
             decrypt_due,
             0,
