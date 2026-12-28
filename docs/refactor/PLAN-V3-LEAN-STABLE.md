@@ -45,7 +45,8 @@
 >   2. **热重载**：`AiRuntime` 供应商/密钥/预算收敛至 `RwLock<RuntimeConfig>` 并支持 `reload()`，`ai_settings_set` 即刻生效（`restartRequired: false`）；
 >   3. **记忆单轨**：删除 1,040 行 legacy `ai/src/knowledge.rs` 及 `AiRuntime::knowledge_*`，新增 `memory::distill` 承接自动蒸馏与跨作用域提示词注入；
 >   4. **并发与取消**：新增 `tools::is_read_only`，连续只读工具限并发（最多 6 路）按原序回填；工具执行期接入 `tokio::select!` 监听取消信号秒级中断；
->   5. **Crate 合并与细节治理**：合并 `ai-core` 进入 `smartlink-ai::primitives`（`ai_budget.rs` 复用 `BudgetTier`，`golden_runner` 15/15 PASS）；支持供应商可选 `vision` 覆写、`results.rs` 32 MiB 总字节上限与 `sessions` 真 LRU 淘汰；`smartlink-ai` 375 测、`smartlink-app` 148 测、`red-cell-common` / `smartlink-database` / 前端 `tsc` + 464 测 + `vite build` 全部通过。
+>   5. **Crate 合并与细节治理**：合并 `ai-core` 进入 `smartlink-ai::primitives`（`ai_budget.rs` 复用 `BudgetTier`，`golden_runner` 15/15 PASS）；支持供应商可选 `vision` 覆写与设置页三态开关、`results.rs` 32 MiB 总字节上限与 `sessions` 真 LRU 淘汰；
+>   6. **MCP 与 Provider 收口**：`McpHub` 拆为每服务器独立连接锁、去掉 `snapshot` 双层同步锁、支持最多 4 路并发刷新并接入 `Core::shutdown` 回收 stdio 子进程；`tools::definitions()` 走 `OnceLock` 缓存并隐藏重复 `knowledge_search`（执行层保留兼容转发）；`ProviderClient` 共享连接池并遵循 `retry-after-ms`/`Retry-After` 头（封顶 30 秒）；`smartlink-ai` 378 测、`smartlink-app` 148 测、`golden_runner` 15/15、前端 467 测全绿。
 > - ℹ️ 明确非目标：Phantom Linux `2590` 屏幕流与 KCP 实时通道（Linux 截图/命令已够用，不作为 Phase 4/5 验收项）
 > - ℹ️ 保留兼容：`ts_agents`/registry 的 `legacy_ctr`、`ctr_block_offset` 与 AES 密钥列仍保留用于旧数据库结构兼容，当前 ECDH/Native v3 路径不再使用其传输语义
 
