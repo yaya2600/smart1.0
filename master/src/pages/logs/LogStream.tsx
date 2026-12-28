@@ -42,7 +42,7 @@ export function LogStream({
   return (
     <div className="logs-body">
       {rows.length === 0 ? (
-        <div className="logs-empty">
+        <div className="ui-empty logs-empty">
           <span className="empty-icon">
             <IconInbox className="i-20" />
           </span>

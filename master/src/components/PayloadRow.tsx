@@ -45,7 +45,7 @@ export function PayloadRow({ payload, downloading, deleting, onDownload, onDelet
         </div>
       </TableCell>
       <TableCell className="col-agent" data-label="Agent">
-        <span className={`payload-agent is-${agent ?? "unknown"}`}>{agentLabel}</span>
+        <span className={`ui-badge payload-agent is-${agent ?? "unknown"}`}>{agentLabel}</span>
         <div className="cell-secondary">构建成功</div>
       </TableCell>
       <TableCell className="col-arch" data-label="架构">

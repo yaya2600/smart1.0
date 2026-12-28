@@ -79,7 +79,7 @@ export function EventTable({
                 >
                   <TableCell className="mono col-time">{formatClock(row.at)}</TableCell>
                   <TableCell className="col-family">
-                    <span className={`events-family is-${row.family}`}>{FAMILY_LABELS[row.family]}</span>
+                    <span className={`ui-badge events-family is-${row.family}`}>{FAMILY_LABELS[row.family]}</span>
                   </TableCell>
                   <TableCell className="mono col-kind" title={row.kind}>
                     {row.kind}

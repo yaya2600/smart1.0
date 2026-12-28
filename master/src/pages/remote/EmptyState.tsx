@@ -22,7 +22,7 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="remote-empty">
+    <div className="ui-empty remote-empty">
       <span className="remote-empty-icon" aria-hidden="true">
         {icon ?? <IconMonitor className="i-20" />}
       </span>

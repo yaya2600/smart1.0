@@ -21,7 +21,7 @@ export function TransferHistory({ history }: TransferHistoryProps) {
   const { records, loading, pager, clear } = history;
 
   return (
-    <section className="transfer-history" aria-label="传输历史">
+    <section className="ui-card transfer-history" aria-label="传输历史">
       <header className="transfer-history-head">
         <h3>传输历史</h3>
         <span className="transfer-history-count">{loading ? "读取中…" : `共 ${records.length} 条`}</span>

@@ -227,7 +227,7 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
   const canResumeDock = !dock.open && (dock.agentTabs.length > 0 || dock.connectedTargetId !== null);
 
   return (
-    <section className="sessions" id="sessionsPanel" aria-label="会话与远程目标">
+    <section className="panel sessions" id="sessionsPanel" aria-label="会话与远程目标">
       {/* 工作台覆盖态下隐藏列表头（省出 53px 垂直空间），由工作台左上角「列表」按钮随时返回 */}
       {!dock.open ? (
         <OverviewHeader
@@ -256,7 +256,7 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
 
           {/* 读取远程目标失败不影响会话表，单独一行告警 */}
           {remote.error ? (
-            <div className="events-alert" role="alert">
+            <div className="panel-alert" role="alert">
               <span>读取远程目标失败：{remote.error}</span>
             </div>
           ) : null}

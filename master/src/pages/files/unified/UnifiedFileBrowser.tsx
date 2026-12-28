@@ -481,7 +481,7 @@ export function UnifiedFileBrowser<TEntry extends BrowserEntry>({
     <div className="sftp-shell" aria-label={adapter.rootLabel}>
       <div className="sftp-dual">
         {/* ── 左栏：本地文件 ─────────────────────────────────────────── */}
-        <section className="sftp-pane" aria-label="本地文件">
+        <section className="ui-card sftp-pane" aria-label="本地文件">
           <header className="sftp-bar">
             <span className="sftp-badge">本地</span>
             <Button
@@ -576,7 +576,7 @@ export function UnifiedFileBrowser<TEntry extends BrowserEntry>({
         </section>
 
         {/* ── 右栏：远端文件（Agent FS 或 SFTP，由适配器决定） ─────────── */}
-        <section className="sftp-pane" aria-label="远端文件">
+        <section className="ui-card sftp-pane" aria-label="远端文件">
           <header className="sftp-bar">
             <span className="sftp-badge is-remote">远端</span>
             <Button

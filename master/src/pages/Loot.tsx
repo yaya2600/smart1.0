@@ -243,7 +243,7 @@ export function Loot() {
 
       {/* 列表失败：表格继续保留空态，错误条单独提示 */}
       {list.error !== null ? (
-        <div className="events-alert" role="alert">
+        <div className="panel-alert" role="alert">
           <span>抓取结果读取失败：{list.error}</span>
         </div>
       ) : null}

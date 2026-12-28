@@ -204,11 +204,11 @@ export default function MemoryPage() {
 
       <div className="knowledge-scroll">
         {loading && entries.length === 0 ? (
-          <div className="knowledge-empty">
+          <div className="ui-empty knowledge-empty">
             <p>正在读取长期记忆…</p>
           </div>
         ) : error !== null && entries.length === 0 ? (
-          <div className="knowledge-empty is-error">
+          <div className="ui-empty knowledge-empty is-error">
             <span className="empty-icon">
               <IconWarning className="i-22" />
             </span>
@@ -219,7 +219,7 @@ export default function MemoryPage() {
             </Button>
           </div>
         ) : missingTarget ? (
-          <div className="knowledge-empty">
+          <div className="ui-empty knowledge-empty">
             <span className="empty-icon">
               <IconInbox className="i-22" />
             </span>
@@ -231,7 +231,7 @@ export default function MemoryPage() {
             </p>
           </div>
         ) : visible.length === 0 ? (
-          <div className="knowledge-empty">
+          <div className="ui-empty knowledge-empty">
             <span className="empty-icon">
               <IconInbox className="i-22" />
             </span>

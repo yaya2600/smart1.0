@@ -188,7 +188,7 @@ export function ModelTab() {
       </div>
 
       {/* 明文提示：这是用户明确选择的取舍，不藏在帮助文档里 */}
-      <div className="events-alert" role="note">
+      <div className="panel-alert" role="note">
         <IconWarning className="i-14" />
         <span>
           API 密钥以明文保存在本地 <code>.sqlite</code> 文件里，界面只显示末四位；拿到该文件即可读走完整密钥。

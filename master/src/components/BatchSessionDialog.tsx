@@ -153,14 +153,14 @@ export function BatchSessionDialog({
           <Button variant="ghost" type="button" onClick={onClose} disabled={running} autoFocus>
             取消
           </Button>
-          <button
+          <Button
             type="button"
-            className={mode === "force" ? "btn btn-danger" : "btn btn-danger-soft"}
+            variant={mode === "force" ? "danger" : "danger-soft"}
             onClick={() => onConfirm(mode)}
             disabled={running || selectedCount === 0}
           >
             {running ? "处理中…" : `执行（${selectedCount} 项）`}
-          </button>
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

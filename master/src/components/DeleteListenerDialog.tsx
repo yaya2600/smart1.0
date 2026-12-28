@@ -58,7 +58,7 @@ export function DeleteListenerDialog({ listener, deleting, onClose, onConfirm }:
         <div className="kill-target">
           <span className="cell-secondary">监听器</span>
           <span className="mono">{listener.name}</span>
-          <span className={`listener-status ${status.className}`}>{status.label}</span>
+          <span className={`ui-badge listener-status ${status.className}`}>{status.label}</span>
         </div>
         <p className="kill-warning" id="deleteListenerWarning">
           若监听器正在运行，SmartLink 会先停止监听端口，再删除配置。正在使用该监听器的 payload

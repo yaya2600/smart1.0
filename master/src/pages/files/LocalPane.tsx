@@ -58,7 +58,7 @@ export function LocalPane({ pane }: LocalPaneProps) {
   };
 
   return (
-    <section className="files-card" aria-label="本地文件">
+    <section className="ui-card files-card" aria-label="本地文件">
       <header className="files-card-head">
         <span className="files-card-title">
           <IconFile className="i-13" /> 本地

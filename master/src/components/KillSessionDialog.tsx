@@ -74,7 +74,7 @@ export function KillSessionDialog({ row, killing, onClose, onConfirm }: KillSess
         <div className="kill-target">
           <span className="mono">{row.id}</span>
           <span className="cell-secondary">{row.host}</span>
-          <span className={isActive ? "status-pill is-active" : "status-pill is-sleep"}>
+          <span className={isActive ? "ui-badge status-pill is-active" : "ui-badge status-pill is-sleep"}>
             {isActive ? "活跃" : "休眠"}
           </span>
         </div>

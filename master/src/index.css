@@ -48,7 +48,7 @@
   --color-danger-line: var(--red-line);
   --color-ring: var(--accent);
   --color-navy: var(--navy);
-  /* 圆角直接接管 Tailwind 的 rounded-* 刻度，保证与旧 .card / .btn 一致 */
+  /* 圆角直接接管 Tailwind 的 rounded-* 刻度，与 shadcn Button 保持一致 */
   --radius-sm: var(--r-sm);
   --radius-md: var(--r-md);
   --radius-lg: var(--r-lg);
@@ -99,13 +99,9 @@
   --titlebar-h: 42px;
   --statusbar-h: 26px;
   --sidebar-w: 132px;
-  /* 字号刻度：正文 12~13，辅助 11，标题 15~20；禁止再出现 10px 以下的正文 */
+  /* 字号刻度：正文 12、辅助 11；禁止再出现 10px 以下的正文 */
   --fs-2xs: 11px;
   --fs-xs: 12px;
-  --fs-sm: 13px;
-  --fs-md: 14px;
-  --fs-lg: 16px;
-  --fs-xl: 20px;
   /* 全站动效：统一时长与缓动，避免每个组件各写一套 0.12/0.15s */
   --dur-1: 160ms;
   --ease: cubic-bezier(0.2, 0.6, 0.2, 1);
@@ -176,7 +172,6 @@
   --pick-tint-2: #ecf4ff; /* 多选行悬停底 */
   --violet-soft: #f6efff; /* Specter 徽章底 */
   --violet-line: #e6d9f7; /* Specter 徽章描边 */
-  --agent-demon: #3f6fa8;
   --agent-archon: #9a6a12;
   --agent-specter: #7a3fa8;
   --proto-ssh: #2c7a5a; /* SSH 页签选中色 */
@@ -189,7 +184,6 @@
   --accent-tint-2: rgba(31, 111, 217, 0.14);
   --accent-tint-3: rgba(31, 111, 217, 0.18);
   --accent-ring: rgba(31, 111, 217, 0.24);
-  --accent-ring-2: rgba(31, 111, 217, 0.25);
   --seg-shadow: rgba(20, 40, 75, 0.1);
   --seg-ring: rgba(20, 40, 75, 0.03);
   --scrim: rgba(15, 28, 48, 0.75); /* 弹层遮罩 */
@@ -198,7 +192,6 @@
   --heartbeat-ring: rgba(19, 132, 92, 0.1);
   --amber-ring: rgba(169, 99, 0, 0.1);
   --danger-ring: rgba(179, 47, 47, 0.13);
-  --danger-ring-2: rgba(220, 38, 38, 0.35);
   --danger-ring-3: rgba(220, 38, 38, 0.38);
   --danger-tint: rgba(220, 38, 38, 0.07);
   --focus-ring: rgba(15, 23, 42, 0.16);
@@ -311,7 +304,6 @@
   --titlebar-close: #e35858;
 
   /* 协议 / Agent / 终端与 Toast */
-  --agent-demon: #7eb2ef;
   --agent-archon: #e0b86a;
   --agent-specter: #c79bf0;
   --proto-ssh: #5fcf9f;
@@ -341,7 +333,6 @@
   --accent-tint-2: rgba(79, 155, 240, 0.2);
   --accent-tint-3: rgba(79, 155, 240, 0.26);
   --accent-ring: rgba(79, 155, 240, 0.32);
-  --accent-ring-2: rgba(79, 155, 240, 0.38);
   --seg-shadow: rgba(0, 0, 0, 0.35);
   --seg-ring: rgba(255, 255, 255, 0.04);
   --scrim: rgba(3, 7, 14, 0.78);
@@ -350,7 +341,6 @@
   --heartbeat-ring: rgba(78, 203, 154, 0.14);
   --amber-ring: rgba(240, 179, 90, 0.14);
   --danger-ring: rgba(242, 109, 109, 0.16);
-  --danger-ring-2: rgba(242, 109, 109, 0.38);
   --danger-ring-3: rgba(242, 109, 109, 0.42);
   --danger-tint: rgba(242, 109, 109, 0.1);
   --focus-ring: rgba(255, 255, 255, 0.16);
@@ -779,122 +769,123 @@ svg {
   flex-direction: column;
 }
 
-/* ── 通用按钮 ───────────────────────────────────────────────── */
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  height: 34px;
-  padding: 0 13px;
-  border: 1px solid transparent;
-  border-radius: var(--r-sm);
-  font-size: 12.5px;
-  font-weight: 600;
-  white-space: nowrap;
-  text-decoration: none;
-  transition:
-    background var(--dur-1) var(--ease),
-    border-color var(--dur-1) var(--ease),
-    color var(--dur-1) var(--ease),
-    box-shadow var(--dur-1) var(--ease);
-}
-.btn .od-icon {
-  flex: none;
-}
-.btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--primary-foreground);
-  box-shadow: 0 1px 2px var(--accent-ring);
-}
-.btn-primary:hover {
-  background: var(--accent-strong);
-  border-color: var(--accent-strong);
-}
-.btn-soft {
-  background: var(--surface);
-  border-color: var(--control-line);
-  color: var(--text-2);
-  box-shadow: var(--shadow-1);
-}
-.btn-soft:hover {
-  background: var(--surface-2);
-  color: var(--text);
-}
-.btn-ghost {
-  background: transparent;
-  border-color: var(--line);
-  color: var(--text-2);
-}
-.btn-ghost:hover {
-  background: var(--surface-2);
-  color: var(--text);
-}
-.btn-danger {
-  background: var(--red);
-  border-color: var(--red);
-  color: var(--danger-foreground);
-}
-.btn-danger:hover {
-  background: var(--red-strong);
-  border-color: var(--red-strong);
-}
-.btn-danger-soft {
-  background: var(--surface);
-  border-color: var(--danger-ring-3);
-  color: var(--red-strong);
-}
-.btn-danger-soft:hover {
-  background: var(--danger-tint);
-  border-color: var(--red-strong);
-}
-.btn:disabled {
-  cursor: default;
-  opacity: 0.72;
-}
 @keyframes spin {
   to {
     transform: rotate(360deg);
   }
 }
-.icon-btn {
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  flex: none;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text-3);
-  transition:
-    background var(--dur-1) var(--ease),
-    color var(--dur-1) var(--ease);
-}
-.icon-btn:hover {
-  background: var(--surface-3);
-  color: var(--text);
-}
 
 /* ============================================================
  * 3. 总览共用面板、表格与筛选条
  * ============================================================ */
-/* ── 通用面板：会话列表与交互终端共用同一套表面样式 ─────────── */
-.panel {
-  flex: 1 1 auto;
-  min-height: 0;
+/* ── 共享组件原语：跨页面复用的提示条 / 空态 / 徽章基础 ─────────── */
+.panel-alert {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 18px;
+  background: var(--amber-bg-2);
+  border-bottom: 1px solid var(--amber-line-3);
+  font-size: 12px;
+  color: var(--amber-text-3);
+  overflow-wrap: anywhere;
+}
+.panel-alert .od-icon {
+  flex: none;
+  color: var(--amber-icon-2);
+}
+/* 通用空态：列表 / 日志 / 远端面板的空结果提示共用居中布局 */
+.ui-empty {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+/* 通用卡片表面：记忆卡片 / MCP 配置行 / 文件双栏 / 传输历史共用同一套描边、圆角与底色 */
+.ui-card {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: var(--r-lg);
-  box-shadow: var(--shadow-1);
+  border-radius: var(--r-md);
+}
+/* 通用徽章：全站状态 / 类型 / 协议小胶囊共用同一套几何、字号与胶囊圆角 */
+.ui-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: var(--fs-2xs);
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 
-/* ── sessions 面板 ───────────────────────────────────────────── */
-.sessions {
+/* ── 共享数据表原语：任务 / 文件 / 传输历史三张 44px 紧凑表共用 ── */
+.task-table,
+.files-table,
+.transfer-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+}
+.files-table,
+.transfer-table {
+  table-layout: fixed;
+}
+.task-table th,
+.files-table th,
+.transfer-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 44px;
+  padding: 0 14px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-2xs);
+  text-align: left;
+  white-space: nowrap;
+}
+.task-table td,
+.files-table td,
+.transfer-table td {
+  height: 44px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--row-line);
+  color: var(--text-2);
+  vertical-align: middle;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task-table th {
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
+}
+.files-table th,
+.transfer-table th {
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  color: var(--table-th);
+  text-transform: uppercase;
+}
+.files-name,
+.sftp-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* ── 通用面板：会话列表与交互终端共用同一套表面样式 ─────────── */
+.panel {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
@@ -910,8 +901,8 @@ svg {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 8px;
+  flex-wrap: nowrap;
   padding: 10px 12px;
   border-bottom: 1px solid var(--line);
 }
@@ -931,7 +922,20 @@ svg {
   display: flex;
   align-items: center;
   gap: 16px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.panel-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.panel-actions [data-slot="select-trigger"] {
+  flex: 0 0 auto;
 }
 .segmented {
   display: inline-flex;
@@ -1277,9 +1281,6 @@ svg {
 }
 .session-id .mono {
   letter-spacing: 0.01em;
-}
-.session-row[data-agent="Demon"] .col-id .cell-secondary {
-  color: var(--agent-demon);
 }
 .session-row[data-agent="Archon"] .col-id .cell-secondary {
   color: var(--agent-archon);
@@ -1694,15 +1695,6 @@ svg {
 .drawer-sub-sep {
   color: var(--separator-weak);
 }
-.status-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 19px;
-  padding: 0 6px;
-  border-radius: 5px;
-  font-size: var(--fs-2xs);
-  font-weight: 700;
-}
 .status-pill.is-active {
   background: var(--green-soft);
   color: var(--green);
@@ -1808,10 +1800,11 @@ svg {
   font-weight: 400;
   color: var(--text-3);
 }
-.field input {
-  width: 100%;
-  height: 36px;
-  padding: 0 10px;
+/* 表单控件共享基础：字段输入、文本域、下拉框与文件路径框共用同一套描边/聚焦/错误态 */
+.field input,
+.field textarea,
+.field select,
+.files-path-input {
   border: 1px solid var(--control-line);
   border-radius: var(--r-sm);
   background: var(--surface-2);
@@ -1823,14 +1816,28 @@ svg {
     background var(--dur-1) var(--ease),
     box-shadow var(--dur-1) var(--ease);
 }
-.field input:focus {
+.field input,
+.field textarea,
+.field select {
+  width: 100%;
+}
+.field input:focus,
+.field textarea:focus,
+.field select:focus,
+.files-path-input:focus {
   background: var(--surface);
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-tint);
 }
-.field input.is-invalid {
+.field input.is-invalid,
+.field textarea.is-invalid,
+.field select.is-invalid {
   border-color: var(--red);
   background: var(--red-soft-2);
+}
+.field input {
+  height: 36px;
+  padding: 0 10px;
 }
 .field-error {
   display: none;
@@ -1938,18 +1945,7 @@ svg {
   color: var(--text-3);
 }
 
-/* ── minimized dock & toast ────────────────────────────────────── */
-
-@keyframes dock-in {
-  from {
-    opacity: 0;
-    transform: translate(-50%, 8px);
-  }
-  to {
-    opacity: 1;
-    transform: translate(-50%, 0);
-  }
-}
+/* ── toast ─────────────────────────────────────────────────────── */
 
 /* Toast 浮层：底色固定，只用左侧 3px 语气条 + 图标颜色区分轻重（三色规约：success/info 绿、warn 黄、error 红） */
 .toast {
@@ -2399,11 +2395,6 @@ svg {
 .term-panel .panel-head {
   padding: 12px 16px;
 }
-.term-panel .panel-actions .btn {
-  height: 30px;
-  padding: 0 10px;
-  font-size: 12px;
-}
 
 /* 会话同步失败角标：黄色（warn 语义），不新增颜色 */
 .term-badge {
@@ -2677,52 +2668,18 @@ svg {
   align-items: center;
   gap: 10px;
 }
-/* 刷新失败但仍展示旧数据时的顶部黄条（warn 语义，不阻断浏览） */
-.listener-alert {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 18px;
-  background: var(--amber-bg-2);
-  border-bottom: 1px solid var(--amber-line-3);
-  font-size: 12px;
-  color: var(--amber-text-3);
-}
-.listener-alert .od-icon {
-  flex: none;
-  color: var(--amber-icon-2);
-}
 /* 协议胶囊：仅 HTTP（蓝） */
 .listener-proto {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 5px;
   font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
   background: var(--blue-soft);
   color: var(--blue-text);
-  border: 1px solid var(--blue-line);
-  white-space: nowrap;
+  border-color: var(--blue-line);
 }
 /* 状态胶囊：运行中绿、未启动灰、已停止黄、异常红；四色即 Toast 三色 + 中性灰 */
 .listener-status {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: 5px;
-  font-size: var(--fs-2xs);
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
   background: var(--slate-bg);
   color: var(--slate-text);
-  border: 1px solid var(--slate-line);
+  border-color: var(--slate-line);
 }
 .listener-status.is-running {
   background: var(--green-soft-2);
@@ -2948,55 +2905,13 @@ svg {
   align-items: center;
   gap: 4px;
 }
-.pager-btn {
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--control-line);
-  border-radius: 5px;
-  background: var(--surface);
-  font-size: 12px;
-  color: var(--text-2);
-  transition:
-    background var(--dur-1) var(--ease),
-    border-color var(--dur-1) var(--ease),
-    color var(--dur-1) var(--ease);
-}
-.pager-btn:hover:not(:disabled) {
-  background: var(--surface-2);
-  border-color: var(--line-hover-strong);
-  color: var(--text);
-}
-.pager-btn:disabled {
-  cursor: default;
-  opacity: 0.48;
-}
 
 /* 文本域：与 .field input 同一套描边/聚焦/错误态 */
 .field textarea {
-  width: 100%;
   min-height: 78px;
   padding: 9px 10px;
-  border: 1px solid var(--control-line);
-  border-radius: var(--r-sm);
-  background: var(--surface-2);
-  font-size: 12px;
   line-height: 1.55;
-  color: var(--text);
-  outline: 0;
   resize: vertical;
-  transition:
-    border-color var(--dur-1) var(--ease),
-    background var(--dur-1) var(--ease),
-    box-shadow var(--dur-1) var(--ease);
-}
-.field textarea:focus {
-  background: var(--surface);
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-tint);
-}
-.field textarea.is-invalid {
-  border-color: var(--red);
-  background: var(--red-soft-2);
 }
 
 @media (max-width: 760px) {
@@ -3011,9 +2926,6 @@ svg {
     width: 100%;
   }
   .pager-buttons {
-    flex: 1;
-  }
-  .pager-btn {
     flex: 1;
   }
 }
@@ -3046,9 +2958,6 @@ svg {
 .task-state.is-error h3 {
   color: var(--red-strong);
 }
-.task-state .btn {
-  margin-top: 4px;
-}
 .task-state-icon {
   width: 46px;
   height: 46px;
@@ -3078,37 +2987,6 @@ svg {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface);
-}
-.task-table {
-  width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
-  font-size: 13px;
-}
-.task-table th {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  height: 44px;
-  padding: 0 14px;
-  text-align: left;
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--line);
-  font-size: var(--fs-2xs);
-  font-weight: 650;
-  letter-spacing: 0.05em;
-  color: var(--text-3);
-  white-space: nowrap;
-}
-.task-table td {
-  height: 44px;
-  padding: 0 14px;
-  border-bottom: 1px solid var(--row-line);
-  color: var(--text-2);
-  vertical-align: middle;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .task-table tbody tr:hover {
   background: var(--hover-tint);
@@ -3211,36 +3089,11 @@ svg {
   align-items: center;
   gap: 10px;
 }
-/* 刷新失败但仍展示旧数据时的顶部黄条，与监听页同款 */
-.payload-alert {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 18px;
-  background: var(--amber-bg-2);
-  border-bottom: 1px solid var(--amber-line-3);
-  font-size: 12px;
-  color: var(--amber-text-3);
-}
-.payload-alert .od-icon {
-  flex: none;
-  color: var(--amber-icon-2);
-}
 /* Agent 胶囊：沿用首页会话行的四种 agent 配色 */
 .payload-agent {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 5px;
-  font-size: var(--fs-2xs);
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
   background: var(--slate-bg);
   color: var(--slate-text);
-  border: 1px solid var(--slate-line);
+  border-color: var(--slate-line);
 }
 .payload-agent.is-archon {
   background: var(--amber-soft-2);
@@ -3376,28 +3229,8 @@ svg {
 
 /* 弹窗内的下拉框与两档/三档分段按钮 */
 .field select {
-  width: 100%;
   height: 36px;
   padding: 0 8px;
-  border: 1px solid var(--control-line);
-  border-radius: var(--r-sm);
-  background: var(--surface-2);
-  font-size: 12px;
-  color: var(--text);
-  outline: 0;
-  transition:
-    border-color var(--dur-1) var(--ease),
-    background var(--dur-1) var(--ease),
-    box-shadow var(--dur-1) var(--ease);
-}
-.field select:focus {
-  background: var(--surface);
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-tint);
-}
-.field select.is-invalid {
-  border-color: var(--red);
-  background: var(--red-soft-2);
 }
 .field select:disabled {
   color: var(--text-3);
@@ -3555,8 +3388,6 @@ svg {
   flex-direction: column;
   overflow: hidden;
   background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
 }
 .files-card-head {
   flex: none;
@@ -3602,11 +3433,6 @@ svg {
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
-.files-toolbar .btn {
-  height: 30px;
-  padding: 0 9px;
-  font-size: 12px;
-}
 .files-path-form {
   flex: 1 1 auto;
   min-width: 0;
@@ -3628,21 +3454,6 @@ svg {
   min-width: 0;
   height: 30px;
   padding: 0 9px;
-  background: var(--surface-2);
-  border: 1px solid var(--control-line);
-  border-radius: var(--r-sm);
-  font-size: 12px;
-  color: var(--text);
-  outline: 0;
-  transition:
-    border-color var(--dur-1) var(--ease),
-    background var(--dur-1) var(--ease),
-    box-shadow var(--dur-1) var(--ease);
-}
-.files-path-input:focus {
-  background: var(--surface);
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-tint);
 }
 .files-path-input:disabled {
   opacity: 0.7;
@@ -3667,39 +3478,6 @@ svg {
   scrollbar-gutter: stable;
 }
 /* 文件表格：与 .session-table 共用同一套表头/行高/字号/内边距/底边 */
-.files-table {
-  width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
-  table-layout: fixed;
-  font-size: 13px;
-}
-.files-table th {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  height: 44px;
-  padding: 0 14px;
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--line);
-  font-size: var(--fs-2xs);
-  font-weight: 700;
-  letter-spacing: 0.07em;
-  color: var(--table-th);
-  text-align: left;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-.files-table td {
-  height: 44px;
-  padding: 0 14px;
-  border-bottom: 1px solid var(--row-line);
-  color: var(--text-2);
-  vertical-align: middle;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .files-table tbody tr:last-child td {
   border-bottom: 0;
 }
@@ -3729,12 +3507,6 @@ svg {
 }
 .files-row.is-dir .od-icon {
   color: var(--accent);
-}
-.files-name {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
 }
 .files-name .od-icon {
   flex: none;
@@ -3785,12 +3557,6 @@ svg {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.files-alert .btn {
-  flex: none;
-  height: 28px;
-  padding: 0 8px;
-  font-size: 12px;
-}
 
 /* 传输动作条：双栏与历史之间的独立操作层 */
 .files-actions {
@@ -3802,9 +3568,6 @@ svg {
   padding: 10px 16px;
   background: var(--toolbar-bg);
   border-bottom: 1px solid var(--line);
-}
-.files-actions .btn {
-  height: 32px;
 }
 
 /* 传输进度：细轨 + 品牌蓝填充；失败态换红色，不用第 4 种颜色 */
@@ -3854,9 +3617,6 @@ svg {
   flex-direction: column;
   margin: 0 16px 16px;
   overflow: hidden;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
 }
 .transfer-history-head {
   flex: none;
@@ -3882,50 +3642,13 @@ svg {
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
-.transfer-history-head .btn {
-  height: 28px;
-  margin-left: auto;
-  padding: 0 8px;
-  font-size: 12px;
-}
 .transfer-table-wrap {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
 }
 .transfer-table {
-  width: 100%;
   min-width: 760px;
-  border-collapse: separate;
-  border-spacing: 0;
-  table-layout: fixed;
-  font-size: 13px;
-}
-.transfer-table th {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  height: 44px;
-  padding: 0 14px;
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--line);
-  font-size: var(--fs-2xs);
-  font-weight: 700;
-  letter-spacing: 0.07em;
-  color: var(--table-th);
-  text-align: left;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-.transfer-table td {
-  height: 44px;
-  padding: 0 14px;
-  border-bottom: 1px solid var(--row-line);
-  color: var(--text-2);
-  vertical-align: middle;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .transfer-table tbody tr:last-child td {
   border-bottom: 0;
@@ -4046,13 +3769,6 @@ svg {
     flex: 1 1 100%;
     order: 1;
   }
-  .files-toolbar > .btn:first-child {
-    order: 2;
-  }
-  .files-toolbar > .btn:last-child {
-    order: 3;
-    margin-left: auto;
-  }
   .files-actions {
     padding-left: 13px;
     padding-right: 13px;
@@ -4079,23 +3795,10 @@ svg {
 .screen-panel .panel-head {
   padding: 12px 16px;
 }
-.screen-panel .panel-actions .btn {
-  height: 30px;
-  padding: 0 10px;
-  font-size: 12px;
-}
 
 /* 连接状态胶囊：绿=实时、黄=连接中、红=异常、灰=空闲/已断开 */
 .screen-status {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  border: 1px solid var(--line);
+  border-color: var(--line);
   background: var(--surface-3);
   color: var(--text-3);
 }
@@ -4267,11 +3970,6 @@ svg {
   gap: 8px;
   margin-top: 6px;
   flex-wrap: wrap;
-}
-.screen-clipboard-actions .btn {
-  height: 28px;
-  padding: 0 10px;
-  font-size: 12px;
 }
 .screen-clipboard-hint {
   flex: 1 1 auto;
@@ -4674,9 +4372,6 @@ svg {
 .knowledge-card {
   flex: none;
   padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--surface);
   box-shadow: var(--shadow-1);
   transition:
     border-color var(--dur-1) var(--ease),
@@ -4693,15 +4388,6 @@ svg {
 }
 /* 类型胶囊：四种知识各用一种既有语义色，避免新增字面量。 */
 .knowledge-kind {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: 5px;
-  font-size: var(--fs-2xs);
-  font-weight: 700;
-  white-space: nowrap;
   background: var(--surface-3);
   color: var(--text-2);
 }
@@ -4775,13 +4461,8 @@ svg {
 .knowledge-empty {
   flex: 1 1 auto;
   min-height: 240px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
   gap: 6px;
   padding: 26px;
-  text-align: center;
 }
 .knowledge-empty h3 {
   margin: 0;
@@ -4802,9 +4483,6 @@ svg {
 }
 .knowledge-empty.is-error h3 {
   color: var(--red);
-}
-.knowledge-empty .btn {
-  margin-top: 10px;
 }
 
 @media (max-width: 760px) {
@@ -4838,19 +4516,6 @@ svg {
 /* 搜索框固定宽一点，避免和下拉、两个按钮挤成两行 */
 .logs-panel .search-box.is-compact {
   width: 190px;
-}
-/* 读取失败提示：沿用监听管理的琥珀告警配色，不新增颜色 token */
-.logs-alert {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 18px;
-  background: var(--amber-bg-2);
-  border-bottom: 1px solid var(--amber-line-3);
-  font-size: 12px;
-  color: var(--amber-text-3);
-  overflow-wrap: anywhere;
 }
 /* 流视图容器：占满剩余高度并作为「跳到最新」的定位父级 */
 .logs-body {
@@ -4915,13 +4580,8 @@ svg {
 /* 空态：无文件 / 筛选无结果共用，结构与 .empty 对齐但常显 */
 .logs-empty {
   height: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
   gap: 5px;
   padding: 26px;
-  text-align: center;
 }
 .logs-empty h3 {
   margin: 0;
@@ -4984,19 +4644,6 @@ svg {
 }
 .events-panel .search-box.is-compact {
   width: 200px;
-}
-/* 订阅失败提示：沿用琥珀告警，不新增颜色 token */
-.events-alert {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 18px;
-  background: var(--amber-bg-2);
-  border-bottom: 1px solid var(--amber-line-3);
-  font-size: 12px;
-  color: var(--amber-text-3);
-  overflow-wrap: anywhere;
 }
 /* 表格容器：作为「跳到最新」浮层的定位父级 */
 .events-wrap {
@@ -5069,16 +4716,6 @@ svg {
   color: var(--text);
 }
 /* 族徽章：三族各用一套既有 token，不写颜色字面量 */
-.events-family {
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 7px;
-  border-radius: 999px;
-  font-size: var(--fs-2xs);
-  font-weight: 600;
-  white-space: nowrap;
-}
 .events-family.is-session {
   background: var(--accent-soft);
   color: var(--accent-strong);
@@ -5282,16 +4919,6 @@ svg {
   font-size: 12px;
 }
 /* 类型徽章：按 kindClass 白名单落在既有 token 上，未知类型统一走灰色 */
-.loot-kind {
-  display: inline-flex;
-  align-items: center;
-  height: 19px;
-  padding: 0 7px;
-  border-radius: 999px;
-  font-size: var(--fs-2xs);
-  font-weight: 600;
-  white-space: nowrap;
-}
 .loot-kind.is-screenshot {
   background: var(--accent-soft);
   color: var(--accent-strong);
@@ -5758,25 +5385,14 @@ svg {
   cursor: not-allowed;
 }
 /* 协议徽章沿用远程页的同一套配色，避免两处看起来像两种产品 */
-.workbench-badge {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 6px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: 0.02em;
-}
-.workbench-badge.is-ssh {
+.workbench-badge.is-ssh,
+.remote-proto-badge.is-ssh {
   color: var(--accent-strong);
   background: var(--accent-soft);
   border-color: var(--accent-line);
 }
-.workbench-badge.is-rdp {
+.workbench-badge.is-rdp,
+.remote-proto-badge.is-rdp {
   color: var(--amber);
   background: var(--amber-soft);
   border-color: var(--amber-soft);
@@ -6216,30 +5832,9 @@ svg {
   }
 }
 
-
 /* ==== 页面工具栏统一：下拉框 + 单行紧凑布局 ====
    各页面头部改用一个或两个下拉框收纳多选项，动作多的收进「更多」菜单；
    桌面宽度下面板头不再折行，标题定宽、工具区贴右。窄屏再允许换行。 */
-.panel-head {
-  flex-wrap: nowrap;
-  gap: 8px;
-}
-.panel-title-group {
-  flex-wrap: nowrap;
-  min-width: 0;
-}
-.panel-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  flex: 1 1 auto;
-  min-width: 0;
-  flex-wrap: nowrap;
-}
-.panel-actions [data-slot="select-trigger"] {
-  flex: 0 0 auto;
-}
 @media (max-width: 760px) {
   .panel-head {
     flex-wrap: wrap;
@@ -6264,13 +5859,8 @@ svg {
 /* 空态 */
 .remote-empty {
   flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
   gap: 8px;
   padding: 24px;
-  text-align: center;
 }
 .remote-empty-icon {
   display: inline-flex;
@@ -6294,28 +5884,6 @@ svg {
 }
 
 /* 协议徽章 */
-.remote-proto-badge {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  font-size: var(--fs-2xs);
-  font-weight: 650;
-  letter-spacing: 0.02em;
-}
-.remote-proto-badge.is-ssh {
-  color: var(--accent-strong);
-  background: var(--accent-soft);
-  border-color: var(--accent-line);
-}
-.remote-proto-badge.is-rdp {
-  color: var(--amber);
-  background: var(--amber-soft);
-  border-color: var(--amber-soft);
-}
 
 /* 凭据状态：绿点=已存，灰点=未存 */
 .remote-cred {
@@ -6573,9 +6141,6 @@ svg {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--surface);
 }
 
 /* 每栏仅 1 行 38px 紧凑地址栏：徽标 + 上级/主目录/刷新 + 路径输入 + 筛选 */
@@ -6720,13 +6285,6 @@ svg {
 .sftp-row.is-dir .sftp-name-text {
   color: var(--navy);
   font-weight: 600;
-}
-
-.sftp-name {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
 }
 
 .sftp-name-text {
@@ -7097,9 +6655,6 @@ svg {
   flex-wrap: nowrap;
 }
 /* 按钮不参与收缩，否则中文文案会被压断。 */
-.settings-pane-head .panel-actions .btn {
-  flex: none;
-}
 .settings-pane-title {
   margin: 0;
   font-size: 12.5px;
@@ -7236,9 +6791,6 @@ svg {
   justify-content: space-between;
   gap: 12px;
   padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  background: var(--surface);
 }
 .mcp-row-main {
   min-width: 0;
@@ -7279,16 +6831,8 @@ svg {
 
 /* 状态 / 传输徽标：与技能页签同一套小胶囊。 */
 .settings-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 5px;
   background: var(--surface-3);
   color: var(--text-2);
-  font-size: var(--fs-2xs);
-  font-weight: 700;
-  white-space: nowrap;
 }
 .settings-badge[data-status="connected"] {
   background: var(--green-soft);
@@ -7373,23 +6917,7 @@ svg {
   cursor: pointer;
 }
 
-/* 记忆卡片：布局沿用 .knowledge-card，只补一个独立类名便于后续覆盖。 */
-.memory-card {
-  box-shadow: var(--shadow-1);
-}
-
 /* 状态标记：已删除 / 已被取代 / 已归档，与类型胶囊区分。 */
-.memory-flag {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 5px;
-  font-size: var(--fs-2xs);
-  font-weight: 700;
-  white-space: nowrap;
-}
 .memory-flag.is-deleted {
   background: var(--red-soft);
   color: var(--red);

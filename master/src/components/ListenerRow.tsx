@@ -99,7 +99,7 @@ export function ListenerRow({
         <div className="cell-secondary">{exposureLabel(listener)}</div>
       </TableCell>
       <TableCell className="col-proto" data-label="协议">
-        <span className={`listener-proto ${protocolClass(listener.protocol)}`}>
+        <span className={`ui-badge listener-proto ${protocolClass(listener.protocol)}`}>
           {protocolLabel(listener.protocol)}
         </span>
         {certBadge ? (
@@ -150,7 +150,7 @@ export function ListenerRow({
         <div className="cell-secondary">{targetMeta(listener)}</div>
       </TableCell>
       <TableCell className="col-status" data-label="状态">
-        <span className={`listener-status ${status.className}`}>{status.label}</span>
+        <span className={`ui-badge listener-status ${status.className}`}>{status.label}</span>
         <div
           className={hasError ? "cell-secondary listener-error" : "cell-secondary"}
           title={hasError ? stateDetail(listener) : undefined}

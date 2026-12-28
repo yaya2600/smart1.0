@@ -151,14 +151,14 @@ export function BatchUninstallDialog({
           <Button variant="ghost" type="button" onClick={onClose} disabled={running} autoFocus>
             取消
           </Button>
-          <button
+          <Button
             type="button"
-            className={mode === "full" ? "btn btn-danger" : "btn btn-danger-soft"}
+            variant={mode === "full" ? "danger" : "danger-soft"}
             onClick={() => onConfirm(mode)}
             disabled={running || readyCount === 0}
           >
             {running ? "执行中…" : readyCount === 0 ? "没有可卸载的会话" : `执行（${readyCount} 项）`}
-          </button>
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

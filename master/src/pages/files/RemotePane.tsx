@@ -71,7 +71,7 @@ export function RemotePane({ pane, agentId }: RemotePaneProps) {
   };
 
   return (
-    <section className="files-card" aria-label="远端文件">
+    <section className="ui-card files-card" aria-label="远端文件">
       <header className="files-card-head">
         <span className="files-card-title">
           <IconFolder className="i-13" /> 远端

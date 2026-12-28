@@ -113,7 +113,7 @@ export function LootTable({
                   {item.agentId}
                 </TableCell>
                 <TableCell className="col-kind">
-                  <span className={`loot-kind is-${kindClass(item.kind)}`}>{kindLabel(item.kind)}</span>
+                  <span className={`ui-badge loot-kind is-${kindClass(item.kind)}`}>{kindLabel(item.kind)}</span>
                 </TableCell>
                 <TableCell className="col-name" title={item.filePath || item.name}>
                   {item.name}

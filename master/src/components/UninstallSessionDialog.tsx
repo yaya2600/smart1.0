@@ -101,7 +101,7 @@ export function UninstallSessionDialog({
         <div className="kill-target">
           <span className="mono">{row.id}</span>
           <span className="cell-secondary">{row.host}</span>
-          <span className="status-pill is-active">{row.agent} · 活跃</span>
+          <span className="ui-badge status-pill is-active">{row.agent} · 活跃</span>
         </div>
 
         <RadioGroup
@@ -130,14 +130,14 @@ export function UninstallSessionDialog({
           <Button variant="ghost" type="button" onClick={onClose} disabled={uninstalling} autoFocus>
             取消
           </Button>
-          <button
+          <Button
             type="button"
-            className={mode === "full" ? "btn btn-danger" : "btn btn-danger-soft"}
+            variant={mode === "full" ? "danger" : "danger-soft"}
             onClick={() => onConfirm(mode)}
             disabled={uninstalling}
           >
             {uninstalling ? "执行中…" : MODE_LABELS[mode]}
-          </button>
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

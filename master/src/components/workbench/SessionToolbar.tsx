@@ -140,7 +140,7 @@ export function SessionToolbar({
                 onClick={() => onSelect(tab.key)}
                 onKeyDown={(event) => moveTabFocus(event, index, tabs, onSelect)}
               >
-                <span className={`workbench-badge is-${tab.protocol}`}>{protocolLabel(tab.protocol)}</span>
+                <span className={`ui-badge workbench-badge is-${tab.protocol}`}>{protocolLabel(tab.protocol)}</span>
                 <span className="workbench-tab-name">{tab.label}</span>
               </Button>
               {tab.closable ? (

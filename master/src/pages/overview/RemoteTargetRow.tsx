@@ -68,7 +68,7 @@ export function RemoteTargetRow({
       <TableCell className="col-id" data-label="会话">
         <div className="col-id-body">
           <div className="cell-primary session-id">
-            <span className={`remote-proto-badge is-${target.protocol}`}>
+            <span className={`ui-badge remote-proto-badge is-${target.protocol}`}>
               {protocolLabel(target.protocol)}
             </span>
           </div>

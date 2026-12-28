@@ -155,7 +155,7 @@ export function LootDrawer({ item, onClose }: LootDrawerProps) {
               <h2 id="lootDrawerTitle" title={item.name}>
                 {item.name}
               </h2>
-              <span className="status-pill is-active">{kindLabel(item.kind)}</span>
+              <span className="ui-badge status-pill is-active">{kindLabel(item.kind)}</span>
             </div>
             <p className="drawer-sub">
               <span className="mono">{item.agentId}</span>

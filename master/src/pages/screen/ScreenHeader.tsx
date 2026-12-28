@@ -226,7 +226,7 @@ export function ScreenHeader({
         <span className="panel-title">
           <Monitor className="size-3.5 text-text-2" strokeWidth={1.8} aria-hidden="true" /> 桌面监控
         </span>
-        <span className={`screen-status ${tone.tone}`}>{tone.text}</span>
+        <span className={`ui-badge screen-status ${tone.tone}`}>{tone.text}</span>
         {controlling ? (
           <span className="term-badge is-warn" title="按 ESC 可随时释放键鼠">
             键鼠接管中

@@ -33,14 +33,14 @@ export function MemoryCard(props: MemoryCardProps) {
   const archived = entry.archived_at > 0;
 
   return (
-    <article className="knowledge-card memory-card">
+    <article className="ui-card knowledge-card">
       <div className="knowledge-card-head">
-        <span className="knowledge-kind" data-kind={entry.kind.trim().toLowerCase()}>
+        <span className="ui-badge knowledge-kind" data-kind={entry.kind.trim().toLowerCase()}>
           {kindLabel(entry.kind)}
         </span>
-        {deleted ? <span className="memory-flag is-deleted">已删除</span> : null}
-        {superseded ? <span className="memory-flag is-superseded">已被取代</span> : null}
-        {archived ? <span className="memory-flag is-archived">已归档</span> : null}
+        {deleted ? <span className="ui-badge memory-flag is-deleted">已删除</span> : null}
+        {superseded ? <span className="ui-badge memory-flag is-superseded">已被取代</span> : null}
+        {archived ? <span className="ui-badge memory-flag is-archived">已归档</span> : null}
         <h3 className="knowledge-title">{entry.title}</h3>
         <Button
           type="button"

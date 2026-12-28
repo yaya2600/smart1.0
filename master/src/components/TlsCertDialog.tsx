@@ -81,7 +81,7 @@ export function TlsCertDialog({ listener, submitting, onClose, onSubmit }: TlsCe
           <div className="kill-target">
             <span className="cell-secondary">监听器</span>
             <span className="mono">{listener.name}</span>
-            <span className="listener-status is-running">运行中</span>
+            <span className="ui-badge listener-status is-running">运行中</span>
             <span className="cell-secondary">HTTPS</span>
           </div>
 

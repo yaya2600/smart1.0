@@ -346,12 +346,12 @@ export function McpTab() {
           ) : null}
           <div className="mcp-list">
             {servers.map((server) => (
-              <article key={server.name} className="mcp-row">
+              <article key={server.name} className="ui-card mcp-row">
                 <div className="mcp-row-main">
                   <div className="mcp-row-title">
                     <span className="mcp-name mono">{server.name}</span>
-                    <span className="settings-badge">{server.transport}</span>
-                    <span className="settings-badge" data-status={server.status}>
+                    <span className="ui-badge settings-badge">{server.transport}</span>
+                    <span className="ui-badge settings-badge" data-status={server.status}>
                       {STATUS_LABEL[server.status]}
                     </span>
                     <span className="mcp-toolcount">工具 {server.toolCount}</span>

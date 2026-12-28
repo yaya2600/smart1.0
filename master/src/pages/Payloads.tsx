@@ -343,7 +343,7 @@ export function Payloads() {
 
       {/* 刷新失败但仍有旧数据：顶部提示，表格继续展示上次成功结果 */}
       {showAlert ? (
-        <div className="payload-alert" role="alert">
+        <div className="panel-alert payload-alert" role="alert">
           <IconWarning className="i-14" />
           <span>刷新失败，显示上次成功数据：{error}</span>
         </div>

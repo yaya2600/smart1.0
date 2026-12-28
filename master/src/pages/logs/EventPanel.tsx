@@ -221,7 +221,7 @@ export function EventPanel() {
 
       {/* 订阅失败：提示文案保留，表格继续可用（后续可能恢复） */}
       {error ? (
-        <div className="events-alert" role="alert">
+        <div className="panel-alert" role="alert">
           <span>事件订阅失败：{error}</span>
         </div>
       ) : null}

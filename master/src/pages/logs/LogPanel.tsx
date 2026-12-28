@@ -306,7 +306,7 @@ export function LogPanel() {
 
       {/* 读取失败：保留已有缓冲，只显示一条可读错误 */}
       {(tailError ?? listError) ? (
-        <div className="logs-alert" role="alert">
+        <div className="panel-alert" role="alert">
           <span>读取失败：{tailError ?? listError}</span>
         </div>
       ) : null}

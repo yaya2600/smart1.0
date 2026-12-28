@@ -24,7 +24,7 @@ export function SessionStatusBar({ protocol, address, state, hint, screenMetrics
     <div className="workbench-status">
       {protocol !== null ? (
         <>
-          <span className={`workbench-badge is-${protocol}`} title={hint || undefined}>
+          <span className={`ui-badge workbench-badge is-${protocol}`} title={hint || undefined}>
             {protocolLabel(protocol)}
           </span>
           <span className="workbench-status-address" title={hint || undefined}>
