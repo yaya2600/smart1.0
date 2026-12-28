@@ -9,6 +9,7 @@ import { Input } from "../../components/ui/input";
 import type { FilterState, OverviewTab } from "../../lib/sessionFilter";
 import { IconSearch } from "../../components/icons";
 
+import { TabButton } from "../../components/ui/tab";
 /** 面板头入参。 */
 export interface OverviewHeaderProps {
   /** 当前筛选与排序状态 */
@@ -50,11 +51,12 @@ export function OverviewHeader({
           {/* 按钮的 tabIndex 与 aria-selected 保持同步，
               未选中的页签不参与 Tab 键循环，符合单选页签惯例。 */}
           {tabs.map((tab) => (
-            <button
+            <TabButton
               key={tab.key}
               // data-tab 供 CSS 按系统 / 协议着色（Windows 蓝、Linux 橙、SSH / RDP 各自一色）
               data-tab={tab.key}
-              className={filter.tab === tab.key ? "ui-tab seg is-active" : "ui-tab seg"}
+              active={filter.tab === tab.key}
+              className="seg"
               role="tab"
               aria-selected={filter.tab === tab.key}
               tabIndex={filter.tab === tab.key ? 0 : -1}
@@ -63,7 +65,7 @@ export function OverviewHeader({
               {/* 文案与计数之间不留空格，计数由 CSS 控制间距 */}
               {tab.label}
               <span className="seg-count">{tab.count}</span>
-            </button>
+            </TabButton>
           ))}
         </div>
       </div>

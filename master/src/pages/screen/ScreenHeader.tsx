@@ -26,6 +26,7 @@ import {
 import { Button } from "../../components/ui/button";
 import { ActionMenu, ToolbarSelect } from "../../components/ui/toolbar";
 
+import { Badge } from "../../components/ui/badge";
 /** 快捷组合键预设（编码为 2600 键盘按下/抬起序列）。 */
 export interface ScreenShortcutPreset {
   /** 唯一标识。 */
@@ -226,7 +227,7 @@ export function ScreenHeader({
         <span className="panel-title">
           <Monitor className="size-3.5 text-text-2" strokeWidth={1.8} aria-hidden="true" /> 桌面监控
         </span>
-        <span className={`ui-badge screen-status ${tone.tone}`}>{tone.text}</span>
+        <Badge tone={tone.tone === "is-live" ? "success" : tone.tone === "is-pending" ? "warning" : tone.tone === "is-warn" ? "danger" : "neutral"}>{tone.text}</Badge>
         {controlling ? (
           <span className="term-badge is-warn" title="按 ESC 可随时释放键鼠">
             键鼠接管中

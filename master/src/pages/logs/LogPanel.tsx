@@ -37,6 +37,7 @@ import {
   type LogTailResult,
 } from "../../lib/logsApi";
 
+import { Alert } from "../../components/ui/alert";
 export function LogPanel() {
   // 日志文件列表；目录不存在时后端返回空数组
   const [files, setFiles] = useState<LogFileEntry[]>([]);
@@ -306,9 +307,9 @@ export function LogPanel() {
 
       {/* 读取失败：保留已有缓冲，只显示一条可读错误 */}
       {(tailError ?? listError) ? (
-        <div className="panel-alert" role="alert">
+        <Alert role="alert">
           <span>读取失败：{tailError ?? listError}</span>
-        </div>
+        </Alert>
       ) : null}
 
       {/* 流视图：空态 / 等宽滚动区 / 跳到最新浮层都在子组件里 */}

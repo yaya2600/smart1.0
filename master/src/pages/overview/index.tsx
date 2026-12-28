@@ -40,6 +40,7 @@ import { useRemoteTargetActions } from "./useRemoteTargetActions";
 import { useRowActions } from "./useRowActions";
 import { useBatchRuns } from "./useBatchRuns";
 
+import { Alert } from "../../components/ui/alert";
 export interface OverviewProps {
   /** 屏幕流 UDP 地址：内嵌桌面页需要它才知道往哪里订阅画面 */
   screenUdpEndpoint?: ScreenUdpEndpoint;
@@ -256,9 +257,9 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
 
           {/* 读取远程目标失败不影响会话表，单独一行告警 */}
           {remote.error ? (
-            <div className="panel-alert" role="alert">
+            <Alert role="alert">
               <span>读取远程目标失败：{remote.error}</span>
-            </div>
+            </Alert>
           ) : null}
 
           {/* 表格只接收已算好的分页行、目标行与选择器，本身不做任何过滤 */}

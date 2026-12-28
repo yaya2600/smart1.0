@@ -22,6 +22,7 @@ import {
 import { IconWarning } from "./icons";
 import { RadioGroup, RadioGroupItem } from "./ui/radio-group";
 
+import { Badge } from "./ui/badge";
 /** 单个家族的模式文案；键为「家族 + 模式」。 */
 const MODE_DETAILS: Record<string, string> = {
   "Specter:persistence":
@@ -101,7 +102,7 @@ export function UninstallSessionDialog({
         <div className="kill-target">
           <span className="mono">{row.id}</span>
           <span className="cell-secondary">{row.host}</span>
-          <span className="ui-badge status-pill is-active">{row.agent} · 活跃</span>
+          <Badge tone="success">{row.agent} · 活跃</Badge>
         </div>
 
         <RadioGroup

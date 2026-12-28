@@ -20,6 +20,7 @@ import { IconLockSmall } from "./icons";
 import type { ApiListenerSummary } from "../lib/listenerTypes";
 import { validateTlsCert } from "../lib/tlsCert";
 
+import { Badge } from "./ui/badge";
 /** 弹窗入参。 */
 export interface TlsCertDialogProps {
   /** 目标监听器；弹窗只对运行中的 HTTPS 监听器开放 */
@@ -81,7 +82,7 @@ export function TlsCertDialog({ listener, submitting, onClose, onSubmit }: TlsCe
           <div className="kill-target">
             <span className="cell-secondary">监听器</span>
             <span className="mono">{listener.name}</span>
-            <span className="ui-badge listener-status is-running">运行中</span>
+            <Badge tone="success">运行中</Badge>
             <span className="cell-secondary">HTTPS</span>
           </div>
 

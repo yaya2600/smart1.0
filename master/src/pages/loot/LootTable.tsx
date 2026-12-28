@@ -14,6 +14,7 @@ import { LOOT_COLUMNS, canPreview, kindClass } from "./lootView";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "../../components/ui/table";
 import { Checkbox } from "../../components/ui/checkbox";
 
+import { Badge, type BadgeTone } from "../../components/ui/badge";
 /** 组件入参：全部来自 Loot 页的 state 与回调。 */
 export interface LootTableProps {
   /** 当前页待渲染的条目（已经过名称过滤） */
@@ -36,6 +37,25 @@ export interface LootTableProps {
   onSave: (item: LootItem) => void;
   /** 空态手动重新取数 */
   onRefresh: () => void;
+}
+
+/** 抓取类型 → 徽章色调。 */
+function lootKindTone(kind: string): BadgeTone {
+  switch (kindClass(kind)) {
+    case "screenshot":
+      return "info";
+    case "download":
+      return "success";
+    case "credential":
+    case "keylog":
+      return "warning";
+    case "hash":
+      return "danger";
+    case "other":
+      return "muted";
+    default:
+      return "neutral";
+  }
 }
 
 /** 抓取结果表格。 */
@@ -113,7 +133,7 @@ export function LootTable({
                   {item.agentId}
                 </TableCell>
                 <TableCell className="col-kind">
-                  <span className={`ui-badge loot-kind is-${kindClass(item.kind)}`}>{kindLabel(item.kind)}</span>
+                  <Badge tone={lootKindTone(item.kind)}>{kindLabel(item.kind)}</Badge>
                 </TableCell>
                 <TableCell className="col-name" title={item.filePath || item.name}>
                   {item.name}

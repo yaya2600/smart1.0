@@ -54,6 +54,7 @@ import type {
   UnifiedBrowserAdapter,
 } from "./types.ts";
 
+import { Card } from "../../../components/ui/card";
 /** 初始排序状态：按名称升序（与旧两套视图一致）。 */
 const INITIAL_SORT: SortState = { key: "name", dir: "asc" };
 
@@ -481,7 +482,7 @@ export function UnifiedFileBrowser<TEntry extends BrowserEntry>({
     <div className="sftp-shell" aria-label={adapter.rootLabel}>
       <div className="sftp-dual">
         {/* ── 左栏：本地文件 ─────────────────────────────────────────── */}
-        <section className="ui-card sftp-pane" aria-label="本地文件">
+        <Card as="section" className="sftp-pane" aria-label="本地文件">
           <header className="sftp-bar">
             <span className="sftp-badge">本地</span>
             <Button
@@ -573,10 +574,10 @@ export function UnifiedFileBrowser<TEntry extends BrowserEntry>({
             </span>
             <span className="sftp-foot-hint">右键上传 / 打开</span>
           </footer>
-        </section>
+        </Card>
 
         {/* ── 右栏：远端文件（Agent FS 或 SFTP，由适配器决定） ─────────── */}
-        <section className="ui-card sftp-pane" aria-label="远端文件">
+        <Card as="section" className="sftp-pane" aria-label="远端文件">
           <header className="sftp-bar">
             <span className="sftp-badge is-remote">远端</span>
             <Button
@@ -691,7 +692,7 @@ export function UnifiedFileBrowser<TEntry extends BrowserEntry>({
             </span>
             <span className="sftp-foot-hint">{remote.footerHint}</span>
           </footer>
-        </section>
+        </Card>
       </div>
 
       {/* ── 按需展开的传输记录抽屉（默认收起，不侵占浏览区高度） ─────── */}

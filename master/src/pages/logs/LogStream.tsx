@@ -9,6 +9,7 @@ import { Button } from "../../components/ui/button";
 import { IconInbox } from "../../components/icons";
 import { parseLogLine, type LogRow } from "../../lib/logsApi";
 
+import { EmptyState } from "../../components/ui/empty-state";
 /** 组件的全部输入，均为 Logs 页的 state 或回调。 */
 export interface LogStreamProps {
   /** 过滤后待渲染的行；级别已由页面预计算 */
@@ -42,7 +43,7 @@ export function LogStream({
   return (
     <div className="logs-body">
       {rows.length === 0 ? (
-        <div className="ui-empty logs-empty">
+        <EmptyState className="logs-empty">
           <span className="empty-icon">
             <IconInbox className="i-20" />
           </span>
@@ -63,7 +64,7 @@ export function LogStream({
               </Button>
             )}
           </div>
-        </div>
+        </EmptyState>
       ) : (
         <pre ref={streamRef} className="mono logs-stream" aria-label="日志内容" onScroll={onScroll}>
           {rows.map((row, index) => {

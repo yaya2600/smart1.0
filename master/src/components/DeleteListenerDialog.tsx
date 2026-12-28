@@ -15,6 +15,7 @@ import { IconWarning } from "./icons";
 import { listenerStatus } from "../lib/listenerFormat";
 import type { ApiListenerSummary } from "../lib/listenerTypes";
 
+import { Badge } from "./ui/badge";
 /** 删除确认弹窗入参。 */
 export interface DeleteListenerDialogProps {
   /** 待删除的真实监听器摘要 */
@@ -58,7 +59,7 @@ export function DeleteListenerDialog({ listener, deleting, onClose, onConfirm }:
         <div className="kill-target">
           <span className="cell-secondary">监听器</span>
           <span className="mono">{listener.name}</span>
-          <span className={`ui-badge listener-status ${status.className}`}>{status.label}</span>
+          <Badge tone={status.tone}>{status.label}</Badge>
         </div>
         <p className="kill-warning" id="deleteListenerWarning">
           若监听器正在运行，SmartLink 会先停止监听端口，再删除配置。正在使用该监听器的 payload

@@ -26,6 +26,7 @@ import { downloadLootCsv } from "./loot/lootCsv";
 import { errorText, LOOT_ORDER_OPTIONS, LOOT_TABS, type LootTabKey } from "./loot/lootView";
 import { useLootQuery } from "./loot/useLootQuery";
 
+import { Alert } from "../components/ui/alert";
 export function Loot() {
   // 取数状态机：筛选 / 排序 / 分页 / 加载态 / 错误文案 / 派生视图
   const list = useLootQuery();
@@ -243,9 +244,9 @@ export function Loot() {
 
       {/* 列表失败：表格继续保留空态，错误条单独提示 */}
       {list.error !== null ? (
-        <div className="panel-alert" role="alert">
+        <Alert role="alert">
           <span>抓取结果读取失败：{list.error}</span>
-        </div>
+        </Alert>
       ) : null}
 
       {/* 表格：空态 / 数据行 / 勾选 / 行内另存与删除都在子组件里 */}

@@ -9,6 +9,7 @@ import type { EventRow } from "../../lib/eventFeed";
 import { FAMILY_LABELS } from "./eventView";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "../../components/ui/table";
 
+import { Badge } from "../../components/ui/badge";
 /** 表头列定义：顺序必须与行内 <td> 顺序一致。 */
 const HEADER_COLUMNS: { className: string; label: string }[] = [
   { className: "col-time", label: "时间" },
@@ -79,7 +80,7 @@ export function EventTable({
                 >
                   <TableCell className="mono col-time">{formatClock(row.at)}</TableCell>
                   <TableCell className="col-family">
-                    <span className={`ui-badge events-family is-${row.family}`}>{FAMILY_LABELS[row.family]}</span>
+                    <Badge tone={row.family === "session" ? "info" : row.family === "listener" ? "success" : "neutral"}>{FAMILY_LABELS[row.family]}</Badge>
                   </TableCell>
                   <TableCell className="mono col-kind" title={row.kind}>
                     {row.kind}

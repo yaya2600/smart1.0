@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import { IconMonitor } from "../../components/icons";
 
+import { EmptyState as EmptyStateShell } from "../../components/ui/empty-state";
 /**
  * 空态容器。
  * @param title 主文案（必填）
@@ -22,13 +23,13 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="ui-empty remote-empty">
+    <EmptyStateShell className="remote-empty">
       <span className="remote-empty-icon" aria-hidden="true">
         {icon ?? <IconMonitor className="i-20" />}
       </span>
       <p className="remote-empty-title">{title}</p>
       {description ? <p className="remote-empty-desc">{description}</p> : null}
       {action ? <div className="remote-empty-action">{action}</div> : null}
-    </div>
+    </EmptyStateShell>
   );
 }

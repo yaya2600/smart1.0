@@ -10,6 +10,8 @@ import { TRANSFER_COLUMN_COUNT, formatHistoryTime, transferStatusLabel } from ".
 import type { FileTransferHistoryState } from "./useTransferHistory.ts";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "../../components/ui/table";
 
+import { Card } from "../../components/ui/card";
+import { Badge } from "../../components/ui/badge";
 /** 历史区块入参：整份历史状态。 */
 export interface TransferHistoryProps {
   /** 记录、加载态、分页与清空动作。 */
@@ -21,7 +23,7 @@ export function TransferHistory({ history }: TransferHistoryProps) {
   const { records, loading, pager, clear } = history;
 
   return (
-    <section className="ui-card transfer-history" aria-label="传输历史">
+    <Card as="section" className="transfer-history" aria-label="传输历史">
       <header className="transfer-history-head">
         <h3>传输历史</h3>
         <span className="transfer-history-count">{loading ? "读取中…" : `共 ${records.length} 条`}</span>
@@ -58,9 +60,9 @@ export function TransferHistory({ history }: TransferHistoryProps) {
                 <TableRow key={record.id} className={record.status === "failed" ? "is-failed" : "is-success"}>
                   <TableCell className="col-at mono">{formatHistoryTime(record.at)}</TableCell>
                   <TableCell className="col-direction">
-                    <span className={`ui-badge transfer-direction is-${record.direction}`}>
+                    <Badge tone={record.direction === "upload" ? "info" : "warning"}>
                       {record.direction === "upload" ? "上传" : "下载"}
-                    </span>
+                    </Badge>
                   </TableCell>
                   <TableCell className="col-local mono" title={record.localPath}>
                     {record.localPath || "—"}
@@ -70,9 +72,9 @@ export function TransferHistory({ history }: TransferHistoryProps) {
                   </TableCell>
                   <TableCell className="col-size mono">{formatBytes(record.sizeBytes)}</TableCell>
                   <TableCell className="col-status">
-                    <span className={`ui-badge transfer-status is-${record.status}`}>
+                    <Badge tone={record.status === "failed" ? "danger" : "success"}>
                       {transferStatusLabel(record.status)}
-                    </span>
+                    </Badge>
                   </TableCell>
                   <TableCell className="col-note" title={record.error ?? ""}>
                     {record.error ?? "—"}
@@ -93,6 +95,6 @@ export function TransferHistory({ history }: TransferHistoryProps) {
           onLimitChange={pager.setLimit}
         />
       </div>
-    </section>
+    </Card>
   );
 }

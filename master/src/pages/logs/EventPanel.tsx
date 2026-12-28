@@ -25,6 +25,7 @@ import {
   type FamilyFilter,
 } from "./eventView";
 
+import { Alert } from "../../components/ui/alert";
 /** 暂停期间刷新「待补条数」的间隔（毫秒）：只更新页脚计数，不碰表格。 */
 const PAUSED_COUNT_SYNC_MS = 1000;
 
@@ -221,9 +222,9 @@ export function EventPanel() {
 
       {/* 订阅失败：提示文案保留，表格继续可用（后续可能恢复） */}
       {error ? (
-        <div className="panel-alert" role="alert">
+        <Alert role="alert">
           <span>事件订阅失败：{error}</span>
-        </div>
+        </Alert>
       ) : null}
 
       {/* 表格：空态 / 数据行 / 行内展开详情 / 跳到最新浮层都在子组件里 */}

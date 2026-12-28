@@ -37,6 +37,7 @@ import { useClientPager } from "../../lib/useClientPager";
 import { useListeners } from "../../lib/useListeners";
 import { ListenerTable, type StatusFilter } from "./ListenerTable";
 
+import { Alert } from "../../components/ui/alert";
 /** 页签定义：顺序即界面按钮顺序。 */
 const STATUS_TABS: { key: StatusFilter; label: string }[] = [
   { key: "all", label: "全部监听器" },
@@ -274,9 +275,9 @@ export function Listeners() {
 
       {/* 刷新失败但仍有旧数据：顶部提示，表格继续展示上次成功结果 */}
       {showAlert ? (
-        <div className="panel-alert listener-alert" role="alert">
+        <Alert role="alert">
           <span>刷新失败，显示上次成功数据：{error}</span>
-        </div>
+        </Alert>
       ) : null}
 
       <ListenerTable

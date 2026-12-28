@@ -4,6 +4,7 @@ import type { RemoteSessionState } from "../../lib/remoteApi";
 import { protocolLabel, SESSION_STATE_TEXT, type WorkbenchProtocol } from "../../lib/workbenchTabs";
 import { ScreenFooterInline, type ScreenFooterProps } from "../../pages/screen/ScreenFooter";
 
+import { Badge } from "../ui/badge";
 /** 状态条数据。 */
 export interface WorkbenchStatus {
   /** 当前会话协议；null 表示没有选中会话 */
@@ -24,9 +25,12 @@ export function SessionStatusBar({ protocol, address, state, hint, screenMetrics
     <div className="workbench-status">
       {protocol !== null ? (
         <>
-          <span className={`ui-badge workbench-badge is-${protocol}`} title={hint || undefined}>
+          <Badge
+            tone={protocol === "ssh" ? "info" : protocol === "rdp" ? "warning" : "success"}
+            title={hint || undefined}
+          >
             {protocolLabel(protocol)}
-          </span>
+          </Badge>
           <span className="workbench-status-address" title={hint || undefined}>
             {address}
           </span>

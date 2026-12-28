@@ -11,6 +11,8 @@ import {
   type WorkbenchProtocol,
 } from "../../lib/workbenchTabs";
 
+import { TabButton } from "../ui/tab";
+import { Badge } from "../ui/badge";
 /** 一个一级标签。 */
 export interface WorkbenchTab {
   /** 稳定键：会话用 `s-<sessionId>`，供解析回会话 id */
@@ -140,7 +142,12 @@ export function SessionToolbar({
                 onClick={() => onSelect(tab.key)}
                 onKeyDown={(event) => moveTabFocus(event, index, tabs, onSelect)}
               >
-                <span className={`ui-badge workbench-badge is-${tab.protocol}`}>{protocolLabel(tab.protocol)}</span>
+                <Badge
+                  tone={tab.protocol === "ssh" ? "info" : tab.protocol === "rdp" ? "warning" : "success"}
+                  className="max-[620px]:hidden"
+                >
+                  {protocolLabel(tab.protocol)}
+                </Badge>
                 <span className="workbench-tab-name">{tab.label}</span>
               </Button>
               {tab.closable ? (
@@ -168,19 +175,19 @@ export function SessionToolbar({
               const disabled = tab.disabledReason !== undefined;
               const active = tab.id === subTab;
               return (
-                <button
+                <TabButton
                   key={tab.id}
-                  type="button"
                   role="tab"
                   aria-selected={active}
                   aria-label={tab.label}
                   disabled={disabled}
                   title={tab.disabledReason ?? tab.label}
-                  className={active ? "ui-tab workbench-subtab-pill is-active" : "ui-tab workbench-subtab-pill"}
+                  active={active}
+                  className="workbench-subtab-pill"
                   onClick={() => onSubTabChange(tab.id)}
                 >
                   {compactSubTabLabel(tab.label)}
-                </button>
+                </TabButton>
               );
             })}
           </div>

@@ -25,6 +25,7 @@ import { imageMimeFromBytes } from "../../lib/screenSnapshot";
 import { formatDateTime } from "../../lib/timeFormat";
 import { errorText } from "./lootView";
 
+import { Badge } from "../../components/ui/badge";
 /** 预览形态：图片 / 文本 / 十六进制兜底。 */
 type PreviewKind = "image" | "text" | "hex";
 
@@ -155,7 +156,7 @@ export function LootDrawer({ item, onClose }: LootDrawerProps) {
               <h2 id="lootDrawerTitle" title={item.name}>
                 {item.name}
               </h2>
-              <span className="ui-badge status-pill is-active">{kindLabel(item.kind)}</span>
+              <Badge tone="success">{kindLabel(item.kind)}</Badge>
             </div>
             <p className="drawer-sub">
               <span className="mono">{item.agentId}</span>

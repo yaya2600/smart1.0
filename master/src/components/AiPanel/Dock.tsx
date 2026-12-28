@@ -16,6 +16,7 @@ import {
 import type { AiPanelTab } from "../../lib/panel";
 import { Button } from "../ui/button";
 
+import { TabButton } from "../ui/tab";
 /** 面板页签；顺序即渲染顺序。 */
 export type PanelTab = AiPanelTab;
 
@@ -161,16 +162,15 @@ export function Dock(props: DockProps) {
       {props.fullscreen ? (
         <div className="ai-panel-tabs" role="tablist" aria-label="智能助手页签">
           {PANEL_TABS.map((tab) => (
-            <button
+            <TabButton
               key={tab.id}
-              type="button"
               role="tab"
               aria-selected={props.activeTab === tab.id}
-              className={props.activeTab === tab.id ? "ui-tab is-active" : "ui-tab"}
+              active={props.activeTab === tab.id}
               onClick={() => props.onTabChange(tab.id)}
             >
               {tab.label}
-            </button>
+            </TabButton>
           ))}
         </div>
       ) : null}

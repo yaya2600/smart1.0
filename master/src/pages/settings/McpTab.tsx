@@ -23,6 +23,8 @@ import {
   type McpTransport,
 } from "../../lib/mcpApi";
 
+import { Card } from "../../components/ui/card";
+import { Badge, type BadgeTone } from "../../components/ui/badge";
 /** 传输方式选项；顺序与常见程度一致。 */
 const TRANSPORT_OPTIONS: { value: McpTransport; label: string }[] = [
   { value: "stdio", label: "stdio（本地子进程）" },
@@ -74,6 +76,22 @@ function parseArgs(text: string): string[] {
 }
 
 /** MCP 服务页签。 */
+/** MCP 连接状态 → 徽章色调。 */
+function mcpStatusTone(status: string): BadgeTone {
+  switch (status) {
+    case "connected":
+      return "success";
+    case "error":
+      return "danger";
+    case "unknown":
+      return "warning";
+    case "disabled":
+      return "muted";
+    default:
+      return "neutral";
+  }
+}
+
 export function McpTab() {
   const toast = useToast();
 
@@ -346,14 +364,14 @@ export function McpTab() {
           ) : null}
           <div className="mcp-list">
             {servers.map((server) => (
-              <article key={server.name} className="ui-card mcp-row">
+              <Card key={server.name} as="article" className="mcp-row">
                 <div className="mcp-row-main">
                   <div className="mcp-row-title">
                     <span className="mcp-name mono">{server.name}</span>
-                    <span className="ui-badge settings-badge">{server.transport}</span>
-                    <span className="ui-badge settings-badge" data-status={server.status}>
+                    <Badge tone="neutral">{server.transport}</Badge>
+                    <Badge tone={mcpStatusTone(server.status)} data-status={server.status}>
                       {STATUS_LABEL[server.status]}
-                    </span>
+                    </Badge>
                     <span className="mcp-toolcount">工具 {server.toolCount}</span>
                   </div>
                   <p className="mcp-row-detail mono">
@@ -385,7 +403,7 @@ export function McpTab() {
                     {busyName === server.name ? "处理中…" : "删除"}
                   </Button>
                 </div>
-              </article>
+              </Card>
             ))}
           </div>
         </section>

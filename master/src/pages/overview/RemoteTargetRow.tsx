@@ -9,6 +9,7 @@ import {
   type RemoteTarget,
 } from "../../lib/remoteApi";
 
+import { Badge } from "../../components/ui/badge";
 /** 协议徽章与文案：只认契约里的 ssh / rdp 两种。 */
 function protocolLabel(protocol: RemoteTarget["protocol"]): string {
   return protocol === "ssh" ? "SSH" : "RDP";
@@ -68,9 +69,9 @@ export function RemoteTargetRow({
       <TableCell className="col-id" data-label="会话">
         <div className="col-id-body">
           <div className="cell-primary session-id">
-            <span className={`ui-badge remote-proto-badge is-${target.protocol}`}>
+            <Badge tone={target.protocol === "ssh" ? "info" : "warning"}>
               {protocolLabel(target.protocol)}
-            </span>
+            </Badge>
           </div>
           <div className="cell-secondary">远程目标</div>
         </div>

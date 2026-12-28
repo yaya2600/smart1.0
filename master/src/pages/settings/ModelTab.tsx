@@ -27,6 +27,7 @@ import { newProviderDraft, toDrafts, toPayload, uniqueIds, validateDrafts } from
 import type { ProviderDraft } from "./draft";
 import { ProviderEditor } from "./ProviderEditor";
 
+import { Alert } from "../../components/ui/alert";
 /** 错误对象 → 可读文案。 */
 function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
@@ -188,12 +189,12 @@ export function ModelTab() {
       </div>
 
       {/* 明文提示：这是用户明确选择的取舍，不藏在帮助文档里 */}
-      <div className="panel-alert" role="note">
+      <Alert role="note">
         <IconWarning className="i-14" />
         <span>
           API 密钥以明文保存在本地 <code>.sqlite</code> 文件里，界面只显示末四位；拿到该文件即可读走完整密钥。
         </span>
-      </div>
+      </Alert>
 
       {/* 错误条常驻到下一次成功，不自动消失 */}
       {error !== null ? (

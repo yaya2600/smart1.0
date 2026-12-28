@@ -13,6 +13,7 @@ import {
 import type { ApiPayloadSummary } from "../lib/payloadTypes";
 import { TableRow, TableCell } from "./ui/table";
 
+import { Badge } from "./ui/badge";
 /** 单行入参：载荷真实数据 + 下载回调。 */
 export interface PayloadRowProps {
   /** 本机 Core 返回的载荷摘要 */
@@ -31,6 +32,7 @@ export interface PayloadRowProps {
 export function PayloadRow({ payload, downloading, deleting, onDownload, onDelete }: PayloadRowProps) {
   const agent = payloadAgentFromName(payload.name);
   const agentLabel = agent === null ? "未知" : AGENT_LABELS[agent];
+  const agentTone = agent === "specter" ? "violet" : agent === "phantom" ? "success" : agent === "archon" ? "warning" : "neutral";
   // ID 只展示前 8 位：完整 UUID 会把列撑爆，悬停时可看全量
   const shortId = payload.id.slice(0, 8);
 
@@ -45,7 +47,7 @@ export function PayloadRow({ payload, downloading, deleting, onDownload, onDelet
         </div>
       </TableCell>
       <TableCell className="col-agent" data-label="Agent">
-        <span className={`ui-badge payload-agent is-${agent ?? "unknown"}`}>{agentLabel}</span>
+        <Badge tone={agentTone}>{agentLabel}</Badge>
         <div className="cell-secondary">构建成功</div>
       </TableCell>
       <TableCell className="col-arch" data-label="架构">

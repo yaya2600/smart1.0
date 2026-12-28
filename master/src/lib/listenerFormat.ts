@@ -22,19 +22,22 @@ export function isListenerTls(listener: ApiListenerSummary): boolean {
   return listener.protocol.toLowerCase() === "http" && runtimeConfig(listener).secure === true;
 }
 
-/** 状态展示文案与样式类。 */
-export function listenerStatus(listener: ApiListenerSummary): { label: string; className: string } {
+/** 监听器状态对应的徽章色调。 */
+export type ListenerStatusTone = "success" | "warning" | "danger" | "neutral";
+
+/** 状态展示文案与徽章色调。 */
+export function listenerStatus(listener: ApiListenerSummary): { label: string; tone: ListenerStatusTone } {
   switch ((listener.state?.status ?? "").toLowerCase()) {
     case "running":
-      return { label: "运行中", className: "is-running" };
+      return { label: "运行中", tone: "success" };
     case "created":
-      return { label: "未启动", className: "is-created" };
+      return { label: "未启动", tone: "neutral" };
     case "error":
-      return { label: "异常", className: "is-error" };
+      return { label: "异常", tone: "danger" };
     case "stopped":
-      return { label: "已停止", className: "is-stopped" };
+      return { label: "已停止", tone: "warning" };
     default:
-      return { label: "未知", className: "is-created" };
+      return { label: "未知", tone: "neutral" };
   }
 }
 

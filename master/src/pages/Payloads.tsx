@@ -35,6 +35,7 @@ import { useClientPager } from "../lib/useClientPager";
 import { Pager } from "../components/Pager";
 import { Table, TableHeader, TableBody, TableRow, TableHead } from "../components/ui/table";
 
+import { Alert } from "../components/ui/alert";
 /** 格式筛选：all=全部，其余按产物格式过滤。 */
 type FormatFilter = "all" | PayloadFormat;
 
@@ -343,10 +344,10 @@ export function Payloads() {
 
       {/* 刷新失败但仍有旧数据：顶部提示，表格继续展示上次成功结果 */}
       {showAlert ? (
-        <div className="panel-alert payload-alert" role="alert">
+        <Alert role="alert">
           <IconWarning className="i-14" />
           <span>刷新失败，显示上次成功数据：{error}</span>
-        </div>
+        </Alert>
       ) : null}
 
       {/* 构建任务卡片：提交后常驻，完成后可在此直接下载 */}

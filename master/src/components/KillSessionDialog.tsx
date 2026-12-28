@@ -16,6 +16,7 @@ import {
 import type { SessionRecord } from "../lib/sessionTypes";
 import { IconWarning } from "./icons";
 
+import { Badge } from "./ui/badge";
 /** 结束会话确认弹窗入参。 */
 export interface KillSessionDialogProps {
   /** 待结束的真实会话 */
@@ -74,9 +75,9 @@ export function KillSessionDialog({ row, killing, onClose, onConfirm }: KillSess
         <div className="kill-target">
           <span className="mono">{row.id}</span>
           <span className="cell-secondary">{row.host}</span>
-          <span className={isActive ? "ui-badge status-pill is-active" : "ui-badge status-pill is-sleep"}>
+          <Badge tone={isActive ? "success" : "warning"}>
             {isActive ? "活跃" : "休眠"}
-          </span>
+          </Badge>
         </div>
 
         <div className="kill-modes">

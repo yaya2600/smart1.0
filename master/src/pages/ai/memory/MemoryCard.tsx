@@ -7,6 +7,8 @@ import { IconTrash } from "../../../components/icons";
 import type { MemoryEntry } from "../../../lib/memoryApi";
 import { FIXED_SCOPE_KEY, SOURCE_LABELS, formatTime, kindLabel, scopeLabel } from "./memoryData";
 
+import { Card } from "../../../components/ui/card";
+import { Badge, type BadgeTone } from "../../../components/ui/badge";
 /** 单条卡片的入参。 */
 export interface MemoryCardProps {
   /** 一条记忆的完整快照。 */
@@ -24,6 +26,24 @@ function scopeText(entry: MemoryEntry): string {
   return needsKey ? `${name} · ${entry.scope_key}` : name;
 }
 
+/** 记忆类型 → 徽章色调。 */
+function kindTone(kind: string): BadgeTone {
+  switch (kind.trim().toLowerCase()) {
+    case "procedure":
+    case "outcome":
+      return "success";
+    case "lesson":
+      return "warning";
+    case "environment":
+      return "danger";
+    case "fact":
+    case "preference":
+      return "info";
+    default:
+      return "neutral";
+  }
+}
+
 /** 单条记忆卡片。 */
 export function MemoryCard(props: MemoryCardProps) {
   const { entry, deleting, onDelete } = props;
@@ -33,14 +53,14 @@ export function MemoryCard(props: MemoryCardProps) {
   const archived = entry.archived_at > 0;
 
   return (
-    <article className="ui-card knowledge-card">
+    <Card as="article" className="knowledge-card">
       <div className="knowledge-card-head">
-        <span className="ui-badge knowledge-kind" data-kind={entry.kind.trim().toLowerCase()}>
+        <Badge tone={kindTone(entry.kind)} data-kind={entry.kind.trim().toLowerCase()}>
           {kindLabel(entry.kind)}
-        </span>
-        {deleted ? <span className="ui-badge memory-flag is-deleted">已删除</span> : null}
-        {superseded ? <span className="ui-badge memory-flag is-superseded">已被取代</span> : null}
-        {archived ? <span className="ui-badge memory-flag is-archived">已归档</span> : null}
+        </Badge>
+        {deleted ? <Badge tone="danger">已删除</Badge> : null}
+        {superseded ? <Badge tone="muted">已被取代</Badge> : null}
+        {archived ? <Badge tone="warning">已归档</Badge> : null}
         <h3 className="knowledge-title">{entry.title}</h3>
         <Button
           type="button"
@@ -71,6 +91,6 @@ export function MemoryCard(props: MemoryCardProps) {
         {entry.provenance !== "" ? <span>证据 {entry.provenance}</span> : null}
         {entry.agent_id !== "" ? <span>主机 {entry.agent_id}</span> : null}
       </div>
-    </article>
+    </Card>
   );
 }

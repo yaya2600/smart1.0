@@ -5,9 +5,11 @@
  *
  * 约定：
  * - 1 号区块是全站唯一设计 token 来源，页面组件只能 var(--*) 消费；
- * - 2–16 号区块为全局基础、共享组件与各业务页样式，17–22 号区块为
- *   按页面/组件收敛进来的专属样式，顺序保持合并前的层叠关系；
- * - 新增样式直接追加到所属语义区块，禁止再新建独立页面 CSS 文件。
+ * - 新组件/新页面一律使用 components/ui 下的 Tailwind + shadcn 原语，
+ *   禁止再往本文件追加新页面类或新的 `.ui-*` 公共类；
+ * - 本文件只保留设计 token、主题覆盖，以及 Tailwind 不适合表达的复杂规则
+ *   （伪元素、动画、滚动条、表格列宽、xterm 主题等）；
+ * - 存量规则只减不增，旧页面按“改到哪里顺手迁到哪里”的节奏逐步迁移。
  * ============================================================ */
 
 /* ============================================================
@@ -778,172 +780,6 @@ svg {
 /* ============================================================
  * 3. 总览共用面板、表格与筛选条
  * ============================================================ */
-/* ── 共享组件原语：跨页面复用的提示条 / 空态 / 徽章基础 ─────────── */
-.panel-alert {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 18px;
-  background: var(--amber-bg-2);
-  border-bottom: 1px solid var(--amber-line-3);
-  font-size: 12px;
-  color: var(--amber-text-3);
-  overflow-wrap: anywhere;
-}
-.panel-alert .od-icon {
-  flex: none;
-  color: var(--amber-icon-2);
-}
-/* 通用空态：列表 / 日志 / 远端面板的空结果提示共用居中布局 */
-.ui-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-}
-/* 通用卡片表面：记忆卡片 / MCP 配置行 / 文件双栏 / 传输历史共用同一套描边、圆角与底色 */
-.ui-card {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-}
-/* 通用页签：总览筛选 / 日志切换 / AI 面板 / 工作台子页签共用同一套按钮样式 */
-.ui-tab {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid transparent;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text-3);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background var(--dur-1) var(--ease),
-    color var(--dur-1) var(--ease),
-    border-color var(--dur-1) var(--ease),
-    box-shadow var(--dur-1) var(--ease);
-}
-.ui-tab:hover:not(:disabled) {
-  color: var(--text);
-}
-.ui-tab.is-active {
-  background: var(--surface);
-  border-color: var(--line);
-  color: var(--accent-strong);
-  box-shadow: var(--shadow-1);
-}
-.ui-tab:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-/* 通用徽章：全站状态 / 类型 / 协议小胶囊共用同一套几何、字号与胶囊圆角 */
-.ui-badge {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  font-size: var(--fs-2xs);
-  font-weight: 650;
-  line-height: 1;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-
-/* 徽章语义色调：全站统一使用 成功 / 警告 / 危险 / 信息 / 中性 / 弱化 六档 token */
-.listener-proto,
-.knowledge-kind[data-kind="fact"],
-.knowledge-kind[data-kind="preference"],
-.events-family.is-session,
-.loot-kind.is-screenshot,
-.transfer-direction.is-upload,
-.workbench-badge.is-ssh,
-.remote-proto-badge.is-ssh {
-  background: var(--accent-soft);
-  color: var(--accent-strong);
-  border-color: var(--accent-line);
-}
-.status-pill.is-active,
-.listener-status.is-running,
-.payload-agent.is-phantom,
-.screen-status.is-live,
-.knowledge-kind[data-kind="procedure"],
-.knowledge-kind[data-kind="outcome"],
-.events-family.is-listener,
-.loot-kind.is-download,
-.settings-badge[data-status="connected"],
-.transfer-status.is-success,
-.workbench-badge.is-agent {
-  background: var(--green-soft);
-  color: var(--green);
-  border-color: var(--green-line-2);
-}
-.status-pill.is-sleep,
-.listener-status.is-stopped,
-.payload-agent.is-archon,
-.screen-status.is-pending,
-.knowledge-kind[data-kind="lesson"],
-.loot-kind.is-credential,
-.loot-kind.is-keylog,
-.settings-badge[data-status="unknown"],
-.memory-flag.is-archived,
-.transfer-status.is-running,
-.transfer-direction.is-download,
-.workbench-badge.is-rdp,
-.remote-proto-badge.is-rdp {
-  background: var(--amber-soft);
-  color: var(--amber);
-  border-color: var(--amber-line-2);
-}
-.listener-status.is-error,
-.screen-status.is-warn,
-.knowledge-kind[data-kind="environment"],
-.loot-kind.is-hash,
-.settings-badge[data-status="error"],
-.memory-flag.is-deleted,
-.transfer-status.is-failed {
-  background: var(--red-soft);
-  color: var(--red);
-  border-color: var(--red-line);
-}
-.listener-status,
-.payload-agent,
-.screen-status,
-.knowledge-kind,
-.settings-badge,
-.loot-kind.is-log,
-.events-family.is-other,
-.transfer-status.is-pending,
-.loot-kind.is-note,
-.loot-kind.is-text,
-.loot-kind.is-clipboard {
-  background: var(--surface-3);
-  color: var(--text-2);
-  border-color: var(--line);
-}
-.memory-flag.is-superseded,
-.settings-badge[data-status="disabled"],
-.loot-kind.is-other,
-.transfer-status.is-cancelled {
-  background: var(--surface-3);
-  color: var(--text-3);
-  border-color: var(--line);
-}
-.listener-proto {
-  font-family: var(--mono);
-}
-
 /* ── 共享数据表原语：任务 / 文件 / 传输历史三张 44px 紧凑表共用 ── */
 .task-table,.transfer-table {
   width: 100%;
@@ -2893,9 +2729,7 @@ svg {
     justify-content: space-between;
     flex-wrap: wrap;
   }
-  .listener-alert {
-    padding: 8px 13px;
-  }
+  
 }
 /* 面板脚离线图例：与状态胶囊同色，避免把离线误读成“暂停”黄色 */
 .legend-item.is-offline {
@@ -3123,11 +2957,7 @@ svg {
   gap: 10px;
 }
 /* Agent 胶囊：沿用首页会话行的四种 agent 配色 */
-.payload-agent.is-specter {
-  background: var(--violet-soft);
-  color: var(--agent-specter);
-  border-color: var(--violet-line);
-}
+
 /* 行内下载按钮带图标，需要 flex 才能让图标与文字垂直居中 */
 .payload-row .row-action {
   display: inline-flex;
@@ -3374,9 +3204,7 @@ svg {
     justify-content: space-between;
     flex-wrap: wrap;
   }
-  .payload-alert {
-    padding: 8px 13px;
-  }
+  
   .payload-job {
     margin: 10px 13px 0;
     grid-template-columns: 1fr;
@@ -3391,7 +3219,7 @@ svg {
 /* ============================================================
  * 9. 统一文件传输历史
  * ============================================================ */
-/* 传输历史：独立卡片（表面由 ui-card 提供），不跟随双栏滚动 */
+/* 传输历史：独立卡片（表面由 Card 组件提供），不跟随双栏滚动 */
 /* 传输历史：独立卡片，不跟随双栏滚动 */
 .transfer-history {
   flex: 0 0 248px;
@@ -5394,9 +5222,7 @@ svg {
   }
 }
 @media (max-width: 620px) {
-  .workbench-tab .workbench-badge {
-    display: none;
-  }
+  
   .workbench-tab .workbench-tab-main {
     padding-left: 8px;
   }

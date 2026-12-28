@@ -10,6 +10,7 @@ import { IconList } from "../components/icons";
 import { LogPanel } from "./logs/LogPanel";
 import { EventPanel } from "./logs/EventPanel";
 
+import { TabButton } from "../components/ui/tab";
 /** 运行日志页的两个视图；默认看日志文件。 */
 type LogsView = "logs" | "events";
 
@@ -25,22 +26,24 @@ export function Logs() {
             <IconList className="i-16" /> 运行日志
           </span>
           <div className="segmented" role="tablist" aria-label="运行日志视图">
-            <button
-              className={view === "logs" ? "ui-tab seg is-active" : "ui-tab seg"}
+            <TabButton
+              active={view === "logs"}
+              className="seg"
               role="tab"
               aria-selected={view === "logs"}
               onClick={() => setView("logs")}
             >
               运行日志
-            </button>
-            <button
-              className={view === "events" ? "ui-tab seg is-active" : "ui-tab seg"}
+            </TabButton>
+            <TabButton
+              active={view === "events"}
+              className="seg"
               role="tab"
               aria-selected={view === "events"}
               onClick={() => setView("events")}
             >
               事件流
-            </button>
+            </TabButton>
           </div>
         </div>
       </div>

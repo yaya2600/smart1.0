@@ -14,7 +14,6 @@ import {
   isListenerRunning,
   isListenerTls,
   listenerStatus,
-  protocolClass,
   protocolDetail,
   protocolLabel,
   runtimeMeta,
@@ -29,6 +28,7 @@ import type { ApiListenerSummary } from "../lib/listenerTypes";
 import { Button } from "./ui/button";
 import { TableRow, TableCell } from "./ui/table";
 
+import { Badge } from "./ui/badge";
 /** 单行入参：监听器摘要 + 行内写操作回调。 */
 export interface ListenerRowProps {
   /** Core 返回的监听器摘要 */
@@ -99,9 +99,9 @@ export function ListenerRow({
         <div className="cell-secondary">{exposureLabel(listener)}</div>
       </TableCell>
       <TableCell className="col-proto" data-label="协议">
-        <span className={`ui-badge listener-proto ${protocolClass(listener.protocol)}`}>
+        <Badge tone="info" className="font-mono">
           {protocolLabel(listener.protocol)}
-        </span>
+        </Badge>
         {certBadge ? (
           <div className="cell-secondary mt-0.5 flex flex-wrap items-center gap-1" title={certBadge.tooltip}>
             <span>TLS · {certBadge.sourceLabel}</span>
@@ -150,7 +150,7 @@ export function ListenerRow({
         <div className="cell-secondary">{targetMeta(listener)}</div>
       </TableCell>
       <TableCell className="col-status" data-label="状态">
-        <span className={`ui-badge listener-status ${status.className}`}>{status.label}</span>
+        <Badge tone={status.tone}>{status.label}</Badge>
         <div
           className={hasError ? "cell-secondary listener-error" : "cell-secondary"}
           title={hasError ? stateDetail(listener) : undefined}

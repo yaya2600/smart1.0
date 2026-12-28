@@ -21,6 +21,7 @@ import {
 } from "./memoryData";
 import { useMemoryList } from "./useMemoryList";
 
+import { EmptyState } from "../../../components/ui/empty-state";
 /** 长期记忆页面。 */
 export default function MemoryPage() {
   const toast = useToast();
@@ -204,11 +205,11 @@ export default function MemoryPage() {
 
       <div className="knowledge-scroll">
         {loading && entries.length === 0 ? (
-          <div className="ui-empty knowledge-empty">
+          <EmptyState className="knowledge-empty">
             <p>正在读取长期记忆…</p>
-          </div>
+          </EmptyState>
         ) : error !== null && entries.length === 0 ? (
-          <div className="ui-empty knowledge-empty is-error">
+          <EmptyState className="knowledge-empty is-error">
             <span className="empty-icon">
               <IconWarning className="i-22" />
             </span>
@@ -217,9 +218,9 @@ export default function MemoryPage() {
             <Button variant="soft" type="button" onClick={() => void reload(scope, scopeKey, includeDeleted)}>
               重试
             </Button>
-          </div>
+          </EmptyState>
         ) : missingTarget ? (
-          <div className="ui-empty knowledge-empty">
+          <EmptyState className="knowledge-empty">
             <span className="empty-icon">
               <IconInbox className="i-22" />
             </span>
@@ -229,9 +230,9 @@ export default function MemoryPage() {
                 ? "主机作用域按 agent_id 隔离，填写后才会读取该主机的记忆。"
                 : "本次会话作用域按 run_id 隔离，填写后才会读取该会话的记忆。"}
             </p>
-          </div>
+          </EmptyState>
         ) : visible.length === 0 ? (
-          <div className="ui-empty knowledge-empty">
+          <EmptyState className="knowledge-empty">
             <span className="empty-icon">
               <IconInbox className="i-22" />
             </span>
@@ -241,7 +242,7 @@ export default function MemoryPage() {
                 ? "AI 在工具调用与回合结束时会沉淀记忆；也可以点「手工补录」自己写入事实。"
                 : "换个关键词，或切换上方的作用域筛选。"}
             </p>
-          </div>
+          </EmptyState>
         ) : (
           visible.map((entry) => (
             <MemoryCard
