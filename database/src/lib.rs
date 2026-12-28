@@ -719,4 +719,47 @@ mod tests {
         assert_eq!(origin, MasterKeyOrigin::Database);
         assert_eq!(second.master_key().as_bytes(), &first_key);
     }
+    /// 旧库升级回归：先构造旧版 `ts_agents` AES/CTR 列与 `ts_links` 表，
+    /// 再执行新迁移，确认列和 pivot 表都被清理掉。
+    #[tokio::test]
+    async fn legacy_crypto_columns_and_ts_links_upgrade_migration() {
+        let db = Database::connect_in_memory().await.expect("db");
+        for statement in [
+            "ALTER TABLE ts_agents ADD COLUMN aes_key TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE ts_agents ADD COLUMN aes_iv TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE ts_agents ADD COLUMN aes_key_enc TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE ts_agents ADD COLUMN aes_iv_enc TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE ts_agents ADD COLUMN ctr_block_offset INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE ts_agents ADD COLUMN legacy_ctr INTEGER NOT NULL DEFAULT 1",
+            "CREATE TABLE ts_links (parent_agent_id INTEGER NOT NULL, link_agent_id INTEGER NOT NULL, PRIMARY KEY (parent_agent_id, link_agent_id))",
+        ] {
+            sqlx::query(statement).execute(db.pool()).await.expect("seed legacy schema");
+        }
+
+        sqlx::raw_sql(include_str!("../migrations/20261227000000_drop_agent_aes_ctr.sql"))
+            .execute(db.pool())
+            .await
+            .expect("drop legacy crypto columns");
+        sqlx::raw_sql(include_str!("../migrations/20261228000000_drop_ts_links.sql"))
+            .execute(db.pool())
+            .await
+            .expect("drop ts_links");
+
+        let columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('ts_agents')")
+                .fetch_all(db.pool())
+                .await
+                .expect("table info");
+        for legacy in
+            ["aes_key", "aes_iv", "aes_key_enc", "aes_iv_enc", "ctr_block_offset", "legacy_ctr"]
+        {
+            assert!(!columns.iter().any(|name| name == legacy), "{legacy} must be dropped");
+        }
+        let tables: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table'")
+                .fetch_all(db.pool())
+                .await
+                .expect("tables");
+        assert!(!tables.iter().any(|name| name == "ts_links"), "ts_links must be dropped");
+    }
 }
