@@ -47,6 +47,7 @@ pub(super) fn provider_to_json(provider: &AiProviderConfig) -> Value {
         "inputPricePerMillion": provider.input_price_per_million,
         "outputPricePerMillion": provider.output_price_per_million,
         "cachedInputPricePerMillion": provider.cached_input_price_per_million,
+        "vision": provider.vision,
         "apiKeyEnv": provider.api_key_env,
         "apiKeyFile": provider.api_key_file,
     })
@@ -114,6 +115,7 @@ pub(super) fn parse_providers(value: Option<&Value>) -> Result<Vec<SubmittedProv
                 input_price_per_million: opt_f64(map.get("inputPricePerMillion")),
                 output_price_per_million: opt_f64(map.get("outputPricePerMillion")),
                 cached_input_price_per_million: opt_f64(map.get("cachedInputPricePerMillion")),
+                vision: map.get("vision").and_then(Value::as_bool),
             },
             key,
         });

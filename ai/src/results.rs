@@ -25,6 +25,8 @@ pub const RESULT_HANDLE_PREFIX: &str = "rc://result/";
 pub const RESULT_ID_HEX_CHARS: usize = 16;
 /// 结果库最多保留的条目数。
 pub const MAX_STORED_RESULTS: usize = 256;
+/// 结果库内存总字节上限（32 MiB），防止少量超大输出累积撑爆内存。
+pub const MAX_STORED_RESULT_BYTES: usize = 32 * 1024 * 1024;
 /// `result_read` 单页默认字节数。
 pub const DEFAULT_PAGE_BYTES: usize = 16 * 1024;
 /// `result_read` 单页最大字节数，避免模型一次把整份原文拖回上下文。
@@ -48,6 +50,47 @@ struct Store {
     order: VecDeque<String>,
     /// 句柄到原文的映射。
     items: HashMap<String, StoredResult>,
+    /// 当前驻留原文的总字节数。
+    total_bytes: usize,
+}
+
+impl Store {
+    /// 写入一条结果并按条数与总字节双上限做 FIFO 淘汰；单条超总上限时拒绝入库返回 `None`。
+    fn insert_capped(
+        &mut self,
+        run_id: &str,
+        tool: &str,
+        text: &str,
+        max_items: usize,
+        max_bytes: usize,
+    ) -> Option<String> {
+        if text.len() > max_bytes {
+            return None;
+        }
+        let handle = handle_for(tool, text);
+        if self.items.contains_key(&handle) {
+            return Some(handle);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(text.len());
+        self.order.push_back(handle.clone());
+        self.items.insert(
+            handle.clone(),
+            StoredResult {
+                tool: tool.to_owned(),
+                run_id: run_id.to_owned(),
+                text: text.to_owned(),
+            },
+        );
+        while self.order.len() > max_items || self.total_bytes > max_bytes {
+            let Some(expired) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.items.remove(&expired) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.text.len());
+            }
+        }
+        Some(handle)
+    }
 }
 
 /// 进程级结果库。
@@ -73,24 +116,11 @@ pub fn handle_for(tool: &str, text: &str) -> String {
 
 /// 把一份超长结果存入结果库，返回句柄。
 ///
-/// 锁中毒时返回 `None`：调用方退回内联截断，不让一次工具调用把 run 拖死。
+/// 锁中毒或单条结果超过 [`MAX_STORED_RESULT_BYTES`] 时返回 `None`：
+/// 调用方退回内联截断，不让单次大输出把内存撑爆。
 pub fn store(run_id: &str, tool: &str, text: &str) -> Option<String> {
-    let handle = handle_for(tool, text);
     let mut guard = store_lock().lock().ok()?;
-    if guard.items.contains_key(&handle) {
-        return Some(handle);
-    }
-    guard.order.push_back(handle.clone());
-    guard.items.insert(
-        handle.clone(),
-        StoredResult { tool: tool.to_owned(), run_id: run_id.to_owned(), text: text.to_owned() },
-    );
-    while guard.order.len() > MAX_STORED_RESULTS {
-        if let Some(expired) = guard.order.pop_front() {
-            guard.items.remove(&expired);
-        }
-    }
-    Some(handle)
+    guard.insert_capped(run_id, tool, text, MAX_STORED_RESULTS, MAX_STORED_RESULT_BYTES)
 }
 
 /// 一页回读结果。
@@ -208,5 +238,18 @@ mod tests {
     fn missing_handle_is_not_found() {
         let error = read("rc://result/0000000000000000", 0, 16).expect_err("应失败");
         assert_eq!(error.code, "NOT_FOUND");
+    }
+
+    /// 超过总字节上限时按 FIFO 淘汰旧条目，且拒绝超过总上限的单条超大结果。
+    #[test]
+    fn byte_cap_evicts_oldest_and_rejects_oversize_single_item() {
+        let mut s = Store::default();
+        let h1 = s.insert_capped("r", "t", "aaaaaaaaaa", 10, 16).expect("10 字节应入库");
+        assert_eq!(s.total_bytes, 10);
+        let h2 = s.insert_capped("r", "t", "bbbbbbbbbb", 10, 16).expect("再入 10 字节应淘汰 h1");
+        assert!(!s.items.contains_key(&h1), "最旧条目应被总字节上限淘汰");
+        assert!(s.items.contains_key(&h2));
+        assert_eq!(s.total_bytes, 10);
+        assert!(s.insert_capped("r", "t", &"x".repeat(17), 10, 16).is_none(), "单条超上限应拒收");
     }
 }

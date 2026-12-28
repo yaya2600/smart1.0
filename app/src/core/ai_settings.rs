@@ -242,6 +242,7 @@ mod tests {
             input_price_per_million: None,
             output_price_per_million: None,
             cached_input_price_per_million: None,
+            vision: None,
         };
         let outcome = core
             .save_ai_settings(AiSettingsSaveInput {

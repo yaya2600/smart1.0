@@ -70,7 +70,7 @@ async fn build_command_line(
     shell: Option<&str>,
     script: bool,
 ) -> Result<String, ToolError> {
-    // 普通命令直接交给 Demon 的 proc_create，不再套解释器。
+    // 普通命令直接交给 Agent 的 proc_create，不再套解释器。
     if !script && shell.is_none() {
         return Ok(command.to_owned());
     }

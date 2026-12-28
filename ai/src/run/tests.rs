@@ -603,6 +603,7 @@ fn reload_switches_providers_and_preserves_old_state_on_error() {
         input_price_per_million: None,
         output_price_per_million: None,
         cached_input_price_per_million: None,
+        vision: Some(true),
     };
     let mut secrets = HashMap::new();
     secrets.insert("p1".to_owned(), "sk-hot-reload-1234".to_owned());
@@ -610,7 +611,9 @@ fn reload_switches_providers_and_preserves_old_state_on_error() {
         .reload(AiConfig::from_providers(vec![valid_spec.clone()], "p1".to_owned()), Some(&secrets))
         .expect("合法配置热重载应成功");
     assert!(runtime.available());
-    assert_eq!(runtime.status_view().default_provider.as_deref(), Some("p1"));
+    let view = runtime.status_view();
+    assert_eq!(view.default_provider.as_deref(), Some("p1"));
+    assert!(view.providers[0].capabilities.vision, "OpenAI 兼容供应商配置 vision=true 时必须生效");
 
     // 非法协议类型应被拒绝且不破坏当前可用状态。
     let mut broken = valid_spec;

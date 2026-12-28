@@ -271,6 +271,7 @@ mod tests {
             input_price_per_million: None,
             output_price_per_million: None,
             cached_input_price_per_million: None,
+            vision: None,
         };
         repo.save_ai_providers(std::slice::from_ref(&provider)).await.expect("save");
         repo.save_ai_secret("demo", "sk-should-not-leak").await.expect("save secret");

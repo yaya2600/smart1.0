@@ -189,6 +189,14 @@ struct ResolvedProvider {
     cached_input_price_per_million: Option<f64>,
 }
 
+/// 进程内会话缓存条目：保存消息列表与最近活跃时间，便于按真正最久未用（LRU）淘汰。
+pub(super) struct SessionCacheEntry {
+    /// 裁剪后的对话历史。
+    pub(super) messages: Vec<ChatMessage>,
+    /// 最近读写时间（Unix 毫秒）。
+    pub(super) last_used_ms: u64,
+}
+
 /// 内置 AI 运行时：供应商目录、run 表、会话表。
 pub struct AiRuntime {
     /// 可热重载的配置与供应商池。
@@ -197,8 +205,8 @@ pub struct AiRuntime {
     base_dirs: Vec<std::path::PathBuf>,
     /// 活跃与历史 run。
     runs: RwLock<HashMap<String, Arc<RunHandle>>>,
-    /// 按 session_id 保存的对话历史（进程内缓存）。
-    sessions: Arc<RwLock<HashMap<(String, String), Vec<ChatMessage>>>>,
+    /// 按 session_id 保存的对话历史（进程内 LRU 缓存）。
+    sessions: Arc<RwLock<HashMap<(String, String), SessionCacheEntry>>>,
     /// 会话历史落盘位置；未绑定数据库时为 None，只保留内存行为。
     chat_store: Option<ChatSessionStore>,
     /// 长期记忆库；未绑定数据库时为 None，`memory_*` 工具与自动蒸馏均不可用。
@@ -279,6 +287,7 @@ fn build_runtime_config(
                 input_price_per_million: None,
                 output_price_per_million: None,
                 cached_input_price_per_million: None,
+                vision: None,
             }]
         }
     } else {
@@ -326,6 +335,10 @@ fn build_runtime_config(
 
         let label =
             if spec.label.trim().is_empty() { id.clone() } else { spec.label.trim().to_owned() };
+        let mut capabilities = kind.capabilities();
+        if let Some(vision) = spec.vision {
+            capabilities.vision = vision;
+        }
         providers.push(ProviderEntry {
             id,
             label,
@@ -342,7 +355,7 @@ fn build_runtime_config(
             input_price_per_million: spec.input_price_per_million,
             output_price_per_million: spec.output_price_per_million,
             cached_input_price_per_million: spec.cached_input_price_per_million,
-            capabilities: kind.capabilities(),
+            capabilities,
             client,
             unavailable_reason,
         });
@@ -794,13 +807,14 @@ impl AiRuntime {
         if !persisted.is_empty() {
             return persisted;
         }
-        // 内存缓存同样按 (操作员, 会话 ID) 分键，避免进程内横向串话。
-        self.sessions
-            .read()
-            .await
-            .get(&(operator.to_owned(), session_id.to_owned()))
-            .cloned()
-            .unwrap_or_default()
+        // 内存缓存同样按 (操作员, 会话 ID) 分键，避免进程内横向串话；命中时刷新活跃时间。
+        let key = (operator.to_owned(), session_id.to_owned());
+        let mut sessions = self.sessions.write().await;
+        if let Some(entry) = sessions.get_mut(&key) {
+            entry.last_used_ms = time::now_ms();
+            return entry.messages.clone();
+        }
+        Vec::new()
     }
 
     /// 启动一次 run。
@@ -952,12 +966,14 @@ impl AiRuntime {
         let session_for_task = session_id.clone();
         let shutdown = self.shutdown.clone();
         let tasks = self.tasks.clone();
+        let vision = resolved.capabilities.vision;
         // 通过任务追踪器启动：run 任务句柄登记在运行时上，运行时释放时统一中止。
         self.tasks.spawn(async move {
             drive(
                 provider_client,
                 provider_name,
                 model_name,
+                vision,
                 config,
                 tier,
                 context_window_tokens,
@@ -1285,6 +1301,7 @@ async fn drive(
     provider: Arc<ProviderClient>,
     provider_name: String,
     model: String,
+    vision: bool,
     config: AiConfig,
     tier: BudgetTier,
     context_window_tokens: usize,
@@ -1296,7 +1313,7 @@ async fn drive(
     instruction: String,
     history: Vec<ChatMessage>,
     session_id: String,
-    sessions: Arc<RwLock<HashMap<(String, String), Vec<ChatMessage>>>>,
+    sessions: Arc<RwLock<HashMap<(String, String), SessionCacheEntry>>>,
     chat_store: Option<ChatSessionStore>,
     memory_store: Option<MemoryStore>,
     skill_registry: SkillRegistry,
@@ -1365,8 +1382,8 @@ async fn drive(
         keep_messages: config.context_keep_messages,
         inline_limit_bytes: config.inline_limit_bytes,
         result_page_bytes: config.result_page_bytes,
-        // 视觉能力由协议矩阵决定；OpenAI 兼容网关默认关闭，避免被拒。
-        vision: provider.capabilities().vision,
+        // 视觉能力优先取供应商配置覆写，未配置时回落协议默认矩阵。
+        vision,
         run_id: run_id.clone(),
         memory: memory_store.clone(),
         tool_scope,

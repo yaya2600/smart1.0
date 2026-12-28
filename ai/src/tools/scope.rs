@@ -79,7 +79,6 @@ const REMOTE_MGMT_TOOLS: &[&str] = &[
 const AGENT_MENTION_KEYWORDS: &[&str] = &[
     "agent",
     "beacon",
-    "demon",
     "archon",
     "phantom",
     "specter",

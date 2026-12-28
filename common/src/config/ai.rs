@@ -68,6 +68,9 @@ pub struct AiProviderConfig {
         default
     )]
     pub cached_input_price_per_million: Option<f64>,
+    /// 是否支持视觉图片输入；`None` 时沿用协议默认能力（OpenAI 兼容默认关闭，Anthropic 默认开启）。
+    #[serde(rename = "Vision", alias = "vision", default)]
+    pub vision: Option<bool>,
 }
 
 /// 内置 AI 配置。

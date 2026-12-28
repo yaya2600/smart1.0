@@ -269,9 +269,9 @@ pub(super) fn trim_session_messages(
     messages.into_iter().skip(start).collect()
 }
 
-/// 保存会话历史：先写内存缓存，再落盘；落盘失败只告警，不影响 run 结果。
+/// 保存会话历史：先落盘再更新进程内 LRU 缓存；落盘失败只告警，不影响 run 结果。
 pub(super) async fn remember_session(
-    sessions: &Arc<RwLock<HashMap<(String, String), Vec<ChatMessage>>>>,
+    sessions: &Arc<RwLock<HashMap<(String, String), super::SessionCacheEntry>>>,
     chat_store: Option<&ChatSessionStore>,
     operator: &str,
     session_id: String,
@@ -292,11 +292,15 @@ pub(super) async fn remember_session(
     let mut map = sessions.write().await;
     if map.len() >= MAX_RETAINED_SESSIONS
         && !map.contains_key(&key)
-        && let Some(oldest) = map.keys().next().cloned()
+        && let Some(oldest) =
+            map.iter().min_by_key(|(_, entry)| entry.last_used_ms).map(|(k, _)| k.clone())
     {
         map.remove(&oldest);
     }
-    map.insert(key, trimmed);
+    map.insert(
+        key,
+        super::SessionCacheEntry { messages: trimmed, last_used_ms: crate::time::now_ms() },
+    );
 }
 
 /// 判断指令里是否有需要立刻执行的动作词。
