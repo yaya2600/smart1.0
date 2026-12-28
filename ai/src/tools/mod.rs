@@ -263,6 +263,60 @@ impl<'a> ToolContext<'a> {
         self
     }
 }
+/// `smartlink_api` 中确认无副作用、可安全并发执行的只读命令白名单。
+const READ_ONLY_API_COMMANDS: &[&str] = &[
+    "status",
+    "debug.server_logs",
+    "paths",
+    "agent.list",
+    "agent.show",
+    "agent.output",
+    "agent.task_status",
+    "agent.packet_ring",
+    "agent.upload_status",
+    "listener.list",
+    "listener.show",
+    "payload.list",
+    "payload.job",
+    "payload.capabilities",
+    "loot.list",
+    "loot.show",
+    "loot.query",
+    "credential.list",
+    "credential.show",
+    "job.list",
+    "job.show",
+    "transfer.list",
+];
+
+/// 判断一次工具调用是否属于纯只读、可安全并发执行的动作。
+///
+/// 写操作、命令执行、文件传输、外部 MCP 工具及消耗读屏预算的视觉动作
+/// 一律按非只读处理，维持严格顺序执行。
+#[must_use]
+pub fn is_read_only(name: &str, args: &Value) -> bool {
+    match name {
+        TOOL_WORKSPACE_READ
+        | TOOL_RESULT_READ
+        | TOOL_MEMORY_SEARCH
+        | TOOL_KNOWLEDGE_SEARCH
+        | TOOL_REMOTE_LIST
+        | TOOL_REMOTE_SESSION_LIST
+        | TOOL_REMOTE_SSH_READ
+        | TOOL_REMOTE_SFTP_LIST
+        | TOOL_REMOTE_SFTP_READ
+        | TOOL_MCP_LIST_SERVERS
+        | TOOL_SKILL_LIST
+        | TOOL_SKILL_READ => true,
+        TOOL_SMARTLINK_API => args
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|cmd| READ_ONLY_API_COMMANDS.contains(&cmd)),
+        _ => false,
+    }
+}
+
 /// 按工具名分发一次工具调用。
 ///
 /// 单用户形态下不再有角色门禁：宿主机 shell 与文件读写在同一个信任域内，

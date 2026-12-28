@@ -15,6 +15,7 @@ use ai_core::loop_guard::{
     DEFAULT_MAX_REPEATED_CALLS, LoopGuard, LoopViolation, ProgressState, text_signature,
 };
 use ai_core::result_view::{ResultViewConfig, render as render_result_view};
+use futures_util::stream::{self, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tracing::{debug, info, warn};
@@ -35,6 +36,8 @@ use crate::{context_bridge, results};
 
 /// AI 运行期日志目标；统一用 `smartlink_ai` 便于按模块过滤。
 const AI_LOG_TARGET: &str = "smartlink_ai";
+/// 单轮连续只读工具调用的最大并发数，兼顾延迟与本地资源占用。
+const MAX_CONCURRENT_READ_TOOLS: usize = 6;
 
 /// 模型循环的可调参数。
 ///
@@ -396,115 +399,50 @@ pub async fn run_loop(
         // 本轮首个工具超时记在这里：批次内剩余工具照常执行完，
         // 保证每个 tool_use 都有对应的 tool_result，界面不会留下悬挂调用。
         let mut round_timeout: Option<(String, String)> = None;
-        for call in &turn.tool_calls {
+
+        // 按连续只读段与非只读项切分执行：连续只读调用限并发提速，写操作保持严格顺序；
+        // 无论并发还是串行，工具执行期均监听取消信号，避免长耗时命令卡住取消。
+        let mut idx = 0;
+        while idx < turn.tool_calls.len() {
             if handle.is_cancelled() {
                 return Err(LoopError::Cancelled);
             }
-            // 重复调用检测必须在执行前：同一调用连发三次就停，别让工具白跑。
-            guard.record_call(&call.name, &call.input.to_string())?;
-            // 幂等占位：已完成的调用复用结果；状态未知的调用不自动重放——
-            // 上一次执行可能已经产生副作用，重复执行会二次删除或二次下发。
-            match handle.claim_tool_call(operator, call).await {
-                ToolClaim::Reuse { content, model_text } => {
-                    info!(tool = %call.name, call_id = %call.id, "复用已完成的工具调用结果");
-                    round_evidence.push_str(&content.to_string());
-                    handle.emit_tool_result(&call.id, &call.name, true, content).await;
-                    round_results.push(MessageBlock::ToolResult {
-                        tool_use_id: call.id.clone(),
-                        content: model_text,
-                        is_error: false,
-                        images: Vec::new(),
-                    });
-                    continue;
+            if tools::is_read_only(&turn.tool_calls[idx].name, &turn.tool_calls[idx].input) {
+                let start = idx;
+                while idx < turn.tool_calls.len()
+                    && tools::is_read_only(&turn.tool_calls[idx].name, &turn.tool_calls[idx].input)
+                {
+                    idx += 1;
                 }
-                ToolClaim::Unresolved { call_id, tool, status } => {
-                    warn!(
-                        %call_id,
-                        %tool,
-                        status = status.as_str(),
-                        "上次执行未回填结果，跳过本次调用"
-                    );
-                    // 不自动重放：换来一次错误回填，比重复执行写操作安全。
-                    let payload = json!({
-                        "code": "TOOL_STATE_UNRESOLVED",
-                        "message": "上次执行未回填结果，已跳过，避免重复副作用；请换调用 ID 或显式重试",
-                    });
-                    round_evidence.push_str(&payload.to_string());
-                    handle.finish_tool_call(&call.id, false, &payload).await;
-                    handle.emit_tool_result(&call.id, &call.name, false, payload.clone()).await;
-                    round_results.push(MessageBlock::ToolResult {
-                        tool_use_id: call.id.clone(),
-                        content: payload.to_string(),
-                        is_error: true,
-                        images: Vec::new(),
-                    });
-                    continue;
-                }
-                ToolClaim::Fresh => {}
-            }
-            match tools::call(core, &tool_context, &call.name, &call.input).await {
-                Ok(outcome) => {
-                    let content = content_to_json(&outcome);
-                    let model_text = render_for_model(
-                        &config.run_id,
-                        &call.name,
-                        &outcome,
-                        config.inline_limit_bytes,
-                    );
-                    round_evidence.push_str(&content.to_string());
-                    // 结果与模型可见文本一起落库：重放时连结果外置句柄都能复用。
-                    handle
-                        .finish_tool_call(
-                            &call.id,
-                            true,
-                            &json!({ "content": content.clone(), "model_text": model_text }),
-                        )
-                        .await;
-                    handle.emit_tool_result(&call.id, &call.name, true, content).await;
-                    // 读屏结果里带图片：只有 `screen_read` 把图片真正塞回上下文，
-                    // `agent_exec` 的 screenshot 分支仍走纯文本，避免同一张大图
-                    // 在多轮里反复计费。
-                    let images: Vec<ToolImage> = if call.name == tools::TOOL_SCREEN_READ {
-                        outcome
-                            .content
-                            .iter()
-                            .filter_map(|block| match block {
-                                ToolContent::Image { mime_type, data } => Some(ToolImage {
-                                    mime_type: mime_type.clone(),
-                                    data: data.clone(),
-                                }),
-                                ToolContent::Text(_) => None,
-                            })
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    round_results.push(MessageBlock::ToolResult {
-                        tool_use_id: call.id.clone(),
-                        content: model_text,
-                        is_error: false,
-                        images,
-                    });
-                }
-                Err(error) => {
-                    debug!(tool = %call.name, code = %error.code, "工具调用失败");
-                    // TIMEOUT 不是可重试的普通失败：等待类工具（截图、loot）超时
-                    // 说明目标侧根本没有在出结果，先记下来，本轮收尾时终止。
-                    if error.code == TOOL_ERROR_CODE_TIMEOUT && round_timeout.is_none() {
-                        round_timeout = Some((call.name.clone(), error.message.clone()));
-                    }
-                    let payload = json!({ "code": error.code, "message": error.message });
-                    round_evidence.push_str(&payload.to_string());
-                    // 明确失败可以重试；先落库，后续同参数调用会回到 Fresh。
-                    handle.finish_tool_call(&call.id, false, &payload).await;
-                    handle.emit_tool_result(&call.id, &call.name, false, payload.clone()).await;
-                    round_results.push(MessageBlock::ToolResult {
-                        tool_use_id: call.id.clone(),
-                        content: payload.to_string(),
-                        is_error: true,
-                        images: Vec::new(),
-                    });
-                }
+                execute_read_only_slice(
+                    core,
+                    &tool_context,
+                    config,
+                    handle,
+                    operator,
+                    &mut guard,
+                    &turn.tool_calls[start..idx],
+                    &mut round_evidence,
+                    &mut round_results,
+                    &mut round_timeout,
+                )
+                .await?;
+            } else {
+                let call = &turn.tool_calls[idx];
+                idx += 1;
+                execute_single_tool(
+                    core,
+                    &tool_context,
+                    config,
+                    handle,
+                    operator,
+                    &mut guard,
+                    call,
+                    &mut round_evidence,
+                    &mut round_results,
+                    &mut round_timeout,
+                )
+                .await?;
             }
         }
         if !round_results.is_empty() {
@@ -527,6 +465,303 @@ pub async fn run_loop(
             ProgressState::Stop { rounds } => {
                 return Err(LoopError::Guard(LoopViolation::NoProgress { rounds }));
             }
+        }
+    }
+}
+
+/// 串行执行单条工具调用，执行期全程监听取消信号。
+#[allow(clippy::too_many_arguments)]
+async fn execute_single_tool(
+    core: &dyn CoreDispatch,
+    tool_context: &ToolContext<'_>,
+    config: &LoopConfig,
+    handle: &RunHandle,
+    operator: &str,
+    guard: &mut LoopGuard,
+    call: &ToolCall,
+    round_evidence: &mut String,
+    round_results: &mut Vec<MessageBlock>,
+    round_timeout: &mut Option<(String, String)>,
+) -> Result<(), LoopError> {
+    guard.record_call(&call.name, &call.input.to_string())?;
+    match handle.claim_tool_call(operator, call).await {
+        ToolClaim::Reuse { content, model_text } => {
+            apply_reused_claim(handle, call, content, model_text, round_evidence, round_results)
+                .await;
+            return Ok(());
+        }
+        ToolClaim::Unresolved { call_id, tool, status } => {
+            apply_unresolved_claim(
+                handle,
+                call,
+                &call_id,
+                &tool,
+                status.as_str(),
+                round_evidence,
+                round_results,
+            )
+            .await;
+            return Ok(());
+        }
+        ToolClaim::Fresh => {}
+    }
+
+    let result = tokio::select! {
+        biased;
+        () = handle.cancelled() => return Err(LoopError::Cancelled),
+        res = tools::call(core, tool_context, &call.name, &call.input) => res,
+    };
+    finalize_tool_result(
+        config,
+        handle,
+        call,
+        result,
+        round_evidence,
+        round_results,
+        round_timeout,
+    )
+    .await;
+    Ok(())
+}
+
+/// 并发执行连续的只读工具切片（单条时退化为直接执行），按原始调用顺序回填结果。
+#[allow(clippy::too_many_arguments)]
+async fn execute_read_only_slice(
+    core: &dyn CoreDispatch,
+    tool_context: &ToolContext<'_>,
+    config: &LoopConfig,
+    handle: &RunHandle,
+    operator: &str,
+    guard: &mut LoopGuard,
+    calls: &[ToolCall],
+    round_evidence: &mut String,
+    round_results: &mut Vec<MessageBlock>,
+    round_timeout: &mut Option<(String, String)>,
+) -> Result<(), LoopError> {
+    if calls.len() <= 1 {
+        if let Some(call) = calls.first() {
+            execute_single_tool(
+                core,
+                tool_context,
+                config,
+                handle,
+                operator,
+                guard,
+                call,
+                round_evidence,
+                round_results,
+                round_timeout,
+            )
+            .await?;
+        }
+        return Ok(());
+    }
+
+    // 先按原始顺序完成护栏校验与幂等占位，确保重复检测与回放语义确定。
+    enum SlotState {
+        Reuse { content: Value, model_text: String },
+        Unresolved { call_id: String, tool: String, status: &'static str },
+        Pending,
+    }
+
+    let mut slots: Vec<SlotState> = Vec::with_capacity(calls.len());
+    let mut fresh_indices: Vec<usize> = Vec::new();
+    for (idx, call) in calls.iter().enumerate() {
+        if handle.is_cancelled() {
+            return Err(LoopError::Cancelled);
+        }
+        guard.record_call(&call.name, &call.input.to_string())?;
+        match handle.claim_tool_call(operator, call).await {
+            ToolClaim::Reuse { content, model_text } => {
+                slots.push(SlotState::Reuse { content, model_text });
+            }
+            ToolClaim::Unresolved { call_id, tool, status } => {
+                slots.push(SlotState::Unresolved { call_id, tool, status: status.as_str() });
+            }
+            ToolClaim::Fresh => {
+                slots.push(SlotState::Pending);
+                fresh_indices.push(idx);
+            }
+        }
+    }
+
+    let fresh_results: Vec<(usize, Result<ToolOutcome, crate::types::ToolError>)> =
+        if fresh_indices.is_empty() {
+            Vec::new()
+        } else {
+            let fut = stream::iter(fresh_indices.into_iter().map(|idx| {
+                let call = &calls[idx];
+                async move {
+                    let res = tools::call(core, tool_context, &call.name, &call.input).await;
+                    (idx, res)
+                }
+            }))
+            .buffer_unordered(MAX_CONCURRENT_READ_TOOLS)
+            .collect::<Vec<_>>();
+            tokio::select! {
+                biased;
+                () = handle.cancelled() => return Err(LoopError::Cancelled),
+                collected = fut => collected,
+            }
+        };
+
+    let mut fresh_map: Vec<Option<Result<ToolOutcome, crate::types::ToolError>>> =
+        (0..calls.len()).map(|_| None).collect();
+    for (idx, res) in fresh_results {
+        fresh_map[idx] = Some(res);
+    }
+
+    // 严格按原始 tool_calls 顺序落库、推送事件并组装 tool_result。
+    for (idx, (call, slot)) in calls.iter().zip(slots).enumerate() {
+        match slot {
+            SlotState::Reuse { content, model_text } => {
+                apply_reused_claim(
+                    handle,
+                    call,
+                    content,
+                    model_text,
+                    round_evidence,
+                    round_results,
+                )
+                .await;
+            }
+            SlotState::Unresolved { call_id, tool, status } => {
+                apply_unresolved_claim(
+                    handle,
+                    call,
+                    &call_id,
+                    &tool,
+                    status,
+                    round_evidence,
+                    round_results,
+                )
+                .await;
+            }
+            SlotState::Pending => {
+                if let Some(res) = fresh_map[idx].take() {
+                    finalize_tool_result(
+                        config,
+                        handle,
+                        call,
+                        res,
+                        round_evidence,
+                        round_results,
+                        round_timeout,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 复写已完成的幂等调用结果到事件流与本轮消息块。
+async fn apply_reused_claim(
+    handle: &RunHandle,
+    call: &ToolCall,
+    content: Value,
+    model_text: String,
+    round_evidence: &mut String,
+    round_results: &mut Vec<MessageBlock>,
+) {
+    info!(tool = %call.name, call_id = %call.id, "复用已完成的工具调用结果");
+    round_evidence.push_str(&content.to_string());
+    handle.emit_tool_result(&call.id, &call.name, true, content).await;
+    round_results.push(MessageBlock::ToolResult {
+        tool_use_id: call.id.clone(),
+        content: model_text,
+        is_error: false,
+        images: Vec::new(),
+    });
+}
+
+/// 将未决历史工具调用转为安全错误回填，避免重复触发副作用。
+async fn apply_unresolved_claim(
+    handle: &RunHandle,
+    call: &ToolCall,
+    call_id: &str,
+    tool: &str,
+    status: &str,
+    round_evidence: &mut String,
+    round_results: &mut Vec<MessageBlock>,
+) {
+    warn!(%call_id, %tool, status, "上次执行未回填结果，跳过本次调用");
+    let payload = json!({
+        "code": "TOOL_STATE_UNRESOLVED",
+        "message": "上次执行未回填结果，已跳过，避免重复副作用；请换调用 ID 或显式重试",
+    });
+    round_evidence.push_str(&payload.to_string());
+    handle.finish_tool_call(&call.id, false, &payload).await;
+    handle.emit_tool_result(&call.id, &call.name, false, payload.clone()).await;
+    round_results.push(MessageBlock::ToolResult {
+        tool_use_id: call.id.clone(),
+        content: payload.to_string(),
+        is_error: true,
+        images: Vec::new(),
+    });
+}
+
+/// 统一处理单次工具执行结果：落库、推事件并追加至本轮 `ToolResult` 块集合。
+async fn finalize_tool_result(
+    config: &LoopConfig,
+    handle: &RunHandle,
+    call: &ToolCall,
+    result: Result<ToolOutcome, crate::types::ToolError>,
+    round_evidence: &mut String,
+    round_results: &mut Vec<MessageBlock>,
+    round_timeout: &mut Option<(String, String)>,
+) {
+    match result {
+        Ok(outcome) => {
+            let content = content_to_json(&outcome);
+            let model_text =
+                render_for_model(&config.run_id, &call.name, &outcome, config.inline_limit_bytes);
+            round_evidence.push_str(&content.to_string());
+            handle
+                .finish_tool_call(
+                    &call.id,
+                    true,
+                    &json!({ "content": content.clone(), "model_text": model_text }),
+                )
+                .await;
+            handle.emit_tool_result(&call.id, &call.name, true, content).await;
+            let images: Vec<ToolImage> = if call.name == tools::TOOL_SCREEN_READ {
+                outcome
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ToolContent::Image { mime_type, data } => {
+                            Some(ToolImage { mime_type: mime_type.clone(), data: data.clone() })
+                        }
+                        ToolContent::Text(_) => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            round_results.push(MessageBlock::ToolResult {
+                tool_use_id: call.id.clone(),
+                content: model_text,
+                is_error: false,
+                images,
+            });
+        }
+        Err(error) => {
+            debug!(tool = %call.name, code = %error.code, "工具调用失败");
+            if error.code == TOOL_ERROR_CODE_TIMEOUT && round_timeout.is_none() {
+                *round_timeout = Some((call.name.clone(), error.message.clone()));
+            }
+            let payload = json!({ "code": error.code, "message": error.message });
+            round_evidence.push_str(&payload.to_string());
+            handle.finish_tool_call(&call.id, false, &payload).await;
+            handle.emit_tool_result(&call.id, &call.name, false, payload.clone()).await;
+            round_results.push(MessageBlock::ToolResult {
+                tool_use_id: call.id.clone(),
+                content: payload.to_string(),
+                is_error: true,
+                images: Vec::new(),
+            });
         }
     }
 }
@@ -1182,5 +1417,151 @@ mod tests {
             &messages[2].blocks[1],
             MessageBlock::ToolResult { tool_use_id, .. } if tool_use_id == "call-b"
         ));
+    }
+
+    /// 连续只读工具调用必须真正并发执行（双端屏障不会死锁），并保持原调用顺序回填。
+    #[tokio::test]
+    async fn concurrent_read_only_tools_run_in_parallel_and_preserve_order() {
+        struct BarrierCore {
+            barrier: Arc<tokio::sync::Barrier>,
+        }
+
+        impl CoreDispatch for BarrierCore {
+            fn dispatch<'a>(
+                &'a self,
+                command: CoreCommand,
+            ) -> DispatchFuture<'a, Result<Value, ToolError>> {
+                let barrier = Arc::clone(&self.barrier);
+                Box::pin(async move {
+                    tokio::time::timeout(std::time::Duration::from_secs(2), barrier.wait())
+                        .await
+                        .map_err(|_| ToolError::timeout("并发屏障超时，说明未并行执行"))?;
+                    let tag = match command {
+                        CoreCommand::AgentList => "agents",
+                        CoreCommand::ListenerList => "listeners",
+                        _ => "other",
+                    };
+                    Ok(json!({ "tag": tag }))
+                })
+            }
+
+            fn read_loot<'a>(
+                &'a self,
+                _loot_id: i64,
+            ) -> DispatchFuture<'a, Result<Vec<u8>, ToolError>> {
+                Box::pin(async move { Ok(Vec::new()) })
+            }
+        }
+
+        let core = BarrierCore { barrier: Arc::new(tokio::sync::Barrier::new(2)) };
+        let provider = ProviderClient::new_mock(vec![
+            MockTurn::with_tools(
+                "",
+                vec![
+                    ToolCall {
+                        id: "c1".to_owned(),
+                        name: "smartlink_api".to_owned(),
+                        input: json!({ "command": "agent.list" }),
+                    },
+                    ToolCall {
+                        id: "c2".to_owned(),
+                        name: "smartlink_api".to_owned(),
+                        input: json!({ "command": "listener.list" }),
+                    },
+                ],
+                20,
+                10,
+            ),
+            MockTurn::text("并发完成", 10, 4),
+        ]);
+        let handle = RunHandle::for_test("run-parallel-ro", "local");
+        let mut messages = vec![ChatMessage::user_text("并发只读测试")];
+        let config = LoopConfig { run_id: "run-parallel-ro".to_owned(), ..LoopConfig::default() };
+
+        let outcome = run_loop(
+            &provider,
+            "mock-model",
+            &core,
+            "sys",
+            &mut messages,
+            &config,
+            false,
+            None,
+            &handle,
+            "local",
+        )
+        .await
+        .expect("两个只读调用应并发通过屏障");
+
+        assert_eq!(outcome.text, "并发完成");
+        assert!(matches!(
+            &messages[2].blocks[0],
+            MessageBlock::ToolResult { tool_use_id, content, .. }
+                if tool_use_id == "c1" && content.contains("agents")
+        ));
+        assert!(matches!(
+            &messages[2].blocks[1],
+            MessageBlock::ToolResult { tool_use_id, content, .. }
+                if tool_use_id == "c2" && content.contains("listeners")
+        ));
+    }
+
+    /// 慢工具执行期间收到取消信号必须立即中止，不等工具超时。
+    #[tokio::test]
+    async fn cancel_interrupts_slow_tool_immediately() {
+        struct SlowCore;
+        impl CoreDispatch for SlowCore {
+            fn dispatch<'a>(
+                &'a self,
+                _command: CoreCommand,
+            ) -> DispatchFuture<'a, Result<Value, ToolError>> {
+                Box::pin(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    Ok(json!({ "ok": true }))
+                })
+            }
+
+            fn read_loot<'a>(
+                &'a self,
+                _loot_id: i64,
+            ) -> DispatchFuture<'a, Result<Vec<u8>, ToolError>> {
+                Box::pin(async move { Ok(Vec::new()) })
+            }
+        }
+
+        let provider = ProviderClient::new_mock(vec![MockTurn::tool(
+            "agent_exec",
+            "slow-1",
+            json!({ "agent": "00000001", "command": "sleep 30" }),
+            20,
+            8,
+        )]);
+        let handle = Arc::new(RunHandle::for_test("run-cancel-tool", "local"));
+        let cancel_handle = Arc::clone(&handle);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            cancel_handle.cancel();
+        });
+
+        let mut messages = vec![ChatMessage::user_text("跑一个慢命令")];
+        let config = LoopConfig { run_id: "run-cancel-tool".to_owned(), ..LoopConfig::default() };
+        let started = std::time::Instant::now();
+        let err = run_loop(
+            &provider,
+            "mock-model",
+            &SlowCore,
+            "sys",
+            &mut messages,
+            &config,
+            false,
+            None,
+            &handle,
+            "local",
+        )
+        .await
+        .expect_err("应立即因取消返回错误");
+
+        assert!(matches!(err, LoopError::Cancelled));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "取消不应等待 30 秒慢工具");
     }
 }
