@@ -383,7 +383,7 @@ fn replay_protection_rejects_stale_timestamp() {
 /// `1b3fc6e8d68f2ef35a497116cc09ed333874052611804a8d80460b6317bc5279`
 #[test]
 fn ecdh_hkdf_session_key_derivation_golden_vector() {
-    use hmac::Mac as HmacMac;
+    use hmac::{KeyInit as HmacKeyInit, Mac as HmacMac};
 
     let shared_secret: [u8; 32] = [
         0x4a, 0x5d, 0x9d, 0x5b, 0xa4, 0xce, 0x2d, 0xe1, 0x72, 0x8e, 0x3b, 0xf4, 0x80, 0x35, 0x0f,
@@ -393,12 +393,12 @@ fn ecdh_hkdf_session_key_derivation_golden_vector() {
 
     type HmacSha256 = hmac::Hmac<sha2::Sha256>;
     let salt = [0u8; 32];
-    let mut mac = <HmacSha256 as HmacMac>::new_from_slice(&salt).expect("hmac init");
+    let mut mac = <HmacSha256 as HmacKeyInit>::new_from_slice(&salt).expect("hmac init");
     mac.update(&shared_secret);
     let prk = mac.finalize().into_bytes();
 
     let info = b"red-cell-ecdh-session-key-v1";
-    let mut mac2 = <HmacSha256 as HmacMac>::new_from_slice(&prk).expect("hmac init");
+    let mut mac2 = <HmacSha256 as HmacKeyInit>::new_from_slice(&prk).expect("hmac init");
     mac2.update(info);
     mac2.update(&[0x01u8]);
     let reference_key: [u8; 32] = mac2.finalize().into_bytes().into();
@@ -429,10 +429,10 @@ fn aes256gcm_cross_implementation_with_c_archon() {
         [0xca, 0xfe, 0xba, 0xbe, 0xfa, 0xce, 0xdb, 0xad, 0xde, 0xca, 0xf8, 0x88];
     let plaintext = b"ECDH session test payload for Archon";
 
-    let key = Key::<Aes256Gcm>::from_slice(&key_bytes);
-    let cipher = Aes256Gcm::new(key);
-    let nonce = Nonce::from_slice(&nonce_bytes);
-    let rust_ct = cipher.encrypt(nonce, plaintext.as_slice()).expect("encrypt");
+    let key = Key::<Aes256Gcm>::from(key_bytes);
+    let cipher = Aes256Gcm::new(&key);
+    let nonce = Nonce::from(nonce_bytes);
+    let rust_ct = cipher.encrypt(&nonce, plaintext.as_slice()).expect("encrypt");
 
     let c_ct_tag = hex::decode(
         "cfe0e46e8a092a68356232b35b69ec4c7900b030a67505152aff621ecca924\

@@ -248,9 +248,9 @@ pub fn seal_frame(
     let mut header_bytes = [0u8; NATIVE_HEADER_LEN];
     header.write_to(&mut header_bytes)?;
     let nonce = packet_nonce(direction, seq);
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(session_key));
+    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*session_key));
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&nonce), Payload { msg: payload, aad: &header_bytes })
+        .encrypt(&Nonce::from(nonce), Payload { msg: payload, aad: &header_bytes })
         .map_err(|_| NativeWireError::Encryption)?;
     let mut frame = Vec::with_capacity(NATIVE_HEADER_LEN + ciphertext.len());
     frame.extend_from_slice(&header_bytes);
@@ -271,10 +271,10 @@ pub fn open_frame(
     }
     let header = NativeHeader::parse(&frame[..NATIVE_HEADER_LEN])?;
     let nonce = packet_nonce(header.direction(), header.seq);
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(session_key));
+    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*session_key));
     let plaintext = cipher
         .decrypt(
-            Nonce::from_slice(&nonce),
+            &Nonce::from(nonce),
             Payload { msg: &frame[NATIVE_HEADER_LEN..], aad: &frame[..NATIVE_HEADER_LEN] },
         )
         .map_err(|_| NativeWireError::Authentication)?;

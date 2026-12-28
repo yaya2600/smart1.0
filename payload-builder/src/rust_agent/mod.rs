@@ -364,7 +364,7 @@ fn rust_agent_cache_key(
     hasher.update(source_fingerprint.as_bytes());
     hasher.update(b"\0");
     hasher.update(cache_input.as_bytes());
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 #[cfg(test)]

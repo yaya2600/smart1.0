@@ -47,7 +47,7 @@ pub(crate) fn source_fingerprint(root: &Path) -> std::io::Result<String> {
             hasher.update(Sha256::digest(&bytes));
         }
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex::encode(hasher.finalize()))
 }
 
 /// 计算单个文件的内容指纹（十六进制 SHA-256）。
@@ -56,7 +56,7 @@ pub(crate) fn source_fingerprint(root: &Path) -> std::io::Result<String> {
 /// C 模板 `payloads/templates/MainStager.c`。
 pub(crate) fn file_fingerprint(path: &Path) -> std::io::Result<String> {
     let bytes = std::fs::read(path)?;
-    Ok(format!("{:x}", Sha256::digest(&bytes)))
+    Ok(hex::encode(Sha256::digest(&bytes)))
 }
 
 /// 递归收集 `root` 下的普通文件，返回相对于 `root` 的路径。

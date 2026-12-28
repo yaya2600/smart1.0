@@ -176,7 +176,7 @@ pub(super) fn compute_cache_key(
         let patch_json = serde_json::to_string(patch)?;
         hasher.update(patch_json.as_bytes());
     }
-    let hex = format!("{:x}", hasher.finalize());
+    let hex = hex::encode(hasher.finalize());
     Ok(CacheKey { hex, ext: format.file_extension() })
 }
 

@@ -16,7 +16,7 @@ red-cell-common = { path = "../common" }
 # 健康监控通过事件总线广播降级/恢复事件。
 smartlink-events = { path = "../events" }
 # 列级密钥加密（agent 会话密钥落库保护）。
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 # 密文列与 ECDH 数据的 base64 编解码。
 base64 = "0.22"
 # 主密钥 / 会话密钥的随机字节生成。
@@ -24,7 +24,7 @@ getrandom = { version = "0.3", features = ["std"] }
 # 列明文缓冲用 Zeroizing 擦除。
 zeroize = "1"
 # 产物摘要与 payload 指纹（SHA-256）。
-sha2 = "0.10"
+sha2 = "0.11"
 # 监听器配置等列的 JSON 序列化。
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

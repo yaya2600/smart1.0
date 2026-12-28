@@ -142,8 +142,8 @@ impl DbMasterKey {
     /// A fresh 12-byte nonce is generated for every call so that two invocations
     /// with the same plaintext produce distinct outputs.
     pub fn encrypt(&self, plaintext: &[u8]) -> Result<String, DbCryptoError> {
-        let key = Key::<Aes256Gcm>::from_slice(self.0.as_slice());
-        let cipher = Aes256Gcm::new(key);
+        let key = Key::<Aes256Gcm>::from(*self.0);
+        let cipher = Aes256Gcm::new(&key);
         let mut nonce_bytes = [0u8; NONCE_LEN];
         getrandom::fill(&mut nonce_bytes)?;
         let nonce = Nonce::from(nonce_bytes);
@@ -164,11 +164,14 @@ impl DbMasterKey {
         if raw.len() < MIN_CIPHERTEXT_LEN {
             return Err(DbCryptoError::TooShort { min: MIN_CIPHERTEXT_LEN, got: raw.len() });
         }
-        let nonce = Nonce::from_slice(&raw[..NONCE_LEN]);
-        let key = Key::<Aes256Gcm>::from_slice(self.0.as_slice());
-        let cipher = Aes256Gcm::new(key);
+        let nonce_bytes: [u8; NONCE_LEN] = raw[..NONCE_LEN]
+            .try_into()
+            .map_err(|_| DbCryptoError::TooShort { min: MIN_CIPHERTEXT_LEN, got: raw.len() })?;
+        let nonce = Nonce::from(nonce_bytes);
+        let key = Key::<Aes256Gcm>::from(*self.0);
+        let cipher = Aes256Gcm::new(&key);
         let plaintext =
-            cipher.decrypt(nonce, &raw[NONCE_LEN..]).map_err(|_| DbCryptoError::Decrypt)?;
+            cipher.decrypt(&nonce, &raw[NONCE_LEN..]).map_err(|_| DbCryptoError::Decrypt)?;
         Ok(Zeroizing::new(plaintext))
     }
 }

@@ -50,7 +50,7 @@ impl KcpCrypto {
         aad[1..].copy_from_slice(&agent_id.to_le_bytes());
         let ciphertext = self
             .cipher()
-            .encrypt(Nonce::from_slice(&nonce_bytes), Payload { msg: body, aad: &aad })
+            .encrypt(&Nonce::from(nonce_bytes), Payload { msg: body, aad: &aad })
             .ok()?;
         let mut out = Vec::with_capacity(
             TRANSPORT_LANE_TAG_LEN + KCP_AGENT_ID_LEN + KCP_NONCE_LEN + ciphertext.len(),
@@ -70,19 +70,20 @@ impl KcpCrypto {
             return None;
         }
         let (nonce_bytes, ciphertext) = sealed.split_at(KCP_NONCE_LEN);
+        let nonce_array: [u8; KCP_NONCE_LEN] = nonce_bytes.try_into().ok()?;
         let mut aad = [0u8; TRANSPORT_LANE_TAG_LEN + KCP_AGENT_ID_LEN];
         aad[1..].copy_from_slice(&agent_id.to_le_bytes());
         aad[0] = TRANSPORT_LANE_KCP;
         let body = self
             .cipher()
-            .decrypt(Nonce::from_slice(nonce_bytes), Payload { msg: ciphertext, aad: &aad })
+            .decrypt(&Nonce::from(nonce_array), Payload { msg: ciphertext, aad: &aad })
             .ok()?;
         Some((agent_id, body))
     }
 
     /// 用本密钥构造 AES-256-GCM 实例；长度由类型固定，不可能失败。
     fn cipher(&self) -> Aes256Gcm {
-        Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&self.key))
+        Aes256Gcm::new(&Key::<Aes256Gcm>::from(self.key))
     }
 }
 

@@ -74,11 +74,11 @@ fn derive_session_key_from_secret(shared_secret: &[u8; 32]) -> Result<[u8; 32], 
 ///
 /// Returns `nonce(12) | ciphertext | tag(16)`.
 fn aes_gcm_seal(key: &[u8; 32], plaintext: &[u8]) -> Result<Vec<u8>, EcdhError> {
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*key));
     let mut nonce_bytes = [0u8; 12];
     getrandom_fill(&mut nonce_bytes).map_err(|e| EcdhError::Rng(e.to_string()))?;
-    let nonce = Nonce::from_slice(&nonce_bytes);
-    let ciphertext = cipher.encrypt(nonce, plaintext).map_err(|_| EcdhError::AeadFailure)?;
+    let nonce = Nonce::from(nonce_bytes);
+    let ciphertext = cipher.encrypt(&nonce, plaintext).map_err(|_| EcdhError::AeadFailure)?;
     let mut out = Vec::with_capacity(12 + ciphertext.len());
     out.extend_from_slice(&nonce_bytes);
     out.extend_from_slice(&ciphertext);
@@ -90,9 +90,10 @@ fn aes_gcm_open(key: &[u8; 32], sealed: &[u8]) -> Result<Vec<u8>, EcdhError> {
     if sealed.len() < ECDH_SESSION_RESP_MIN_LEN {
         return Err(EcdhError::PacketTooShort);
     }
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
-    let nonce = Nonce::from_slice(&sealed[..12]);
-    cipher.decrypt(nonce, &sealed[12..]).map_err(|_| EcdhError::AeadFailure)
+    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*key));
+    let nonce_bytes: [u8; 12] = sealed[..12].try_into().map_err(|_| EcdhError::PacketTooShort)?;
+    let nonce = Nonce::from(nonce_bytes);
+    cipher.decrypt(&nonce, &sealed[12..]).map_err(|_| EcdhError::AeadFailure)
 }
 
 /// Seal plaintext with AES-256-GCM using a random nonce and caller-supplied AAD.
@@ -100,12 +101,12 @@ fn aes_gcm_open(key: &[u8; 32], sealed: &[u8]) -> Result<Vec<u8>, EcdhError> {
 /// Returns `nonce(12) | ciphertext | tag(16)`.  The tag covers both the plaintext
 /// and `aad`, so any mutation of `aad` after sealing will fail authentication.
 fn aes_gcm_seal_aad(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, EcdhError> {
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*key));
     let mut nonce_bytes = [0u8; 12];
     getrandom_fill(&mut nonce_bytes).map_err(|e| EcdhError::Rng(e.to_string()))?;
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
     let ciphertext = cipher
-        .encrypt(nonce, Payload { msg: plaintext, aad })
+        .encrypt(&nonce, Payload { msg: plaintext, aad })
         .map_err(|_| EcdhError::AeadFailure)?;
     let mut out = Vec::with_capacity(12 + ciphertext.len());
     out.extend_from_slice(&nonce_bytes);
@@ -120,9 +121,10 @@ fn aes_gcm_open_aad(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>
     if sealed.len() < ECDH_SESSION_RESP_MIN_LEN {
         return Err(EcdhError::PacketTooShort);
     }
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
-    let nonce = Nonce::from_slice(&sealed[..12]);
-    cipher.decrypt(nonce, Payload { msg: &sealed[12..], aad }).map_err(|_| EcdhError::AeadFailure)
+    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*key));
+    let nonce_bytes: [u8; 12] = sealed[..12].try_into().map_err(|_| EcdhError::PacketTooShort)?;
+    let nonce = Nonce::from(nonce_bytes);
+    cipher.decrypt(&nonce, Payload { msg: &sealed[12..], aad }).map_err(|_| EcdhError::AeadFailure)
 }
 
 fn current_unix_secs() -> u64 {

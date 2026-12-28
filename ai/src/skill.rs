@@ -534,7 +534,7 @@ impl SkillRegistry {
                 name: name.to_owned(),
                 bytes: bytes.len(),
                 sha256_before,
-                sha256_after: format!("{:x}", Sha256::digest(bytes)),
+                sha256_after: hex::encode(Sha256::digest(bytes)),
                 created,
             };
             Ok((scan(&job_root), outcome))
@@ -765,7 +765,7 @@ fn load_skill_file(path: &Path) -> Result<SkillMeta, String> {
     if bytes.len() > MAX_SKILL_BYTES {
         return Err(format!("文件 {} 字节，超过上限 {} 字节", bytes.len(), MAX_SKILL_BYTES));
     }
-    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    let sha256 = hex::encode(Sha256::digest(&bytes));
     let text = String::from_utf8(bytes).map_err(|error| format!("不是合法 UTF-8：{error}"))?;
     // 去掉可能存在的 BOM，否则首行 `---` 匹配不上。
     let text = text.trim_start_matches('\u{feff}');
@@ -988,7 +988,7 @@ mod tests {
         assert_eq!(registry.len(), 2, "应加载两个技能");
         assert!(registry.listing().await.invalid.is_empty());
 
-        let expected = format!("{:x}", Sha256::digest(first.as_bytes()));
+        let expected = hex::encode(Sha256::digest(first.as_bytes()));
         let loaded = registry.loaded_skills().await;
         let alpha =
             loaded.iter().find(|skill| skill.name == "alpha-triage").expect("alpha 技能存在");
@@ -1136,7 +1136,7 @@ mod tests {
         assert!(outcome.sha256_before.is_none(), "新建时没有旧哈希");
         assert_eq!(
             outcome.sha256_after,
-            format!("{:x}", Sha256::digest(raw.as_bytes())),
+            hex::encode(Sha256::digest(raw.as_bytes())),
             "写入后哈希应为整文件 sha256"
         );
         assert!(

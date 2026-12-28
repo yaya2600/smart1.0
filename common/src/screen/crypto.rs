@@ -140,7 +140,7 @@ impl ScreenKey {
         let nonce_bytes = packet_nonce(header.datagram_type, header.frame_seq, header.frag_idx);
         let cipher = self.cipher();
         let ciphertext = cipher
-            .encrypt(Nonce::from_slice(&nonce_bytes), Payload { msg: payload, aad: &header_bytes })
+            .encrypt(&Nonce::from(nonce_bytes), Payload { msg: payload, aad: &header_bytes })
             .map_err(|_| ScreenCryptoError::Encrypt)?;
 
         let mut datagram = Vec::with_capacity(SCREEN_UDP_HEADER_LEN + ciphertext.len());
@@ -167,7 +167,7 @@ impl ScreenKey {
         let cipher = self.cipher();
         let plaintext = cipher
             .decrypt(
-                Nonce::from_slice(&nonce_bytes),
+                &Nonce::from(nonce_bytes),
                 Payload {
                     msg: payload,
                     // 整条明文头作为 AAD：任何头字段被改动都会认证失败。
@@ -180,7 +180,7 @@ impl ScreenKey {
 
     /// 用本密钥构造 AES-256-GCM 实例；长度由类型固定，不可能失败。
     fn cipher(&self) -> Aes256Gcm {
-        Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&self.bytes))
+        Aes256Gcm::new(&Key::<Aes256Gcm>::from(self.bytes))
     }
 }
 

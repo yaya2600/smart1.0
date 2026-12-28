@@ -11,13 +11,13 @@ workspace = true
 
 [dependencies]
 # ── agent 与 teamserver 共用：协议 / 密码学 / 报文 ──────────────────────────
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 base64 = "0.22"
 getrandom = "0.3"
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
 zeroize = { version = "1", features = ["derive", "serde"] }
-hkdf = "0.12"
-sha2 = "0.10"
+hkdf = "0.13"
+sha2 = "0.11"
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
 tracing = "0.1"
@@ -58,7 +58,7 @@ hex = "0.4"
 # 测试夹具仍从 HCL 文本构造 Profile；生产构建不编译它（见上面的 optional 依赖）。
 hcl = { package = "hcl-rs", version = "0.19.4" }
 # 仅在 ECDH 黄金向量测试里手算 RFC 5869，验证 hkdf 封装未走样。
-hmac = "0.12"
+hmac = "0.13"
 hex-literal = "1.0"
 tempfile = "3.20"
 tokio = { version = "1", features = ["macros", "rt"] }

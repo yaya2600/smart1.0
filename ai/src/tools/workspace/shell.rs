@@ -134,7 +134,7 @@ fn command_log_preview(command: &str) -> String {
 
 /// 完整命令的 SHA-256；日志只保留摘要，便于关联同一条命令的多次记录。
 fn command_digest(command: &str) -> String {
-    format!("{:x}", Sha256::digest(command.as_bytes()))
+    hex::encode(Sha256::digest(command.as_bytes()))
 }
 
 /// 按 shell 引号规则切分命令，保证带空格的引号参数仍被视为一个 token。

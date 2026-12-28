@@ -31,7 +31,8 @@ futures-util = "0.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # 内容摘要与技能指纹（SHA-256）。
-sha2 = "0.10"
+sha2 = "0.11"
+hex = "0.4"
 # SQLite 会话、run、知识库与记忆表查询。
 sqlx = { version = "0.8.6", features = ["sqlite", "runtime-tokio"] }
 # 异步文件 / 子进程 / 通道 / 定时与测试运行时。
