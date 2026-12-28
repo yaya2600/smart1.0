@@ -58,7 +58,7 @@ export function TransferHistory({ history }: TransferHistoryProps) {
                 <TableRow key={record.id} className={record.status === "failed" ? "is-failed" : "is-success"}>
                   <TableCell className="col-at mono">{formatHistoryTime(record.at)}</TableCell>
                   <TableCell className="col-direction">
-                    <span className={`transfer-direction is-${record.direction}`}>
+                    <span className={`ui-badge transfer-direction is-${record.direction}`}>
                       {record.direction === "upload" ? "上传" : "下载"}
                     </span>
                   </TableCell>
@@ -70,7 +70,7 @@ export function TransferHistory({ history }: TransferHistoryProps) {
                   </TableCell>
                   <TableCell className="col-size mono">{formatBytes(record.sizeBytes)}</TableCell>
                   <TableCell className="col-status">
-                    <span className={`transfer-status is-${record.status}`}>
+                    <span className={`ui-badge transfer-status is-${record.status}`}>
                       {transferStatusLabel(record.status)}
                     </span>
                   </TableCell>
