@@ -8,7 +8,7 @@
 // 安全口径（必须让用户看见）：密钥按用户明确要求**明文**写进本地 SQLite；
 // 拿到那个 .sqlite 文件就能读走完整 key。界面只显示末四位，完整 key 永不回传。
 //
-// 生效时机：AI 运行时在进程启动阶段装配，保存后需要重启 SmartLink 才生效。
+// 生效时机：保存后经 `AiRuntime::reload` 热重载立即生效，无需重启进程。
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
@@ -147,7 +147,7 @@ export function ModelTab() {
       toast(
         result.restartRequired
           ? `已保存（默认 ${result.defaultProvider || "未设置"}）；重启 SmartLink 后生效`
-          : "已保存",
+          : `已保存并生效（默认 ${result.defaultProvider || "未设置"}）`,
         "info",
       );
     } catch (cause: unknown) {
@@ -246,7 +246,7 @@ export function ModelTab() {
       </div>
 
       <footer className="panel-foot">
-        <span>读取与保存只走本机 Tauri 命令 · 修改后重启 SmartLink 生效</span>
+        <span>读取与保存只走本机 Tauri 命令 · 保存后立即热生效，无需重启</span>
       </footer>
     </>
   );

@@ -9,12 +9,19 @@ import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import type { SecretStatus } from "../../lib/aiSettingsApi";
-import { splitList, type ProviderDraft } from "./draft";
+import { splitList, type ProviderDraft, type VisionMode } from "./draft";
 
 /** 协议下拉的选项；value 与后端 KINDS 常量一致。 */
 const KIND_OPTIONS: Array<{ value: ProviderDraft["kind"]; label: string }> = [
   { value: "openai", label: "OpenAI 兼容" },
   { value: "anthropic", label: "Anthropic 原生" },
+];
+
+/** 视觉能力三态下拉选项。 */
+const VISION_OPTIONS: Array<{ value: VisionMode; label: string }> = [
+  { value: "auto", label: "跟随协议默认" },
+  { value: "on", label: "开启（支持看图）" },
+  { value: "off", label: "关闭（仅纯文本）" },
 ];
 
 /** 默认模型占位：模型列表为空时下拉没有可选项。 */
@@ -85,8 +92,8 @@ export function ProviderEditor({
         </label>
       </div>
 
-      {/* 第二行：协议与默认模型 */}
-      <div className="field-row is-even">
+      {/* 第二行：协议、默认模型与视觉能力 */}
+      <div className="field-row is-three">
         <div className="field">
           <span className="field-label">协议</span>
           <Select
@@ -125,6 +132,31 @@ export function ProviderEditor({
             </SelectContent>
           </Select>
           <p className="form-hint">新会话默认用这个模型</p>
+        </div>
+        <div className="field">
+          <span className="field-label">视觉能力</span>
+          <Select
+            value={draft.vision}
+            onValueChange={(value) =>
+              onChange({ vision: value === "on" || value === "off" ? value : "auto" })
+            }
+          >
+            <SelectTrigger>
+              <SelectValue placeholder="跟随协议默认" />
+            </SelectTrigger>
+            <SelectContent>
+              {VISION_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="form-hint">
+            {draft.kind === "anthropic"
+              ? "默认开启；不支持图片的兼容代理可选关闭"
+              : "默认关闭；GPT-4o / Gemini / Qwen-VL 等多模态模型可选开启"}
+          </p>
         </div>
       </div>
 

@@ -62,6 +62,8 @@ export interface AiProviderSettings {
   outputPricePerMillion: number | null;
   /** 命中缓存的输入价格（每百万 token）；null=未配置 */
   cachedInputPricePerMillion: number | null;
+  /** 是否支持视觉图片输入；null=跟随协议默认（OpenAI 默认关、Anthropic 默认开） */
+  vision: boolean | null;
   /** 密钥环境变量名；只读透传，保存时必须原样回传 */
   apiKeyEnv: string;
   /** 密钥文件路径；只读透传，保存时必须原样回传 */
@@ -116,7 +118,7 @@ export interface AiSettingsSavePayload {
 
 /** `ai_settings_set` 的回执。 */
 export interface AiSettingsSaveResult {
-  /** 恒为 true：AI 运行时只在启动阶段装配，改完要重启进程 */
+  /** 后端已支持热重载时为 false；仅旧版或异常降级时为 true */
   restartRequired: boolean;
   /** 后端实际生效的默认供应商 ID */
   defaultProvider: string;
@@ -125,6 +127,11 @@ export interface AiSettingsSaveResult {
 /** 非空字符串；类型不符或空白串返回空串。 */
 function text(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+/** 可空布尔值：只接受显式 boolean，其余一律 null（跟随协议默认）。 */
+function nullableBool(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
 }
 
 /** 可空数字：只接受有限数值，其余一律 null。 */
@@ -181,6 +188,7 @@ function parseProvider(input: unknown): AiProviderSettings | null {
     inputPricePerMillion: nullableNumber(record.inputPricePerMillion),
     outputPricePerMillion: nullableNumber(record.outputPricePerMillion),
     cachedInputPricePerMillion: nullableNumber(record.cachedInputPricePerMillion),
+    vision: nullableBool(record.vision),
     apiKeyEnv: text(record.apiKeyEnv),
     apiKeyFile: text(record.apiKeyFile),
   };

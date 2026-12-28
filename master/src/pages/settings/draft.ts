@@ -16,6 +16,9 @@ import type {
   AiSettingsSnapshot,
 } from "../../lib/aiSettingsApi.ts";
 
+/** 供应商视觉能力三态：跟随协议默认 / 强制开启 / 强制关闭。 */
+export type VisionMode = "auto" | "on" | "off";
+
 /** 单条供应商的编辑草稿；数字字段与模型列表都以字符串形态保存。 */
 export interface ProviderDraft {
   /** 唯一标识；新建行可编辑，已落库的行锁定 */
@@ -30,6 +33,8 @@ export interface ProviderDraft {
   modelsText: string;
   /** 默认模型 */
   defaultModel: string;
+  /** 视觉图片输入覆写：auto=跟随协议默认，on=开启，off=关闭 */
+  vision: VisionMode;
   /** 单次回复 token 上限 */
   maxTokens: string;
   /** 上下文窗口 token 数；空串=未配置 */
@@ -75,6 +80,20 @@ function numberText(value: number | null | undefined): string {
   return typeof value === "number" && Number.isFinite(value) ? String(value) : "";
 }
 
+/** 后端可空视觉布尔值 → 表单三态。 */
+export function toVisionMode(value: boolean | null | undefined): VisionMode {
+  if (value === true) return "on";
+  if (value === false) return "off";
+  return "auto";
+}
+
+/** 表单三态 → 后端可空视觉布尔值。 */
+export function fromVisionMode(mode: VisionMode): boolean | null {
+  if (mode === "on") return true;
+  if (mode === "off") return false;
+  return null;
+}
+
 /** 快照里的一条供应商 → 草稿。 */
 function toDraft(provider: AiProviderSettings): ProviderDraft {
   return {
@@ -84,6 +103,7 @@ function toDraft(provider: AiProviderSettings): ProviderDraft {
     baseUrl: provider.baseUrl,
     modelsText: provider.models.join("\n"),
     defaultModel: provider.defaultModel,
+    vision: toVisionMode(provider.vision),
     maxTokens: numberText(provider.maxTokens),
     contextWindowTokens: numberText(provider.contextWindowTokens),
     outputReserveTokens: numberText(provider.outputReserveTokens),
@@ -134,6 +154,7 @@ export function newProviderDraft(drafts: ProviderDraft[]): ProviderDraft {
     baseUrl: "",
     modelsText: "",
     defaultModel: "",
+    vision: "auto",
     maxTokens: DEFAULT_MAX_TOKENS,
     contextWindowTokens: "",
     outputReserveTokens: "",
@@ -194,6 +215,7 @@ export function toPayload(
       inputPricePerMillion: nullable(parseOptionalNumber(draft.inputPricePerMillion)),
       outputPricePerMillion: nullable(parseOptionalNumber(draft.outputPricePerMillion)),
       cachedInputPricePerMillion: nullable(parseOptionalNumber(draft.cachedInputPricePerMillion)),
+      vision: fromVisionMode(draft.vision),
       apiKeyEnv: draft.apiKeyEnv,
       apiKeyFile: draft.apiKeyFile,
       key: draft.key.trim(),
