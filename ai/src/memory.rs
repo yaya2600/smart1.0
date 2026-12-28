@@ -14,6 +14,7 @@
 //! 5. **M5 只加列不改旧列**——新增类型、置信度、证据来源与软删除列，
 //!    旧数据按默认值补齐；删除是打墓碑而不是物理删除，30 天内可恢复。
 
+mod distill;
 mod scoring;
 mod types;
 
@@ -22,8 +23,13 @@ use std::collections::HashSet;
 use serde_json::{Value, json};
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 
+pub use self::distill::{
+    DistilledMemory, MAX_AUTO_ENTRIES, MAX_DISTILLED_ENTRIES, MAX_INJECTED_MEMORY,
+    parse_distilled_candidates, render_for_prompt,
+};
+pub(crate) use self::scoring::query_tokens;
 use self::scoring::*;
-pub use self::scoring::{find_sensitive, scope_expiry, validate_export};
+pub use self::scoring::{find_sensitive, validate_export};
 pub use self::types::*;
 
 /// 记忆库读写入口；只持有连接池，可安全跨任务克隆。
@@ -335,7 +341,7 @@ impl MemoryStore {
         query: &str,
         limit: usize,
     ) -> Result<Vec<MemoryEntry>, String> {
-        let tokens = super::knowledge::query_tokens(query);
+        let tokens = query_tokens(query);
         if tokens.is_empty() {
             return Ok(Vec::new());
         }

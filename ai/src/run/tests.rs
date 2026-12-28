@@ -255,11 +255,10 @@ fn auto_distill_covers_done_and_failed_only() {
 /// 失败回合即使模型返回 fact，也必须落成 lesson。
 #[test]
 fn failure_candidates_are_forced_to_lesson() {
-    let candidates = vec![NewKnowledge {
+    let candidates = vec![DistilledMemory {
         kind: "fact".to_owned(),
         title: "50000 端口被占用导致监听启动失败".to_owned(),
         content: "监听器启动时报端口占用，释放端口后恢复。".to_owned(),
-        tags: "listener".to_owned(),
     }];
     let lessons = force_lesson(candidates, DistillMode::Failure);
     assert_eq!(lessons[0].kind, "lesson");

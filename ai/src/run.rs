@@ -30,9 +30,9 @@ use self::credentials::{credential_path_candidates, parse_credential_file};
 pub use self::event_sink::EventStreamState;
 use self::event_sink::spawn_periodic_event_pruner;
 use self::prompt_assembly::{
-    DISTILL_SYSTEM_PROMPT, DistillMode, MAX_DISTILL_TRANSCRIPT_CHARS, auto_distill_mode,
-    build_system_prompt, derive_tool_scope, distill_round_in_background, has_tool_use,
-    instruction_requires_tool, remember_session, render_attached_context, render_transcript,
+    DistillMode, MAX_DISTILL_TRANSCRIPT_CHARS, auto_distill_mode, build_system_prompt,
+    derive_tool_scope, distill_round_in_background, has_tool_use, instruction_requires_tool,
+    remember_session, render_attached_context, render_transcript,
 };
 pub use self::run_handle::RunHandle;
 
@@ -44,10 +44,12 @@ use self::types::{EVENT_CHANNEL_CAPACITY, MAX_RETAINED_RUNS};
 use crate::agent_loop::{LoopConfig, LoopError, LoopOutcome, run_loop};
 use crate::chat_store::ChatSessionStore;
 use crate::context_bridge;
-use crate::knowledge::{
-    self, DistillResult, KnowledgeEntry, KnowledgeStore, MAX_INJECTED_KNOWLEDGE, NewKnowledge,
+#[cfg(test)]
+use crate::memory::DistilledMemory;
+use crate::memory::{
+    self, MAX_INJECTED_MEMORY, MemoryEntry, MemoryScope, MemorySource, MemoryStore, MemoryTrust,
+    NewMemory,
 };
-use crate::memory::{MemoryEntry, MemoryScope, MemorySource, MemoryStore, MemoryTrust, NewMemory};
 use crate::provider::{ProviderCapabilities, ProviderClient, ProviderConfig, ProviderKind};
 use crate::run_store::{RunRecord, RunStore, ToolCallRecord};
 use crate::skill::{
@@ -197,9 +199,7 @@ pub struct AiRuntime {
     sessions: Arc<RwLock<HashMap<(String, String), Vec<ChatMessage>>>>,
     /// 会话历史落盘位置；未绑定数据库时为 None，只保留内存行为。
     chat_store: Option<ChatSessionStore>,
-    /// 长期知识库；未绑定数据库时为 None，蒸馏与检索都不可用。
-    knowledge_store: Option<KnowledgeStore>,
-    /// 长期记忆库；未绑定数据库时为 None，`memory_*` 工具报不可用。
+    /// 长期记忆库；未绑定数据库时为 None，`memory_*` 工具与自动蒸馏均不可用。
     memory_store: Option<MemoryStore>,
     /// run 状态与事件的落库入口；未绑定数据库时为 None。
     run_store: Option<RunStore>,
@@ -384,7 +384,6 @@ impl AiRuntime {
             runs: RwLock::new(HashMap::new()),
             sessions: Arc::new(RwLock::new(HashMap::new())),
             chat_store: None,
-            knowledge_store: None,
             memory_store: None,
             run_store: None,
             skill_registry: SkillRegistry::empty(),
@@ -401,7 +400,6 @@ impl AiRuntime {
     #[must_use]
     pub fn with_database(mut self, database: &smartlink_database::Database) -> Self {
         self.chat_store = Some(ChatSessionStore::new(database.pool().clone()));
-        self.knowledge_store = Some(KnowledgeStore::new(database.pool().clone()));
         let memory_store = MemoryStore::new(database.pool().clone());
         self.memory_store = Some(memory_store.clone());
         self.skill_registry = SkillRegistry::load_default();
@@ -505,7 +503,6 @@ impl AiRuntime {
             runs: RwLock::new(HashMap::new()),
             sessions: Arc::new(RwLock::new(HashMap::new())),
             chat_store: None,
-            knowledge_store: None,
             memory_store: None,
             run_store: None,
             skill_registry: SkillRegistry::load_default(),
@@ -627,131 +624,6 @@ impl AiRuntime {
                 cached_input_price_per_million: entry.cached_input_price_per_million,
             },
         ))
-    }
-
-    /// 知识库是否可用；master 用它决定是否显示“蒸馏 / 知识库”入口。
-    pub fn knowledge_available(&self) -> bool {
-        self.knowledge_store.is_some()
-    }
-
-    /// 列出知识条目；`query` 为空时按更新时间倒序。
-    ///
-    /// # Errors
-    ///
-    /// 未绑定数据库或 SQLite 查询失败时返回错误。
-    pub async fn knowledge_list(
-        &self,
-        query: Option<String>,
-        limit: usize,
-    ) -> Result<Vec<KnowledgeEntry>, AiRunError> {
-        let store = self.require_knowledge_store()?;
-        store.list(query.as_deref(), limit).await.map_err(AiRunError::Internal)
-    }
-
-    /// 写入候选知识；同标题会更新而不是新增。
-    ///
-    /// # Errors
-    ///
-    /// 会话 ID 非法、条目为空或 SQLite 写入失败时返回错误。
-    pub async fn knowledge_insert(
-        &self,
-        session_id: Option<String>,
-        entries: Vec<NewKnowledge>,
-        operator: &str,
-    ) -> Result<Vec<KnowledgeEntry>, AiRunError> {
-        if let Some(id) = session_id.as_deref() {
-            ChatSessionStore::validate_session_id(id).map_err(AiRunError::InvalidSessionId)?;
-        }
-        let store = self.require_knowledge_store()?;
-        store
-            .insert_manual(session_id.as_deref(), &entries, operator)
-            .await
-            .map_err(AiRunError::Internal)
-    }
-
-    /// 删除一条知识；返回是否真的删掉了。
-    ///
-    /// # Errors
-    ///
-    /// 未绑定数据库或 SQLite 写入失败时返回错误。
-    pub async fn knowledge_delete(&self, id: i64) -> Result<bool, AiRunError> {
-        let store = self.require_knowledge_store()?;
-        store.delete(id).await.map_err(AiRunError::Internal)
-    }
-
-    /// 蒸馏一个会话：调用模型提炼候选，**不写库**。
-    ///
-    /// 候选由界面确认后再走 [`Self::knowledge_insert`]，避免把一次性结论
-    /// 直接固化成长期记忆。
-    ///
-    /// # Errors
-    ///
-    /// 会话 ID 非法、历史为空、知识库不可用或模型调用失败时返回错误。
-    pub async fn distill(
-        &self,
-        operator: &str,
-        session_id: &str,
-        provider: Option<String>,
-        model: Option<String>,
-    ) -> Result<DistillResult, AiRunError> {
-        ChatSessionStore::validate_session_id(session_id).map_err(AiRunError::InvalidSessionId)?;
-        // 先确认知识库可用，避免白花一次模型调用。
-        self.require_knowledge_store()?;
-
-        // 按 (操作员, 会话 ID) 读取：别人的会话在这里等价于不存在。
-        let history = self.load_history(operator, session_id).await;
-        if history.is_empty() {
-            return Err(AiRunError::Internal(
-                "会话不存在或不属于当前操作员，没有可蒸馏的历史".to_owned(),
-            ));
-        }
-
-        let (_, resolved) = self.resolve_provider(provider, model)?;
-        let (client, provider_name, model_name) =
-            (resolved.client, resolved.provider_id, resolved.model_name);
-        let transcript = render_transcript(&history, MAX_DISTILL_TRANSCRIPT_CHARS);
-        let messages = vec![ChatMessage::user_text(format!(
-            "以下是需要蒸馏的会话记录：
-
-{transcript}"
-        ))];
-        let mut ignore = |_delta: &str| {};
-        let turn = client
-            .complete_turn(
-                &model_name,
-                DISTILL_SYSTEM_PROMPT,
-                &messages,
-                &[],
-                false,
-                &mut ignore,
-                &mut |_: &str| {},
-            )
-            .await
-            .map_err(|error| AiRunError::Internal(format!("蒸馏调用失败：{error}")))?;
-        let entries = knowledge::parse_candidates(&turn.text).map_err(|error| {
-            warn!(session_id, %error, "AI 蒸馏结果解析失败");
-            AiRunError::Internal(error)
-        })?;
-        info!(
-            session_id,
-            provider = %provider_name,
-            model = %model_name,
-            candidates = entries.len(),
-            "AI 会话蒸馏完成"
-        );
-        Ok(DistillResult {
-            session_id: session_id.to_owned(),
-            provider: provider_name,
-            model: model_name,
-            entries,
-        })
-    }
-
-    /// 取知识库句柄；未绑定数据库时给出明确原因。
-    fn require_knowledge_store(&self) -> Result<&KnowledgeStore, AiRunError> {
-        self.knowledge_store
-            .as_ref()
-            .ok_or_else(|| AiRunError::Disabled("知识库未绑定数据库".to_owned()))
     }
 
     /// 记忆库是否可用。
@@ -877,7 +749,7 @@ impl AiRuntime {
                     capabilities: provider.capabilities,
                 })
                 .collect(),
-            knowledge: self.knowledge_available(),
+            knowledge: self.memory_available(),
             memory: self.memory_available(),
             auto_distill: guard.config.as_ref().is_some_and(|config| config.auto_distill),
             skills: self.skill_registry.cached_len(),
@@ -1071,7 +943,6 @@ impl AiRuntime {
 
         let sessions = Arc::clone(&self.sessions);
         let chat_store = self.chat_store.clone();
-        let knowledge_store = self.knowledge_store.clone();
         let memory_store = self.memory_store.clone();
         // 聚焦对象只随本次 run 使用，不落库、不进会话历史。
         let attached_context = options.attached_context;
@@ -1098,7 +969,6 @@ impl AiRuntime {
                 session_for_task,
                 sessions,
                 chat_store,
-                knowledge_store,
                 memory_store,
                 skill_registry,
                 attached_context,
@@ -1426,7 +1296,6 @@ async fn drive(
     session_id: String,
     sessions: Arc<RwLock<HashMap<(String, String), Vec<ChatMessage>>>>,
     chat_store: Option<ChatSessionStore>,
-    knowledge_store: Option<KnowledgeStore>,
     memory_store: Option<MemoryStore>,
     skill_registry: SkillRegistry,
     attached_context: Vec<AttachedContext>,
@@ -1468,11 +1337,11 @@ async fn drive(
             "AI run 注入领域手册"
         );
     }
-    // 只注入与当前指令相关的条目；检索失败不影响本轮执行。
-    if let Some(store) = knowledge_store.as_ref() {
-        match store.search(&instruction, MAX_INJECTED_KNOWLEDGE).await {
-            Ok(entries) => system.push_str(&knowledge::render_for_prompt(&entries)),
-            Err(error) => warn!(%error, "知识库检索失败，本轮不注入知识"),
+    // 只注入与当前指令相关的活跃记忆；检索失败不影响本轮执行。
+    if let Some(store) = memory_store.as_ref() {
+        match store.search_for_prompt(&instruction, MAX_INJECTED_MEMORY).await {
+            Ok(entries) => system.push_str(&memory::render_for_prompt(&entries)),
+            Err(error) => warn!(%error, "长期记忆检索失败，本轮不注入记忆"),
         }
     }
 
@@ -1497,7 +1366,7 @@ async fn drive(
         // 视觉能力由协议矩阵决定；OpenAI 兼容网关默认关闭，避免被拒。
         vision: provider.capabilities().vision,
         run_id: run_id.clone(),
-        memory: memory_store,
+        memory: memory_store.clone(),
         tool_scope,
     };
     let timeout = Duration::from_secs(config.run_timeout_sec);
@@ -1614,9 +1483,9 @@ async fn drive(
             .await;
     }
 
-    // 后台蒸馏不阻塞 Done 事件：先让操作员看到本轮结果，再慢慢沉淀知识。
+    // 后台蒸馏不阻塞 Done 事件：先让操作员看到本轮结果，再直接沉淀到长期记忆。
     if let Some((id, transcript, mode)) = auto_distill_input
-        && let Some(store) = knowledge_store.clone()
+        && let Some(store) = memory_store
     {
         let provider = Arc::clone(&provider);
         let model = model.clone();

@@ -164,8 +164,10 @@ export interface AiStatus {
   default_provider: string | null;
   /** 设置里的供应商目录。 */
   providers: AiProvider[];
-  /** 是否已绑定知识库：为 false 时蒸馏与检索都不可用。 */
+  /** 兼容旧字段：等同于 `memory`。 */
   knowledge: boolean;
+  /** 是否已绑定长期记忆库：为 false 时自动蒸馏与记忆检索不可用。 */
+  memory?: boolean;
   /** 是否开启“成功回合结束自动蒸馏”。 */
   auto_distill: boolean;
 }

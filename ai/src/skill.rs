@@ -353,7 +353,7 @@ impl SkillRegistry {
     /// 返回的是克隆，不借用注册表：注册表可能在运行期被写入，调用方必须
     /// 能在锁外拿着结果去拼 system prompt。
     pub async fn search(&self, instruction: &str, platform: &str, limit: usize) -> Vec<SkillMeta> {
-        let tokens = crate::knowledge::query_tokens(instruction);
+        let tokens = crate::memory::query_tokens(instruction);
         if tokens.is_empty() {
             return Vec::new();
         }

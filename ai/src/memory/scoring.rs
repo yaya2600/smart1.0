@@ -9,6 +9,40 @@ use sqlx::{Row, sqlite::SqliteRow};
 
 use super::types::*;
 
+/// 检索时最多使用的关键词数量。
+const MAX_QUERY_TOKENS: usize = 12;
+/// 中文无空格按二元组切词的最短长度；单字符无区分度直接丢弃。
+const MIN_CJK_QUERY_CHARS: usize = 2;
+
+/// 判断字符是否落在 CJK 统一表意文字基本区。
+fn is_cjk(ch: char) -> bool {
+    ('\u{4E00}'..='\u{9FFF}').contains(&ch)
+}
+
+/// 把自然语言查询切成检索词（英文保原词、中文长词拆相邻二元组）。
+pub(crate) fn query_tokens(query: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    for word in query.split_whitespace() {
+        if word.chars().count() < MIN_CJK_QUERY_CHARS {
+            continue;
+        }
+        let chars: Vec<char> = word.chars().collect();
+        if chars.iter().any(|ch| is_cjk(*ch)) && chars.len() > MIN_CJK_QUERY_CHARS {
+            tokens.extend(
+                chars
+                    .windows(MIN_CJK_QUERY_CHARS)
+                    .map(|pair| pair.iter().collect::<String>().to_lowercase()),
+            );
+        } else {
+            tokens.push(word.to_lowercase());
+        }
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    tokens.retain(|token| seen.insert(token.clone()));
+    tokens.truncate(MAX_QUERY_TOKENS);
+    tokens
+}
+
 /// 把数据库行转换成记忆条目。
 pub(super) fn entry_from_row(row: &SqliteRow) -> Result<MemoryEntry, sqlx::Error> {
     Ok(MemoryEntry {
@@ -46,11 +80,6 @@ pub(super) fn expiry_for(scope: MemoryScope, now: i64) -> i64 {
         // global 是跨项目通用知识，由用户手动清理，同样不设过期。
         MemoryScope::Global => 0,
     }
-}
-
-/// 供知识蒸馏等外部写入路径复用同一套过期策略；0 表示永不过期。
-pub fn scope_expiry(scope: MemoryScope, now: i64) -> i64 {
-    expiry_for(scope, now)
 }
 
 /// 归一化记忆类型：空串或未知值一律按 `fact` 处理。

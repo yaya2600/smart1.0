@@ -13,7 +13,7 @@ use tracing::{info, warn};
 use super::AttachedContext;
 use crate::chat_store::{ChatSessionStore, MAX_SESSION_MESSAGES};
 use crate::context_bridge;
-use crate::knowledge::{self, KnowledgeStore, NewKnowledge};
+use crate::memory::{self, DistilledMemory, MemoryStore};
 use crate::provider::ProviderClient;
 use crate::state_machine::RunStatus;
 use crate::tools::runtime::{CoreCommand, CoreDispatch};
@@ -28,18 +28,6 @@ pub(super) const MAX_DISTILL_TRANSCRIPT_CHARS: usize = 24_000;
 
 /// 单条消息块在蒸馏输入里的最大字符数，避免一条命令输出挤掉其余内容。
 const MAX_TRANSCRIPT_BLOCK_CHARS: usize = 1_200;
-
-/// 蒸馏系统提示词：只输出 JSON，并且禁止把密钥写进知识库。
-pub(super) const DISTILL_SYSTEM_PROMPT: &str = "\
-你是知识蒸馏器，把一次运维/安全操作会话提炼成可复用的长期知识。\n\
-只输出 JSON 数组，不要 markdown 代码块，不要任何解释。每项字段：\n\
-kind（fact=事实、procedure=可复现步骤、lesson=经验教训、environment=环境信息）、\n\
-title（不超过 80 字）、content（不超过 1500 字）、tags（逗号分隔，可为空）。\n\
-要求：\n\
-1. 只记录会话中明确出现且可验证的事实与步骤，不推测、不补全。\n\
-2. 密码、token、私钥、Cookie 等凭证不得写入 content；如确有必要，只写凭证类型与存放位置。\n\
-3. 失败经验写成 lesson，包含触发条件与规避方法。\n\
-4. 最多 10 条；没有值得长期保留的内容时输出 []。";
 
 /// 成功回合的自动蒸馏提示词：比手工蒸馏更严格，宁缺毋滥，最多 3 条。
 const AUTO_SUCCESS_DISTILL_SYSTEM_PROMPT: &str = "\
@@ -115,9 +103,9 @@ pub(super) const fn auto_distill_mode(status: RunStatus, enabled: bool) -> Optio
 
 /// 失败回合的候选一律改成 lesson，避免模型把失败记录写成 fact。
 pub(super) fn force_lesson(
-    mut candidates: Vec<NewKnowledge>,
+    mut candidates: Vec<DistilledMemory>,
     mode: DistillMode,
-) -> Vec<NewKnowledge> {
+) -> Vec<DistilledMemory> {
     if mode.forces_lesson() {
         for candidate in &mut candidates {
             candidate.kind = "lesson".to_owned();
@@ -126,7 +114,7 @@ pub(super) fn force_lesson(
     candidates
 }
 
-/// 后台自动蒸馏一个回合；任何失败只记 warn，绝不影响 run 结果。
+/// 后台自动蒸馏一个回合，直接写入 [`MemoryStore`]；任何失败只记 warn，绝不影响 run 结果。
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn distill_round_in_background(
     provider: Arc<ProviderClient>,
@@ -134,7 +122,7 @@ pub(super) async fn distill_round_in_background(
     session_id: String,
     operator: String,
     run_id: String,
-    store: KnowledgeStore,
+    store: MemoryStore,
     transcript: String,
     mode: DistillMode,
 ) {
@@ -151,14 +139,14 @@ pub(super) async fn distill_round_in_background(
             return;
         }
     };
-    let candidates = match knowledge::parse_candidates(&turn.text) {
+    let candidates = match memory::parse_distilled_candidates(&turn.text) {
         Ok(candidates) => force_lesson(candidates, mode),
         Err(error) => {
             warn!(run_id = %run_id, ?mode, %error, "自动蒸馏结果解析失败");
             return;
         }
     };
-    match store.insert_auto(Some(&session_id), &candidates, &operator).await {
+    match store.insert_distilled(Some(&session_id), &run_id, &candidates).await {
         Ok(written) => info!(
             run_id = %run_id,
             session_id = %session_id,
@@ -166,7 +154,7 @@ pub(super) async fn distill_round_in_background(
             ?mode,
             candidates = candidates.len(),
             written = written.len(),
-            "自动蒸馏完成"
+            "自动蒸馏完成（已写入长期记忆）"
         ),
         Err(error) => warn!(run_id = %run_id, ?mode, %error, "自动蒸馏入库失败"),
     }

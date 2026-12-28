@@ -104,11 +104,13 @@ export async function getAiStatus(): Promise<AiStatus> {
             },
           ]
         : [];
+  const memoryBound = raw.memory === true || raw.knowledge === true;
   return {
     available: raw.available === true,
     default_provider: raw.default_provider ?? providers[0]?.id ?? null,
     providers,
-    knowledge: raw.knowledge === true,
+    knowledge: memoryBound,
+    memory: memoryBound,
     auto_distill: raw.auto_distill === true,
   };
 }

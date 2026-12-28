@@ -61,8 +61,8 @@ export function AiOverviewPanel() {
         <dt>最近状态</dt>
         <dd>{latestTurn ? statusLabel(latestTurn.state.status) : "暂无对话"}</dd>
 
-        <dt>知识库</dt>
-        <dd>{info?.knowledge ? "已绑定" : "未绑定"}</dd>
+        <dt>长期记忆</dt>
+        <dd>{(info?.memory ?? info?.knowledge) ? "已绑定" : "未绑定"}</dd>
 
         <dt>状态错误</dt>
         <dd>{snapshot.statusError ?? "无"}</dd>
