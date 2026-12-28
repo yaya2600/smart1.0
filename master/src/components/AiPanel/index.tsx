@@ -12,7 +12,6 @@
 //! 这些能力属于系统设置页，不在 AI 面板内重复实现。
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import "./panel.css";
 import {
   ensureAiChatStarted,
   getAiChatSnapshot,

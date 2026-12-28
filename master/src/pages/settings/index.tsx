@@ -11,7 +11,6 @@ import { InterfaceTab } from "./InterfaceTab";
 import { McpTab } from "./McpTab";
 import { ModelTab } from "./ModelTab";
 import { SkillsTab } from "./SkillsTab";
-import "./settings.css";
 
 /** 页签键；顺序即界面顺序。 */
 type SettingsTabKey = "model" | "skills" | "mcp" | "interface" | "about";

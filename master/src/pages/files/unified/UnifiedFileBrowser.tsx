@@ -2,7 +2,7 @@
 //!
 //! 视图只消费 `UnifiedBrowserAdapter`，不直接触碰 Agent FS / SFTP / Tauri 命令；
 //! 两端差异全部由适配器显式注入。列表、工具栏、空状态、右键菜单与底部状态条
-//! 只维护一套 DOM 与 `sftp.css` 样式，避免两套页面各写一份导致样式漂移。
+//! 只维护一套 DOM 与统一全局样式（`src/index.css`），避免两套页面各写一份导致样式漂移。
 
 import {
   useCallback,
@@ -39,7 +39,6 @@ import {
   type ContextMenuEntry,
   type ContextMenuState,
 } from "../../remote/sftp/SftpContextMenu";
-import "../../remote/sftp/sftp.css";
 import type { LocalEntry } from "../types.ts";
 import { TransferHistory } from "../TransferHistory.tsx";
 import { BrowserTable } from "./BrowserTable.tsx";

@@ -28,7 +28,6 @@ import {
   type TerminalMatch,
 } from "../../lib/sshTerminalInteraction";
 import { canMeasureTerminalHost, TerminalSizeTracker } from "./sshTerminalSize";
-import "./terminal.css";
 
 /** 回滚缓冲行数：够看清最近输出，又不至于让内存随长会话无限增长。 */
 const SCROLLBACK_LINES = 5000;

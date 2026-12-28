@@ -47,6 +47,7 @@
 >   4. **并发与取消**：新增 `tools::is_read_only`，连续只读工具限并发（最多 6 路）按原序回填；工具执行期接入 `tokio::select!` 监听取消信号秒级中断；
 >   5. **Crate 合并与细节治理**：合并 `ai-core` 进入 `smartlink-ai::primitives`（`ai_budget.rs` 复用 `BudgetTier`，`golden_runner` 15/15 PASS）；支持供应商可选 `vision` 覆写与设置页三态开关、`results.rs` 32 MiB 总字节上限与 `sessions` 真 LRU 淘汰；
 >   6. **MCP 与 Provider 收口**：`McpHub` 拆为每服务器独立连接锁、去掉 `snapshot` 双层同步锁、支持最多 4 路并发刷新并接入 `Core::shutdown` 回收 stdio 子进程；`tools::definitions()` 走 `OnceLock` 缓存并隐藏重复 `knowledge_search`（执行层保留兼容转发）；`ProviderClient` 共享连接池并遵循 `retry-after-ms`/`Retry-After` 头（封顶 30 秒）；`smartlink-ai` 378 测、`smartlink-app` 148 测、`golden_runner` 15/15、前端 467 测全绿。
+>   7. **前端 CSS 统一（2026-12-28）**：将 23 个手写 CSS（22 个旧文件并入入口并删除）合并为唯一 [index.css](../../master/src/index.css)，移除 6 处组件/页面级 CSS 导入；同步清理未引用旧规则（`remote-*` 旧卡片/详情、`memory-filter`、`ai-attached-note`、`is-loading`、`is-minimized`、`is-desc`、`is-demon` 等）。Vite 手写 CSS 由 4 个分片合计约 151 kB（gzip 28.48 kB）收敛为单文件 **146.84 kB（gzip 26.01 kB）**；`node --test` 467 测、`tsc --noEmit`、`vite build` 全绿。
 > - ℹ️ 明确非目标：Phantom Linux `2590` 屏幕流与 KCP 实时通道（Linux 截图/命令已够用，不作为 Phase 4/5 验收项）
 > - ℹ️ 保留兼容：`ts_agents`/registry 的 `legacy_ctr`、`ctr_block_offset` 与 AES 密钥列仍保留用于旧数据库结构兼容，当前 ECDH/Native v3 路径不再使用其传输语义
 
@@ -260,8 +261,8 @@ master (Tauri 壳 + 薄 commands + 前端 dist)
 - **目标**：消除前端最大重复代码与样式冲突，并用长跑压测锁定「稳」的底线。
 - **改动清单**：
   1. **文件管理器二合一**：把 [FileBrowser.tsx](../../master/src/pages/files/FileBrowser.tsx)（1,058 行）与 [SftpBrowser.tsx](../../master/src/pages/remote/sftp/SftpBrowser.tsx)（938 行）合并为「统一视图组件 + Agent FS / SFTP 双适配器」。
-  2. **图标与 CSS 收口**：[icons.tsx](../../master/src/components/icons.tsx)（494 行）收敛为仅保留品牌图标（`IconBrandMark` / `IconAi`），全站统一 `lucide-react`；按页清理 6,315 行历史 CSS 中的冗余样式与重复覆盖。
-  3. **深色主题（Dark Mode）**：基于 [tokens.css](../../master/src/styles/tokens.css) 补充深色语义 token 与设置页「浅色 / 深色 / 跟随系统」切换。
+  2. **图标与 CSS 收口**：[icons.tsx](../../master/src/components/icons.tsx)（494 行）收敛为仅保留品牌图标（`IconBrandMark` / `IconAi`），全站统一 `lucide-react`；手写 CSS 已统一收口到 [index.css](../../master/src/index.css) 唯一入口，历史冗余样式按页清理。
+  3. **深色主题（Dark Mode）**：基于 [index.css](../../master/src/index.css) 的 token 区块补充深色语义 token 与设置页「浅色 / 深色 / 跟随系统」切换。
   4. **长跑衰老压测与 M1 正式验收**：
      - 在 `automatic-test/` 新增 30 分钟长跑压测脚本（持续推流 + 反复开关视图/断链），每分钟记录 **RSS 内存、Windows 句柄数、GDI/USER 对象数、SQLite 体积、帧率**，单调上涨即判定失败；
      - 跑通 10 分钟 200ms RTT + 3% 丢包 M1 正式验收并归档 `stats.md`。

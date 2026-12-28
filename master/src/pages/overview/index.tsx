@@ -39,8 +39,6 @@ import { RowContextMenu } from "./RowContextMenu";
 import { useRemoteTargetActions } from "./useRemoteTargetActions";
 import { useRowActions } from "./useRowActions";
 import { useBatchRuns } from "./useBatchRuns";
-// 远程目标行、会话坞、远程弹窗共用远程页样式（协议徽章 / 凭据点 / 终端舞台）
-import "../remote/remote.css";
 
 export interface OverviewProps {
   /** 屏幕流 UDP 地址：内嵌桌面页需要它才知道往哪里订阅画面 */

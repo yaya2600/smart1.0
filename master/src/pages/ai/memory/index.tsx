@@ -20,7 +20,6 @@ import {
   type ScopeFilter,
 } from "./memoryData";
 import { useMemoryList } from "./useMemoryList";
-import "./memory.css";
 
 /** 长期记忆页面。 */
 export default function MemoryPage() {

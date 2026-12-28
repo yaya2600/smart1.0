@@ -2,7 +2,7 @@
  * 外观主题状态：light / dark / system 三档偏好、解析、持久化与 DOM 应用。
  *
  * 主题偏好落在 localStorage 的 `ui.theme.v1`，默认跟随系统；
- * 实际生效主题写到 `<html data-theme="...">`，由 tokens.css 的深色覆盖层接管。
+ * 实际生效主题写到 `<html data-theme="...">`，由 index.css 的深色主题覆盖层接管。
  * 入口在首次渲染前调用 applyTheme/installThemeSync，设置页只负责 saveTheme + applyTheme。
  */
 
