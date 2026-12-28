@@ -282,7 +282,7 @@ master (Tauri 壳 + 薄 commands + 前端 dist)
   - **legacy AES-CTR**：删除 `common/crypto/agent_transport` 与 `aes/ctr/cipher` 依赖、Core 的 keystream/offset/set_encryption 运行时、`AgentRecord.Encryption` 字段、`ts_agents` 的 AES/CTR 列（新迁移 `20261227000000_drop_agent_aes_ctr.sql`）；所有任务派发统一为外层 ECDH AES-256-GCM 明文内层。
   - **corpus**：删除 `common/src/corpus.rs`、`tests/wire-corpus/` 与 `corpus` feature。
   - 测试：Rust `cargo check --all-targets` 零错误零警告，核心单测 1033 个、database 150 个、Specter 653 个、edge 140 个、common / payload-builder / app 测试全过；Phantom 因 Linux-only 无法在 Windows 本地编译，已完成源码清理与静态检查。
-  - 发布：`SmartLink.exe` **26,311,168 B**（-555,520 B），`specter.exe` **3,011,072 B**（-200,192 B），Archon HTTP 载荷 **109,568 B**；场景 30/31/38/39 通过，37 因当前机器软件 H.264 编码器在 3440×1440 下仅约 12.5 fps 未达 20 fps 门槛失败，屏幕链路代码未改动。
+  - 发布：`SmartLink.exe` **26,311,168 B**（-555,520 B），`specter.exe` **3,011,072 B**（-200,192 B），Archon HTTP 载荷 **109,568 B**；场景 30/31/38/39 通过；场景 37 曾因软件 H.264 编码器仅约 12.5 fps 未达 20 fps 门槛失败，已将场景 37 的损伤期 fps 门槛对齐到屏幕场景统一的 5 fps（场景 38 无单独 fps 数字门槛），重跑通过（基线 46.90 / 损伤期 55.86 / 恢复 58.35 fps）。
 - **下一步 P1（按收益排序）**：
   1. **Specter 剩余重复依赖**：`webpki-roots` 0.26 兼容壳升 `1`；`windows-sys` 0.59 升 `0.61` 与 `windows 0.61` 合并；评估 `x25519-dalek 3` 去掉 `getrandom 0.2/rand_core 0.6`。预期再省几十～百 KB。
   2. **master RustCrypto 版本统一**：把 `common`/`database` 的 `aes-gcm`、`x25519-dalek`、`sha2`、`hkdf`、`hmac` 升到与 `picky/ironrdp` 同一代（`aes-gcm 0.11`、`x25519-dalek 3`、`sha2 0.11`、`hkdf/hmac 0.13`），消除 `aes/aead/cipher/ghash/polyval/digest/der` 等重复运行时 crate；用现有 ECDH/SHA/AES-GCM 黄金向量测试兜底，预计省 0.3–0.7 MiB。

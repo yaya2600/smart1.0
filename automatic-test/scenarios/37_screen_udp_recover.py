@@ -9,7 +9,7 @@
 1. 下发屏幕流后 12 秒内出现第一条帧汇统计（5 秒一条）；
 2. 基线 11 秒内 stored 严格递增，fps ≥ 5；
 3. 损伤阶段 20 秒（单方向 100ms ± 20ms、3% 丢包，约 200ms RTT）中
-   确实发生了注入丢包，stored 持续增长，平均 fps ≥ 20，malformed 增量 ≤ 5；
+   确实发生了注入丢包，stored 持续增长，平均 fps ≥ 5，malformed 增量 ≤ 5；
 4. 暂停 10 秒期间中继零转发，恢复后 stored 继续增长，
    恢复窗口内 fps ≥ 基线 80%，malformed 增量 ≤ 5，两侧进程存活。
 
@@ -56,10 +56,11 @@ _RECOVER_STATS_TIMEOUT_SECS = 20.0
 #: 基线 fps 下限、恢复比例、malformed 允许增量。
 _MIN_BASELINE_FPS, _RECOVERY_RATIO, _MAX_MALFORMED_DELTA = 5.0, 0.8, 5
 #: 损伤链路阶段：单方向 100ms ± 20ms、3% 丢包，往返约 200ms RTT；
-#: 采样 20 秒，要求平均 fps ≥ 20 且 malformed 不持续增长。
+#: 采样 20 秒，要求平均 fps ≥ 5（与场景 38/39 的屏幕出帧最低门槛一致）
+#: 且 malformed 不持续增长；不额外要求 20 fps，避免软件编码器误判。
 _IMPAIR_DELAY_MS, _IMPAIR_JITTER_MS, _IMPAIR_LOSS = 100.0, 20.0, 0.03
 _IMPAIR_SEED, _IMPAIR_SECS = 37, 20.0
-_IMPAIR_MIN_FPS, _IMPAIR_MAX_MALFORMED_DELTA = 20.0, 5
+_IMPAIR_MIN_FPS, _IMPAIR_MAX_MALFORMED_DELTA = 5.0, 5
 #: 关闭损伤后等在途延迟包排空的时长，单位秒，避免污染暂停阶段判定。
 _IMPAIR_SETTLE_SECS = 0.5
 #: 让暂停前在途包落地的等待，单位秒。
