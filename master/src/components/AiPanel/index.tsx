@@ -35,6 +35,7 @@ import {
 import { ActivityStrip } from "./ActivityStrip.tsx";
 import { isAiContextKind, type AiContextKind, type AttachedContextItem } from "./context.ts";
 import { Dock, type PanelTab } from "./Dock.tsx";
+import { cn } from "../../lib/utils";
 import AiChatEmbedded from "../../pages/ai/chat/index.tsx";
 import { AiOverviewPanel } from "../../pages/ai/AiOverviewPanel.tsx";
 import MemoryPage from "../../pages/ai/memory/index.tsx";
@@ -181,7 +182,12 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
 
   return (
     <aside
-      className={state.fullscreen && open ? "ai-panel ai-panel-fullscreen" : "ai-panel"}
+      className={cn(
+        "relative flex-none min-w-0 min-h-0 flex flex-col bg-surface border-l border-line",
+        state.fullscreen &&
+          open &&
+          "fixed top-[var(--titlebar-h)] bottom-[var(--statusbar-h)] left-0 right-0 z-[65] bg-background border-l-0 shadow-[var(--shadow-pop)]",
+      )}
       style={panelStyle}
       aria-hidden={!open}
       aria-label="智能助手"
@@ -189,7 +195,7 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
       {/* 全屏态占满工作区，不再提供宽度拖拽。 */}
       {state.fullscreen ? null : (
         <div
-          className="ai-panel-resizer"
+          className="absolute top-0 bottom-0 -left-[3px] z-[3] w-1.5 cursor-col-resize touch-none after:content-[''] after:absolute after:inset-y-0 after:left-[2px] after:w-0.5 after:bg-transparent after:transition-colors hover:after:bg-accent-line active:after:bg-accent-line"
           role="separator"
           aria-orientation="vertical"
           aria-label="拖动调整智能助手宽度"
@@ -232,7 +238,7 @@ export default function AiPanel({ open, onCollapse }: { open: boolean; onCollaps
         onTabChange={setActiveTab}
       />
 
-      <div className="ai-panel-body">{tabContent}</div>
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">{tabContent}</div>
 
       <ActivityStrip height={state.activityHeight} onToggle={toggleActivity} />
     </aside>

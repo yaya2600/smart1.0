@@ -70,7 +70,7 @@ export function Dock(props: DockProps) {
 
   return (
     <>
-      <div className="ai-panel-dock">
+      <div className="flex-none flex items-center gap-1 px-1.5 py-[5px] border-b border-line bg-surface">
         {props.showChatActions ? (
           <Button
             variant="ghost"
@@ -88,14 +88,14 @@ export function Dock(props: DockProps) {
         )}
 
         <div
-          className="ai-panel-dock-title"
+          className="flex-1 min-w-0 flex items-center overflow-hidden text-[12px] font-[650] text-navy select-none"
           onDoubleClick={props.onResetWidth}
           title={`${displayTitle}（双击复位为 240 px）`}
         >
           <span className="truncate">{displayTitle}</span>
         </div>
 
-        <div className="ai-panel-dock-actions">
+        <div className="flex-none ml-auto flex items-center gap-0.5">
           {props.showChatActions ? (
             <>
               <Button
@@ -160,7 +160,7 @@ export function Dock(props: DockProps) {
       </div>
 
       {props.fullscreen ? (
-        <div className="ai-panel-tabs" role="tablist" aria-label="智能助手页签">
+        <div className="flex-none flex items-center gap-0.5 px-2 py-[5px] border-b border-line bg-surface-2" role="tablist" aria-label="智能助手页签">
           {PANEL_TABS.map((tab) => (
             <TabButton
               key={tab.id}

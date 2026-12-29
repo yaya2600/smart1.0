@@ -203,16 +203,16 @@ export function ChatBody(props: ChatBodyProps) {
           {/* 面板选中的上下文：随下一条指令一并发送。 */}
           {attachedContext.length > 0 ? (
             <div className="mx-auto w-full max-w-[884px] px-3 pb-2">
-              <div className="ai-attached-bar">
-                <span className="ai-attached-title">上下文</span>
+              <div className="flex flex-wrap items-center gap-1.5 px-2 py-[5px] border border-accent-line rounded-sm bg-accent-soft text-xs">
+                <span className="font-[650] text-primary">上下文</span>
                 {attachedContext.map((item) => (
-                  <span className="ai-attached-chip" key={item.kind}>
+                  <span className="inline-flex items-center gap-1 px-[7px] py-px border border-accent-line rounded-full bg-surface text-text-2" key={item.kind}>
                     {AI_CONTEXT_KIND_LABELS[item.kind]}：{item.label}
                     {/* 面板顶部那条常驻来源条已去掉，清除入口收在这里：
                         与来源页共用同一个 window 事件，label 为空串即移除。 */}
                     <button
                       type="button"
-                      className="ai-attached-x"
+                      className="inline-flex p-0 border-0 bg-transparent text-inherit cursor-pointer opacity-60 hover:opacity-100"
                       aria-label={`移除${AI_CONTEXT_KIND_LABELS[item.kind]}`}
                       onClick={() =>
                         window.dispatchEvent(

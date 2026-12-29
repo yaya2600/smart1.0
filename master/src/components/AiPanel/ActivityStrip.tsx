@@ -167,10 +167,10 @@ export function ActivityStrip(props: ActivityStripProps) {
   };
 
   return (
-    <div className="ai-panel-activity" style={{ height }}>
+    <div className="flex-none flex flex-col overflow-hidden border-t border-line bg-surface-2 transition-[height] duration-150" style={{ height }}>
       <button
         type="button"
-        className="ai-activity-head"
+        className="flex-none h-7 w-full flex items-center gap-[7px] px-2.5 border-0 bg-transparent text-text-2 text-[11px] text-left cursor-pointer hover:bg-surface-3"
         onClick={() => {
           if (suppressClick.current) {
             suppressClick.current = false;
@@ -215,30 +215,30 @@ export function ActivityStrip(props: ActivityStripProps) {
         <span className="shrink-0">工具活动</span>
         {latest ? (
           <>
-            <span className="ai-activity-dot" data-state={latest.state} />
-            <span className="ai-activity-name truncate">{latest.name}</span>
+            <span className="flex-none size-1.5 rounded-full bg-text-3 data-[state=running]:bg-primary data-[state=ok]:bg-success data-[state=failed]:bg-danger" data-state={latest.state} />
+            <span className="font-mono text-[11px] text-text truncate">{latest.name}</span>
             <span className="truncate">{latest.label}</span>
           </>
         ) : (
           <span className="truncate text-text-3">暂无工具调用</span>
         )}
-        <span className="ai-activity-meta">
+        <span className="ml-auto text-text-3 whitespace-nowrap">
           共 {total} · 成 {okCount} · 败 {failedCount}
         </span>
         <IconChevronDown className={expanded ? "i-12 -rotate-90" : "i-12"} />
       </button>
 
       {expanded ? (
-        <div className="ai-activity-list">
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-0.5 px-2.5 pb-1.5">
           {rows.length === 0 ? (
-            <div className="ai-activity-row text-text-3">暂无工具调用</div>
+            <div className="flex items-center gap-[7px] h-6 text-[11px] text-text-2 text-text-3">暂无工具调用</div>
           ) : (
             rows.map((row) => (
-              <div className="ai-activity-row" key={row.callId}>
-                <span className="ai-activity-dot" data-state={row.state} />
-                <span className="ai-activity-name shrink-0">{row.name}</span>
+              <div className="flex items-center gap-[7px] h-6 text-[11px] text-text-2" key={row.callId}>
+                <span className="flex-none size-1.5 rounded-full bg-text-3 data-[state=running]:bg-primary data-[state=ok]:bg-success data-[state=failed]:bg-danger" data-state={row.state} />
+                <span className="font-mono text-[11px] text-text shrink-0">{row.name}</span>
                 <span className="truncate">{row.summary}</span>
-                <span className="ai-activity-meta">{row.label}</span>
+                <span className="ml-auto text-text-3 whitespace-nowrap">{row.label}</span>
               </div>
             ))
           )}
