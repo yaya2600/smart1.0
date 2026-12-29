@@ -16,10 +16,13 @@ import {
 
 /** 把指标语义色档位转成附加类名。 */
 function metricToneClass(tone: ScreenMetricTone): string {
-  if (tone === "danger") return "workbench-metric is-danger";
-  if (tone === "warn") return "workbench-metric is-warn";
-  return "workbench-metric";
+  if (tone === "danger") return "flex-none whitespace-nowrap text-danger font-semibold";
+  if (tone === "warn") return "flex-none whitespace-nowrap text-warning font-medium";
+  return "flex-none whitespace-nowrap text-text";
 }
+
+/** 指标之间的细竖分隔线。 */
+const SEP_CLASS = "w-px h-[11px] bg-line-strong flex-none";
 
 /** 底栏入参；字段与舞台无耦合，全部来自屏幕流 hook 的返回值。 */
 export interface ScreenFooterProps {
@@ -76,35 +79,35 @@ export function ScreenFooterInline({
     frozenEpisodes: stats.frozenEpisodes,
   });
   return (
-    <span className="workbench-status-metrics tabular-nums">
+    <span className="inline-flex items-center gap-[7px] flex-1 min-w-0 overflow-hidden text-ellipsis tabular-nums">
       <span className={metricToneClass(tones.encode)} title={encodeTitle} aria-label={encodeTitle}>
         <span className="mono">{encodeCompact}</span>
       </span>
-      <span className="status-sep" aria-hidden="true" />
-      <span className="workbench-metric" title={`解码输出分辨率 ${resolutionText}`}>
+      <span className={SEP_CLASS} aria-hidden="true" />
+      <span className={metricToneClass("normal")} title={`解码输出分辨率 ${resolutionText}`}>
         <span className="mono">{resolutionText}</span>
       </span>
-      <span className="status-sep" aria-hidden="true" />
+      <span className={SEP_CLASS} aria-hidden="true" />
       <span className={metricToneClass(tones.latency)} title={latencyTitle}>
         延迟 <span className="mono">{latencyText}</span>
       </span>
-      <span className="status-sep" aria-hidden="true" />
-      <span className="workbench-metric" title={`实时解码帧率 ${stats.fps} fps`}>
+      <span className={SEP_CLASS} aria-hidden="true" />
+      <span className={metricToneClass("normal")} title={`实时解码帧率 ${stats.fps} fps`}>
         <span className="mono">{stats.fps} fps</span>
       </span>
-      <span className="status-sep" aria-hidden="true" />
-      <span className="workbench-metric" title={trafficTitle} aria-label={trafficTitle}>
+      <span className={SEP_CLASS} aria-hidden="true" />
+      <span className={metricToneClass("normal")} title={trafficTitle} aria-label={trafficTitle}>
         <span className="mono">{bitrateText}</span>
       </span>
-      <span className="status-sep" aria-hidden="true" />
+      <span className={SEP_CLASS} aria-hidden="true" />
       <span className={metricToneClass(tones.drop)} title={dropTitle} aria-label={dropTitle}>
         丢帧 <span className="mono">{stats.droppedFrames}</span>
         {stats.frozenEpisodes > 0 ? (
-          <span className="screen-foot-weak"> / 冻 {stats.frozenEpisodes}</span>
+          <span className="text-text-3"> / 冻 {stats.frozenEpisodes}</span>
         ) : null}
       </span>
-      <span className="status-sep" aria-hidden="true" />
-      <span className="workbench-metric" title={firstFrameTitle} aria-label={firstFrameTitle}>
+      <span className={SEP_CLASS} aria-hidden="true" />
+      <span className={metricToneClass("normal")} title={firstFrameTitle} aria-label={firstFrameTitle}>
         首帧 <span className="mono">{firstFrameText}</span>
       </span>
     </span>
@@ -114,7 +117,7 @@ export function ScreenFooterInline({
 /**
  * 渲染独立底栏指标（供非工作台独立挂载场景使用）。
  *
- * 分隔符用 `status-sep` 而不是边框：换行时边框会错位，分隔符可以跟着折行。
+ * 分隔符用独立的细竖线而不是边框：换行时边框会错位，分隔符可以跟着折行。
  */
 export function ScreenFooter(props: ScreenFooterProps) {
   return (

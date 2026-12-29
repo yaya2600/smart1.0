@@ -53,14 +53,14 @@ export function AgentPane({
   }, [subTab]);
 
   return (
-    <div className="agent-pane" style={{ display: active ? "flex" : "none", ...STAGE_STYLE }}>
+    <div className="flex-1 min-h-0 flex-col overflow-hidden" style={{ display: active ? "flex" : "none", ...STAGE_STYLE }}>
       {STAGE_SUBS.filter((sub) => mounted.includes(sub)).map((sub) => {
         // 只有「本 Agent 被选中」且「当前二级标签命中」时才允许后台任务运行
         const visible = active && subTab === sub;
         return (
           <div
             key={sub}
-            className="agent-pane-stage"
+            className="flex-1 min-h-0 flex-col overflow-hidden"
             style={{ display: visible ? "flex" : "none", ...STAGE_STYLE }}
           >
             {sub === "terminal" ? (

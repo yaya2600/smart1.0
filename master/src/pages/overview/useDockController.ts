@@ -152,12 +152,6 @@ export function useDockController({ connect }: Options) {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open]);
 
-  const splitClass = open
-    ? full
-      ? "overview-split is-dock is-full"
-      : "overview-split is-dock"
-    : "overview-split";
-
   return {
     sessionId,
     open,
@@ -168,7 +162,6 @@ export function useDockController({ connect }: Options) {
     connectTerminal,
     consumePreferred,
     toggleFull,
-    splitClass,
     agentTabs,
     agentTab,
     agentSub,

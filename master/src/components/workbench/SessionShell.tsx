@@ -43,7 +43,7 @@ export function SessionShell({
   children,
 }: SessionShellProps) {
   return (
-    <div className="workbench">
+    <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-surface">
       <SessionToolbar
         tabs={tabs}
         selectedKey={selectedKey}
@@ -56,7 +56,9 @@ export function SessionShell({
         fullscreen={fullscreen}
         onToggleFullscreen={onToggleFullscreen}
       />
-      <div className="workbench-body">{children}</div>
+      <div className="flex-1 min-h-0 flex [&>*]:flex-1 [&>*]:min-w-0" data-slot="workbench-body">
+        {children}
+      </div>
       <SessionStatusBar {...status} />
     </div>
   );

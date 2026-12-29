@@ -6,6 +6,7 @@
 // 左键只做选中高亮，详情由右键菜单打开贴页脚的浮动窗口。
 // 数据：会话来自 useSessions，远程目标来自 useRemoteTargets；本文件只做状态编排。
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { cn } from "../../lib/utils";
 
 import { useSessions } from "../../lib/useSessions";
 import { INITIAL_FILTER, type FilterState, type OverviewTab, type SortKey } from "../../lib/sessionFilter";
@@ -224,7 +225,6 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
     }));
   };
 
-  const splitClass = dock.splitClass;
   const canResumeDock = !dock.open && (dock.agentTabs.length > 0 || dock.connectedTargetId !== null);
 
   return (
@@ -242,8 +242,13 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
         />
       ) : null}
 
-      <div className={splitClass}>
-        <div className="overview-main">
+      <div
+        className={cn(
+          "relative flex-1 min-h-0 grid grid-cols-1",
+          dock.open && dock.full && "fixed top-[var(--titlebar-h)] bottom-[var(--statusbar-h)] left-0 right-0 z-[75] grid-rows-1 bg-surface",
+        )}
+      >
+        <div className={cn("relative min-w-0 min-h-0 flex flex-col", dock.open && dock.full && "hidden")}>
           {/* 批量工具条：有勾选时才出现，避免常态占用表格高度 */}
           {pickedRows.length > 0 ? (
             <BatchSessionBar
@@ -308,7 +313,7 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
         </div>
 
         {/* 会话坞：首次连接前不占位；display 切换而不是卸载，避免终端重连丢上下文 */}
-        <div className="overview-dock" style={{ display: dock.open ? "flex" : "none" }}>
+        <div className="absolute inset-0 z-[5] min-w-0 min-h-0 flex-col bg-surface" style={{ display: dock.open ? "flex" : "none" }}>
           <Workbench
             active={dock.open}
             sessionId={dock.sessionId}

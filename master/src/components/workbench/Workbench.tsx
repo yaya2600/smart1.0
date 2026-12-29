@@ -352,8 +352,8 @@ export function Workbench({
       }}
       status={status}
     >
-      <div className="workbench-stage">
-        <div className="workbench-session-layer" style={{ display: agentTab === null ? "flex" : "none" }}>
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        <div className="flex-1 min-h-0 flex-col overflow-hidden" style={{ display: agentTab === null ? "flex" : "none" }}>
           <SessionPane
             sessions={sessions}
             selectedId={selected?.sessionId ?? null}

@@ -19,10 +19,21 @@ export interface WorkbenchStatus {
   screenMetrics?: ScreenFooterProps | null;
 }
 
+/** 会话状态对应的语义色类。 */
+const STATE_TONE: Record<RemoteSessionState, string> = {
+  connecting: "text-warning",
+  ready: "text-success",
+  failed: "text-danger",
+  closed: "text-text-3",
+};
+
+/** 底栏指标分隔条。 */
+const SEP = "w-px h-[11px] bg-line-strong flex-none";
+
 /** 工作台状态条。 */
 export function SessionStatusBar({ protocol, address, state, hint, screenMetrics }: WorkbenchStatus) {
   return (
-    <div className="workbench-status">
+    <div className="flex-none flex items-center gap-1.5 h-[26px] px-2.5 border-t border-line bg-surface overflow-hidden whitespace-nowrap text-[length:var(--fs-2xs)] text-text-3">
       {protocol !== null ? (
         <>
           <Badge
@@ -31,22 +42,22 @@ export function SessionStatusBar({ protocol, address, state, hint, screenMetrics
           >
             {protocolLabel(protocol)}
           </Badge>
-          <span className="workbench-status-address" title={hint || undefined}>
+          <span className="flex-none font-mono text-text-2" title={hint || undefined}>
             {address}
           </span>
           {/* 展示桌面实时指标时省略「就绪」与静态提示，把整行宽度留给延迟/帧率/丢帧/首帧 */}
           {!screenMetrics && state !== null ? (
-            <span className={`workbench-status-state is-${state}`}>{SESSION_STATE_TEXT[state]}</span>
+            <span className={`flex-none ${STATE_TONE[state]}`}>{SESSION_STATE_TEXT[state]}</span>
           ) : null}
         </>
       ) : null}
       {screenMetrics ? (
         <>
-          <span className="status-sep" aria-hidden="true" />
+          <span className={SEP} aria-hidden="true" />
           <ScreenFooterInline {...screenMetrics} />
         </>
       ) : (
-        <span className="workbench-status-hint" title={hint}>
+        <span className="ml-auto shrink-[2] min-w-0 overflow-hidden text-ellipsis" title={hint}>
           {hint}
         </span>
       )}

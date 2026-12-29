@@ -10,6 +10,7 @@ import type { FilterState, OverviewTab } from "../../lib/sessionFilter";
 import { IconSearch } from "../../components/icons";
 
 import { TabButton } from "../../components/ui/tab";
+import { cn } from "../../lib/utils";
 /** 面板头入参。 */
 export interface OverviewHeaderProps {
   /** 当前筛选与排序状态 */
@@ -78,17 +79,40 @@ export function OverviewHeader({
           type="button"
           role="switch"
           aria-checked={filter.onlineOnly}
-          className={filter.onlineOnly ? "online-switch is-on" : "online-switch"}
+          className={cn(
+            "inline-flex items-center gap-1.5 h-8 px-2 bg-surface border border-input rounded-sm text-xs text-text-2 cursor-pointer transition-colors",
+            filter.onlineOnly
+              ? "border-accent-line bg-[var(--switch-on-soft)] text-accent-strong"
+              : "hover:border-[var(--line-hover-strong)] hover:bg-surface-2",
+          )}
           onClick={() => setFilter((prev) => ({ ...prev, onlineOnly: !prev.onlineOnly }))}
           title="默认只显示在线会话；关闭后显示历史记录"
         >
           {/* 轨道与滑块纯装饰，对辅助技术隐藏，状态由外层 aria-checked 表达 */}
-          <span className="online-track" aria-hidden="true">
-            <span className="online-knob" />
+          <span
+            className={cn(
+              "relative flex-none w-[26px] h-[15px] rounded-full transition-colors duration-[160ms]",
+              filter.onlineOnly ? "bg-primary" : "bg-[var(--track-off)]",
+            )}
+            aria-hidden="true"
+          >
+            <span
+              className={cn(
+                "absolute top-0.5 left-0.5 w-[11px] h-[11px] rounded-full bg-surface shadow-[0_1px_2px_var(--knob-shadow)] transition-transform duration-[160ms]",
+                filter.onlineOnly && "translate-x-[11px]",
+              )}
+            />
           </span>
           <span>仅在线</span>
           {/* 数字与页签计数口径不同：这里始终是在线总数，不随页签裁剪 */}
-          <span className="online-count">{onlineCount}</span>
+          <span
+            className={cn(
+              "inline-flex items-center leading-none font-mono text-xs tabular-nums",
+              filter.onlineOnly ? "text-primary" : "text-text-3",
+            )}
+          >
+            {onlineCount}
+          </span>
         </button>
         {/* 搜索是受控输入：每次按键都写回页面 filter，
             过滤在 useMemo 里完成，不在输入框上做防抖。 */}

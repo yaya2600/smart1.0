@@ -13,6 +13,7 @@ import {
 
 import { TabButton } from "../ui/tab";
 import { Badge } from "../ui/badge";
+import { cn } from "../../lib/utils";
 /** 一个一级标签。 */
 export interface WorkbenchTab {
   /** 稳定键：会话用 `s-<sessionId>`，供解析回会话 id */
@@ -80,7 +81,7 @@ function moveTabFocus(
   const next = tabs[nextIndex];
   if (!next) return;
   onSelect(next.key);
-  const list = event.currentTarget.closest(".workbench-tabs-list");
+  const list = event.currentTarget.closest('[role="tablist"]');
   const buttons = list
     ? Array.from(list.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
     : [];
@@ -101,23 +102,23 @@ export function SessionToolbar({
   onToggleFullscreen,
 }: SessionToolbarProps) {
   return (
-    <div className="workbench-tabs">
+    <div className="flex-none flex items-center gap-1.5 h-9 px-1.5 border-b border-line max-[820px]:gap-1 max-[820px]:px-1">
       {onBackToList && !fullscreen ? (
         <Button
           type="button"
           size="sm"
           variant="ghost"
-          className="workbench-back-btn"
+          className="flex-none h-[26px] gap-1 text-xs text-text-2 max-[820px]:w-[26px] max-[820px]:p-0 max-[820px]:justify-center"
           title="返回会话列表（保留已打开标签）"
           aria-label="返回会话列表"
           onClick={onBackToList}
         >
           <ArrowLeft className="size-3.5" />
-          <span className="workbench-back-label">列表</span>
+          <span className="max-[820px]:hidden">列表</span>
         </Button>
       ) : null}
       <div
-        className="workbench-tabs-list"
+        className="flex-1 min-w-0 h-full flex items-stretch gap-0.5 overflow-x-auto overflow-y-hidden overscroll-x-contain snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         role="tablist"
         aria-label="工作台标签（Ctrl+Tab 切换，Alt+1 到 9 直达）"
       >
@@ -126,7 +127,7 @@ export function SessionToolbar({
           return (
             <div
               key={tab.key}
-              className={selected ? "workbench-tab is-selected" : "workbench-tab"}
+              className="relative flex-none flex items-stretch min-w-0 snap-start"
               role="presentation"
             >
               <Button
@@ -137,7 +138,13 @@ export function SessionToolbar({
                 aria-keyshortcuts={`Alt+${index + 1}`}
                 tabIndex={selected ? 0 : -1}
                 data-workbench-tab={tab.key}
-                className="workbench-tab-main"
+                className={cn(
+                  "h-full min-w-0 gap-1.5 py-0 pr-[26px] pl-2 border-0 rounded-none bg-transparent text-text-2 text-xs font-normal leading-none shadow-[inset_0_-2px_0_transparent]",
+                  selected
+                    ? "bg-accent-soft text-text shadow-[inset_0_-2px_0_var(--accent-line)] hover:bg-accent-soft hover:text-text"
+                    : "hover:bg-surface-2 hover:text-text",
+                  "max-[820px]:gap-1 max-[820px]:pl-1.5 max-[620px]:pl-2",
+                )}
                 title={`${tab.hint} · Alt+${index + 1} 切换`}
                 onClick={() => onSelect(tab.key)}
                 onKeyDown={(event) => moveTabFocus(event, index, tabs, onSelect)}
@@ -148,14 +155,14 @@ export function SessionToolbar({
                 >
                   {protocolLabel(tab.protocol)}
                 </Badge>
-                <span className="workbench-tab-name">{tab.label}</span>
+                <span className="flex-none h-[18px] leading-[18px] max-w-[150px] overflow-hidden text-ellipsis whitespace-nowrap text-xs max-[820px]:max-w-24 max-[620px]:max-w-28">{tab.label}</span>
               </Button>
               {tab.closable ? (
                 <Button
                   type="button"
                   size="icon-sm"
                   variant="ghost"
-                  className="workbench-tab-close"
+                  className="absolute top-1/2 right-0.5 -translate-y-1/2"
                   aria-label={`关闭 ${tab.label}`}
                   aria-keyshortcuts="Ctrl+W"
                   title="关闭会话（Ctrl+W 关闭当前）"
@@ -168,9 +175,9 @@ export function SessionToolbar({
           );
         })}
       </div>
-      <div className="workbench-tabs-tail">
+      <div className="flex-none flex items-center gap-1.5 ml-auto pl-1.5 max-[820px]:gap-1 max-[820px]:pl-0.5">
         {subTabs.length > 0 && onSubTabChange ? (
-          <div className="workbench-subtabs-inline" role="tablist" aria-label="会话视图">
+          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-[7px] bg-surface-3" role="tablist" aria-label="会话视图">
             {subTabs.map((tab) => {
               const disabled = tab.disabledReason !== undefined;
               const active = tab.id === subTab;
@@ -183,7 +190,7 @@ export function SessionToolbar({
                   disabled={disabled}
                   title={tab.disabledReason ?? tab.label}
                   active={active}
-                  className="workbench-subtab-pill"
+                  className={cn("h-6 font-medium max-[820px]:px-1.5", active && "text-text font-semibold")}
                   onClick={() => onSubTabChange(tab.id)}
                 >
                   {compactSubTabLabel(tab.label)}
