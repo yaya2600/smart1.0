@@ -251,7 +251,7 @@ function AppShell() {
       <Titlebar activeKey={activeKey} onNavigate={handleNavigate} aiOpen={aiOpen} onToggleAi={toggleAi} />
       <div className="flex-1 min-h-0 flex">
         <main className="flex-1 min-w-0 flex flex-col">
-          <div className="flex-1 min-h-0 p-[12px_14px] flex flex-col max-[1120px]:p-[22px_24px_16px] max-[1120px]:gap-4 max-[1100px]:p-[22px_26px_16px] max-[820px]:p-[18px_18px_14px] max-[760px]:p-[16px_14px_14px] max-[760px]:gap-3.5 max-[760px]:overflow-y-auto [@media(max-height:740px)]:overflow-y-auto">
+          <div className="flex-1 min-h-0 p-2 flex flex-col gap-2 max-[760px]:overflow-y-auto [@media(max-height:740px)]:overflow-y-auto">
             <Suspense fallback={null}>
               <Routes>
                 <Route path="/" element={<Overview screenUdpEndpoint={screenUdpEndpoint} />} />

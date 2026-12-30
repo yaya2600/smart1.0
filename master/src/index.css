@@ -97,7 +97,7 @@
   --shadow-pop: 0 18px 48px rgba(12, 30, 60, 0.18);
   --r-sm: 8px;
   --r-md: 10px;
-  --r-lg: 14px;
+  --r-lg: 12px;
   --titlebar-h: 42px;
   --statusbar-h: 26px;
   /* 字号刻度：正文 12、辅助 11；禁止再出现 10px 以下的正文 */
@@ -388,6 +388,31 @@ select {
 }
 button {
   cursor: pointer;
+}
+/* 细滚动条：Windows 默认 17px 宽滚动条太抢眼，统一收窄为 10px 圆角滑块，和面板留白更协调 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  background-clip: content-box;
+  border: 2px solid transparent;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--line-hover-strong);
+  background-clip: content-box;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 svg {
   display: block;
