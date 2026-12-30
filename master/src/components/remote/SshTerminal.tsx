@@ -71,12 +71,13 @@ async function writeClipboardText(text: string): Promise<boolean> {
  */
 function readTheme(style: CSSStyleDeclaration): ITheme {
   const token = (name: string) => style.getPropertyValue(name).trim() || undefined;
+  // SSH 终端固定使用 Windows PowerShell 经典深蓝，浅/深色主题下都保持同一观感。
   return {
-    background: token("--surface"),
-    foreground: token("--text"),
-    cursor: token("--accent"),
-    cursorAccent: token("--surface"),
-    selectionBackground: token("--accent-soft"),
+    background: token("--ssh-term-bg"),
+    foreground: token("--ssh-term-fg"),
+    cursor: token("--ssh-term-cursor"),
+    cursorAccent: token("--ssh-term-bg"),
+    selectionBackground: token("--ssh-term-selection"),
   };
 }
 

@@ -567,6 +567,78 @@ async fn ssh_open_request(
         }
     };
 
+    // 同一主机只留一条 SSH 会话：重复点连接 / 右键终端时复用已就绪且存活的会话，
+    // 避免每次打开都新建一条重复连接和重复标签；残留的失败/失活会话先收尾再重建。
+    let lock_key = format!("ssh:{}:{}", host.trim().to_ascii_lowercase(), port);
+    let _open_guard = core.rdp_open_guard(&lock_key).await;
+    let same_target: Vec<_> = core
+        .remote
+        .list()
+        .into_iter()
+        .filter(|info| {
+            info.protocol == RemoteProtocol::Ssh
+                && info.port == port
+                && info.host.trim().eq_ignore_ascii_case(host.trim())
+        })
+        .collect();
+    let mut reusable = None;
+    let mut stale = Vec::new();
+    for info in same_target {
+        let alive =
+            matches!(info.state, SessionState::Ready) && core.remote_pty.is_alive(info.id.get());
+        if alive && reusable.is_none() {
+            reusable = Some(info);
+        } else {
+            stale.push(info);
+        }
+    }
+    for info in &stale {
+        let stale_id = info.id.get();
+        if let Err(error) = core.remote_pty.close(stale_id).await {
+            tracing::warn!(
+                target: REMOTE_LOG_TARGET,
+                session_id = stale_id,
+                %error,
+                "关闭同主机残留 SSH 会话失败"
+            );
+        }
+        if let Err(error) = core.remote_sftp.close(info.id).await {
+            tracing::warn!(
+                target: REMOTE_LOG_TARGET,
+                session_id = stale_id,
+                %error,
+                "关闭同主机残留 SSH SFTP 失败"
+            );
+        }
+        core.remote.remove(info.id);
+        tracing::info!(
+            target: REMOTE_LOG_TARGET,
+            session_id = stale_id,
+            host = %host,
+            port,
+            state = info.state.as_str(),
+            "SSH 同主机单会话：关闭失效会话 session_id={stale_id} 后重建"
+        );
+    }
+    if let Some(info) = reusable {
+        let reused_id = info.id.get();
+        tracing::info!(
+            target: REMOTE_LOG_TARGET,
+            session_id = reused_id,
+            host = %host,
+            port,
+            state = info.state.as_str(),
+            "SSH 同主机单会话：复用 session_id={reused_id}"
+        );
+        return Ok(RemoteOpenView {
+            session_id: reused_id,
+            host,
+            port,
+            username,
+            reused: Some(true),
+        });
+    }
+
     let session = core.remote.allocate(RemoteProtocol::Ssh, host.clone(), port, title);
     let session_id = session.get();
     if let Err(error) = core

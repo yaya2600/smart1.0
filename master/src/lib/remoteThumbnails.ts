@@ -87,16 +87,17 @@ export function encodeTerminalThumbnail(lines: readonly string[], header: string
   const target = createThumbContext();
   if (!target) return null;
   const { canvas, ctx } = target;
-  const bg = cssToken("--navy", "#0b111c");
-  const fg = cssToken("--on-stage", "#e6edf7");
+  const bg = cssToken("--ssh-term-bg", "#012456");
+  const fg = cssToken("--ssh-term-fg", "#f2f7ff");
+  const bar = cssToken("--ssh-term-bar", "#0a3a72");
   const muted = cssToken("--text-3", "#90a1b9");
   const mono = cssToken("--mono", "monospace");
-  const accent = cssToken("--accent", "#2563eb");
+  const accent = cssToken("--ssh-term-fg", "#f2f7ff");
 
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   // 顶部标题条：三个窗口点 + host:port 标题
-  ctx.fillStyle = cssToken("--surface-3", "#1f2d43");
+  ctx.fillStyle = bar;
   ctx.fillRect(0, 0, canvas.width, 28);
   const dots = [cssToken("--red", "#ef4444"), cssToken("--amber", "#f59e0b"), cssToken("--green", "#22c55e")];
   dots.forEach((color, index) => {

@@ -119,6 +119,12 @@
   --primary-foreground: #ffffff; /* 品牌蓝实底上的文字（主题切换时反相） */
   --danger-foreground: #ffffff; /* 危险红实底上的文字（主题切换时反相） */
   --screen-stage: var(--navy); /* 屏幕流舞台底色，深色主题下仍保持低亮度 */
+  /* SSH 终端 Windows PowerShell 经典深蓝主题（浅色/深色主题下保持一致） */
+  --ssh-term-bg: #012456;
+  --ssh-term-fg: #f2f7ff;
+  --ssh-term-cursor: #ffffff;
+  --ssh-term-selection: #2c5f9e;
+  --ssh-term-bar: #0a3a72;
   --on-stage: #ffffff; /* 深色舞台上的提示文字 */
   --surface-warm: #fffdfd; /* 面板顶部渐变高光 */
   --titlebar-close: #d83b3b; /* 标题栏关闭键悬停底 */
@@ -4516,7 +4522,7 @@ svg {
   flex: 1 1 auto;
   min-height: 0;
   height: 100%;
-  background: var(--surface);
+  background: var(--ssh-term-bg);
   overflow: hidden;
 }
 
@@ -4526,7 +4532,7 @@ svg {
   height: 100%;
   /* 留 6px 内边距，让字符格不贴面板描边；数值只影响留白，不引入新色板。 */
   padding: 6px;
-  background: var(--surface);
+  background: var(--ssh-term-bg);
   overflow: hidden;
 }
 
