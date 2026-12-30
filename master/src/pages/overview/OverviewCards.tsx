@@ -37,6 +37,8 @@ export interface OverviewCardsProps {
   onContextRemote?: (target: RemoteTarget, event: ReactMouseEvent) => void;
   /** 外部刷新信号：工作台开关等场景变化时重新读取最新缩略图 */
   refreshToken?: string | number;
+  /** 当前卡片视图是否可见（工作台覆盖时暂停 300 秒刷新与取图） */
+  active?: boolean;
 }
 
 /** 卡片容器公共样式：选中/多选共用浅品牌底 + 品牌描边。 */
@@ -125,11 +127,12 @@ export function OverviewCards({
   onContextRow,
   onContextRemote,
   refreshToken,
+  active = true,
 }: OverviewCardsProps) {
   const { screenshots, shellLines, remoteScreenshots } = useOverviewThumbnails(
     paged,
     targets,
-    !isEmpty,
+    !isEmpty && active,
     refreshToken,
   );
 

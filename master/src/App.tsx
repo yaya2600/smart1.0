@@ -19,7 +19,6 @@ import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
 import { loadAiPanelState, saveAiPanelState } from "./lib/panel";
 import { WORKBENCH_FOCUS_EVENT } from "./lib/toolJumpTarget";
 import { loadOverviewView, saveOverviewView, type OverviewView } from "./lib/overviewView";
-import { useAgentScreenshotRefresh } from "./lib/useAgentScreenshotRefresh";
 
 /** 路由键 → HashRouter 路径 的映射（标题栏主导航 3 项；终端 / 文件 / 屏幕等 agent 深链不入表）。 */
 const ROUTE_BY_KEY: Record<string, string> = {
@@ -177,9 +176,6 @@ function AppShell() {
   const location = useLocation();
   // 路由跳转
   const navigate = useNavigate();
-
-  // 后台截图刷新：在线 Agent 每 300 秒请求一次最新截图并持久化，供卡片视图随时读取。
-  useAgentScreenshotRefresh();
 
   // 会话总览视图偏好：列表（默认）/ 主机卡片，切换后落盘以便重启保留。
   const [overviewView, setOverviewView] = useState<OverviewView>(loadOverviewView);

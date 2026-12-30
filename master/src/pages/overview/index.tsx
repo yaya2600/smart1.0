@@ -301,6 +301,7 @@ export function Overview({ screenUdpEndpoint, view = "list" }: OverviewProps) {
               onContextRow={rowActions.openAgent}
               onContextRemote={rowActions.openRemote}
               refreshToken={dock.open ? "dock" : "closed"}
+              active={!dock.open}
             />
           ) : (
             <OverviewTable
