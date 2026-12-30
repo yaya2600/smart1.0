@@ -94,39 +94,43 @@ export default function SettingsPage() {
 
   return (
     <section className="panel settings-page" aria-label="设置">
-      {/* 面板头：标题 + 页签条 */}
+      {/* 面板头：标题单独一行，页签条独立成 36px 次级栏，窄屏可横向滚动 */}
       <PanelHeader>
         <PanelTitleGroup>
           <PanelTitle>
             <IconSliders className="i-16" /> 系统设置
           </PanelTitle>
-          <div className="flex items-center justify-end gap-1 flex-wrap min-w-0" role="tablist" aria-label="设置页签">
-            {TABS.map((tab) => {
-              const selected = tab.key === active;
-              return (
-                <Button
-                  key={tab.key}
-                  type="button"
-                  size="sm"
-                  variant={selected ? "soft" : "ghost"}
-                  className={cn(
-                    "gap-1.5",
-                    selected && "border-accent-line bg-accent-soft text-accent-strong",
-                  )}
-                  role="tab"
-                  id={`settings-tab-${tab.key}`}
-                  aria-selected={selected}
-                  aria-controls={`settings-panel-${tab.key}`}
-                  onClick={() => setActive(tab.key)}
-                >
-                  <TabIcon tabKey={tab.key} />
-                  {tab.label}
-                </Button>
-              );
-            })}
-          </div>
         </PanelTitleGroup>
       </PanelHeader>
+      <div
+        className="flex-none flex items-center gap-1 h-9 px-4 border-b border-line bg-surface overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        role="tablist"
+        aria-label="设置页签"
+      >
+        {TABS.map((tab) => {
+          const selected = tab.key === active;
+          return (
+            <Button
+              key={tab.key}
+              type="button"
+              size="sm"
+              variant={selected ? "soft" : "ghost"}
+              className={cn(
+                "shrink-0 gap-1.5",
+                selected && "border-accent-line bg-accent-soft text-accent-strong",
+              )}
+              role="tab"
+              id={`settings-tab-${tab.key}`}
+              aria-selected={selected}
+              aria-controls={`settings-panel-${tab.key}`}
+              onClick={() => setActive(tab.key)}
+            >
+              <TabIcon tabKey={tab.key} />
+              {tab.label}
+            </Button>
+          );
+        })}
+      </div>
 
       {/* 页签主体：只渲染当前页签，避免隐藏页签继续轮询或占内存 */}
       <div

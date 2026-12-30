@@ -1,6 +1,6 @@
 // 分页条：凭证仓库与审计日志共用。
 //
-// 放在 .panel-foot 右侧，保持与首页相同的 36px 面板脚高度。
+// 放在 .panel-foot 右侧，控件高度 26px 与 32px 面板脚垂直居中。
 // 分页只改 offset，不直接发请求；数据 hook 监听 offset 变化后自动刷新。
 //
 // 控件用 shadcn/ui：每页条数是 Select，翻页是 Button(size=sm)。
@@ -48,7 +48,7 @@ export function Pager({ total, limit, offset, disabled = false, onOffsetChange, 
       <div className="pager-size">
         <span>每页</span>
         <Select value={String(limit)} onValueChange={handleLimitChange} disabled={disabled}>
-          <SelectTrigger className="h-7 w-[64px] text-[12px]" aria-label="每页条数">
+          <SelectTrigger className="h-[26px] w-[64px] text-[12px]" aria-label="每页条数">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -65,6 +65,7 @@ export function Pager({ total, limit, offset, disabled = false, onOffsetChange, 
           type="button"
           variant="ghost"
           size="sm"
+          className="h-[26px] px-2"
           disabled={disabled || atFirst}
           aria-label="第一页"
           onClick={() => onOffsetChange(0)}
@@ -75,6 +76,7 @@ export function Pager({ total, limit, offset, disabled = false, onOffsetChange, 
           type="button"
           variant="ghost"
           size="sm"
+          className="h-[26px] px-2"
           disabled={disabled || atFirst}
           onClick={() => onOffsetChange(Math.max(0, offset - limit))}
         >
@@ -84,6 +86,7 @@ export function Pager({ total, limit, offset, disabled = false, onOffsetChange, 
           type="button"
           variant="ghost"
           size="sm"
+          className="h-[26px] px-2"
           disabled={disabled || atLast}
           onClick={() => onOffsetChange(offset + limit)}
         >
@@ -93,6 +96,7 @@ export function Pager({ total, limit, offset, disabled = false, onOffsetChange, 
           type="button"
           variant="ghost"
           size="sm"
+          className="h-[26px] px-2"
           disabled={disabled || atLast}
           aria-label="最后一页"
           onClick={() => onOffsetChange((pageCount - 1) * limit)}

@@ -637,22 +637,27 @@ svg {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 100%;
+  height: 24px;
   width: 100%;
   min-width: 0;
   /* 窄列里表头文字超出按钮时直接裁掉，不再撑破表格宽度 */
   overflow: hidden;
-  padding: 0;
+  padding: 0 6px;
   border: 0;
+  border-radius: 5px;
   background: transparent;
   color: inherit;
   font-size: inherit;
   font-weight: inherit;
   letter-spacing: inherit;
   text-align: left;
+  transition:
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
 }
 .th-sort:hover {
   color: var(--text);
+  background: var(--surface-3);
 }
 .sort-ico {
   color: var(--accent);
@@ -661,8 +666,12 @@ svg {
     transform var(--dur-1) var(--ease),
     opacity var(--dur-1) var(--ease);
 }
+/* 未排序表头悬停时淡显箭头，提示该列可点击排序 */
+.th-sort:hover .sort-ico {
+  opacity: 0.45;
+}
 .th-sort.is-sorted {
-  color: var(--text-2);
+  color: var(--text);
 }
 .th-sort.is-sorted .sort-ico {
   opacity: 1;
@@ -3797,6 +3806,8 @@ svg {
 .sftp-scroll {
   flex: 1 1 0;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow-y: auto;
   overflow-x: hidden;
   outline: none;
@@ -3828,8 +3839,19 @@ svg {
   user-select: none;
 }
 
+.sftp-table thead th {
+  transition:
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
+}
+
 .sftp-table thead th:hover {
   color: var(--text);
+  background: var(--surface-3);
+}
+
+.sftp-sort-icon {
+  color: var(--accent);
 }
 
 .sftp-table tbody td {
@@ -3912,14 +3934,6 @@ svg {
 
 .sftp-icon.is-dir {
   color: var(--accent);
-}
-
-.sftp-empty {
-  margin: 0;
-  padding: 32px 12px;
-  text-align: center;
-  color: var(--text-3);
-  font-size: 12px;
 }
 
 .sftp-foot {

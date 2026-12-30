@@ -17,6 +17,8 @@ export interface EmptyStateProps extends Omit<React.HTMLAttributes<HTMLDivElemen
   isError?: boolean;
   /** 表格空态：默认隐藏，由 .table-wrap.is-empty 父级显示（旧 .empty 语义） */
   table?: boolean;
+  /** 紧凑态：用于文件双栏 / 小面板，缩小图标与标题 */
+  compact?: boolean;
 }
 
 /** 通用空态容器。 */
@@ -28,6 +30,7 @@ export function EmptyState({
   actions,
   isError = false,
   table = false,
+  compact = false,
   children,
   ...props
 }: EmptyStateProps) {
@@ -39,7 +42,9 @@ export function EmptyState({
         "flex-col items-center text-center",
         table
           ? "hidden h-full min-h-[246px] justify-start gap-1.5 px-[26px] pb-[26px] pt-[12vh]"
-          : "flex flex-1 justify-center gap-2 p-6",
+          : compact
+            ? "flex flex-1 justify-center gap-1.5 p-4"
+            : "flex flex-1 justify-center gap-2 p-6",
         className,
       )}
       {...props}
@@ -47,7 +52,8 @@ export function EmptyState({
       {icon ? (
         <span
           className={cn(
-            "mb-2 grid size-16 flex-none place-items-center rounded-full",
+            "grid flex-none place-items-center rounded-full",
+            compact ? "mb-0.5 size-10" : "mb-2 size-16",
             isError ? "bg-[var(--red-soft-4)] text-danger-strong" : "bg-accent-soft text-primary",
           )}
         >
@@ -57,7 +63,8 @@ export function EmptyState({
       {title ? (
         <h3
           className={cn(
-            "m-0 text-xl font-semibold leading-[1.35]",
+            "m-0 font-semibold",
+            compact ? "text-[13px] leading-[1.4]" : "text-xl leading-[1.35]",
             isError ? "text-danger-strong" : "text-text",
           )}
         >
@@ -67,14 +74,19 @@ export function EmptyState({
       {description ? (
         <p
           className={cn(
-            "m-0 text-xs leading-[1.6] text-text-2",
-            isError ? "max-w-[560px] [overflow-wrap:anywhere]" : "max-w-[460px]",
+            "m-0 text-xs text-text-2",
+            compact ? "max-w-[280px] leading-[1.5]" : "leading-[1.6]",
+            isError
+              ? "max-w-[560px] [overflow-wrap:anywhere]"
+              : compact
+                ? "max-w-[280px]"
+                : "max-w-[460px]",
           )}
         >
           {description}
         </p>
       ) : null}
-      {actions ? <div className="mt-3.5 flex items-center gap-2">{actions}</div> : null}
+      {actions ? <div className={cn("flex items-center gap-2", compact ? "mt-2" : "mt-3.5")}>{actions}</div> : null}
       {children}
     </div>
   );

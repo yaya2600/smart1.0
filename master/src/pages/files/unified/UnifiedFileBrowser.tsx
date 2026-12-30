@@ -55,6 +55,8 @@ import type {
 } from "./types.ts";
 
 import { Card } from "../../../components/ui/card";
+import { EmptyState } from "../../../components/ui/empty-state";
+import { IconFolder, IconInbox, IconRefresh } from "../../../components/icons";
 /** 初始排序状态：按名称升序（与旧两套视图一致）。 */
 const INITIAL_SORT: SortState = { key: "name", dir: "asc" };
 
@@ -546,11 +548,18 @@ export function UnifiedFileBrowser<TEntry extends BrowserEntry>({
             onKeyDown={handleLocalKeyDown}
           >
             {local.loading && !local.listing ? (
-              <p className="sftp-empty">正在读取本地目录…</p>
+              <EmptyState
+                compact
+                icon={<IconRefresh className="i-16 animate-spin" />}
+                title="正在读取本地目录…"
+              />
             ) : localVisible.length === 0 ? (
-              <p className="sftp-empty">
-                {localFilter.trim() ? "没有匹配的本地文件" : "当前目录为空（右键可刷新或返回上级）"}
-              </p>
+              <EmptyState
+                compact
+                icon={<IconFolder className="i-16" />}
+                title={localFilter.trim() ? "没有匹配的本地文件" : "当前目录为空"}
+                description={localFilter.trim() ? undefined : "右键可刷新或返回上级"}
+              />
             ) : (
               <BrowserTable
                 entries={localVisible}
@@ -654,17 +663,25 @@ export function UnifiedFileBrowser<TEntry extends BrowserEntry>({
             onKeyDown={handleRemoteKeyDown}
           >
             {remote.unavailableText ? (
-              <p className="sftp-empty">{remote.unavailableText}</p>
+              <EmptyState compact icon={<IconInbox className="i-16" />} title={remote.unavailableText} />
             ) : remote.loading && remote.entries.length === 0 ? (
-              <p className="sftp-empty">正在读取远端目录…</p>
+              <EmptyState
+                compact
+                icon={<IconRefresh className="i-16 animate-spin" />}
+                title="正在读取远端目录…"
+              />
             ) : remoteVisible.length === 0 ? (
-              <p className="sftp-empty">
-                {remoteFilter.trim()
-                  ? remote.filterEmptyText
-                  : remote.loadFailed && remote.errorEmptyText
-                    ? remote.errorEmptyText
-                    : remote.emptyText}
-              </p>
+              <EmptyState
+                compact
+                icon={<IconInbox className="i-16" />}
+                title={
+                  remoteFilter.trim()
+                    ? remote.filterEmptyText
+                    : remote.loadFailed && remote.errorEmptyText
+                      ? remote.errorEmptyText
+                      : remote.emptyText
+                }
+              />
             ) : (
               <BrowserTable
                 entries={remoteVisible}

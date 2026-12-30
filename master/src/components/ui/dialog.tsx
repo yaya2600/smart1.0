@@ -45,7 +45,7 @@ function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4",
+          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-lg -translate-x-1/2 -translate-y-1/2 gap-3",
           "rounded-lg border border-line bg-surface p-5 text-text shadow-[var(--shadow-pop)] outline-none",
           className,
         )}
@@ -67,7 +67,11 @@ function DialogContent({
 
 /** 头部：标题 + 说明的纵向容器。 */
 function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
-  return <div data-slot="dialog-header" className={cn("grid gap-1.5 pr-6", className)} {...props} />;
+  return <div
+    data-slot="dialog-header"
+    className={cn("grid gap-1 pr-7 pb-3 border-b border-line", className)}
+    {...props}
+  />;
 }
 
 /** 底部按钮条：右对齐，窄屏自动换行。 */
@@ -75,7 +79,7 @@ function DialogFooter({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="dialog-footer"
-      className={cn("flex flex-wrap items-center justify-end gap-2", className)}
+      className={cn("flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-line", className)}
       {...props}
     />
   );
@@ -86,7 +90,7 @@ function DialogTitle({ className, ...props }: React.ComponentProps<typeof Dialog
   return (
     <DialogPrimitive.Title
       data-slot="dialog-title"
-      className={cn("text-[15px] font-semibold text-text", className)}
+      className={cn("text-base font-semibold leading-6 text-text", className)}
       {...props}
     />
   );
