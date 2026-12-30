@@ -1,73 +1,57 @@
-// Agent 主动截图：下发 2510 并等待 loot 出现新截图，返回图片字节。
-// 截图成功后已由 Core 写入 loot（持久化），调用方只决定是否立即展示。
-// 同一 agent 并发请求会复用同一个进行中的 Promise，避免卡片视图与后台刷新重复下发 2510。
+// Agent 卡片缩略图主动抓取：下发带 `__card_thumbnail__` 标记的 2510 截图任务，
+// 后端会直接压缩写入 `ts_settings["remote.thumb.agent://<id>"]` 且不落 `ts_loot`，
+// 避免卡片 300 秒自动刷新污染「抓取结果」表。
+// 同一 agent 并发请求复用进行中的 Promise，避免重复下发 2510。
 import { taskAgent } from "./agentApi";
-import { lootGetBytes, lootList } from "./commands";
-import {
-  SNAPSHOT_POLL_INTERVAL_MS,
-  pickNewestNewLoot,
-  type LootListItem,
-} from "./screenSnapshot";
+import { SNAPSHOT_POLL_INTERVAL_MS } from "./screenSnapshot";
+import { agentThumbKey, loadRemoteThumbnail } from "./remoteThumbnails";
 
-/** 单次截图等待上限：卡片/后台刷新都不应长时间占住资源。 */
+/** 与后端 `core/src/dispatch/screenshot.rs` 约定的卡片缩略图标记命令行。 */
+export const CARD_THUMBNAIL_COMMAND_LINE = "__card_thumbnail__";
+
+/** 单次缩略图抓取等待上限：超时后回退旧图或图标，不长期占住并发槽位。 */
 const CAPTURE_TIMEOUT_MS = 20_000;
 
-/** 进行中的截图任务：agentId -> Promise，用于去重。 */
-const inFlight = new Map<string, Promise<Uint8Array | null>>();
+/** 进行中的抓取任务：agentId -> Promise，用于去重。 */
+const inFlight = new Map<string, Promise<string | null>>();
 
 /** 轮询间隔等待。 */
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** 实际执行：记录基线 loot id → 下发 2510 → 轮询 loot → 读取新截图字节。 */
-async function runCapture(agentId: string): Promise<Uint8Array | null> {
-  let baselineId = 0;
+/** 实际执行：读基线缩略图 → 下发 `__card_thumbnail__` 2510 → 轮询 ts_settings 缩略图。 */
+async function runCardCapture(agentId: string): Promise<string | null> {
+  const key = agentThumbKey(agentId);
+  const previous = await loadRemoteThumbnail(key);
   try {
-    const page = await lootList<{ items?: LootListItem[] }>({
-      kind: "screenshot",
-      agentId,
-      limit: 1,
-    });
-    baselineId = page.items?.[0]?.id ?? 0;
-  } catch {
-    baselineId = 0;
-  }
-  try {
-    await taskAgent(agentId, "screenshot", "screenshot");
+    await taskAgent(agentId, CARD_THUMBNAIL_COMMAND_LINE, "screenshot");
   } catch {
     return null;
   }
   const deadline = Date.now() + CAPTURE_TIMEOUT_MS;
   while (Date.now() < deadline) {
     await sleep(SNAPSHOT_POLL_INTERVAL_MS);
-    try {
-      const page = await lootList<{ items?: LootListItem[] }>({
-        kind: "screenshot",
-        agentId,
-        limit: 1,
-      });
-      const fresh = pickNewestNewLoot(page.items ?? [], baselineId);
-      if (!fresh) continue;
-      return await lootGetBytes(fresh.id);
-    } catch {
-      // 单次轮询失败继续等待下一次
+    const next = await loadRemoteThumbnail(key);
+    if (next && next !== previous) {
+      return next;
     }
   }
   return null;
 }
 
 /**
- * 主动请求一张新截图，成功的截图已持久化到 loot。
+ * 为卡片视图主动抓取一张新缩略图（不写入 ts_loot）。
  * @param agentId 8 位十六进制 agent 短 ID
- * @returns 截图原始字节；超时/失败返回 null
+ * @returns JPEG data URL；超时/失败返回 null
  */
-export function captureAgentScreenshot(agentId: string): Promise<Uint8Array | null> {
-  const existing = inFlight.get(agentId);
+export function captureAgentCardThumbnail(agentId: string): Promise<string | null> {
+  const key = agentId.trim().toLowerCase();
+  const existing = inFlight.get(key);
   if (existing) return existing;
-  const task = runCapture(agentId).finally(() => {
-    if (inFlight.get(agentId) === task) inFlight.delete(agentId);
+  const task = runCardCapture(agentId).finally(() => {
+    if (inFlight.get(key) === task) inFlight.delete(key);
   });
-  inFlight.set(agentId, task);
+  inFlight.set(key, task);
   return task;
 }

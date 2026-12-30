@@ -22,6 +22,11 @@ export function remoteThumbKey(protocol: "ssh" | "rdp", host: string, port: numb
   return `${protocol}://${host}:${port}`;
 }
 
+/** 生成 Agent 缩略图键；与后端 `core/src/dispatch/screenshot.rs` 写入的 `remote.thumb.agent://<id>` 对齐。 */
+export function agentThumbKey(agentId: string): string {
+  return `agent://${agentId.trim().toLowerCase()}`;
+}
+
 /** 读取上次连接保存的缩略图 data URL；没有或失败返回 null。 */
 export async function loadRemoteThumbnail(key: string): Promise<string | null> {
   try {
@@ -96,20 +101,18 @@ export function encodeTerminalThumbnail(lines: readonly string[], header: string
 
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  // 顶部标题条：三个窗口点 + host:port 标题
+  // 顶部标题条：Windows 深蓝风格顶栏（去 macOS 三色圆点）+ host:port 标题
   ctx.fillStyle = bar;
   ctx.fillRect(0, 0, canvas.width, 28);
-  const dots = [cssToken("--red", "#ef4444"), cssToken("--amber", "#f59e0b"), cssToken("--green", "#22c55e")];
-  dots.forEach((color, index) => {
-    ctx.beginPath();
-    ctx.fillStyle = color;
-    ctx.arc(16 + index * 14, 14, 4, 0, Math.PI * 2);
-    ctx.fill();
-  });
+  ctx.fillStyle = "rgba(255,255,255,0.14)";
+  ctx.fillRect(0, 27, canvas.width, 1);
+  ctx.fillStyle = fg;
+  ctx.font = `600 11px ${mono}`;
+  ctx.textBaseline = "middle";
+  ctx.fillText(">_", 14, 14);
   ctx.fillStyle = muted;
   ctx.font = `11px ${mono}`;
-  ctx.textBaseline = "middle";
-  ctx.fillText(header, 62, 14);
+  ctx.fillText(header, 38, 14);
 
   ctx.fillStyle = fg;
   ctx.font = `12px ${mono}`;

@@ -1,8 +1,8 @@
-// 会话卡片视图的媒体取数：优先最新屏幕截图（loot kind=screenshot）；
-// 没有截图时对在线的 Windows/图形 agent 主动下发 2510 截图并等待 loot 落库再显示，
-// 截图会随 loot 持久化，下次进入卡片视图直接复用；
-// Linux/Phantom 没有图形截图，退化为最近 shell 输出预览；都没有时由卡片显示图标占位。
-// 自动更新：卡片视图每 300 秒刷新一次缩略图（在线 agent 重新请求 2510，远程目标重读上次连接保存的图）。
+// 会话卡片视图的媒体取数：
+// - Agent 优先读取 `ts_settings["remote.thumb.agent://<id>"]`（由后端 2510 压缩落库，不污染 loot）；
+// - 若尚未生成过缩略图，回退兼容旧 loot 最新截图；仍无图时对在线图形 Agent 主动下发 `__card_thumbnail__` 2510；
+// - Linux/Phantom 无图形截图时回退最近 shell 输出预览；
+// - 卡片视图处于可见态时每 300 秒刷新一次；并暴露 `loadingIds` 供卡片渲染骨架态。
 import { useEffect, useRef, useState } from "react";
 import { fetchAgentOutput } from "../../lib/agentApi";
 import type { AgentOutputEntry } from "../../lib/agentTypes";
@@ -10,8 +10,13 @@ import { lootGetBytes, lootList } from "../../lib/commands";
 import { imageMimeFromBytes, type LootListItem } from "../../lib/screenSnapshot";
 import type { SessionRecord } from "../../lib/sessionTypes";
 import type { RemoteTarget } from "../../lib/remoteApi";
-import { REMOTE_THUMB_REFRESH_MS, loadRemoteThumbnail, remoteThumbKey } from "../../lib/remoteThumbnails";
-import { captureAgentScreenshot } from "../../lib/agentScreenshots";
+import {
+  REMOTE_THUMB_REFRESH_MS,
+  agentThumbKey,
+  loadRemoteThumbnail,
+  remoteThumbKey,
+} from "../../lib/remoteThumbnails";
+import { captureAgentCardThumbnail } from "../../lib/agentScreenshots";
 
 /** shell 预览最多展示的行数与单行字符上限：卡片是 16:9 缩略图，不宜塞入长文本。 */
 const SHELL_PREVIEW_LINES = 4;
@@ -21,14 +26,16 @@ const SHELL_SOURCE_ENTRIES = 8;
 /** 同时进行的截图/媒体加载上限：避免进入卡片视图时瞬间向全部 agent 下 2510。 */
 const MAX_CONCURRENT_LOADS = 3;
 
-/** 卡片媒体数据：截图 blob URL 与 shell 文本行（均为按 agent id 索引）。 */
+/** 卡片媒体数据：截图 URL、shell 预览行、远程目标截图与正在抓取的 agent 集合。 */
 export interface OverviewThumbnails {
-  /** agent id -> 最新截图 blob URL */
+  /** agent id -> 最新缩略图 data URL 或 blob URL */
   screenshots: Record<string, string>;
   /** agent id -> shell 预览行（仅 Linux 无截图时生成） */
   shellLines: Record<string, string[]>;
   /** remote thumb key -> 上次连接保存的缩略图 data URL */
   remoteScreenshots: Record<string, string>;
+  /** 正在向在线 Agent 抓取画面的 id 集合（用于展示加载骨架） */
+  loadingIds: ReadonlySet<string>;
 }
 
 /** 进程内并发信号量：限制卡片截图/输出读取的并行数。 */
@@ -85,8 +92,8 @@ export function buildShellPreview(entries: readonly AgentOutputEntry[]): string[
   return lines.slice(-SHELL_PREVIEW_LINES);
 }
 
-/** 读取某 agent 最新一条截图并转成 blob URL；没有截图或失败返回 null。 */
-async function loadLatestScreenshot(agentId: string): Promise<string | null> {
+/** 兼容旧会话：读取某 agent 最新一条 loot 截图并转成 blob URL。 */
+async function loadLegacyLootScreenshot(agentId: string): Promise<string | null> {
   try {
     const page = await lootList<{ items?: LootListItem[] }>({
       kind: "screenshot",
@@ -102,33 +109,38 @@ async function loadLatestScreenshot(agentId: string): Promise<string | null> {
   }
 }
 
-/** 主动请求一张新截图并转成 blob 预览地址；超时/失败返回 null。 */
-async function requestFreshScreenshot(session: SessionRecord, isAlive: () => boolean): Promise<string | null> {
-  if (session.status !== "active") return null;
-  const bytes = await captureAgentScreenshot(session.id);
-  if (!bytes || !isAlive()) return null;
-  return URL.createObjectURL(new Blob([bytes], { type: imageMimeFromBytes(bytes) }));
+/** 读取持久化缩略图：优先 ts_settings 缩略图，缺失时兼容旧 loot。 */
+async function loadCachedScreenshot(agentId: string): Promise<string | null> {
+  const cached = await loadRemoteThumbnail(agentThumbKey(agentId));
+  if (cached) return cached;
+  return loadLegacyLootScreenshot(agentId);
 }
 
-/** 拉取单个 agent 的媒体：优先最新截图，没有或强制刷新时请求新截图；Linux 回退 shell 输出。 */
+/** 拉取单个 agent 的媒体：优先持久化缩略图，缺失或定时刷新时走 `__card_thumbnail__` 2510。 */
 async function loadAgentMedia(
   session: SessionRecord,
   isAlive: () => boolean,
   forceFresh: boolean,
+  onLoadingChange: (id: string, loading: boolean) => void,
   onScreenshot: (id: string, url: string) => void,
   onShell: (id: string, lines: string[]) => void,
 ): Promise<void> {
-  let url: string | null = forceFresh ? null : await loadLatestScreenshot(session.id);
+  let url: string | null = forceFresh ? null : await loadCachedScreenshot(session.id);
   if (!isAlive()) {
-    if (url) URL.revokeObjectURL(url);
+    if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
     return;
   }
-  if (!url && !isLinuxSession(session)) {
-    url = await requestFreshScreenshot(session, isAlive);
-    // 强制刷新失败（休眠/超时）时回退已有截图，避免把卡片打回图标
-    if (!url && forceFresh) url = await loadLatestScreenshot(session.id);
+  if (!url && !isLinuxSession(session) && session.status === "active") {
+    onLoadingChange(session.id, true);
+    try {
+      url = await captureAgentCardThumbnail(session.id);
+    } finally {
+      onLoadingChange(session.id, false);
+    }
+    // 强制刷新失败（休眠/超时）时回退已有缩略图，避免把卡片打回图标
+    if (!url && forceFresh) url = await loadCachedScreenshot(session.id);
     if (!isAlive()) {
-      if (url) URL.revokeObjectURL(url);
+      if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
       return;
     }
   }
@@ -150,7 +162,7 @@ async function loadAgentMedia(
  * 为卡片视图中的 Agent 会话与远程目标准备缩略媒体。
  * @param agents 当前页可见的 Agent 会话
  * @param targets 当前页可见的 SSH / RDP 远程目标
- * @param enabled 仅在卡片视图开启时取数
+ * @param enabled 仅在卡片视图开启且未被工作台覆盖时取数
  * @param refreshToken 外部刷新信号（例如工作台关闭回到卡片页时变化）
  */
 export function useOverviewThumbnails(
@@ -162,13 +174,13 @@ export function useOverviewThumbnails(
   const [screenshots, setScreenshots] = useState<Record<string, string>>({});
   const [shellLines, setShellLines] = useState<Record<string, string[]>>({});
   const [remoteScreenshots, setRemoteScreenshots] = useState<Record<string, string>>({});
+  const [loadingIds, setLoadingIds] = useState<Set<string>>(() => new Set());
   const [tick, setTick] = useState(0);
-  // 每次挂载/清理递增代号：卸载后仍在途的请求完成后丢弃结果并释放 URL。
   const generationRef = useRef(0);
   const requestedRef = useRef(new Set<string>());
   const requestedRemoteRef = useRef(new Set<string>());
   const inFlightRemoteRef = useRef(new Set<string>());
-  const urlsRef = useRef<Record<string, string>>({});
+  const blobUrlsRef = useRef<Record<string, string>>({});
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
   const targetsRef = useRef(targets);
@@ -182,15 +194,15 @@ export function useOverviewThumbnails(
     const gen = ++generationRef.current;
     return () => {
       if (generationRef.current === gen) generationRef.current += 1;
-      for (const url of Object.values(urlsRef.current)) URL.revokeObjectURL(url);
-      urlsRef.current = {};
+      for (const url of Object.values(blobUrlsRef.current)) URL.revokeObjectURL(url);
+      blobUrlsRef.current = {};
       requestedRef.current.clear();
       requestedRemoteRef.current.clear();
       inFlightRemoteRef.current.clear();
     };
   }, []);
 
-  // 每 300 秒触发一次自动刷新。
+  // 每 300 秒触发一次自动刷新（仅在卡片视图可见时激活）。
   useEffect(() => {
     if (!enabled) return;
     const timer = setInterval(() => setTick((value) => value + 1), REMOTE_THUMB_REFRESH_MS);
@@ -205,6 +217,19 @@ export function useOverviewThumbnails(
     const forceRefresh = last.tick !== -1 && (last.tick !== tick || last.refreshToken !== refreshToken);
     lastAgentSignalRef.current = { tick, refreshToken };
     if (forceRefresh) requestedRef.current.clear();
+
+    const setAgentLoading = (id: string, loading: boolean) => {
+      if (!isAlive()) return;
+      setLoadingIds((prev) => {
+        if (loading && prev.has(id)) return prev;
+        if (!loading && !prev.has(id)) return prev;
+        const next = new Set(prev);
+        if (loading) next.add(id);
+        else next.delete(id);
+        return next;
+      });
+    };
+
     for (const session of agentsRef.current) {
       if (requestedRef.current.has(session.id)) continue;
       requestedRef.current.add(session.id);
@@ -216,11 +241,17 @@ export function useOverviewThumbnails(
             session,
             isAlive,
             forceRefresh,
+            setAgentLoading,
             (id, url) => {
-              const previous = urlsRef.current[id];
-              if (previous && previous !== url) URL.revokeObjectURL(previous);
-              urlsRef.current[id] = url;
-              setScreenshots((prev) => ({ ...prev, [id]: url }));
+              const previousBlob = blobUrlsRef.current[id];
+              if (previousBlob && previousBlob !== url) {
+                URL.revokeObjectURL(previousBlob);
+                delete blobUrlsRef.current[id];
+              }
+              if (url.startsWith("blob:")) {
+                blobUrlsRef.current[id] = url;
+              }
+              setScreenshots((prev) => (prev[id] === url ? prev : { ...prev, [id]: url }));
             },
             (id, lines) => setShellLines((prev) => ({ ...prev, [id]: lines })),
           );
@@ -229,7 +260,6 @@ export function useOverviewThumbnails(
         }
       })();
     }
-    // idsKey 变化只补新 agent；tick / refreshToken 变化触发全量刷新
   }, [enabled, idsKey, tick, refreshToken]);
 
   // 远程目标（SSH/RDP）读取上次连接保存的缩略图；没有时卡片回退图标。
@@ -256,7 +286,6 @@ export function useOverviewThumbnails(
       }
     };
     loadAll();
-    // 刚关闭工作台时缩略图可能还在写库，1.5 秒后补拉一次
     const retry = forceReload
       ? setTimeout(() => {
           requestedRemoteRef.current.clear();
@@ -268,5 +297,5 @@ export function useOverviewThumbnails(
     };
   }, [enabled, targetsKey, tick, refreshToken]);
 
-  return { screenshots, shellLines, remoteScreenshots };
+  return { screenshots, shellLines, remoteScreenshots, loadingIds };
 }

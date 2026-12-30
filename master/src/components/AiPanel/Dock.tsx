@@ -70,13 +70,13 @@ export function Dock(props: DockProps) {
 
   return (
     <>
-      <div className="flex-none flex items-center gap-1 px-1.5 py-[5px] border-b border-line bg-surface">
+      <div className="flex-none flex h-9 items-center gap-1 px-2 border-b border-line bg-surface-2">
         {props.showChatActions ? (
           <Button
             variant="ghost"
             size="icon-sm"
             type="button"
-            className="size-6 shrink-0"
+            className="size-[26px] shrink-0"
             onClick={props.onOpenSidebar}
             aria-label="打开会话列表"
             title="会话列表"
@@ -88,7 +88,7 @@ export function Dock(props: DockProps) {
         )}
 
         <div
-          className="flex-1 min-w-0 flex items-center overflow-hidden text-[12px] font-[650] text-navy select-none"
+          className="flex-1 min-w-0 flex items-center overflow-hidden text-xs font-semibold text-text select-none"
           onDoubleClick={props.onResetWidth}
           title={`${displayTitle}（双击复位为 240 px）`}
         >
@@ -99,21 +99,21 @@ export function Dock(props: DockProps) {
           {props.showChatActions ? (
             <>
               <Button
-                variant="primary"
+                variant="ghost"
                 size="icon-sm"
                 type="button"
-                className="size-6"
+                className="size-[26px] text-text-2 hover:text-text"
                 onClick={props.onNewConversation}
                 aria-label="新会话"
                 title="新会话"
               >
-                <IconPlus className="i-12" />
+                <IconPlus className="i-14" />
               </Button>
               <Button
                 variant="ghost"
                 size="icon-sm"
                 type="button"
-                className="size-6"
+                className="size-[26px]"
                 onClick={props.onRefresh}
                 disabled={props.statusLoading}
                 aria-label="同步状态"
@@ -127,7 +127,7 @@ export function Dock(props: DockProps) {
             variant="ghost"
             size="icon-sm"
             type="button"
-            className="size-6"
+            className="size-[26px]"
             onClick={openModelSettings}
             aria-label="模型设置"
             title="模型设置"
@@ -138,7 +138,7 @@ export function Dock(props: DockProps) {
             variant="ghost"
             size="icon-sm"
             type="button"
-            className="size-6"
+            className="size-[26px]"
             onClick={props.onFullscreen}
             aria-label={props.fullscreen ? "退出全屏" : "全屏显示"}
             title={props.fullscreen ? "退出全屏" : "全屏显示"}
@@ -149,7 +149,7 @@ export function Dock(props: DockProps) {
             variant="ghost"
             size="icon-sm"
             type="button"
-            className="size-6"
+            className="size-[26px]"
             onClick={props.onCollapse}
             aria-label="收起面板"
             title="收起面板"

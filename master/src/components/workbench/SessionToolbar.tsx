@@ -102,7 +102,7 @@ export function SessionToolbar({
   onToggleFullscreen,
 }: SessionToolbarProps) {
   return (
-    <div className="flex-none flex items-center gap-1.5 h-9 px-1.5 border-b border-line max-[820px]:gap-1 max-[820px]:px-1">
+    <div className="flex-none flex items-center gap-1.5 h-9 px-1.5 border-b border-line bg-surface-2 max-[820px]:gap-1 max-[820px]:px-1">
       {onBackToList && !fullscreen ? (
         <Button
           type="button"
@@ -141,8 +141,8 @@ export function SessionToolbar({
                 className={cn(
                   "h-full min-w-0 gap-1.5 py-0 pr-[26px] pl-2 border-0 rounded-none bg-transparent text-text-2 text-xs font-normal leading-none shadow-[inset_0_-2px_0_transparent]",
                   selected
-                    ? "bg-accent-soft text-text shadow-[inset_0_-2px_0_var(--accent-line)] hover:bg-accent-soft hover:text-text"
-                    : "hover:bg-surface-2 hover:text-text",
+                    ? "bg-surface text-text font-medium shadow-[inset_0_-2px_0_var(--accent)] hover:bg-surface hover:text-text"
+                    : "hover:bg-surface/60 hover:text-text",
                   "max-[820px]:gap-1 max-[820px]:pl-1.5 max-[620px]:pl-2",
                 )}
                 title={`${tab.hint} · Alt+${index + 1} 切换`}
