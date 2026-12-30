@@ -98,7 +98,7 @@
   --shadow-pop: 0 18px 48px rgba(12, 30, 60, 0.18);
   --r-sm: 8px;
   --r-md: 10px;
-  --r-lg: 12px;
+  --r-lg: 8px;
   --titlebar-h: 44px;
   --statusbar-h: 32px;
   /* 字号刻度：正文 12、辅助 11；禁止再出现 10px 以下的正文 */
