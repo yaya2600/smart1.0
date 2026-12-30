@@ -49,7 +49,7 @@ export function ToolbarSelect({
     <Select value={value} onValueChange={onChange} disabled={disabled}>
       <SelectTrigger
         className={[
-          "h-7 w-auto min-w-[84px] max-w-[220px] shrink-0 rounded-sm border-line-strong bg-surface px-2 text-[12px] text-text-2 shadow-none hover:border-[var(--line-hover-strong)] hover:bg-surface-2 hover:text-text",
+          "h-[30px] w-auto min-w-[84px] max-w-[220px] shrink-0 rounded-sm border-input bg-surface px-2.5 text-xs text-text-2 shadow-none hover:bg-surface-2 hover:text-text",
           className ?? "",
         ]
           .join(" ")

@@ -78,14 +78,14 @@ function StatusBar({
   }
 
   const statusBtn =
-    "group inline-flex items-center gap-1 h-6 px-2 border-0 rounded-md bg-transparent text-inherit whitespace-nowrap flex-none transition-colors hover:bg-surface-3 hover:text-text";
+    "group inline-flex items-center gap-1 h-[22px] px-1.5 border-0 rounded-sm bg-transparent text-inherit whitespace-nowrap flex-none transition-colors hover:bg-surface-3 hover:text-text";
   const statusIcon = "text-text-3 flex-none group-hover:text-primary";
 
   return (
-    <footer className="z-20 flex-none h-[var(--statusbar-h)] flex items-center justify-between gap-3 px-3 bg-surface-2 text-xs text-text-2 tabular-nums max-[760px]:px-3">
+    <footer className="z-20 flex-none h-[var(--statusbar-h)] flex items-center justify-between gap-3 px-2.5 bg-background text-[11.5px] text-text-2 tabular-nums">
       <div className="flex items-center gap-1 min-w-0 overflow-hidden whitespace-nowrap">
         <span
-          className={`inline-flex items-center gap-[5px] h-6 px-2 rounded-md flex-none ${connectionToneClass}`}
+          className={`inline-flex items-center gap-[5px] h-[22px] px-1.5 rounded-sm flex-none ${connectionToneClass}`}
           title={connectionTitle}
         >
           <span className={`size-1.5 rounded-full flex-none ${dotClass}`} aria-hidden="true" />
@@ -115,7 +115,7 @@ function StatusBar({
           <>
             <span className="w-px h-3 bg-line-strong flex-none mx-0.5" aria-hidden="true" />
             <span
-              className="inline-flex items-center gap-[5px] h-6 px-2 rounded-md flex-none text-text-2"
+              className="inline-flex items-center gap-[5px] h-[22px] px-1.5 rounded-sm flex-none text-text-2"
               title={
                 status.screenUdpHost
                   ? `屏幕流 UDP 通道 ${status.screenUdpHost}:${status.screenUdpPort}`
@@ -130,34 +130,38 @@ function StatusBar({
       </div>
       <div className="flex items-center gap-2 min-w-0 whitespace-nowrap">
         {showViewSwitch ? (
-          <div className="flex items-center gap-1.5" role="group" aria-label="会话总览视图">
+          <div
+            className="inline-flex items-center gap-0.5 p-0.5 rounded-[6px] bg-surface-3/80 border border-line"
+            role="group"
+            aria-label="会话总览视图"
+          >
             <button
               type="button"
-              className={`w-8 h-7 inline-flex items-center justify-center rounded-md border transition-colors ${
+              className={`w-[26px] h-[20px] inline-flex items-center justify-center rounded-[4px] border border-transparent transition-colors ${
                 overviewView === "list"
-                  ? "border-primary bg-accent-soft text-primary shadow-[var(--shadow-1)]"
-                  : "border-transparent text-text-2 hover:bg-surface-3 hover:text-text"
+                  ? "bg-surface border-line text-primary shadow-[var(--shadow-1)]"
+                  : "text-text-3 hover:text-text"
               }`}
               aria-label="列表视图"
               aria-pressed={overviewView === "list"}
               title="列表视图"
               onClick={() => onOverviewViewChange("list")}
             >
-              <IconViewList className="size-[18px]" />
+              <IconViewList className="size-3.5" />
             </button>
             <button
               type="button"
-              className={`w-8 h-7 inline-flex items-center justify-center rounded-md border transition-colors ${
+              className={`w-[26px] h-[20px] inline-flex items-center justify-center rounded-[4px] border border-transparent transition-colors ${
                 overviewView === "cards"
-                  ? "border-primary bg-accent-soft text-primary shadow-[var(--shadow-1)]"
-                  : "border-transparent text-text-2 hover:bg-surface-3 hover:text-text"
+                  ? "bg-surface border-line text-primary shadow-[var(--shadow-1)]"
+                  : "text-text-3 hover:text-text"
               }`}
               aria-label="卡片视图"
               aria-pressed={overviewView === "cards"}
               title="卡片视图"
               onClick={() => onOverviewViewChange("cards")}
             >
-              <IconViewCard className="size-[18px]" />
+              <IconViewCard className="size-3.5" />
             </button>
           </div>
         ) : null}
@@ -248,13 +252,18 @@ function AppShell() {
   // 外壳只负责「不在设置页时导航过去」，已在设置页时直接放行，避免重新挂载打断页内状态。
   // 依赖路径：路由一变就要用新路径重新判断，否则闭包里的路径会一直停在首次渲染时。
   useEffect(() => {
-    const onOpenSettings = () => {
-      if (location.pathname === "/settings") return;
-      navigate("/settings");
+    const onOpenSettings = (event: Event) => {
+      const detail = (event as CustomEvent<{ tab?: unknown }>).detail;
+      const tab = typeof detail?.tab === "string" && detail.tab.trim() ? detail.tab.trim() : null;
+      const target = tab ? `/settings?tab=${encodeURIComponent(tab)}` : "/settings";
+      if (location.pathname === "/settings" && (!tab || location.search === `?tab=${encodeURIComponent(tab)}`)) {
+        return;
+      }
+      navigate(target);
     };
     window.addEventListener("smartlink:settings:open", onOpenSettings);
     return () => window.removeEventListener("smartlink:settings:open", onOpenSettings);
-  }, [location.pathname, navigate]);
+  }, [location.pathname, location.search, navigate]);
 
   // ToolTrail 点「切到会话」时，若当前不在首页则先导航回 `/`，由 Overview 消费暂存跳转（WP-2.2）。
   useEffect(() => {

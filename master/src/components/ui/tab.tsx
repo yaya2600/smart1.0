@@ -6,15 +6,15 @@ import { cn } from "../../lib/utils";
 /** 页签按钮样式变体。 */
 export const tabVariants = cva(
   [
-    "inline-flex items-center justify-center gap-1 h-7 px-[9px]",
-    "border border-transparent rounded-sm bg-transparent",
-    "text-text-3 text-xs font-semibold leading-none whitespace-nowrap cursor-pointer",
+    "inline-flex items-center justify-center gap-1 h-[26px] px-2.5",
+    "border border-transparent rounded-[5px] bg-transparent",
+    "text-text-2 text-xs font-medium leading-none whitespace-nowrap cursor-pointer",
     "transition-colors hover:text-text disabled:opacity-45 disabled:cursor-not-allowed",
   ].join(" "),
   {
     variants: {
       active: {
-        true: "bg-surface border-line text-accent-strong shadow-[var(--shadow-1)]",
+        true: "bg-surface border-line text-text font-medium shadow-[var(--shadow-1)]",
         false: "",
       },
     },

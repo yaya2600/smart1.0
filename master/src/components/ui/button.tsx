@@ -25,10 +25,10 @@ export const buttonVariants = cva(
         /** 与 default 同义，保留旧类名口径，避免迁移时逐处判断 */
         primary:
           "bg-primary text-primary-foreground shadow-[0_1px_2px_var(--accent-ring)] hover:bg-accent-strong hover:border-accent-strong disabled:border-line disabled:bg-surface-3 disabled:text-text-3 disabled:shadow-none",
-        /** 次级操作：白底描边（旧 btn-soft） */
+        /** 次级操作：白底柔描边（旧 btn-soft） */
         soft: "border-input bg-surface text-text-2 shadow-[var(--shadow-1)] hover:bg-surface-2 hover:text-text",
-        /** 轻量操作：透明底（旧 btn-ghost） */
-        ghost: "border-line bg-transparent text-text-2 hover:bg-surface-2 hover:text-text",
+        /** 轻量操作：常态无框透明底，悬停浮出轻底色（消除全屏框套框） */
+        ghost: "border-transparent bg-transparent text-text-2 hover:bg-surface-3 hover:text-text",
         /** 破坏性操作：红底白字（旧 btn-danger） */
         danger:
           "border-danger bg-danger text-[var(--danger-foreground)] hover:border-[var(--red-strong)] hover:bg-[var(--red-strong)]",
@@ -39,14 +39,14 @@ export const buttonVariants = cva(
         link: "border-0 bg-transparent text-primary underline-offset-4 hover:underline",
       },
       size: {
-        /** 默认 34px 高，与旧 .btn 一致 */
-        default: "h-[34px] px-[13px]",
-        /** 紧凑 28px，用于表格行内与工具条 */
-        sm: "h-7 px-2 text-[12px]",
-        /** 方形图标按钮 32px，与旧 .icon-btn 一致 */
-        icon: "size-8 p-0",
-        /** 更小的方形图标按钮 28px */
-        "icon-sm": "size-7 p-0",
+        /** 默认 32px 高，利落现代桌面按钮 */
+        default: "h-8 px-3 text-[12.5px] font-medium",
+        /** 工具条标准 30px，与搜索框、下拉框、开关严格齐平 */
+        sm: "h-[30px] px-2.5 text-xs font-medium",
+        /** 方形图标按钮 30px */
+        icon: "size-[30px] p-0",
+        /** 紧凑方形图标按钮 26px */
+        "icon-sm": "size-[26px] p-0",
       },
     },
     defaultVariants: { variant: "default", size: "default" },

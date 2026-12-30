@@ -7,8 +7,8 @@ import { cn } from "../../lib/utils";
 /** 徽章语义色调：success/warning/danger/info/neutral/muted 以及 Specter 专用 violet。 */
 export const badgeVariants = cva(
   [
-    "inline-flex flex-none items-center h-5 px-2 border border-transparent rounded-full",
-    "text-[11px] font-[650] leading-none tracking-[0.02em] whitespace-nowrap",
+    "inline-flex flex-none items-center h-[19px] px-1.5 border border-transparent rounded-[4px]",
+    "text-[11px] font-medium leading-none tracking-[0.01em] whitespace-nowrap",
   ].join(" "),
   {
     variants: {

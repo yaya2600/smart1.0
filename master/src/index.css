@@ -65,42 +65,42 @@
  * ============================================================ */
 :root {
   color-scheme: light;
-  --canvas: #edf2f9; /* 应用底色（比白色面板深一档，靠投影拉开层次） */
-  --app-bg: linear-gradient(180deg, #f4f8fe 0%, #edf2f9 180px); /* 窗口底色：顶部极轻高光，向下过渡到画布色 */
-  --surface: #ffffff; /* 一级面板 */
-  --surface-2: #f8fafd; /* 二级面板/悬停底 */
-  --surface-3: #eef2f8; /* 三级面板/按压底 */
-  --line: #e4eaf3; /* 常规分隔线 */
-  --line-strong: #d5dfec; /* 装饰性描边：卡片、气泡、状态徽章、弹层外框 */
-  --control-line: #788cab; /* 表单控件描边（白底 3.43:1 / surface-2 底约 3.3:1，留出余量） */
-  --text: #0f1c30; /* 主文本 */
-  --text-2: #4c5c74; /* 次级文本 */
-  --text-3: #5b6b80; /* 辅助文本（白底 5.44:1） */
-  --nav-icon: #64748b; /* 侧栏图标（白底 4.76:1，比正文再淡一档） */
-  --nav-icon-hover: #3c4d66; /* 侧栏图标悬停 */
-  --accent: #1f6fd9; /* 品牌蓝 */
-  --accent-strong: #185dbb; /* 品牌蓝-按压 */
-  --accent-soft: #eaf2ff; /* 品牌蓝-浅底 */
-  --accent-line: #cfe2fb; /* 品牌蓝-描边 */
-  --navy: #0d1b2f; /* 大数字/标题 */
-  --tint-win: #2c67a8; /* Windows 页签专色（仅选中态使用） */
-  --green: #0f7a55; /* 成功/在线（白底 4.77:1） */
-  --green-soft: #e6f6ee;
-  --amber: #8f5400; /* 注意/休眠（白底 5.56:1） */
-  --amber-soft: #fff3dd;
-  --red: #b52f2f; /* 失败/离线（白底 5.39:1） */
-  --red-strong: #a32a2a;
-  --red-soft: #fdecec;
-  --red-line: #f0caca; /* 错误提示描边 */
-  --shadow-1: 0 1px 2px rgba(15, 35, 70, 0.06), 0 0 0 1px rgba(15, 35, 70, 0.02);
-  --shadow-brand: 0 2px 6px rgba(31, 111, 217, 0.24); /* 标题栏品牌徽标轻投影 */
-  --shadow-2: 0 12px 32px rgba(21, 45, 84, 0.09);
-  --shadow-pop: 0 18px 48px rgba(12, 30, 60, 0.18);
-  --r-sm: 8px;
-  --r-md: 10px;
-  --r-lg: 8px;
-  --titlebar-h: 44px;
-  --statusbar-h: 32px;
+  --canvas: #f3f4f6; /* 中性极浅灰外壳（标题栏 / 衬底 / 状态栏一体化） */
+  --app-bg: #f3f4f6; /* 窗口底色：纯中性高级灰，告别泛蓝旧后台感 */
+  --surface: #ffffff; /* 主工作画布与面板 */
+  --surface-2: #f9fafb; /* 二级面 / 表头 / 轻输入底 */
+  --surface-3: #eef0f3; /* 三级面 / 分段槽 / 悬停底 */
+  --line: rgba(15, 23, 42, 0.08); /* 极细半透明分隔线 */
+  --line-strong: rgba(15, 23, 42, 0.14); /* 装饰性描边：卡片、弹层外框 */
+  --control-line: rgba(15, 23, 42, 0.15); /* 表单与次级控件柔描边（不再使用深灰蓝粗边） */
+  --text: #111827; /* 主文本 */
+  --text-2: #4b5563; /* 次级文本 */
+  --text-3: #6b7280; /* 辅助文本 */
+  --nav-icon: #6b7280; /* 导航图标 */
+  --nav-icon-hover: #1f2937; /* 导航图标悬停 */
+  --accent: #2563eb; /* 克制品牌蓝 */
+  --accent-strong: #1d4ed8; /* 品牌蓝-按压 */
+  --accent-soft: rgba(37, 99, 235, 0.09); /* 品牌蓝-极浅底 */
+  --accent-line: rgba(37, 99, 235, 0.25); /* 品牌蓝-柔描边 */
+  --navy: #111827; /* 标题与重点数字 */
+  --tint-win: #2563eb; /* Windows 语义色 */
+  --green: #15803d; /* 成功 / 在线 */
+  --green-soft: rgba(21, 128, 61, 0.09);
+  --amber: #b45309; /* 注意 / 休眠 */
+  --amber-soft: rgba(180, 83, 9, 0.09);
+  --red: #dc2626; /* 失败 / 离线 */
+  --red-strong: #b91c1c;
+  --red-soft: rgba(220, 38, 38, 0.08);
+  --red-line: rgba(220, 38, 38, 0.24); /* 错误提示描边 */
+  --shadow-1: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-brand: 0 1px 3px rgba(37, 99, 235, 0.2); /* 标题栏品牌徽标轻投影 */
+  --shadow-2: 0 8px 24px rgba(15, 23, 42, 0.08);
+  --shadow-pop: 0 14px 36px rgba(15, 23, 42, 0.14);
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 10px;
+  --titlebar-h: 40px;
+  --statusbar-h: 30px;
   /* 字号刻度：正文 12、辅助 11；禁止再出现 10px 以下的正文 */
   --fs-2xs: 11px;
   --fs-xs: 12px;
@@ -231,44 +231,44 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* 表面与描边 */
-  --canvas: #0b111c;
-  --app-bg: linear-gradient(180deg, #0f1726 0%, #0b111c 180px);
-  --surface: #111927;
-  --surface-2: #172233;
-  --surface-3: #1f2d43;
-  --line: #24324a;
-  --line-strong: #31435f;
-  --control-line: #6b82a3;
+  /* 表面与描边：现代炭黑石墨系，沉稳低疲劳 */
+  --canvas: #0d0f13;
+  --app-bg: #0d0f13;
+  --surface: #13161c;
+  --surface-2: #181c24;
+  --surface-3: #202530;
+  --line: rgba(255, 255, 255, 0.07);
+  --line-strong: rgba(255, 255, 255, 0.13);
+  --control-line: rgba(255, 255, 255, 0.14);
 
   /* 文本与导航图标 */
-  --text: #e6edf7;
-  --text-2: #b6c4d8;
-  --text-3: #90a1b9;
-  --text-4: #788aa3;
-  --nav-icon: #8b9db6;
-  --nav-icon-hover: #d5dfee;
-  --icon-quiet: #8b9db6;
-  --separator-weak: #3b4c66;
-  --table-th: #a7b7cd;
+  --text: #eceff4;
+  --text-2: #a3adb9;
+  --text-3: #6e7787;
+  --text-4: #565e6d;
+  --nav-icon: #7d8696;
+  --nav-icon-hover: #e5e9f0;
+  --icon-quiet: #8992a3;
+  --separator-weak: rgba(255, 255, 255, 0.1);
+  --table-th: #8c96a6;
 
   /* 品牌强调色 */
-  --accent: #4f9bf0;
-  --accent-strong: #7ab8ff;
-  --accent-soft: #15263f;
-  --accent-line: #2a4c7a;
-  --navy: #e6edf7;
-  --tint-win: #6ab0ff;
-  --primary-foreground: #06101f;
-  --blue-text: #8dc1ff;
-  --blue-soft: #15263f;
-  --blue-soft-2: #1b3254;
-  --blue-line: #2b4d7d;
-  --switch-on-soft: #14243c;
-  --pick-tint: #142740;
-  --pick-tint-2: #19304f;
-  --violet-soft: #251b3a;
-  --violet-line: #44326a;
+  --accent: #3b82f6;
+  --accent-strong: #60a5fa;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --accent-line: rgba(59, 130, 246, 0.34);
+  --navy: #eceff4;
+  --tint-win: #60a5fa;
+  --primary-foreground: #ffffff;
+  --blue-text: #93c5fd;
+  --blue-soft: rgba(59, 130, 246, 0.14);
+  --blue-soft-2: rgba(59, 130, 246, 0.22);
+  --blue-line: rgba(59, 130, 246, 0.34);
+  --switch-on-soft: rgba(59, 130, 246, 0.14);
+  --pick-tint: rgba(59, 130, 246, 0.11);
+  --pick-tint-2: rgba(59, 130, 246, 0.16);
+  --violet-soft: rgba(167, 139, 250, 0.12);
+  --violet-line: rgba(167, 139, 250, 0.28);
 
   /* 状态色：绿 / 琥珀 / 红 */
   --green: #4ecb9a;
@@ -546,7 +546,7 @@ svg {
   overflow: hidden;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: var(--r-lg);
+  border-radius: var(--r-md);
 }
 .panel-actions {
   display: flex;

@@ -74,15 +74,16 @@ export function PanelActions({ className, children, ...props }: PanelHeaderProps
   );
 }
 
-/** 面板内搜索框容器：统一 32px 高、放大镜与输入框样式。 */
+/** 面板内搜索框容器：统一 30px 高、与按钮/下拉框严格齐平。 */
 export function PanelSearch({ className, children, ...props }: PanelHeaderProps) {
   return (
     <div
       className={cn(
-        "flex items-center gap-[7px] w-[150px] h-8 px-[9px] bg-surface-2 border border-input rounded-sm transition-colors",
+        "flex items-center gap-1.5 w-[170px] h-[30px] px-2.5 bg-surface-2 border border-input rounded-sm transition-colors",
+        "focus-within:border-primary/60 focus-within:bg-surface focus-within:ring-2 focus-within:ring-primary/15",
         "[&_.od-icon]:text-text-3 [&_.od-icon]:transition-colors focus-within:[&_.od-icon]:text-text",
-        "[&_input]:flex-1 [&_input]:min-w-0 [&_input]:border-0 [&_input]:outline-0 [&_input]:bg-transparent [&_input]:text-xs [&_input]:text-text",
-        "[&_input:focus]:border-transparent [&_input:focus]:bg-transparent [&_input:focus]:shadow-none [&_input:focus]:outline-0",
+        "[&_input]:flex-1 [&_input]:min-w-0 [&_input]:h-full [&_input]:border-0 [&_input]:p-0 [&_input]:outline-0 [&_input]:bg-transparent [&_input]:text-xs [&_input]:text-text",
+        "[&_input:focus]:border-transparent [&_input:focus]:bg-transparent [&_input:focus]:shadow-none [&_input:focus]:ring-0 [&_input:focus]:outline-0",
         "[&_input::placeholder]:text-text-3",
         className,
       )}
