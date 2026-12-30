@@ -73,7 +73,7 @@ function StatusBar({
   const statusIcon = "text-text-3 flex-none group-hover:text-primary";
 
   return (
-    <footer className="z-20 flex-none h-[var(--statusbar-h)] flex items-center justify-between gap-3 px-3 bg-surface-2 border-t border-line text-xs text-text-2 tabular-nums max-[760px]:px-3">
+    <footer className="z-20 flex-none h-[var(--statusbar-h)] flex items-center justify-between gap-3 px-3 bg-surface-2 text-xs text-text-2 tabular-nums max-[760px]:px-3">
       <div className="flex items-center gap-1 min-w-0 overflow-hidden whitespace-nowrap">
         <span
           className={`inline-flex items-center gap-[5px] h-6 px-2 rounded-md flex-none ${connectionToneClass}`}

@@ -79,7 +79,7 @@ export function Titlebar({
 
   return (
     <header
-      className="relative z-50 flex-none flex items-center gap-3 h-[var(--titlebar-h)] pl-2.5 bg-surface border-b border-line"
+      className="relative z-50 flex-none flex items-center gap-3 h-[var(--titlebar-h)] pl-2.5 bg-surface"
       data-tauri-drag-region
     >
       {/* 品牌区：深蓝链环标记 + SmartLink 字标 */}
