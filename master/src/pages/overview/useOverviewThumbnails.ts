@@ -4,26 +4,20 @@
 // Linux/Phantom 没有图形截图，退化为最近 shell 输出预览；都没有时由卡片显示图标占位。
 // 自动更新：卡片视图每 300 秒刷新一次缩略图（在线 agent 重新请求 2510，远程目标重读上次连接保存的图）。
 import { useEffect, useRef, useState } from "react";
-import { fetchAgentOutput, taskAgent } from "../../lib/agentApi";
+import { fetchAgentOutput } from "../../lib/agentApi";
 import type { AgentOutputEntry } from "../../lib/agentTypes";
 import { lootGetBytes, lootList } from "../../lib/commands";
-import {
-  SNAPSHOT_POLL_INTERVAL_MS,
-  imageMimeFromBytes,
-  pickNewestNewLoot,
-  type LootListItem,
-} from "../../lib/screenSnapshot";
+import { imageMimeFromBytes, type LootListItem } from "../../lib/screenSnapshot";
 import type { SessionRecord } from "../../lib/sessionTypes";
 import type { RemoteTarget } from "../../lib/remoteApi";
 import { REMOTE_THUMB_REFRESH_MS, loadRemoteThumbnail, remoteThumbKey } from "../../lib/remoteThumbnails";
+import { captureAgentScreenshot } from "../../lib/agentScreenshots";
 
 /** shell 预览最多展示的行数与单行字符上限：卡片是 16:9 缩略图，不宜塞入长文本。 */
 const SHELL_PREVIEW_LINES = 4;
 const SHELL_PREVIEW_CHARS = 64;
 /** 取最近若干条终端记录生成预览，避免一次遍历整份历史输出。 */
 const SHELL_SOURCE_ENTRIES = 8;
-/** 卡片截图等待上限：比屏幕页的 60 秒短，超时后回退图标，不长期占住并发槽位。 */
-const CARD_CAPTURE_TIMEOUT_MS = 20_000;
 /** 同时进行的截图/媒体加载上限：避免进入卡片视图时瞬间向全部 agent 下 2510。 */
 const MAX_CONCURRENT_LOADS = 3;
 
@@ -60,11 +54,6 @@ function releaseLoadSlot(): void {
   activeLoads = Math.max(0, activeLoads - 1);
   const next = waitingLoads.shift();
   if (next) next();
-}
-
-/** 轮询间隔等待；可被取消检查打断的简单封装。 */
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** 判断会话是否属于无图形桌面截图的 Linux 目标。 */
@@ -113,47 +102,12 @@ async function loadLatestScreenshot(agentId: string): Promise<string | null> {
   }
 }
 
-/**
- * 主动请求一张新截图：先记下当前最新 loot id 作为基线，下发 2510 后轮询 loot，
- * 只能接受比基线更新的记录。成功后 loot 已持久化，下次卡片可直接读到。
- */
+/** 主动请求一张新截图并转成 blob 预览地址；超时/失败返回 null。 */
 async function requestFreshScreenshot(session: SessionRecord, isAlive: () => boolean): Promise<string | null> {
   if (session.status !== "active") return null;
-  let baselineId = 0;
-  try {
-    const page = await lootList<{ items?: LootListItem[] }>({
-      kind: "screenshot",
-      agentId: session.id,
-      limit: 1,
-    });
-    baselineId = page.items?.[0]?.id ?? 0;
-  } catch {
-    baselineId = 0;
-  }
-  try {
-    await taskAgent(session.id, "screenshot", "screenshot");
-  } catch {
-    return null;
-  }
-  const deadline = Date.now() + CARD_CAPTURE_TIMEOUT_MS;
-  while (Date.now() < deadline && isAlive()) {
-    await sleep(SNAPSHOT_POLL_INTERVAL_MS);
-    if (!isAlive()) return null;
-    try {
-      const page = await lootList<{ items?: LootListItem[] }>({
-        kind: "screenshot",
-        agentId: session.id,
-        limit: 1,
-      });
-      const fresh = pickNewestNewLoot(page.items ?? [], baselineId);
-      if (!fresh) continue;
-      const bytes = await lootGetBytes(fresh.id);
-      return URL.createObjectURL(new Blob([bytes], { type: imageMimeFromBytes(bytes) }));
-    } catch {
-      // 单次轮询失败继续等待下一次
-    }
-  }
-  return null;
+  const bytes = await captureAgentScreenshot(session.id);
+  if (!bytes || !isAlive()) return null;
+  return URL.createObjectURL(new Blob([bytes], { type: imageMimeFromBytes(bytes) }));
 }
 
 /** 拉取单个 agent 的媒体：优先最新截图，没有或强制刷新时请求新截图；Linux 回退 shell 输出。 */
