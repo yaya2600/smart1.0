@@ -37,6 +37,7 @@ import { Pager } from "../components/Pager";
 import { Table, TableHeader, TableBody, TableRow, TableHead } from "../components/ui/table";
 
 import { Alert } from "../components/ui/alert";
+import { EmptyState } from "../components/ui/empty-state";
 /** 格式筛选：all=全部，其余按产物格式过滤。 */
 type FormatFilter = "all" | PayloadFormat;
 
@@ -419,43 +420,44 @@ export function Payloads({ embedded = false }: { embedded?: boolean }) {
         </Table>
 
         {/* 空态：加载中 / 加载失败 / 无载荷 / 筛选无结果 */}
-        <div className="empty">
-          <div className="empty-icon">
-            {errorOnly ? (
+        <EmptyState
+          table
+          isError={errorOnly}
+          icon={
+            errorOnly ? (
               <IconWarning className="i-20" />
             ) : loading ? (
               <IconRadar className="i-20" />
             ) : (
               <IconInbox className="i-20" />
-            )}
-          </div>
-          <h3>
-            {errorOnly
+            )
+          }
+          title={
+            errorOnly
               ? "无法加载载荷"
               : loading
                 ? "正在加载载荷…"
                 : filter === "all"
                   ? "还没有载荷"
-                  : "没有匹配的载荷"}
-          </h3>
-          <p>
-            {errorOnly
+                  : "没有匹配的载荷"
+          }
+          description={
+            errorOnly
               ? error
               : loading
                 ? "正在从本机 Core 读取构建记录。"
                 : filter === "all"
                   ? "本机 Core 当前没有构建成功的载荷，点击「新建载荷」开始构建。"
-                  : "切换筛选条件查看其他格式的载荷。"}
-          </p>
-          {/* 首次失败给重试；真正空表给新建；筛选为空给一键回全部。 */}
-          {errorOnly ? (
-            <Button variant="soft" type="button" onClick={() => void refresh()} disabled={refreshing}>
-              重试
-            </Button>
-          ) : null}
-          {!errorOnly && !loading ? (
-            <div className="actions">
-              {filter === "all" ? (
+                  : "切换筛选条件查看其他格式的载荷。"
+          }
+          actions={
+            <>
+              {errorOnly ? (
+                <Button variant="soft" type="button" onClick={() => void refresh()} disabled={refreshing}>
+                  重试
+                </Button>
+              ) : null}
+              {!errorOnly && !loading && filter === "all" ? (
                 <Button
                   variant="primary"
                   type="button"
@@ -467,14 +469,15 @@ export function Payloads({ embedded = false }: { embedded?: boolean }) {
                 >
                   新建载荷
                 </Button>
-              ) : (
+              ) : null}
+              {!errorOnly && !loading && filter !== "all" ? (
                 <Button variant="soft" type="button" onClick={() => setFilter("all")}>
                   查看全部
                 </Button>
-              )}
-            </div>
-          ) : null}
-        </div>
+              ) : null}
+            </>
+          }
+        />
       </div>
 
       {/* 面板脚：汇总数 + 分页 */}

@@ -23,7 +23,6 @@ import {
   type McpTransport,
 } from "../../lib/mcpApi";
 
-import { Card } from "../../components/ui/card";
 import { Badge, type BadgeTone } from "../../components/ui/badge";
 /** 传输方式选项；顺序与常见程度一致。 */
 const TRANSPORT_OPTIONS: { value: McpTransport; label: string }[] = [
@@ -364,7 +363,7 @@ export function McpTab() {
           ) : null}
           <div className="mcp-list">
             {servers.map((server) => (
-              <Card key={server.name} as="article" className="mcp-row">
+              <article key={server.name} className="mcp-row">
                 <div className="mcp-row-main">
                   <div className="mcp-row-title">
                     <span className="mcp-name mono">{server.name}</span>
@@ -403,7 +402,7 @@ export function McpTab() {
                     {busyName === server.name ? "处理中…" : "删除"}
                   </Button>
                 </div>
-              </Card>
+              </article>
             ))}
           </div>
         </section>

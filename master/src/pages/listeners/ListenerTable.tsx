@@ -3,6 +3,7 @@
 // 空态与表格互斥显示，复用首页 .table-wrap.is-empty 的卡片样式。
 import { IconInbox, IconRadar, IconWarning } from "../../components/icons";
 import { Button } from "../../components/ui/button";
+import { EmptyState } from "../../components/ui/empty-state";
 import { ListenerRow } from "../../components/ListenerRow";
 import type { ListenerActionKind } from "../../lib/listenerActions";
 import type { ApiListenerSummary } from "../../lib/listenerTypes";
@@ -125,43 +126,48 @@ export function ListenerTable({
       </Table>
 
       {/* 空态：加载中 / 加载失败 / 无监听器 / 筛选无结果 */}
-      <div className="empty">
-        <div className="empty-icon">
-          {errorOnly ? (
+      <EmptyState
+        table
+        isError={errorOnly}
+        icon={
+          errorOnly ? (
             <IconWarning className="i-20" />
           ) : loading ? (
             <IconRadar className="i-20" />
           ) : (
             <IconInbox className="i-20" />
-          )}
-        </div>
-        <h3>
-          {errorOnly
+          )
+        }
+        title={
+          errorOnly
             ? "无法加载监听器"
             : loading
               ? "正在加载监听器…"
               : filter === "all"
                 ? "还没有监听器"
-                : "没有匹配的监听器"}
-        </h3>
-        <p>{emptyText}</p>
-        {/* 首次失败给重试；真正空表给新建；筛选为空给一键回全部。 */}
-        {errorOnly ? (
-          <Button variant="soft" type="button" onClick={onRetry} disabled={refreshing}>
-            重试
-          </Button>
-        ) : null}
-        {!errorOnly && !loading && filter === "all" ? (
-          <Button variant="primary" type="button" onClick={onCreate}>
-            新建监听器
-          </Button>
-        ) : null}
-        {!errorOnly && !loading && filter !== "all" ? (
-          <Button variant="soft" type="button" onClick={onClearFilter}>
-            查看全部
-          </Button>
-        ) : null}
-      </div>
+                : "没有匹配的监听器"
+        }
+        description={emptyText}
+        actions={
+          <>
+            {errorOnly ? (
+              <Button variant="soft" type="button" onClick={onRetry} disabled={refreshing}>
+                重试
+              </Button>
+            ) : null}
+            {!errorOnly && !loading && filter === "all" ? (
+              <Button variant="primary" type="button" onClick={onCreate}>
+                新建监听器
+              </Button>
+            ) : null}
+            {!errorOnly && !loading && filter !== "all" ? (
+              <Button variant="soft" type="button" onClick={onClearFilter}>
+                查看全部
+              </Button>
+            ) : null}
+          </>
+        }
+      />
     </div>
   );
 }

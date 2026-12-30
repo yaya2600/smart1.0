@@ -245,7 +245,7 @@ function AppShell() {
   const activeKey = KEY_BY_ROUTE[location.pathname] ?? "";
 
   return (
-    <div className="h-screen min-w-[320px] flex flex-col bg-background" id="app">
+    <div className="h-screen min-w-[320px] flex flex-col bg-background [background:var(--app-bg)]" id="app">
       {/* 内联 SVG 素材定义：品牌标记 symbol 必须挂载后才能被 <use> 引用 */}
       <SvgBrandDefs />
       <Titlebar activeKey={activeKey} onNavigate={handleNavigate} aiOpen={aiOpen} onToggleAi={toggleAi} />

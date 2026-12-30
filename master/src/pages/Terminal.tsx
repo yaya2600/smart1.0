@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Copy, Sparkles } from "lucide-react";
 import { Button } from "../components/ui/button";
+import { EmptyState } from "../components/ui/empty-state";
 import { useSessions } from "../lib/useSessions";
 import { useTerminal } from "../lib/useTerminal";
 import { useToast } from "../components/ui/toast";
@@ -315,10 +316,10 @@ export function Terminal({ agentId, active = true }: TerminalProps) {
       <div className="term-stage">
         <div className="term-body" ref={scrollRef}>
           {entries.length === 0 ? (
-            <div className="empty">
-              <h3>暂无输出</h3>
-              <p>在下方输入命令（支持 Tab 补全与 Ctrl+R 搜索历史），或点击上方快捷按钮</p>
-            </div>
+            <EmptyState
+              title="暂无输出"
+              description="在下方输入命令（支持 Tab 补全与 Ctrl+R 搜索历史），或点击上方快捷按钮"
+            />
           ) : (
             entries.map((entry) => {
               const text = renderEntry(entry);

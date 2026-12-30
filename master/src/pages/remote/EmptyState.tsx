@@ -23,13 +23,11 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <EmptyStateShell className="remote-empty">
-      <span className="remote-empty-icon" aria-hidden="true">
-        {icon ?? <IconMonitor className="i-20" />}
-      </span>
-      <p className="remote-empty-title">{title}</p>
-      {description ? <p className="remote-empty-desc">{description}</p> : null}
-      {action ? <div className="remote-empty-action">{action}</div> : null}
-    </EmptyStateShell>
+    <EmptyStateShell
+      icon={icon ?? <IconMonitor className="i-20" />}
+      title={title}
+      description={description}
+      actions={action}
+    />
   );
 }

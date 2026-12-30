@@ -8,6 +8,7 @@ import { formatClock } from "../../lib/listenerFormat";
 import type { EventRow } from "../../lib/eventFeed";
 import { FAMILY_LABELS } from "./eventView";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "../../components/ui/table";
+import { EmptyState } from "../../components/ui/empty-state";
 
 import { Badge } from "../../components/ui/badge";
 /** 表头列定义：顺序必须与行内 <td> 顺序一致。 */
@@ -106,17 +107,16 @@ export function EventTable({
       </Table>
 
       {/* 空态：暂停时提示缓冲仍在继续，否则提示等待新事件 */}
-      <div className="empty">
-        <div className="empty-icon">
-          <IconInbox className="i-20" />
-        </div>
-        <h3>{paused ? "已暂停显示，事件仍在后台缓冲" : "暂无事件"}</h3>
-        <p>
-          {paused
+      <EmptyState
+        table
+        icon={<IconInbox className="i-20" />}
+        title={paused ? "已暂停显示，事件仍在后台缓冲" : "暂无事件"}
+        description={
+          paused
             ? "点「继续刷新」把缓冲的事件一次性补进表格。"
-            : "监听器增删、会话上下线与任务回执会实时出现在这里。"}
-        </p>
-      </div>
+            : "监听器增删、会话上下线与任务回执会实时出现在这里。"
+        }
+      />
 
       {!autoFollow ? (
         <button type="button" className="events-jump" onClick={onJumpLatest}>

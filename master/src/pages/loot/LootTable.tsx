@@ -7,6 +7,7 @@
 // Ctrl / Shift 多选规则由 useBatchSelection 提供，这里只把事件原样上交。
 import { IconDownload, IconInbox, IconTrash } from "../../components/icons";
 import { Button } from "../../components/ui/button";
+import { EmptyState } from "../../components/ui/empty-state";
 import { formatBytes } from "../../lib/payloadFormat";
 import { formatDateTime } from "../../lib/timeFormat";
 import { kindLabel, type LootItem } from "../../lib/lootApi";
@@ -180,24 +181,23 @@ export function LootTable({
       </Table>
 
       {/* 空态：加载中与请求完成后的文案分开，避免首屏误报「暂无」 */}
-      <div className="empty">
-        <div className="empty-icon">
-          <IconInbox className="i-20" />
-        </div>
-        <h3>{loading ? "正在加载抓取结果" : "暂无抓取结果"}</h3>
-        <p>
-          {loading
+      <EmptyState
+        table
+        icon={<IconInbox className="i-20" />}
+        title={loading ? "正在加载抓取结果" : "暂无抓取结果"}
+        description={
+          loading
             ? "正在向 core 读取 loot 索引，稍候即可浏览。"
-            : "Agent 回传的下载文件与凭据会按抓取时间列在这里。"}
-        </p>
-        {loading ? null : (
-          <div className="actions">
+            : "Agent 回传的下载文件与凭据会按抓取时间列在这里。"
+        }
+        actions={
+          loading ? undefined : (
             <Button variant="soft" type="button" onClick={onRefresh}>
               刷新列表
             </Button>
-          </div>
-        )}
-      </div>
+          )
+        }
+      />
     </div>
   );
 }

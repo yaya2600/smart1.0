@@ -43,18 +43,17 @@ export function LogStream({
   return (
     <div className="logs-body">
       {rows.length === 0 ? (
-        <EmptyState className="logs-empty">
-          <span className="empty-icon">
-            <IconInbox className="i-20" />
-          </span>
-          <h3>{fileCount === 0 ? "暂无日志文件" : "当前筛选没有可显示的行"}</h3>
-          <p>
-            {fileCount === 0
+        <EmptyState
+          className="logs-empty"
+          icon={<IconInbox className="i-20" />}
+          title={fileCount === 0 ? "暂无日志文件" : "当前筛选没有可显示的行"}
+          description={
+            fileCount === 0
               ? "首次运行后日志会写到 exe 同级 logs/ 目录，落盘后自动出现在这里。"
-              : "试试切换级别页签、清空搜索词，或等待新的日志输出。"}
-          </p>
-          <div className="actions">
-            {fileCount === 0 ? (
+              : "试试切换级别页签、清空搜索词，或等待新的日志输出。"
+          }
+          actions={
+            fileCount === 0 ? (
               <Button variant="soft" onClick={onReloadFiles}>
                 重新扫描
               </Button>
@@ -62,9 +61,9 @@ export function LogStream({
               <Button variant="soft" onClick={onClearFilter}>
                 清除筛选
               </Button>
-            )}
-          </div>
-        </EmptyState>
+            )
+          }
+        />
       ) : (
         <pre ref={streamRef} className="mono logs-stream" aria-label="日志内容" onScroll={onScroll}>
           {rows.map((row, index) => {

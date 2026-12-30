@@ -7,7 +7,6 @@ import { IconTrash } from "../../../components/icons";
 import type { MemoryEntry } from "../../../lib/memoryApi";
 import { FIXED_SCOPE_KEY, SOURCE_LABELS, formatTime, kindLabel, scopeLabel } from "./memoryData";
 
-import { Card } from "../../../components/ui/card";
 import { Badge, type BadgeTone } from "../../../components/ui/badge";
 /** 单条卡片的入参。 */
 export interface MemoryCardProps {
@@ -53,7 +52,7 @@ export function MemoryCard(props: MemoryCardProps) {
   const archived = entry.archived_at > 0;
 
   return (
-    <Card as="article" className="knowledge-card">
+    <article className="knowledge-card">
       <div className="knowledge-card-head">
         <Badge tone={kindTone(entry.kind)} data-kind={entry.kind.trim().toLowerCase()}>
           {kindLabel(entry.kind)}
@@ -91,6 +90,6 @@ export function MemoryCard(props: MemoryCardProps) {
         {entry.provenance !== "" ? <span>证据 {entry.provenance}</span> : null}
         {entry.agent_id !== "" ? <span>主机 {entry.agent_id}</span> : null}
       </div>
-    </Card>
+    </article>
   );
 }

@@ -206,44 +206,39 @@ export default function MemoryPage() {
 
       <div className="knowledge-scroll">
         {loading && entries.length === 0 ? (
-          <EmptyState className="knowledge-empty">
-            <p>正在读取长期记忆…</p>
-          </EmptyState>
+          <EmptyState description="正在读取长期记忆…" />
         ) : error !== null && entries.length === 0 ? (
-          <EmptyState className="knowledge-empty is-error">
-            <span className="empty-icon">
-              <IconWarning className="i-22" />
-            </span>
-            <h3>长期记忆读取失败</h3>
-            <p>{error}</p>
-            <Button variant="soft" type="button" onClick={() => void reload(scope, scopeKey, includeDeleted)}>
-              重试
-            </Button>
-          </EmptyState>
+          <EmptyState
+            isError
+            icon={<IconWarning className="i-20" />}
+            title="长期记忆读取失败"
+            description={error}
+            actions={
+              <Button variant="soft" type="button" onClick={() => void reload(scope, scopeKey, includeDeleted)}>
+                重试
+              </Button>
+            }
+          />
         ) : missingTarget ? (
-          <EmptyState className="knowledge-empty">
-            <span className="empty-icon">
-              <IconInbox className="i-22" />
-            </span>
-            <h3>先填写目标 ID</h3>
-            <p>
-              {scope === "agent"
+          <EmptyState
+            icon={<IconInbox className="i-20" />}
+            title="先填写目标 ID"
+            description={
+              scope === "agent"
                 ? "主机作用域按 agent_id 隔离，填写后才会读取该主机的记忆。"
-                : "本次会话作用域按 run_id 隔离，填写后才会读取该会话的记忆。"}
-            </p>
-          </EmptyState>
+                : "本次会话作用域按 run_id 隔离，填写后才会读取该会话的记忆。"
+            }
+          />
         ) : visible.length === 0 ? (
-          <EmptyState className="knowledge-empty">
-            <span className="empty-icon">
-              <IconInbox className="i-22" />
-            </span>
-            <h3>{entries.length === 0 ? "这个作用域还没有记忆" : "没有匹配的记忆"}</h3>
-            <p>
-              {entries.length === 0
+          <EmptyState
+            icon={<IconInbox className="i-20" />}
+            title={entries.length === 0 ? "这个作用域还没有记忆" : "没有匹配的记忆"}
+            description={
+              entries.length === 0
                 ? "AI 在工具调用与回合结束时会沉淀记忆；也可以点「手工补录」自己写入事实。"
-                : "换个关键词，或切换上方的作用域筛选。"}
-            </p>
-          </EmptyState>
+                : "换个关键词，或切换上方的作用域筛选。"
+            }
+          />
         ) : (
           visible.map((entry) => (
             <MemoryCard

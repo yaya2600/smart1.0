@@ -1,5 +1,6 @@
 // 首页空态：加载中 / 连接失败 / 无会话 / 筛选无结果四种情况共用一套排版。
 import type { ReactElement } from "react";
+import { EmptyState } from "../../components/ui/empty-state";
 
 /** 空态内容：图标、标题、说明、可选操作、面板脚摘要与错误配色。 */
 export interface EmptyStateView {
@@ -28,12 +29,14 @@ export interface EmptyStateBlockProps {
 /** 渲染空态；与表格互斥显示，父组件用 is-empty 类切换。 */
 export function EmptyStateBlock({ state, error }: EmptyStateBlockProps) {
   return (
-    <div className={state.isError ? "empty is-error" : "empty"} role="status">
-      <div className="empty-icon">{state.icon}</div>
-      <h3>{state.title}</h3>
-      <p title={error ?? undefined}>{state.detail}</p>
-      {state.actions.length > 0 ? <div className="actions">{state.actions}</div> : null}
-    </div>
+    <EmptyState
+      table
+      isError={state.isError}
+      icon={state.icon}
+      title={state.title}
+      description={<span title={error ?? undefined}>{state.detail}</span>}
+      actions={state.actions.length > 0 ? <>{state.actions}</> : undefined}
+    />
   );
 }
 

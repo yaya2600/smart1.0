@@ -103,27 +103,30 @@ export function Titlebar({
       <div className="ml-auto flex items-center h-full">
         {/* 应用级功能键：主导航 + 静音 + AI 面板，与系统窗口三键以细竖线分区 */}
         <div className="flex items-center gap-1.5 pr-2.5">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = item.key === activeKey;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                className={cn(
-                  TOOL_BTN,
-                  active &&
-                    "bg-accent-soft border-accent-line text-accent-strong hover:bg-accent-soft hover:border-accent-line hover:text-accent-strong",
-                )}
-                aria-label={item.label}
-                aria-current={active ? "page" : undefined}
-                title={item.label}
-                onClick={() => onNavigate(item.key)}
-              >
-                <Icon className="size-4" />
-              </button>
-            );
-          })}
+          {/* 主导航胶囊：极淡分组底把页面切换与右侧工具 / 窗口控制分出层级 */}
+          <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-surface-2 border border-line">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = item.key === activeKey;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={cn(
+                    "w-7 h-[22px] inline-flex items-center justify-center rounded-full border border-transparent bg-transparent text-[var(--icon-quiet)] transition-colors hover:bg-surface hover:text-text",
+                    active &&
+                      "bg-surface border-line text-primary shadow-[var(--shadow-1)] hover:bg-surface hover:text-primary",
+                  )}
+                  aria-label={item.label}
+                  aria-current={active ? "page" : undefined}
+                  title={item.label}
+                  onClick={() => onNavigate(item.key)}
+                >
+                  <Icon className="size-4" />
+                </button>
+              );
+            })}
+          </div>
           <span className="w-px h-4 flex-none mx-0.5 bg-line-strong" aria-hidden="true" />
           <button
             type="button"
