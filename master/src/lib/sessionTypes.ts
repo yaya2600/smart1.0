@@ -57,4 +57,10 @@ export interface SessionRecord {
   listener: string;
   /** 首次接入时间（本机 Core 原始 RFC3339 字符串） */
   firstSeen: string;
+  /** 已确认安装生效的持久化方式列表（由后端 3000/3010 回调同步维护） */
+  persistence?: string[];
+  /** 最近观测到的往返延迟（毫秒）；无数据时为 null */
+  rttMs?: number | null;
+  /** 延迟来源：kcp（桌面流实时通道）/ tcp（链路采样） */
+  rttSource?: "kcp" | "tcp" | null;
 }

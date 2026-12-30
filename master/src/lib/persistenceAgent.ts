@@ -116,3 +116,64 @@ export function setBootPersistence(
 ): Promise<AgentTaskQueued> {
   return setBootPersistenceWith(defaultAgentGateway, agentId, install, command);
 }
+
+/** 单个持久化方式选项（Specter Windows 7 种 / Phantom Linux 3 种）。 */
+export interface AgentPersistenceOption {
+  /** 3000 协议里的数字 method 码。 */
+  methodId: number;
+  /** 与后端 `ts_agents.persistence` 对齐的标准化 slug。 */
+  slug: string;
+  /** 界面展示名。 */
+  label: string;
+  /** 一句话说明与权限要求。 */
+  description: string;
+  /** 是否需要管理员/SYSTEM 令牌。 */
+  requiresAdmin?: boolean;
+}
+
+/** Specter（Windows）支持的 7 种持久化方式。 */
+export const SPECTER_PERSIST_OPTIONS: readonly AgentPersistenceOption[] = [
+  { methodId: 1, slug: "run_key", label: "注册表 Run 键", description: "HKCU\\...\\Run，当前用户登录自动拉起" },
+  { methodId: 2, slug: "startup", label: "启动文件夹", description: "写入 Startup 目录 SmartLink.cmd 脚本" },
+  { methodId: 3, slug: "ps_profile", label: "PowerShell 配置", description: "写入当前用户 PowerShell Profile 标记块" },
+  { methodId: 4, slug: "schtask_user", label: "计划任务（用户）", description: "用户登录触发（/sc onlogon），无需管理员" },
+  { methodId: 5, slug: "schtask_system", label: "计划任务（SYSTEM）", description: "开机 SYSTEM 触发（/sc onstart），需管理员", requiresAdmin: true },
+  { methodId: 6, slug: "service", label: "Windows 服务", description: "注册自启服务（SERVICE_AUTO_START），需管理员", requiresAdmin: true },
+  { methodId: 7, slug: "com_hijack", label: "COM 劫持", description: "覆盖当前用户 CLSID，Explorer 登录后触发" },
+];
+
+/** Phantom（Linux）支持的 3 种持久化方式。 */
+export const PHANTOM_PERSIST_OPTIONS: readonly AgentPersistenceOption[] = [
+  { methodId: 1, slug: "cron", label: "Crontab (@reboot)", description: "写入当前用户 crontab 开机自启项" },
+  { methodId: 2, slug: "systemd_user", label: "Systemd 用户服务", description: "写入 ~/.config/systemd/user 单元" },
+  { methodId: 3, slug: "shell_rc", label: "Shell RC 钩子", description: "写入 ~/.bashrc / ~/.profile 启动块" },
+];
+
+/** 返回该 Agent 家族支持的全部持久化方式；Archon 无内置持久化返回空数组。 */
+export function persistenceOptionsFor(agent: SessionRecord["agent"]): readonly AgentPersistenceOption[] {
+  if (agent === "Specter") return SPECTER_PERSIST_OPTIONS;
+  if (agent === "Phantom") return PHANTOM_PERSIST_OPTIONS;
+  return [];
+}
+
+/** 该会话当前是否允许打开持久化管理（在线且家族支持 3000 命令）。 */
+export function canManageAgentPersistence(row: Pick<SessionRecord, "agent" | "status">): boolean {
+  return row.status === "active" && persistenceOptionsFor(row.agent).length > 0;
+}
+
+/** 向任意支持 3000 命令的 Agent 安装或移除指定持久化方式。 */
+export function manageAgentPersistence(
+  agentId: string,
+  methodId: number,
+  install: boolean,
+  command: string,
+): Promise<AgentTaskQueued> {
+  const op = install ? PHANTOM_PERSIST_OP_INSTALL : PHANTOM_PERSIST_OP_REMOVE;
+  const label = install ? `install persistence (method=${methodId})` : `remove persistence (method=${methodId})`;
+  return defaultAgentGateway.sendRaw(
+    agentId,
+    Number(PERSIST_COMMAND_ID),
+    buildPersistPayload(methodId, op, command),
+    label,
+  );
+}

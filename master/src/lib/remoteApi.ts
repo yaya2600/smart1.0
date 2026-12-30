@@ -49,10 +49,22 @@ export interface RemoteTargetDraft {
   title: string;
 }
 
+/** 单条远程目标的 TCP 端口延迟探测结果。 */
+export interface TargetPingResult {
+  /** 远程目标主键。 */
+  targetId: number;
+  /** TCP 握手耗时（毫秒）；超时或不可达为 null。 */
+  rttMs: number | null;
+  /** 端口是否可达。 */
+  reachable: boolean;
+}
+
 /** 远程目标与凭据的全部入口。 */
 export const remoteApi = {
   /** 列出全部目标（最近使用优先，从未用过的沉底）。 */
   list: (): Promise<RemoteTarget[]> => call<RemoteTarget[]>(CMD.remoteListTargets),
+  /** 并发探测所有已保存目标的 TCP 延迟。 */
+  pingTargets: (): Promise<TargetPingResult[]> => call<TargetPingResult[]>(CMD.remotePingTargets),
   /** 新建目标；传了 secret 就同时写入保险箱。返回新 id。 */
   create: (draft: RemoteTargetDraft, secret?: string): Promise<number> =>
     call<number>(CMD.remoteCreateTarget, { draft, secret }),

@@ -610,29 +610,25 @@ svg {
   white-space: nowrap;
 }
 .session-table th.col-id {
-  width: 12.5%;
-}
-.session-table th.col-host {
-  width: 14%;
-}
-.session-table th.col-user {
-  /* 12%：11% 时 Administrator 被截成 Administra…（P15 截图），补 1% 后完整 */
-  width: 12%;
-}
-.session-table th.col-ip {
-  /* 13% 才放得下 11 字符的点分 IP（10.10.10.63）与 4 位端口，
-     11.5% 时被 ellipsis 截成 10.10.10.…（P14 截图） */
   width: 13%;
 }
+.session-table th.col-host {
+  width: 15%;
+}
+.session-table th.col-user {
+  width: 14%;
+}
+.session-table th.col-ip {
+  width: 14%;
+}
 .session-table th.col-procperm {
-  width: 18%;
+  width: 17%;
 }
 .session-table th.col-os {
-  /* 12%：远程行的操作系统格改显示「—/未探测」，不再需要 13% 容纳协议徽章 */
-  width: 12%;
+  width: 11%;
 }
-.session-table th.col-sleep {
-  width: 9.5%;
+.session-table th.col-latency {
+  width: 7%;
 }
 .session-table th.col-heartbeat {
   width: 9%;
@@ -707,8 +703,8 @@ svg {
   display: none !important;
 }
 .session-row td {
-  height: 36px;
-  padding: 1px 12px;
+  height: 38px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--line);
   vertical-align: middle;
 }
@@ -716,9 +712,9 @@ svg {
   border-bottom: 0;
 }
 .cell-primary {
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 1.25;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -726,8 +722,8 @@ svg {
 }
 .cell-secondary {
   margin-top: 1px;
-  font-size: 12px;
-  line-height: 1.2;
+  font-size: 11.5px;
+  line-height: 1.25;
   color: var(--text-3);
   white-space: nowrap;
   overflow: hidden;
@@ -741,74 +737,15 @@ svg {
 .session-id .mono {
   letter-spacing: 0.01em;
 }
-.session-row[data-agent="Archon"] .col-id .cell-secondary {
-  color: var(--agent-archon);
-}
-.session-row[data-agent="Phantom"] .col-id .cell-secondary {
-  color: var(--green);
-}
-.session-row[data-agent="Specter"] .col-id .cell-secondary {
-  color: var(--agent-specter);
-}
-.session-row[data-os^="Windows"] .col-os .cell-primary {
-  color: var(--blue-text);
-}
-.session-row[data-os^="Ubuntu"] .col-os .cell-primary,
-.session-row[data-os^="Linux"] .col-os .cell-primary {
-  color: var(--amber-text-4);
-}
-.session-row[data-os^="macOS"] .col-os .cell-primary {
-  color: var(--green);
-}
-.col-heartbeat .heartbeat-ago {
-  font-variant-numeric: tabular-nums;
-}
-.heartbeat-ago.is-fresh {
-  color: var(--green);
-}
-.heartbeat-ago.is-warm {
-  color: var(--amber-text-4);
-}
-.heartbeat-ago.is-stale {
-  color: var(--amber-text-5);
-}
 .status-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   flex: none;
   background: var(--green);
-  box-shadow: 0 0 0 3px var(--heartbeat-ring);
 }
 .status-dot.is-sleep {
   background: var(--amber);
-  box-shadow: 0 0 0 3px var(--amber-ring);
-}
-.perm-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 21px;
-  padding: 0 8px;
-  border-radius: 5px;
-  font-size: var(--fs-2xs);
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-.perm-pill.is-system {
-  background: var(--red-soft-3);
-  color: var(--red-ink);
-  border: 1px solid var(--red-line-2);
-}
-.perm-pill.is-admin {
-  background: var(--amber-soft-2);
-  color: var(--amber-text-2);
-  border: 1px solid var(--amber-line-2);
-}
-.perm-pill.is-user {
-  background: var(--slate-bg);
-  color: var(--slate-text);
-  border: 1px solid var(--slate-line);
 }
 
 /* ── 空态 / 面板脚 ──────────────────────────────────────────── */
@@ -1255,29 +1192,29 @@ svg {
  * ============================================================ */
 /* ── responsive ────────────────────────────────────────────────── */
 @media (max-width: 1280px) {
-  .session-table .col-sleep {
+  .session-table .col-latency {
     display: none;
   }
   .session-table th.col-id {
-    width: 11.5%;
+    width: 13%;
   }
   .session-table th.col-host {
     width: 16%;
   }
   .session-table th.col-user {
-    width: 12%;
-  }
-  .session-table th.col-ip {
-    width: 12.5%;
-  }
-  .session-table th.col-procperm {
-    width: 24.5%;
-  }
-  .session-table th.col-os {
     width: 14%;
   }
+  .session-table th.col-ip {
+    width: 14%;
+  }
+  .session-table th.col-procperm {
+    width: 21%;
+  }
+  .session-table th.col-os {
+    width: 12%;
+  }
   .session-table th.col-heartbeat {
-    width: 9.5%;
+    width: 10%;
   }
 }
 @media (max-width: 1120px) {

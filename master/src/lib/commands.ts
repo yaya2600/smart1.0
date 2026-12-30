@@ -153,6 +153,8 @@ export const CMD = {
   remoteThumbSave: "remote_thumb_save",
   /** 读取某远程目标上次保存的连接缩略图。 */
   remoteThumbGet: "remote_thumb_get",
+  /** 并发探测所有远程目标（SSH/RDP）的 TCP 端口延迟。 */
+  remotePingTargets: "remote_ping_targets",
   /** 按已存目标建一条会话（SSH / RDP），返回 sessionId。 */
   remoteOpen: "remote_open",
   /** 主动断开一条会话，幂等。 */

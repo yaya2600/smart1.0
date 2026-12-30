@@ -1,24 +1,23 @@
-// 首页统一列表头：五个页签 + 仅在线开关 + 搜索框 + 新建会话。
-// 页签只切换筛选口径，工具区固定三件，不随页签换布局。
-// 只引类型：本组件不持有 state，setFilter 的写入函数由页面传入。
-// Dispatch<SetStateAction<T>> 与 useState 的 setter 完全同签名，页面可直接透传。
-import type { Dispatch, SetStateAction } from "react";
-import { ArrowRight, Plus } from "lucide-react";
+// 首页统一列表头：五个中性分段页签 + shadcn Switch 仅在线 + Ctrl+K 搜索框 + 新建会话。
+// 整行控件严格统一 30px 高、6px 圆角，消除同一行高高低低的拼凑感。
+import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import { ArrowRight, Plus, X } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
-import type { FilterState, OverviewTab } from "../../lib/sessionFilter";
-import { IconSearch } from "../../components/icons";
-
+import { Switch } from "../../components/ui/switch";
 import { TabButton } from "../../components/ui/tab";
 import { PanelHeader, PanelSearch, PanelTitleGroup } from "../../components/ui/panel-header";
+import type { FilterState, OverviewTab } from "../../lib/sessionFilter";
+import { IconSearch } from "../../components/icons";
 import { cn } from "../../lib/utils";
+
 /** 面板头入参。 */
 export interface OverviewHeaderProps {
   /** 当前筛选与排序状态 */
   filter: FilterState;
   /** 筛选状态写入通道 */
   setFilter: Dispatch<SetStateAction<FilterState>>;
-  /** 五个页签的键、文案与计数（会话计数 + 远程目标计数由页面拼好） */
+  /** 五个页签的键、文案与计数 */
   tabs: { key: OverviewTab; label: string; count: number }[];
   /** 当前在线会话数 */
   onlineCount: number;
@@ -30,18 +29,7 @@ export interface OverviewHeaderProps {
   onResumeDock?: () => void;
 }
 
-/** 页签选中态语义色：Windows 蓝、Linux 琥珀、SSH / RDP 协议色、全部默认品牌蓝。 */
-const TAB_TONE: Record<OverviewTab, { text: string; count: string }> = {
-  all: { text: "", count: "text-primary" },
-  windows: { text: "text-[var(--tint-win)]", count: "text-[var(--tint-win)]" },
-  linux: { text: "text-warning", count: "text-warning" },
-  ssh: { text: "text-[var(--proto-ssh)]", count: "text-[var(--proto-ssh)]" },
-  rdp: { text: "text-[var(--proto-rdp)]", count: "text-[var(--proto-rdp)]" },
-};
-
 /** 渲染面板头。 */
-// 入参全部来自页面：筛选值、写入通道、页签数据与新建动作，
-// 组件内部零状态，任何交互都立刻回写到页面持有的 filter。
 export function OverviewHeader({
   filter,
   setFilter,
@@ -51,45 +39,49 @@ export function OverviewHeader({
   onCreateRemote,
   onResumeDock,
 }: OverviewHeaderProps) {
-  // 根节点是单个 div，避免出现 Fragment 让上层布局伪类失效。
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  // 全局 Ctrl+K 快捷聚焦搜索框（专业桌面端标配）；弹窗/菜单打开时不抢焦点。
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k") return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+      event.preventDefault();
+      searchRef.current?.focus();
+      searchRef.current?.select();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   return (
-    // 根节点分左右两栏：左侧页签组，右侧工具区，窄屏由 CSS 折行。
     <PanelHeader className="gap-3">
-      {/* 页签组包一层容器，便于后续加前置按钮；
-          语义上用 tablist / tab 组合，键盘左右键由浏览器按角色处理。 */}
+      {/* 左侧分段页签：统一中性灰白，告别四色彩虹字 */}
       <PanelTitleGroup className="gap-2.5">
-        <div className="inline-flex items-center gap-px p-0.5 rounded-[9px] bg-surface-3" role="tablist" aria-label="会话与远程目标">
-          {/* 按钮的 tabIndex 与 aria-selected 保持同步，
-              未选中的页签不参与 Tab 键循环，符合单选页签惯例。 */}
-          {tabs.map((tab, index) => {
+        <div
+          className="inline-flex items-center gap-0.5 p-0.5 h-[30px] rounded-[7px] bg-surface-3/85 border border-line"
+          role="tablist"
+          aria-label="会话与远程目标"
+        >
+          {tabs.map((tab) => {
             const active = filter.tab === tab.key;
-            const prevActive = index > 0 && filter.tab === tabs[index - 1]?.key;
-            const tone = TAB_TONE[tab.key];
             return (
               <TabButton
                 key={tab.key}
-                // data-tab 保留给样式与测试定位
                 data-tab={tab.key}
                 active={active}
-                className={cn(
-                  "relative gap-1 px-[7px] font-medium",
-                  active && tone.text,
-                  index > 0 &&
-                    !active &&
-                    !prevActive &&
-                    "before:content-[''] before:absolute before:-left-px before:top-1/2 before:w-px before:h-3 before:-translate-y-1/2 before:bg-line",
-                )}
+                className="gap-1.5 px-2.5"
                 role="tab"
                 aria-selected={active}
                 tabIndex={active ? 0 : -1}
                 onClick={() => switchTab(tab.key)}
               >
-                {/* 文案与计数之间不留空格，计数由布局控制间距 */}
-                {tab.label}
+                <span>{tab.label}</span>
                 <span
                   className={cn(
-                    "inline-flex items-center justify-center font-mono text-[length:var(--fs-2xs)] leading-none tabular-nums",
-                    active ? tone.count : "text-text-3",
+                    "font-mono text-[11px] leading-none tabular-nums",
+                    active ? "text-primary" : "text-text-3",
                   )}
                 >
                   {tab.count}
@@ -100,65 +92,74 @@ export function OverviewHeader({
         </div>
       </PanelTitleGroup>
 
-      {/* 工具区固定三件：仅在线 → 搜索 → 新建会话；页签切换不改结构，避免工具栏跳动 */}
+      {/* 右侧工具区：仅在线 → 搜索（Ctrl+K）→ 工作台 → + 会话，全部 30px 齐平 */}
       <div className="flex items-center gap-2 flex-1 min-w-0 ml-auto justify-end flex-nowrap">
-        {/* role=switch + aria-checked 让它对读屏器表现为开关而非按钮；
-            点击只翻转一个布尔字段，其余筛选条件保持不变。 */}
-        <button
-          type="button"
-          role="switch"
-          aria-checked={filter.onlineOnly}
+        <label
           className={cn(
-            "inline-flex items-center gap-1.5 h-8 px-2 bg-surface border border-input rounded-sm text-xs text-text-2 cursor-pointer transition-colors",
+            "inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-sm border text-xs cursor-pointer select-none transition-colors",
             filter.onlineOnly
-              ? "border-accent-line bg-[var(--switch-on-soft)] text-accent-strong"
-              : "hover:border-[var(--line-hover-strong)] hover:bg-surface-2",
+              ? "border-accent-line bg-accent-soft text-text"
+              : "border-input bg-surface text-text-2 hover:bg-surface-2",
           )}
-          onClick={() => setFilter((prev) => ({ ...prev, onlineOnly: !prev.onlineOnly }))}
           title="默认只显示在线会话；关闭后显示历史记录"
         >
-          {/* 轨道与滑块纯装饰，对辅助技术隐藏，状态由外层 aria-checked 表达 */}
-          <span
-            className={cn(
-              "relative flex-none w-[26px] h-[15px] rounded-full transition-colors duration-[160ms]",
-              filter.onlineOnly ? "bg-primary" : "bg-[var(--track-off)]",
-            )}
-            aria-hidden="true"
-          >
-            <span
-              className={cn(
-                "absolute top-0.5 left-0.5 w-[11px] h-[11px] rounded-full bg-surface shadow-[0_1px_2px_var(--knob-shadow)] transition-transform duration-[160ms]",
-                filter.onlineOnly && "translate-x-[11px]",
-              )}
-            />
-          </span>
+          <Switch
+            size="sm"
+            checked={filter.onlineOnly}
+            aria-label="仅显示在线会话"
+            onCheckedChange={(checked) => setFilter((prev) => ({ ...prev, onlineOnly: checked }))}
+          />
           <span>仅在线</span>
-          {/* 数字与页签计数口径不同：这里始终是在线总数，不随页签裁剪 */}
           <span
             className={cn(
-              "inline-flex items-center leading-none font-mono text-xs tabular-nums",
-              filter.onlineOnly ? "text-primary" : "text-text-3",
+              "font-mono text-[11px] tabular-nums",
+              filter.onlineOnly ? "text-primary font-medium" : "text-text-3",
             )}
           >
             {onlineCount}
           </span>
-        </button>
-        {/* 搜索是受控输入：每次按键都写回页面 filter，
-            过滤在 useMemo 里完成，不在输入框上做防抖。 */}
-        <PanelSearch className="flex-none w-[150px] min-w-[150px]">
-          <IconSearch className="i-14" />
+        </label>
+
+        <PanelSearch className="flex-none w-[196px] min-w-[150px]">
+          <IconSearch className="i-14 shrink-0" />
           <Input
-            type="search"
-            // 占位文案说明可搜索的维度，与 sessionFilter / overviewRows 的匹配字段一致
-            placeholder="搜索"
-            title="搜索主机、用户或 IP"
+            ref={searchRef}
+            type="text"
+            placeholder="搜索主机、IP、用户…"
+            title="搜索主机、用户或 IP（Ctrl+K）"
             aria-label="搜索会话或远程目标"
             autoComplete="off"
             value={filter.q}
             onChange={(event) => setFilter((prev) => ({ ...prev, q: event.target.value }))}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                if (filter.q) {
+                  setFilter((prev) => ({ ...prev, q: "" }));
+                } else {
+                  searchRef.current?.blur();
+                }
+              }
+            }}
           />
+          {filter.q ? (
+            <button
+              type="button"
+              className="inline-flex size-4 items-center justify-center rounded text-text-3 hover:bg-surface-3 hover:text-text"
+              aria-label="清空搜索"
+              onClick={() => {
+                setFilter((prev) => ({ ...prev, q: "" }));
+                searchRef.current?.focus();
+              }}
+            >
+              <X className="size-3" />
+            </button>
+          ) : (
+            <kbd className="pointer-events-none hidden sm:inline-flex items-center rounded border border-line bg-surface px-1 py-px font-mono text-[10px] leading-tight text-text-3">
+              ^K
+            </kbd>
+          )}
         </PanelSearch>
-        {/* SSH / RDP / Agent 会话共用列表，新建统一走一个入口，协议在弹窗里选 */}
+
         {onResumeDock ? (
           <Button
             type="button"
@@ -171,9 +172,10 @@ export function OverviewHeader({
             <ArrowRight className="size-3.5" />
           </Button>
         ) : null}
+
         <Button type="button" size="sm" variant="primary" aria-label="新建会话" onClick={onCreateRemote}>
-          <Plus className="size-4" />
-          会话
+          <Plus className="size-3.5" />
+          新建会话
         </Button>
       </div>
     </PanelHeader>

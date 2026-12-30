@@ -10,6 +10,7 @@ import {
   uninstallUnavailableReason,
   type UninstallMode,
 } from "../../lib/uninstallAgent";
+import { canManageAgentPersistence } from "../../lib/persistenceAgent";
 import { rowMenuItems, type RowMenuActionId, type RowMenuItem } from "../../lib/rowMenuItems";
 import type { BatchSelection } from "../../lib/useBatchSelection";
 import type { ShowToast } from "./useRemoteTargetActions";
@@ -73,6 +74,9 @@ export interface RowActions {
   /** 卸载确认弹窗 */
   uninstallTarget: SessionRecord | null;
   setUninstallTarget: (row: SessionRecord | null) => void;
+  /** 持久化管理弹窗 */
+  persistTarget: SessionRecord | null;
+  setPersistTarget: (row: SessionRecord | null) => void;
   /** 两个弹窗的请求中标志（防连点） */
   killing: boolean;
   uninstalling: boolean;
@@ -86,6 +90,7 @@ export function useRowActions({ selection, showToast, refresh, handlers }: UseRo
   const [menu, setMenu] = useState<RowMenuState | null>(null);
   const [killTarget, setKillTarget] = useState<SessionRecord | null>(null);
   const [uninstallTarget, setUninstallTarget] = useState<SessionRecord | null>(null);
+  const [persistTarget, setPersistTarget] = useState<SessionRecord | null>(null);
   const [killing, setKilling] = useState(false);
   const [uninstalling, setUninstalling] = useState(false);
 
@@ -116,6 +121,13 @@ export function useRowActions({ selection, showToast, refresh, handlers }: UseRo
                 active: menu.row.status === "active",
                 canUninstall: canUninstallSession(menu.row),
                 uninstallReason: uninstallUnavailableReason(menu.row),
+                canPersist: canManageAgentPersistence(menu.row),
+                persistReason:
+                  menu.row.agent === "Archon"
+                    ? "Archon 无内置自启持久化"
+                    : menu.row.status !== "active"
+                      ? "会话休眠中，等待下次回连后再操作"
+                      : null,
               }
             : { active: true, canUninstall: false },
         );
@@ -141,6 +153,9 @@ export function useRowActions({ selection, showToast, refresh, handlers }: UseRo
           return;
         case "process":
           handlers.onOpenAgent(row, "process");
+          return;
+        case "persist":
+          setPersistTarget(row);
           return;
         case "kill":
           setKillTarget(row);
@@ -236,6 +251,8 @@ export function useRowActions({ selection, showToast, refresh, handlers }: UseRo
     setKillTarget,
     uninstallTarget,
     setUninstallTarget,
+    persistTarget,
+    setPersistTarget,
     killing,
     uninstalling,
     confirmKill,

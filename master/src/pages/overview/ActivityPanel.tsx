@@ -2,10 +2,12 @@
 // 只渲染父级指定的一行（Agent 会话或远程目标），不读全局状态、不发请求；
 // 字段全部取自 sessionTypes.ts 与 remoteApi.ts 的既有契约，不新增也不臆造字段。
 import { useRef, type PointerEvent as ReactPointerEvent } from "react";
+import { Copy } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { IconClose } from "../../components/icons";
 import type { SessionRecord } from "../../lib/sessionTypes";
 import type { RemoteTarget } from "../../lib/remoteApi";
+import { formatLatency, formatPersistenceList } from "../../lib/sessionInstallFormat";
 
 /** 活动窗口最小高度（像素）：再矮就放不下一行字段，拖到此处即停。 */
 const MIN_HEIGHT = 160;
@@ -49,6 +51,8 @@ interface ActivityField {
   label: string;
   /** 已格式化好的展示值，长路径交给 CSS 省略，不在组件里截断。 */
   value: string;
+  /** 可选的一键复制原文（如安装路径） */
+  copyText?: string;
 }
 
 /** 把拖拽算出的高度限制在允许区间内。 */
@@ -60,12 +64,27 @@ function clampHeight(height: number): number {
 function agentFields(row: SessionRecord): ActivityField[] {
   // 域存在时才拼 domain\user，避免空域出现前导反斜杠。
   const loginName = row.domain ? `${row.domain}\\${row.user}` : row.user;
+  const installPath = row.processPath?.trim() || "";
+  const latency = formatLatency(row.rttMs, {
+    source: row.rttSource ?? undefined,
+    offline: row.status !== "active",
+  });
   return [
     { label: "IP 地址", value: row.ip },
     { label: "登录用户", value: loginName },
     { label: "操作系统", value: `${row.os} · ${row.arch}` },
     { label: "权限", value: row.perm },
     { label: "进程", value: `${row.process} (${row.pid})` },
+    {
+      label: "安装路径",
+      value: installPath || "内存运行（无磁盘路径）",
+      ...(installPath ? { copyText: installPath } : {}),
+    },
+    { label: "持久化", value: formatPersistenceList(row.persistence) },
+    {
+      label: "网络延迟",
+      value: latency.text === "—" ? "未测量" : `${latency.text}${row.rttSource ? ` (${row.rttSource.toUpperCase()})` : ""}`,
+    },
     { label: "心跳", value: `${row.heartbeatLabel} · ${row.exact}` },
     { label: "首次上线", value: row.firstSeen },
     { label: "监听器", value: row.listener },
@@ -207,8 +226,21 @@ export function ActivityPanel({
               key={field.label}
             >
               <dt>{field.label}</dt>
-              {/* 值不截断：长路径由 dd 的省略样式处理。 */}
-              <dd>{field.value}</dd>
+              {/* 值不截断：长路径由 dd 的省略样式处理；可复制字段附带微按钮。 */}
+              <dd className="flex items-center gap-1" title={field.value}>
+                <span className="min-w-0 truncate">{field.value}</span>
+                {field.copyText ? (
+                  <button
+                    type="button"
+                    className="inline-flex size-5 shrink-0 items-center justify-center rounded text-text-3 hover:bg-surface-2 hover:text-text"
+                    title="复制安装路径"
+                    aria-label="复制安装路径"
+                    onClick={() => void navigator.clipboard?.writeText(field.copyText!)}
+                  >
+                    <Copy className="size-3" />
+                  </button>
+                ) : null}
+              </dd>
             </div>
           ))}
         </dl>

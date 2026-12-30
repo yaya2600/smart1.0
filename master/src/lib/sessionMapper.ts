@@ -46,6 +46,12 @@ export interface ApiAgentInfo {
    * 缺失时回退到按进程名推断。
    */
   AgentType?: string;
+  /** 扩展运行态持久化列表（来自 agent_list 第 4 项）。 */
+  Persistence?: string[];
+  /** 扩展运行态往返延迟（毫秒，来自 agent_list 第 4 项）。 */
+  RttMs?: number | null;
+  /** 扩展运行态延迟来源（kcp / tcp）。 */
+  RttSource?: "kcp" | "tcp" | null;
 }
 
 /** 健康检查里收集失败的子系统；空数组时服务端不下发该字段。 */
@@ -190,6 +196,9 @@ export function toSessionRecord(agent: ApiAgentInfo, now: number = Date.now()): 
     agent: agentKind,
     listener: agent.Listener || "--",
     firstSeen: agent.FirstCallIn,
+    ...(agent.Persistence ? { persistence: agent.Persistence } : {}),
+    ...(agent.RttMs !== undefined ? { rttMs: agent.RttMs } : {}),
+    ...(agent.RttSource !== undefined ? { rttSource: agent.RttSource } : {}),
   };
 }
 
@@ -199,16 +208,10 @@ export function toSessionRecords(agents: ApiAgentInfo[], now: number = Date.now(
 }
 
 /**
- * 把 `agent_list` 的三元组数组转成会话记录。
+ * 把 `agent_list` 的元组数组转成会话记录。
  *
- * `agent_list` 返回裸数组，元素形如 `[AgentRecord, listener, kind]`。
- * 这里先做形状校验，再把 listener / agent kind 合进记录的临时副本，
- * 复用 `toSessionRecord` 的全部展示逻辑；形状不符的坏项直接丢弃，
- * 避免一条脏数据让整个列表渲染失败。
- *
- * @param items `agent_list` 的原始返回值（未知形状，逐项校验）
- * @param now 统一的心跳基准时刻，默认 `Date.now`
- * @returns 按原顺序排列的会话记录
+ * `agent_list` 返回裸数组，元素形如 `[AgentRecord, listener, kind, runtimeMeta?]`。
+ * 兼容旧三元组与新四元组：第 4 项可选携带持久化列表与延迟。
  */
 export function toSessionRecordsFromTriples(items: unknown[], now: number = Date.now()): SessionRecord[] {
   const records: ApiAgentInfo[] = [];
@@ -218,10 +221,32 @@ export function toSessionRecordsFromTriples(items: unknown[], now: number = Date
     if (typeof record !== "object" || record === null) continue;
     const listener = typeof item[1] === "string" ? item[1] : "";
     const agentType = typeof item[2] === "string" ? item[2] : undefined;
+    const meta =
+      item.length >= 4 && typeof item[3] === "object" && item[3] !== null
+        ? (item[3] as { persistence?: unknown; rttMs?: unknown; rttSource?: unknown })
+        : null;
+    const persistence = Array.isArray(meta?.persistence)
+      ? meta.persistence.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+      : undefined;
+    const rttMs =
+      typeof meta?.rttMs === "number" && Number.isFinite(meta.rttMs)
+        ? Math.max(0, Math.round(meta.rttMs))
+        : meta?.rttMs === null
+          ? null
+          : undefined;
+    const rttSource =
+      meta?.rttSource === "kcp" || meta?.rttSource === "tcp"
+        ? meta.rttSource
+        : meta?.rttSource === null
+          ? null
+          : undefined;
     records.push({
       ...(record as ApiAgentInfo),
       Listener: listener,
       AgentType: agentType,
+      ...(persistence ? { Persistence: persistence } : {}),
+      ...(rttMs !== undefined ? { RttMs: rttMs } : {}),
+      ...(rttSource !== undefined ? { RttSource: rttSource } : {}),
     });
   }
   return toSessionRecords(records, now);

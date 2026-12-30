@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { SessionRecord } from "../../lib/sessionTypes";
 import type { RemoteTarget } from "../../lib/remoteApi";
 import { canUninstallSession } from "../../lib/uninstallAgent";
+import { canManageAgentPersistence } from "../../lib/persistenceAgent";
 import { ActivityPanel, type ActivityAction, type ActivityView } from "./ActivityPanel";
 
 /** localStorage 键：只持久化高度。 */
@@ -61,6 +62,8 @@ export interface OverviewActivityProps {
   onEditRemote: (target: RemoteTarget) => void;
   /** 远程目标「删除」 */
   onDeleteRemote: (target: RemoteTarget) => void;
+  /** Agent 会话「自启 / 持久化管理」 */
+  onPersist?: (row: SessionRecord) => void;
   /** Agent 会话「结束会话」 */
   onKill: (row: SessionRecord) => void;
   /** Agent 会话「卸载」 */
@@ -83,6 +86,7 @@ export function OverviewActivity({
   connectedTargetId,
   onEditRemote,
   onDeleteRemote,
+  onPersist,
   onKill,
   onUninstall,
 }: OverviewActivityProps) {
@@ -115,12 +119,15 @@ export function OverviewActivity({
           ? { kind: "remote", target, connected: target.id === connectedTargetId }
           : null;
 
-  // Agent 动作：休眠会话仍可结束；卸载只对能力表允许的家族出现。
+  // Agent 动作：休眠会话仍可结束；持久化与卸载只对能力表允许的家族出现。
   const actions: ActivityAction[] =
     view === null
       ? []
       : view.kind === "agent"
         ? [
+            ...(onPersist && canManageAgentPersistence(view.row)
+              ? [{ id: "persist", label: "自启管理" }]
+              : []),
             { id: "kill", label: "结束会话", tone: "danger" },
             ...(canUninstallSession(view.row)
               ? [{ id: "uninstall", label: "卸载 Agent", tone: "danger" as const }]
@@ -135,6 +142,7 @@ export function OverviewActivity({
     (id: string) => {
       if (view === null) return;
       if (view.kind === "agent") {
+        if (id === "persist" && onPersist) onPersist(view.row);
         if (id === "kill") onKill(view.row);
         if (id === "uninstall") onUninstall(view.row);
         return;
@@ -142,7 +150,7 @@ export function OverviewActivity({
       if (id === "edit") onEditRemote(view.target);
       if (id === "delete") onDeleteRemote(view.target);
     },
-    [onDeleteRemote, onEditRemote, onKill, onUninstall, view],
+    [onDeleteRemote, onEditRemote, onKill, onPersist, onUninstall, view],
   );
 
   // 所有 hook 都已经执行完，才可以按可见性直接卸载 DOM；关闭即彻底消失。

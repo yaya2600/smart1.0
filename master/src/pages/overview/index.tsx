@@ -38,6 +38,7 @@ import { RowContextMenu } from "./RowContextMenu";
 import { useRemoteTargetActions } from "./useRemoteTargetActions";
 import { useRowActions } from "./useRowActions";
 import { useBatchRuns } from "./useBatchRuns";
+import { useRemotePings } from "./useRemotePings";
 
 import { Alert } from "../../components/ui/alert";
 
@@ -50,6 +51,9 @@ const KillSessionDialog = lazy(() =>
 );
 const UninstallSessionDialog = lazy(() =>
   import("../../components/UninstallSessionDialog").then((m) => ({ default: m.UninstallSessionDialog })),
+);
+const PersistAgentDialog = lazy(() =>
+  import("../../components/PersistAgentDialog").then((m) => ({ default: m.PersistAgentDialog })),
 );
 const OverviewDialogs = lazy(() =>
   import("./OverviewDialogs").then((m) => ({ default: m.OverviewDialogs })),
@@ -245,6 +249,12 @@ export function Overview({ screenUdpEndpoint, view = "list" }: OverviewProps) {
   };
 
   const canResumeDock = !dock.open && (dock.agentTabs.length > 0 || dock.connectedTargetId !== null);
+  // 远程目标 TCP 延迟：仅在列表可见且存在远程目标时后台定时探测
+  const pings = useRemotePings(!dock.open && view === "list", rowSet.targets.length);
+  const openAgentTerminal = useCallback(
+    (row: (typeof sessions)[number]) => dock.openAgent(row.id, row.host, "terminal"),
+    [dock],
+  );
 
   return (
     <section className="panel sessions" id="sessionsPanel" aria-label="会话与远程目标">
@@ -293,6 +303,7 @@ export function Overview({ screenUdpEndpoint, view = "list" }: OverviewProps) {
               targets={rowSet.targets}
               selection={selection}
               selectedId={selectedId}
+              onOpenAgent={openAgentTerminal}
               onConnectRemote={dock.connectTerminal}
               connectingId={remoteActions.connectingId}
               error={error}
@@ -310,7 +321,9 @@ export function Overview({ screenUdpEndpoint, view = "list" }: OverviewProps) {
               selection={selection}
               paged={paged}
               targets={rowSet.targets}
+              pings={pings}
               selectedId={selectedId}
+              onOpenAgent={openAgentTerminal}
               onConnectRemote={dock.connectTerminal}
               connectingId={remoteActions.connectingId}
               error={error}
@@ -344,6 +357,7 @@ export function Overview({ screenUdpEndpoint, view = "list" }: OverviewProps) {
             connectedTargetId={dock.connectedTargetId}
             onEditRemote={(target) => remoteActions.setForm({ mode: "edit", target })}
             onDeleteRemote={remoteActions.setDeleteTarget}
+            onPersist={rowActions.setPersistTarget}
             onKill={rowActions.setKillTarget}
             onUninstall={rowActions.setUninstallTarget}
           />
@@ -406,6 +420,18 @@ export function Overview({ screenUdpEndpoint, view = "list" }: OverviewProps) {
             uninstalling={rowActions.uninstalling}
             onClose={() => rowActions.setUninstallTarget(null)}
             onConfirm={(mode) => void rowActions.confirmUninstall(mode)}
+          />
+        ) : null}
+
+        {/* 自启 / 持久化管理弹窗：Specter 7 种 / Phantom 3 种 */}
+        {rowActions.persistTarget ? (
+          <PersistAgentDialog
+            row={rowActions.persistTarget}
+            onClose={() => rowActions.setPersistTarget(null)}
+            onResult={(message, tone) => {
+              showToast(message, tone);
+              if (tone === "success") refresh();
+            }}
           />
         ) : null}
 

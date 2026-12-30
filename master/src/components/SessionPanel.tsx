@@ -1,58 +1,74 @@
-// 会话总览页的通用子组件：单行会话（SessionRow）。
-// 会话筛选已收敛为「页签 + 搜索 + 仅在线」，监听器 / 权限两个下拉（FilterMenu）连同样式一并下线。
-// 命名对应原型 pic/index.html：SessionRow ↔ tbody 里的 .session-row 行（原型 body 168-300 行）。
+// 会话总览页的单行会话组件（SessionRow）：真单行 38px 排版，全部使用 Tailwind v4 + shadcn 原语。
+// 单击改选区（Ctrl 切换 / Shift 连选），双击或回车直接打开工作台，右键弹出完整菜单。
 import type { MouseEvent as ReactMouseEvent } from "react";
+import { Monitor, Terminal } from "lucide-react";
 import type { SessionRecord } from "../lib/sessionTypes";
-import { heartbeatGrade, permPillClass } from "../lib/sessionFilter";
+import {
+  describeInstallBadge,
+  formatChineseRelativeSeconds,
+  formatCompactHost,
+  formatCompactOs,
+  formatLatency,
+} from "../lib/sessionInstallFormat";
+import { cn } from "../lib/utils";
+import { Badge } from "./ui/badge";
 import { TableRow, TableCell } from "./ui/table";
 
-/** Windows 未加域机器的默认工作组名：全大写但不是域名，不能判成域账户。 */
-const WORKGROUP_NAME = "WORKGROUP";
+/** 延迟语义色调 → 柔和文字色类。 */
+const LATENCY_TONE_CLASS = {
+  success: "text-success",
+  warning: "text-warning",
+  danger: "text-danger",
+  muted: "text-text-3/60",
+} as const;
 
-/**
- * 账户类型文案。
- * 判定顺序：
- * 1. 空值 / 占位 "--" → 本地账户；
- * 2. 等于 WORKGROUP（大小写不敏感）→ 本地账户（工作组不是域）；
- * 3. 含点号（形如 corp.lab）或全大写 NetBIOS 域名（形如 CORP）→ 域账户；
- * 4. 其余（大小写混合的机器名/工作组名）→ 本地账户。
- */
-function accountKind(domain: string): string {
-  const trimmed = domain?.trim() ?? "";
-  if (trimmed === "" || trimmed === "--") return "本地账户";
-  if (trimmed.toUpperCase() === WORKGROUP_NAME) return "本地账户";
-  if (trimmed.includes(".")) return "域账户";
-  return trimmed === trimmed.toUpperCase() ? "域账户" : "本地账户";
+/** 判断是否管理员/SYSTEM 提权身份；普通用户不额外挂灰胶囊。 */
+function elevatedBadge(perm: string): { label: string; tone: "danger" | "warning" } | null {
+  const upper = perm.trim().toUpperCase();
+  if (upper.includes("SYSTEM") || upper === "ROOT") {
+    return { label: upper === "ROOT" ? "ROOT" : "SYSTEM", tone: "danger" };
+  }
+  if (upper.includes("ADMIN") || upper.includes("高") || upper.includes("管理")) {
+    return { label: "ADMIN", tone: "warning" };
+  }
+  return null;
 }
 
 /**
- * 单条会话行：8 列单元格 + data-* 属性（供 CSS 按 agent/os/status 着色）。
- * 选择规则与 Windows 资源管理器一致：普通单击只改变选区与高亮，Ctrl 切换，Shift 连选；
- * 主机详情统一由右键菜单打开，左键不再弹面板，避免多选时每次点击都触发额外动作。
+ * 单条 Agent 会话行（8 列真单行）。
  * @param row 会话记录
- * @param selected 是否当前高亮的会话（行高亮）
+ * @param selected 是否当前高亮会话
  * @param picked 是否被批量选中
- * @param onPick 单击回调，改变批量选区
- * @param onContextMenu 右键回调：把「行 + 原始事件」交给父级，由父级负责 preventDefault 与弹菜单
+ * @param onPick 单击变更选区
+ * @param onOpen 双击/回车快速打开工作台
+ * @param onContextMenu 右键菜单
  */
 export function SessionRow({
   row,
   selected,
   picked,
   onPick,
+  onOpen,
   onContextMenu,
 }: {
   row: SessionRecord;
-  /** 是否为当前高亮的会话（行高亮） */
   selected: boolean;
-  /** 是否被批量选中（浅蓝底 + 左侧细条） */
   picked: boolean;
-  /** 单击：改变批量选区（ctrl / shift 由调用方从原始事件读出） */
   onPick: (key: string, ctrl: boolean, shift: boolean) => void;
-  /** 右键：把行与事件交给父级；不传则不接管浏览器默认菜单 */
+  onOpen?: (row: SessionRecord) => void;
   onContextMenu?: (row: SessionRecord, event: ReactMouseEvent) => void;
 }) {
-  // selected=抽屉当前行，picked=批量选中行；两种高亮可以叠加
+  const active = row.status === "active";
+  const isLinux = row.agent === "Phantom" || /linux|ubuntu/i.test(row.os);
+  const hostText = formatCompactHost(row.host, row.domain);
+  const osText = formatCompactOs(row.os, row.arch);
+  const permBadge = elevatedBadge(row.perm);
+  const install = describeInstallBadge(row);
+  const latency = formatLatency(row.rttMs, {
+    offline: !active,
+    source: row.rttSource === "kcp" ? "KCP 实时延迟" : row.rttSource === "tcp" ? "TCP 链路延迟" : undefined,
+  });
+
   const classes = ["session-row"];
   if (selected) classes.push("is-selected");
   if (picked) classes.push("is-picked");
@@ -61,66 +77,106 @@ export function SessionRow({
     <TableRow
       className={classes.join(" ")}
       tabIndex={0}
-      aria-label={`会话 ${row.id}，主机 ${row.host}，${row.status === "active" ? "活跃" : "休眠"}`}
+      aria-label={`会话 ${row.id}，主机 ${row.host}，${active ? "活跃" : "休眠"}`}
       aria-selected={picked}
       data-agent={row.agent}
       data-os={row.os}
       data-status={row.status}
-      onClick={(event) => {
-        // 左键只改选区与高亮；主机详情统一走右键菜单，避免多选时反复弹面板。
-        // Ctrl / Shift 仍走原多选语义，批量区间不受影响。
-        onPick(row.id, event.ctrlKey || event.metaKey, event.shiftKey);
+      onClick={(event) => onPick(row.id, event.ctrlKey || event.metaKey, event.shiftKey)}
+      onDoubleClick={onOpen ? () => onOpen(row) : undefined}
+      onKeyDown={(event) => {
+        if (onOpen && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          onOpen(row);
+        }
       }}
-      // 右键只上抛事件：preventDefault 与菜单定位归父级，行组件保持无状态
       onContextMenu={onContextMenu ? (event) => onContextMenu(row, event) : undefined}
     >
-      <TableCell className="col-id" data-label="会话">
-        <div className="col-id-body">
-          <div className="cell-primary session-id">
-            <span
-              className={row.status === "active" ? "status-dot" : "status-dot is-sleep"}
-              aria-hidden="true"
-            />
-            <span className="mono">{row.id}</span>
-          </div>
-          <div className="cell-secondary">{row.agent} agent</div>
-        </div>
-      </TableCell>
-      <TableCell className="col-host" data-label="主机">
-        <div className="cell-primary">{row.host}</div>
-        <div className="cell-secondary mono">{row.domain}</div>
-      </TableCell>
-      <TableCell className="col-user" data-label="用户">
-        <div className="cell-primary">{row.user}</div>
-        <div className="cell-secondary">{accountKind(row.domain)}</div>
-      </TableCell>
-      <TableCell className="col-ip" data-label="IP 地址">
-        <div className="cell-primary mono">{row.ip}</div>
-        <div className="cell-secondary mono">{row.listener}</div>
-      </TableCell>
-      <TableCell className="col-procperm" data-label="进程 · 权限">
-        <div className="cell-primary">{row.process}</div>
-        <div className="cell-secondary procperm-line">
-          <span className="mono">PID {row.pid}</span>
-          <span className="procperm-sep" aria-hidden="true">
-            ·
+      {/* 1. 会话 / 目标 */}
+      <TableCell className="col-id" data-label="会话 / 目标">
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className={cn(
+              "size-1.5 flex-none rounded-full",
+              active ? "bg-success" : "bg-warning",
+            )}
+            aria-hidden="true"
+          />
+          <span className="font-mono text-xs font-medium text-text truncate" title={row.id}>
+            {row.id}
           </span>
-          <span className={permPillClass(row.perm)}>{row.perm}</span>
+          <span className="flex-none text-[11px] text-text-3">{row.agent}</span>
         </div>
       </TableCell>
-      <TableCell className="col-os" data-label="操作系统">
-        <div className="cell-primary">{row.os}</div>
-        <div className="cell-secondary">{row.arch}</div>
+
+      {/* 2. 主机 */}
+      <TableCell className="col-host" data-label="主机">
+        <span
+          className="block truncate text-[13px] font-medium text-text"
+          title={row.domain && row.domain !== "--" ? `${row.domain}\\${row.host}` : row.host}
+        >
+          {hostText}
+        </span>
       </TableCell>
-      <TableCell className="col-sleep" data-label="睡眠 / 抖动">
-        <div className="cell-primary mono">{row.sleep}s</div>
-        <div className="cell-secondary">抖动 {row.jitter}%</div>
-      </TableCell>
-      <TableCell className="col-heartbeat" data-label="最后心跳">
-        <div className={`cell-primary heartbeat-ago is-${heartbeatGrade(row.heartbeat)}`}>
-          {row.heartbeatLabel}
+
+      {/* 3. 身份 / 权限 */}
+      <TableCell className="col-user" data-label="身份 / 权限">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="truncate text-xs text-text-2" title={`${row.user} (${row.perm})`}>
+            {row.user}
+          </span>
+          {permBadge ? <Badge tone={permBadge.tone}>{permBadge.label}</Badge> : null}
         </div>
-        <div className="cell-secondary mono">{row.exact}</div>
+      </TableCell>
+
+      {/* 4. 地址 */}
+      <TableCell className="col-ip" data-label="地址">
+        <span
+          className="block truncate font-mono text-xs text-text-2 tabular-nums"
+          title={`IP：${row.ip} · 监听器：${row.listener}`}
+        >
+          {row.ip}
+        </span>
+      </TableCell>
+
+      {/* 5. 进程 / 安装 */}
+      <TableCell className="col-procperm" data-label="进程 / 安装">
+        <div className="flex items-center gap-1.5 min-w-0" title={install.detail}>
+          <span className="truncate font-mono text-xs text-text-2">{row.process}</span>
+          <Badge tone={install.tone}>{install.label}</Badge>
+        </div>
+      </TableCell>
+
+      {/* 6. 系统 */}
+      <TableCell className="col-os" data-label="系统">
+        <div className="flex items-center gap-1.5 min-w-0 text-text-2" title={`${row.os} · ${row.arch}`}>
+          {isLinux ? (
+            <Terminal className="size-3.5 flex-none text-text-3" aria-hidden="true" />
+          ) : (
+            <Monitor className="size-3.5 flex-none text-text-3" aria-hidden="true" />
+          )}
+          <span className="truncate text-xs">{osText}</span>
+        </div>
+      </TableCell>
+
+      {/* 7. 延迟（右对齐等宽） */}
+      <TableCell className="col-latency text-right" data-label="延迟">
+        <span
+          className={cn("font-mono text-xs tabular-nums", LATENCY_TONE_CLASS[latency.tone])}
+          title={latency.title}
+        >
+          {latency.text}
+        </span>
+      </TableCell>
+
+      {/* 8. 活跃（右对齐等宽中文时间） */}
+      <TableCell className="col-heartbeat text-right" data-label="活跃">
+        <span
+          className="font-mono text-xs text-text-2 tabular-nums"
+          title={`心跳时刻 ${row.exact} · 策略 ${row.sleep}s ±${row.jitter}%`}
+        >
+          {formatChineseRelativeSeconds(row.heartbeat)}
+        </span>
       </TableCell>
     </TableRow>
   );

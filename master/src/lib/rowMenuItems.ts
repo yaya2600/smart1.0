@@ -10,6 +10,10 @@ export interface RowMenuAbility {
   canUninstall: boolean;
   /** 不可卸载原因，禁用项的 title 文案 */
   uninstallReason?: string | null;
+  /** 是否支持自启 / 持久化管理（Specter / Phantom 在线时可用） */
+  canPersist?: boolean;
+  /** 不可配置持久化时的禁用原因 */
+  persistReason?: string | null;
 }
 
 export type RowMenuActionId =
@@ -18,6 +22,7 @@ export type RowMenuActionId =
   | "screen"
   | "files"
   | "process"
+  | "persist"
   | "connect"
   | "edit"
   | "delete"
@@ -55,9 +60,11 @@ const RDP_NO_FILE_REASON = "RDP 未接驱动器重定向";
 /** RDP 行没有进程列表时的禁用文案。 */
 const RDP_NO_PROCESS_REASON = "RDP 无进程列表";
 
-/** Agent 行菜单：会话在线才放开文件 / 进程，卸载单独由能力位决定。 */
+/** Agent 行菜单：会话在线才放开文件 / 进程，持久化与卸载单独由能力位决定。 */
 function agentMenu(ability: RowMenuAbility): RowMenuItem[] {
   const sleeping = !ability.active;
+  const canPersist = ability.canPersist ?? ability.active;
+  const persistReason = ability.persistReason ?? (sleeping ? SLEEPING_REASON : "当前会话不支持自启持久化");
   return [
     // 详情置顶：左键只做选中，主机信息统一从右键菜单打开浮动面板。
     { id: "detail", label: "主机详情", enabled: true },
@@ -74,6 +81,12 @@ function agentMenu(ability: RowMenuAbility): RowMenuItem[] {
       label: "进程管理",
       enabled: ability.active,
       ...(sleeping ? { reason: SLEEPING_REASON } : {}),
+    },
+    {
+      id: "persist",
+      label: "自启 / 持久化",
+      enabled: canPersist,
+      ...(canPersist ? {} : { reason: persistReason }),
     },
     { id: "kill", label: "结束会话", enabled: true, separator: true },
     {

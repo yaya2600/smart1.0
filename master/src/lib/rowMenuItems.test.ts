@@ -26,30 +26,33 @@ function assertSeparators(items: RowMenuItem[], expected: RowMenuActionId[]): vo
   assert.deepEqual(marked, expected);
 }
 
-test("agent 在线：7 项，含主机详情，文件 / 进程 / 卸载可用", () => {
+test("agent 在线：8 项，含主机详情与自启持久化，文件 / 进程 / 持久化 / 卸载可用", () => {
   const items = rowMenuItems("agent", ONLINE);
   assert.deepEqual(
     items.map((item) => item.id),
-    ["detail", "terminal", "screen", "files", "process", "kill", "uninstall"],
+    ["detail", "terminal", "screen", "files", "process", "persist", "kill", "uninstall"],
   );
-  assert.equal(items.length, 7);
+  assert.equal(items.length, 8);
 
   assert.equal(pick(items, "files").enabled, true);
   assert.equal(pick(items, "process").enabled, true);
+  assert.equal(pick(items, "persist").enabled, true);
   assert.equal(pick(items, "uninstall").enabled, true);
   assert.equal(pick(items, "files").reason, undefined);
   assert.equal(pick(items, "process").reason, undefined);
+  assert.equal(pick(items, "persist").reason, undefined);
   assert.equal(pick(items, "uninstall").reason, undefined);
 
+  assert.equal(pick(items, "persist").label, "自启 / 持久化");
   assert.equal(pick(items, "kill").label, "结束会话");
   assert.equal(pick(items, "uninstall").label, "卸载 Agent");
 
   assertSeparators(items, ["kill"]);
 });
 
-test("agent 离线：文件 / 进程 / 卸载禁用且原因正确", () => {
+test("agent 离线：文件 / 进程 / 持久化 / 卸载禁用且原因正确", () => {
   const items = rowMenuItems("agent", OFFLINE);
-  assert.equal(items.length, 7);
+  assert.equal(items.length, 8);
 
   const files = pick(items, "files");
   assert.equal(files.enabled, false);
@@ -58,6 +61,10 @@ test("agent 离线：文件 / 进程 / 卸载禁用且原因正确", () => {
   const process = pick(items, "process");
   assert.equal(process.enabled, false);
   assert.equal(process.reason, "会话休眠中，等待下次回连后再操作");
+
+  const persist = pick(items, "persist");
+  assert.equal(persist.enabled, false);
+  assert.equal(persist.reason, "会话休眠中，等待下次回连后再操作");
 
   const uninstall = pick(items, "uninstall");
   assert.equal(uninstall.enabled, false);

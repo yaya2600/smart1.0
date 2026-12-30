@@ -21,6 +21,8 @@ export interface OverviewCardsProps {
   selection: BatchSelection;
   /** 当前高亮的会话 id */
   selectedId: string | null;
+  /** 双击 / 回车打开 Agent 工作台 */
+  onOpenAgent?: (row: SessionRecord) => void;
   /** 正在发起连接的目标 id */
   connectingId: number | null;
   /** 双击 / 回车就地连接远程目标 */
@@ -119,6 +121,7 @@ export function OverviewCards({
   targets,
   selection,
   selectedId,
+  onOpenAgent,
   connectingId,
   onConnectRemote,
   error,
@@ -164,6 +167,17 @@ export function OverviewCards({
                 data-os={row.os}
                 data-status={row.status}
                 onClick={(event) => selection.toggleRow(row.id, event.ctrlKey || event.metaKey, event.shiftKey)}
+                onDoubleClick={onOpenAgent ? () => onOpenAgent(row) : undefined}
+                onKeyDown={
+                  onOpenAgent
+                    ? (event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          onOpenAgent(row);
+                        }
+                      }
+                    : undefined
+                }
                 onContextMenu={onContextRow ? (event) => onContextRow(row, event) : undefined}
               >
                 <CardMedia
