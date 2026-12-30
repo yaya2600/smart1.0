@@ -149,6 +149,30 @@ impl AgentRegistry {
         agents
     }
 
+    /// 返回全部 agent 快照及监听器、家族、持久化状态与内存态延迟。
+    #[instrument(skip(self))]
+    pub async fn list_with_runtime_meta(
+        &self,
+    ) -> Vec<(AgentRecord, String, AgentKind, Vec<String>, Option<u32>)> {
+        let entries = self.entries.read().await;
+        let handles: Vec<_> = entries.values().cloned().collect();
+        drop(entries);
+
+        let mut agents = Vec::with_capacity(handles.len());
+        for handle in handles {
+            let info = handle.info.read().await;
+            let listener = handle.listener_name.read().await;
+            let ecdh = handle.ecdh_transport.load(Ordering::Relaxed);
+            let kind = classify_agent(&info, ecdh);
+            let persistence = handle.persistence.read().await.clone();
+            let rtt_ms = *handle.last_rtt_ms.lock().await;
+            agents.push((info.clone(), listener.clone(), kind, persistence, rtt_ms));
+        }
+
+        agents.sort_by_key(|(agent, _, _, _, _)| agent.agent_id);
+        agents
+    }
+
     /// Return the inferred family for a single agent.
     #[instrument(skip(self), fields(agent_id = format_args!("0x{:08X}", agent_id)))]
     pub async fn agent_kind(&self, agent_id: u32) -> Option<AgentKind> {

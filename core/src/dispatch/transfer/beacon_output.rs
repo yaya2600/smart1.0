@@ -34,6 +34,8 @@ pub async fn handle_beacon_output(
 ) -> Result<Option<Vec<u8>>, CommandDispatchError> {
     let mut parser = CallbackParser::new(payload, u32::from(DemonCommand::BeaconOutput));
     let callback = parser.read_u32("beacon callback type")?;
+    let raw_context = registry.request_context(agent_id, request_id).await;
+    let persist_change = raw_context.as_ref().and_then(|ctx| ctx.persist_change.clone());
     // task_id 不能为空：完成/进度事件靠它和前端任务对上号，队列条目被回收时
     // 用 request_id 的十六进制兜底（与 next_task_id 的格式一致）。
     let context = enrich_loot_context_with_request_id(
@@ -49,6 +51,11 @@ pub async fn handle_beacon_output(
     })? {
         DemonCallback::Output => {
             let output = parser.read_oem_string("beacon output text")?;
+            if let Some(change) = persist_change
+                && let Err(error) = registry.apply_persistence_change(agent_id, change).await
+            {
+                warn!(agent_id = format_args!("0x{agent_id:08X}"), %error, "更新 agent 持久化状态失败");
+            }
             if !output.is_empty() {
                 broadcast_and_persist_agent_response(
                     database,
@@ -79,6 +86,11 @@ pub async fn handle_beacon_output(
         }
         DemonCallback::OutputOem | DemonCallback::OutputUtf8 => {
             let output = parser.read_utf16("beacon output utf16")?;
+            if let Some(change) = persist_change
+                && let Err(error) = registry.apply_persistence_change(agent_id, change).await
+            {
+                warn!(agent_id = format_args!("0x{agent_id:08X}"), %error, "更新 agent 持久化状态失败");
+            }
             if !output.is_empty() {
                 broadcast_and_persist_agent_response(
                     database,

@@ -9,6 +9,7 @@
 //! 不进返回体；`TargetView.credentialRef` 只是不透明引用，前端拿不到密码。
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use smartlink_app::Core;
@@ -17,6 +18,9 @@ use smartlink_core::database::TeamserverError;
 use smartlink_core::remote::targets::{parse_protocol, protocol_as_str};
 use smartlink_core::remote::{RemoteTarget, RemoteTargetDraft};
 use tauri::State;
+use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
+use tokio::time::timeout;
 
 /// 数据库错误统一前缀：前端按首个冒号前的内容分支。
 fn db_error(error: TeamserverError) -> String {
@@ -164,10 +168,21 @@ pub async fn remote_update_target(
     state.update_remote_target(id, &draft).await.map_err(target_error)
 }
 
-/// 删除目标并连带删除它的凭据。
+/// 删除目标并连带删除它的凭据与残留缩略图。
 #[tauri::command]
 pub async fn remote_delete_target(state: State<'_, Arc<Core>>, id: i64) -> Result<(), String> {
-    state.delete_remote_target(id).await.map_err(db_error)
+    let existing = state.get_remote_target(id).await.map_err(db_error)?;
+    state.delete_remote_target(id).await.map_err(db_error)?;
+    if let Some(target) = existing {
+        let thumb_key = format!(
+            "{REMOTE_THUMB_KEY_PREFIX}{}://{}:{}",
+            protocol_as_str(target.protocol),
+            target.host,
+            target.port
+        );
+        let _ = state.db.settings().delete(&thumb_key).await;
+    }
+    Ok(())
 }
 
 /// 保存 / 替换一个目标的口令。
@@ -199,14 +214,73 @@ const REMOTE_THUMB_MAX_CHARS: usize = 1_500_000;
 /// 键名最大长度：够放 IPv6/域名与端口，又防止异常长键污染设置表。
 const REMOTE_THUMB_MAX_KEY_CHARS: usize = 256;
 
-/// 校验缩略图键并拼上设置表前缀。
+/// 远程目标 TCP 延迟探测并发上限：避免列表目标较多时瞬间建出过多半开连接。
+const MAX_PING_CONCURRENCY: usize = 6;
+
+/// 单次 TCP 端口延迟探测超时（毫秒）。
+const REMOTE_PING_TIMEOUT_MS: u64 = 1_500;
+
+/// 单条远程目标的 TCP 端口延迟探测结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetPingResult {
+    /// 远程目标主键。
+    pub target_id: i64,
+    /// TCP 握手耗时（毫秒）；超时或不可达时为 `None`。
+    pub rtt_ms: Option<u32>,
+    /// 端口是否可达。
+    pub reachable: bool,
+}
+
+/// 并发探测所有已保存 SSH / RDP 目标的 TCP 往返延迟（仅建连即断，不触发认证日志）。
+#[tauri::command]
+pub async fn remote_ping_targets(
+    state: State<'_, Arc<Core>>,
+) -> Result<Vec<TargetPingResult>, String> {
+    let targets = state.list_remote_targets().await.map_err(db_error)?;
+    let semaphore = Arc::new(Semaphore::new(MAX_PING_CONCURRENCY));
+    let mut handles = Vec::with_capacity(targets.len());
+
+    for target in targets {
+        let permit_pool = Arc::clone(&semaphore);
+        handles.push(tokio::spawn(async move {
+            let Ok(_permit) = permit_pool.acquire_owned().await else {
+                return TargetPingResult { target_id: target.id, rtt_ms: None, reachable: false };
+            };
+            let started = Instant::now();
+            let probe = timeout(
+                Duration::from_millis(REMOTE_PING_TIMEOUT_MS),
+                TcpStream::connect((target.host.as_str(), target.port)),
+            )
+            .await;
+            match probe {
+                Ok(Ok(_stream)) => {
+                    let elapsed = started.elapsed().as_millis();
+                    let rtt_ms = u32::try_from(elapsed).unwrap_or(u32::MAX).max(1);
+                    TargetPingResult { target_id: target.id, rtt_ms: Some(rtt_ms), reachable: true }
+                }
+                _ => TargetPingResult { target_id: target.id, rtt_ms: None, reachable: false },
+            }
+        }));
+    }
+
+    let mut results = Vec::with_capacity(handles.len());
+    for handle in handles {
+        if let Ok(item) = handle.await {
+            results.push(item);
+        }
+    }
+    Ok(results)
+}
+
+/// 校验缩略图键并拼上设置表前缀（支持 `ssh://`、`rdp://` 与 `agent://`）。
 fn thumb_setting_key(key: &str) -> Result<String, String> {
     let trimmed = key.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > REMOTE_THUMB_MAX_KEY_CHARS
-        || !(trimmed.starts_with("ssh://") || trimmed.starts_with("rdp://"))
-    {
-        return Err(invalid_args("缩略图键必须是 ssh:// 或 rdp://host:port"));
+    let valid_prefix = trimmed.starts_with("ssh://")
+        || trimmed.starts_with("rdp://")
+        || trimmed.starts_with("agent://");
+    if trimmed.is_empty() || trimmed.len() > REMOTE_THUMB_MAX_KEY_CHARS || !valid_prefix {
+        return Err(invalid_args("缩略图键必须是 ssh://、rdp:// 或 agent:// 开头"));
     }
     Ok(format!("{REMOTE_THUMB_KEY_PREFIX}{trimmed}"))
 }
@@ -256,6 +330,7 @@ mod thumb_tests {
             "remote.thumb.rdp://10.0.0.5:3389"
         );
         assert_eq!(thumb_setting_key("ssh://host:22").unwrap(), "remote.thumb.ssh://host:22");
+        assert_eq!(thumb_setting_key("agent://0000002a").unwrap(), "remote.thumb.agent://0000002a");
         assert!(thumb_setting_key("").is_err());
         assert!(thumb_setting_key("10.0.0.5:3389").is_err());
         assert!(thumb_setting_key(&format!("rdp://{}:3389", "a".repeat(300))).is_err());

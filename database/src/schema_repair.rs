@@ -30,6 +30,9 @@ const PAYLOAD_BUILDS_TABLE: &str = "ts_payload_builds";
 /// AI run 事件表：保留策略需要按写入时间裁剪，时间列后补。
 const AI_RUN_EVENTS_TABLE: &str = "ts_ai_run_events";
 
+/// 会话表：持久化安装状态（逗号分隔标准化方式列表）后补列。
+const AGENTS_TABLE: &str = "ts_agents";
+
 /// 产物在磁盘上的相对路径；`NULL` 表示该行没有可用产物。
 const ARTIFACT_PATH_COLUMN: &str = "artifact_path";
 
@@ -38,6 +41,9 @@ const ARTIFACT_SHA256_COLUMN: &str = "artifact_sha256";
 
 /// 事件写入时刻（Unix 毫秒）；老数据为 0，表示“时间未知”，不参与按天清理。
 const AI_RUN_EVENT_CREATED_AT_COLUMN: &str = "created_at_ms";
+
+/// Agent 已安装的持久化方式列表（逗号分隔 slug，如 `service,run_key`）；空串表示未记录。
+const AGENTS_PERSISTENCE_COLUMN: &str = "persistence";
 
 /// 全部必须存在的列。
 ///
@@ -57,6 +63,11 @@ const REQUIRED_COLUMNS: &[RequiredColumn] = &[
         table: AI_RUN_EVENTS_TABLE,
         column: AI_RUN_EVENT_CREATED_AT_COLUMN,
         definition: "INTEGER NOT NULL DEFAULT 0",
+    },
+    RequiredColumn {
+        table: AGENTS_TABLE,
+        column: AGENTS_PERSISTENCE_COLUMN,
+        definition: "TEXT NOT NULL DEFAULT ''",
     },
 ];
 

@@ -40,6 +40,8 @@ pub(super) struct AgentRow {
     pub(super) archon_magic: Option<i64>,
     pub(super) replay_attempt_count: i64,
     pub(super) replay_lockout_until: Option<i64>,
+    #[sqlx(default)]
+    pub(super) persistence: String,
 }
 
 pub(super) fn row_to_agent_record(row: &AgentRow) -> Result<AgentRecord, TeamserverError> {
@@ -85,6 +87,7 @@ pub(super) fn row_to_persisted_agent(row: AgentRow) -> Result<PersistedAgent, Te
         super::super::u32_from_i64("replay_attempt_count", row.replay_attempt_count)?;
     let replay_lockout_until = row.replay_lockout_until;
     let listener_name = row.listener_name.clone();
+    let persistence = super::parse_persistence_column(&row.persistence);
     let info = row_to_agent_record(&row)?;
     Ok(PersistedAgent {
         info,
@@ -93,5 +96,6 @@ pub(super) fn row_to_persisted_agent(row: AgentRow) -> Result<PersistedAgent, Te
         seq_protected,
         replay_attempt_count,
         replay_lockout_until,
+        persistence,
     })
 }

@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
 
+use base64::Engine as _;
 use red_cell_common::demon::DemonCommand;
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use tracing::warn;
 
+use crate::image_encode::{DEFAULT_JPEG_QUALITY, DEFAULT_SCALE, EncodeOptions, prepare};
 use crate::image_format::ImageFormat;
 use crate::{AgentRegistry, Database, EventBus, LootRecord};
 
@@ -14,6 +17,35 @@ use super::{
     loot_context, loot_new_event, metadata_with_context, persist_agent_response_record,
     win32_error_code_name,
 };
+
+/// 卡片视图自动抓图使用的内部命令行标记：服务端识别后只覆写轻量缩略图，不污染 `ts_loot`。
+pub const CARD_THUMBNAIL_COMMAND_LINE: &str = "__card_thumbnail__";
+
+/// Agent 缩略图在 `ts_settings` 里的键名前缀，与前端 `remote_thumb_get("agent://<id>")` 对齐。
+const AGENT_THUMB_KEY_PREFIX: &str = "remote.thumb.agent://";
+
+/// 卡片缩略图编码缩放比例：将 1080p 原图压缩为 ~40 KiB JPEG，避免撑爆 SQLite。
+const THUMB_SCALE: f64 = DEFAULT_SCALE;
+
+/// 把截图字节压缩成轻量 JPEG data URL 覆写到 `ts_settings`；失败仅告警不阻断主流程。
+async fn save_agent_thumbnail(database: &Database, agent_id: u32, bytes: &[u8]) {
+    let format = ImageFormat::sniff(bytes);
+    let encoded = prepare(
+        bytes,
+        format,
+        EncodeOptions { scale: THUMB_SCALE, quality: DEFAULT_JPEG_QUALITY, region: None },
+    );
+    let Ok(frame) = encoded else {
+        warn!(agent_id = format_args!("0x{agent_id:08X}"), "Agent 缩略图压缩失败，跳过写入");
+        return;
+    };
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.bytes);
+    let data_url = format!("data:image/jpeg;base64,{b64}");
+    let key = format!("{AGENT_THUMB_KEY_PREFIX}{agent_id:08x}");
+    if let Err(error) = database.settings().set(&key, &data_url).await {
+        warn!(agent_id = format_args!("0x{agent_id:08X}"), %error, "Agent 缩略图写入设置表失败");
+    }
+}
 
 pub(super) async fn handle_screenshot_callback(
     registry: &AgentRegistry,
@@ -89,6 +121,23 @@ pub(super) async fn handle_screenshot_callback(
             &context,
         )
         .await?;
+        return Ok(None);
+    }
+
+    // 无论是卡片自动抓图还是手动截图，都顺手刷新单机覆盖式缩略图缓存。
+    save_agent_thumbnail(database, agent_id, &bytes).await;
+
+    // 卡片视图自动抓图：不入 `ts_loot`、不落大 BMP 文件，避免刷屏污染「抓取结果」。
+    if context.command_line.trim() == CARD_THUMBNAIL_COMMAND_LINE {
+        events.broadcast(agent_response_event_with_extra(
+            agent_id,
+            u32::from(DemonCommand::CommandScreenshot),
+            request_id,
+            "Good",
+            "Thumbnail updated",
+            BTreeMap::from([("MiscType".to_owned(), Value::String("thumbnail".to_owned()))]),
+            String::new(),
+        )?);
         return Ok(None);
     }
 

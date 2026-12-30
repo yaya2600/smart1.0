@@ -79,6 +79,7 @@ impl AgentRegistry {
                     ecdh_transport,
                     replay_attempt_count: 0,
                     lockout_until: None,
+                    persistence: Vec::new(),
                 },
             )),
         );

@@ -117,10 +117,22 @@ const HEX_NIBBLE_SHIFT: u32 = 4;
 /// 取低半字节的掩码。
 const HEX_LOW_NIBBLE_MASK: u8 = 0x0F;
 
-/// agent 列表项：序列化成旧 REST 的三元素数组
-/// `[AgentRecord, listener_name, AgentKind]`。
+/// agent 运行期扩展元数据：持久化状态与最近链路延迟。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRuntimeMeta {
+    /// 已确认安装生效的持久化方式列表（如 `["service"]`、`["cron"]`）。
+    pub persistence: Vec<String>,
+    /// 最近一次观测到的往返延迟（毫秒）；未知时为 `None`。
+    pub rtt_ms: Option<u32>,
+    /// 延迟来源标签（`"kcp"` / `"tcp"`）；无延迟时为 `None`。
+    pub rtt_source: Option<&'static str>,
+}
+
+/// agent 列表项：序列化成数组
+/// `[AgentRecord, listener_name, AgentKind, AgentRuntimeMeta]`。
 ///
-/// 外层不加 `{items,total}`，与旧 REST 的裸数组保持一致。
+/// 前三项与旧 REST 三元组逐位兼容，第四项追加运行态持久化与延迟摘要。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AgentListEntry(
     /// agent 快照记录（`AgentRecord`）。
@@ -129,6 +141,8 @@ pub struct AgentListEntry(
     pub String,
     /// agent 家族字符串：`Demon` / `Archon` / `Phantom` / `Specter`。
     pub &'static str,
+    /// 运行态扩展元数据（持久化方式列表与延迟）。
+    pub AgentRuntimeMeta,
 );
 
 /// `agent.exec` 的同步等待结果（仅 `wait = true` 时出现）。
@@ -522,10 +536,25 @@ impl Core {
     /// 取 [`AgentListEntry`] 第三位的字符串（`"Demon"` /
     /// `"Archon"` / `"Phantom"` / `"Specter"`）。
     pub async fn agent_list(&self) -> Result<Vec<AgentListEntry>, ToolError> {
-        let agents = self.agents.list_with_listeners_and_kind().await;
+        let agents = self.agents.list_with_runtime_meta().await;
         Ok(agents
             .into_iter()
-            .map(|(record, listener, kind)| AgentListEntry(record, listener, kind.as_str()))
+            .map(|(record, listener, kind, persistence, tcp_rtt_ms)| {
+                let udp_rtt = self.screen.udp_metrics(record.agent_id).rtt_ms;
+                let (rtt_ms, rtt_source) = match udp_rtt {
+                    Some(ms) => (Some(ms), Some("kcp")),
+                    None => match tcp_rtt_ms {
+                        Some(ms) => (Some(ms), Some("tcp")),
+                        None => (None, None),
+                    },
+                };
+                AgentListEntry(
+                    record,
+                    listener,
+                    kind.as_str(),
+                    AgentRuntimeMeta { persistence, rtt_ms, rtt_source },
+                )
+            })
             .collect())
     }
 

@@ -140,6 +140,7 @@ fn evict_oldest_contexts_prunes_to_target_size() {
                 task_id: String::new(),
                 created_at: format!("2026-03-10T10:{i:02}:00Z"),
                 operator: String::new(),
+                persist_change: None,
             },
         );
     }
@@ -166,6 +167,7 @@ fn evict_oldest_contexts_noop_when_under_target() {
             task_id: String::new(),
             created_at: "2026-03-10T10:00:00Z".to_owned(),
             operator: String::new(),
+            persist_change: None,
         },
     );
 

@@ -27,6 +27,39 @@ pub struct PersistedAgent {
     pub replay_attempt_count: u32,
     /// Unix timestamp (seconds) when the replay lockout expires, or `None` if not locked.
     pub replay_lockout_until: Option<i64>,
+    /// 已确认安装成功的持久化方式列表（去重保序，如 `service`、`run_key`、`cron`）。
+    pub persistence: Vec<String>,
+}
+
+/// 持久化列表在数据库文本列里的分隔符。
+const PERSISTENCE_SEPARATOR: &str = ",";
+
+/// 解析 `ts_agents.persistence` 文本列为去重保序的持久化方式列表。
+#[must_use]
+pub fn parse_persistence_column(raw: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    for segment in raw.split(PERSISTENCE_SEPARATOR) {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() || items.iter().any(|existing| existing == trimmed) {
+            continue;
+        }
+        items.push(trimmed.to_owned());
+    }
+    items
+}
+
+/// 把持久化方式列表规范化并编码成数据库存储文本（去空、去重、保序）。
+#[must_use]
+pub fn encode_persistence_column(methods: &[String]) -> String {
+    let mut unique = Vec::new();
+    for method in methods {
+        let trimmed = method.trim();
+        if trimmed.is_empty() || unique.contains(&trimmed) {
+            continue;
+        }
+        unique.push(trimmed);
+    }
+    unique.join(PERSISTENCE_SEPARATOR)
 }
 
 /// CRUD operations for persisted agents.
@@ -370,6 +403,24 @@ impl AgentRepository {
         .bind(i64::from(agent_id))
         .execute(&self.pool)
         .await?;
+        if result.rows_affected() == 0 {
+            return Err(TeamserverError::AgentNotFound { agent_id });
+        }
+        Ok(())
+    }
+
+    /// 更新某个 agent 已确认生效的持久化方式列表。
+    pub async fn set_persistence(
+        &self,
+        agent_id: u32,
+        methods: &[String],
+    ) -> Result<(), TeamserverError> {
+        let encoded = encode_persistence_column(methods);
+        let result = sqlx::query("UPDATE ts_agents SET persistence = ? WHERE agent_id = ?")
+            .bind(encoded)
+            .bind(i64::from(agent_id))
+            .execute(&self.pool)
+            .await?;
         if result.rows_affected() == 0 {
             return Err(TeamserverError::AgentNotFound { agent_id });
         }

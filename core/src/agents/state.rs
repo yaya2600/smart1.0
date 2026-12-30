@@ -215,6 +215,49 @@ impl AgentRegistry {
         Ok(info.clone())
     }
 
+    /// 按命令成功回包更新指定 agent 的持久化方式列表，并同步写入 SQLite。
+    #[instrument(skip(self), fields(agent_id = format_args!("0x{:08X}", agent_id)))]
+    pub async fn apply_persistence_change(
+        &self,
+        agent_id: u32,
+        change: super::PersistenceChange,
+    ) -> Result<Vec<String>, TeamserverError> {
+        let entry =
+            self.entry(agent_id).await.ok_or(TeamserverError::AgentNotFound { agent_id })?;
+        let next = {
+            let mut methods = entry.persistence.write().await;
+            match change {
+                super::PersistenceChange::Install(slug) => {
+                    if !slug.is_empty() && !methods.contains(&slug) {
+                        methods.push(slug);
+                    }
+                }
+                super::PersistenceChange::Remove(slug) => {
+                    methods.retain(|item| item != &slug);
+                }
+                super::PersistenceChange::ClearAll => {
+                    methods.clear();
+                }
+            }
+            methods.clone()
+        };
+        if let Err(error) = self.repository.set_persistence(agent_id, &next).await {
+            warn!(
+                agent_id = format_args!("0x{agent_id:08X}"),
+                %error,
+                "持久化状态写库失败，内存状态保留最新结果"
+            );
+            return Err(error);
+        }
+        Ok(next)
+    }
+
+    /// 记录最近一次观测到的链路往返延迟（毫秒，内存态）。
+    pub async fn set_rtt_ms(&self, agent_id: u32, rtt_ms: Option<u32>) {
+        let Some(entry) = self.entry(agent_id).await else { return };
+        *entry.last_rtt_ms.lock().await = rtt_ms;
+    }
+
     /// Register an async cleanup hook that runs whenever an agent is marked dead or removed.
     pub fn register_cleanup_hook<F, Fut>(&self, hook: F)
     where

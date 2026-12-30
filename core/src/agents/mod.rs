@@ -9,7 +9,7 @@ mod query;
 mod seq;
 mod state;
 
-pub use jobs::{Job, JobContext, QueuedJob};
+pub use jobs::{Job, JobContext, PersistenceChange, QueuedJob, infer_persistence_change};
 pub use state::TransferLease;
 pub use state::{TRANSFER_LEASE_MAX_AGE, TransferLeaseTable};
 
@@ -55,6 +55,10 @@ struct AgentEntry {
     lockout_until: Mutex<Option<Instant>>,
     /// Last raw HTTP / listener transport frames for operator debug (`packet-ring` API).
     packet_ring: Mutex<packet_ring::PacketRingBuffer>,
+    /// 已确认安装生效的持久化方式列表（去重保序，与 `ts_agents.persistence` 同步）。
+    persistence: RwLock<Vec<String>>,
+    /// 最近一次观测到的链路往返延迟（毫秒，内存态，不落库）。
+    last_rtt_ms: Mutex<Option<u32>>,
 }
 
 /// Transport and session state passed to [`AgentEntry::new`].
@@ -67,6 +71,7 @@ struct AgentEntryState {
     ecdh_transport: bool,
     replay_attempt_count: u32,
     lockout_until: Option<Instant>,
+    persistence: Vec<String>,
 }
 
 impl AgentEntry {
@@ -81,6 +86,8 @@ impl AgentEntry {
             replay_attempt_count: Mutex::new(state.replay_attempt_count),
             lockout_until: Mutex::new(state.lockout_until),
             packet_ring: Mutex::new(packet_ring::PacketRingBuffer::new()),
+            persistence: RwLock::new(state.persistence),
+            last_rtt_ms: Mutex::new(None),
         }
     }
 }
@@ -258,6 +265,7 @@ impl AgentRegistry {
                         ecdh_transport,
                         replay_attempt_count: agent.replay_attempt_count,
                         lockout_until,
+                        persistence: agent.persistence,
                     },
                 )),
             );
