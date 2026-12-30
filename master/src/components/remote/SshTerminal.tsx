@@ -13,7 +13,7 @@ import { useToast } from "../ui/toast";
 import { CMD } from "../../lib/commands";
 import { remoteApi, type RemoteSessionState } from "../../lib/remoteApi";
 import { THEME_CHANGE_EVENT } from "../../lib/theme";
-import { encodeTerminalThumbnail, saveRemoteThumbnail } from "../../lib/remoteThumbnails";
+import { REMOTE_THUMB_REFRESH_MS, encodeTerminalThumbnail, saveRemoteThumbnail } from "../../lib/remoteThumbnails";
 import {
   buildReconnectCarryover,
   sshReconnectKey,
@@ -158,7 +158,10 @@ export function SshTerminal({
   const matchesRef = useRef<TerminalMatch[]>([]);
   const disconnected = streamEnded || sessionState === "failed" || sessionState === "closed";
 
-  // 连接期间定期把终端最近输出渲染成缩略图保存；切走标签前也补存一张。
+  // 连接期间把终端最近输出渲染成缩略图保存：首批输出到达后立即存一次，
+  // 之后每 300 秒刷新一次；切走标签或卸载前补存最后一张。
+  const lastThumbAtRef = useRef(0);
+  const scheduleThumbRef = useRef<(() => void) | null>(null);
   const captureThumbnail = useCallback(() => {
     if (!thumbKey) return;
     const term = termRef.current;
@@ -167,13 +170,28 @@ export function SshTerminal({
     if (lines.length === 0) return;
     const header = host ? (port ? `${host}:${port}` : host) : "SSH";
     const dataUrl = encodeTerminalThumbnail(lines, `SSH · ${header}`);
-    if (dataUrl) void saveRemoteThumbnail(thumbKey, dataUrl);
+    if (dataUrl) {
+      lastThumbAtRef.current = Date.now();
+      void saveRemoteThumbnail(thumbKey, dataUrl);
+    }
   }, [host, port, thumbKey]);
+  const scheduleThumbnail = useCallback(() => {
+    if (!thumbKey) return;
+    if (Date.now() - lastThumbAtRef.current < 1_000) return;
+    lastThumbAtRef.current = Date.now();
+    window.setTimeout(captureThumbnail, 150);
+  }, [captureThumbnail, thumbKey]);
+  useEffect(() => {
+    scheduleThumbRef.current = scheduleThumbnail;
+    return () => {
+      scheduleThumbRef.current = null;
+    };
+  }, [scheduleThumbnail]);
 
   useEffect(() => {
     if (!thumbKey || !active || sessionState === "connecting" || disconnected) return;
-    const first = setTimeout(captureThumbnail, 1_500);
-    const timer = setInterval(captureThumbnail, 10_000);
+    const first = setTimeout(captureThumbnail, 800);
+    const timer = setInterval(captureThumbnail, REMOTE_THUMB_REFRESH_MS);
     return () => {
       clearTimeout(first);
       clearInterval(timer);
@@ -472,7 +490,9 @@ export function SshTerminal({
             setStreamEnded(true);
             return;
           }
-          termRef.current?.write(bytes);
+          termRef.current?.write(bytes, () => {
+            if (activeRef.current) scheduleThumbRef.current?.();
+          });
         } catch (error: unknown) {
           // 绝不让异常逃出 Channel.onmessage，避免冻住 Tauri 通道序号。
           console.warn("SSH 输出块写入 xterm 失败，已跳过：", error);

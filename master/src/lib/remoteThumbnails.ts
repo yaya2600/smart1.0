@@ -9,6 +9,8 @@ import { CMD, call } from "./commands";
 export const REMOTE_THUMB_WIDTH = 640;
 /** 缩略图输出高度。 */
 export const REMOTE_THUMB_HEIGHT = 360;
+/** 远程连接缩略图刷新间隔：5 分钟（300 秒）更新一次。 */
+export const REMOTE_THUMB_REFRESH_MS = 300_000;
 
 /** 终端缩略图最多展示的行数。 */
 const TERMINAL_THUMB_LINES = 16;

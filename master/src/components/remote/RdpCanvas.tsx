@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { RotateCw } from "lucide-react";
 import { Button } from "../ui/button";
 import type { RemoteSessionState } from "../../lib/remoteApi";
-import { encodeRdpThumbnail, saveRemoteThumbnail } from "../../lib/remoteThumbnails";
+import { REMOTE_THUMB_REFRESH_MS, encodeRdpThumbnail, saveRemoteThumbnail } from "../../lib/remoteThumbnails";
 import type { ClipboardBridge } from "./rdp/clipboard";
 import type { RdpAudioPlayer } from "./rdp/rdpAudio";
 import type { RdpFrameSink } from "./rdp/rdpRenderer";
@@ -107,8 +107,8 @@ export function RdpCanvas({
 
   useEffect(() => {
     if (!thumbKey || !active || !hasFrame || disconnected) return;
-    const first = setTimeout(captureThumbnail, 1_000);
-    const timer = setInterval(captureThumbnail, 10_000);
+    const first = setTimeout(captureThumbnail, 800);
+    const timer = setInterval(captureThumbnail, REMOTE_THUMB_REFRESH_MS);
     return () => {
       clearTimeout(first);
       clearInterval(timer);

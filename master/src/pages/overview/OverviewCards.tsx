@@ -35,6 +35,8 @@ export interface OverviewCardsProps {
   onContextRow?: (row: SessionRecord, event: ReactMouseEvent) => void;
   /** 远程目标卡片右键 */
   onContextRemote?: (target: RemoteTarget, event: ReactMouseEvent) => void;
+  /** 外部刷新信号：工作台开关等场景变化时重新读取最新缩略图 */
+  refreshToken?: string | number;
 }
 
 /** 卡片容器公共样式：选中/多选共用浅品牌底 + 品牌描边。 */
@@ -122,8 +124,14 @@ export function OverviewCards({
   isEmpty,
   onContextRow,
   onContextRemote,
+  refreshToken,
 }: OverviewCardsProps) {
-  const { screenshots, shellLines, remoteScreenshots } = useOverviewThumbnails(paged, targets, !isEmpty);
+  const { screenshots, shellLines, remoteScreenshots } = useOverviewThumbnails(
+    paged,
+    targets,
+    !isEmpty,
+    refreshToken,
+  );
 
   return (
     <div
