@@ -10,6 +10,7 @@ import type { FilterState, OverviewTab } from "../../lib/sessionFilter";
 import { IconSearch } from "../../components/icons";
 
 import { TabButton } from "../../components/ui/tab";
+import { PanelHeader, PanelSearch, PanelTitleGroup } from "../../components/ui/panel-header";
 import { cn } from "../../lib/utils";
 /** 面板头入参。 */
 export interface OverviewHeaderProps {
@@ -29,6 +30,15 @@ export interface OverviewHeaderProps {
   onResumeDock?: () => void;
 }
 
+/** 页签选中态语义色：Windows 蓝、Linux 琥珀、SSH / RDP 协议色、全部默认品牌蓝。 */
+const TAB_TONE: Record<OverviewTab, { text: string; count: string }> = {
+  all: { text: "", count: "text-primary" },
+  windows: { text: "text-[var(--tint-win)]", count: "text-[var(--tint-win)]" },
+  linux: { text: "text-warning", count: "text-warning" },
+  ssh: { text: "text-[var(--proto-ssh)]", count: "text-[var(--proto-ssh)]" },
+  rdp: { text: "text-[var(--proto-rdp)]", count: "text-[var(--proto-rdp)]" },
+};
+
 /** 渲染面板头。 */
 // 入参全部来自页面：筛选值、写入通道、页签数据与新建动作，
 // 组件内部零状态，任何交互都立刻回写到页面持有的 filter。
@@ -44,35 +54,54 @@ export function OverviewHeader({
   // 根节点是单个 div，避免出现 Fragment 让上层布局伪类失效。
   return (
     // 根节点分左右两栏：左侧页签组，右侧工具区，窄屏由 CSS 折行。
-    <div className="panel-head">
+    <PanelHeader className="gap-3">
       {/* 页签组包一层容器，便于后续加前置按钮；
           语义上用 tablist / tab 组合，键盘左右键由浏览器按角色处理。 */}
-      <div className="panel-title-group">
-        <div className="segmented" role="tablist" aria-label="会话与远程目标">
+      <PanelTitleGroup className="gap-2.5">
+        <div className="inline-flex items-center gap-px p-0.5 rounded-[9px] bg-surface-3" role="tablist" aria-label="会话与远程目标">
           {/* 按钮的 tabIndex 与 aria-selected 保持同步，
               未选中的页签不参与 Tab 键循环，符合单选页签惯例。 */}
-          {tabs.map((tab) => (
-            <TabButton
-              key={tab.key}
-              // data-tab 供 CSS 按系统 / 协议着色（Windows 蓝、Linux 橙、SSH / RDP 各自一色）
-              data-tab={tab.key}
-              active={filter.tab === tab.key}
-              className="seg"
-              role="tab"
-              aria-selected={filter.tab === tab.key}
-              tabIndex={filter.tab === tab.key ? 0 : -1}
-              onClick={() => switchTab(tab.key)}
-            >
-              {/* 文案与计数之间不留空格，计数由 CSS 控制间距 */}
-              {tab.label}
-              <span className="seg-count">{tab.count}</span>
-            </TabButton>
-          ))}
+          {tabs.map((tab, index) => {
+            const active = filter.tab === tab.key;
+            const prevActive = index > 0 && filter.tab === tabs[index - 1]?.key;
+            const tone = TAB_TONE[tab.key];
+            return (
+              <TabButton
+                key={tab.key}
+                // data-tab 保留给样式与测试定位
+                data-tab={tab.key}
+                active={active}
+                className={cn(
+                  "relative gap-1 px-[7px] font-medium",
+                  active && tone.text,
+                  index > 0 &&
+                    !active &&
+                    !prevActive &&
+                    "before:content-[''] before:absolute before:-left-px before:top-1/2 before:w-px before:h-3 before:-translate-y-1/2 before:bg-line",
+                )}
+                role="tab"
+                aria-selected={active}
+                tabIndex={active ? 0 : -1}
+                onClick={() => switchTab(tab.key)}
+              >
+                {/* 文案与计数之间不留空格，计数由布局控制间距 */}
+                {tab.label}
+                <span
+                  className={cn(
+                    "inline-flex items-center justify-center font-mono text-[length:var(--fs-2xs)] leading-none tabular-nums",
+                    active ? tone.count : "text-text-3",
+                  )}
+                >
+                  {tab.count}
+                </span>
+              </TabButton>
+            );
+          })}
         </div>
-      </div>
+      </PanelTitleGroup>
 
       {/* 工具区固定三件：仅在线 → 搜索 → 新建会话；页签切换不改结构，避免工具栏跳动 */}
-      <div className="tools">
+      <div className="flex items-center gap-2 flex-1 min-w-0 ml-auto justify-end flex-nowrap">
         {/* role=switch + aria-checked 让它对读屏器表现为开关而非按钮；
             点击只翻转一个布尔字段，其余筛选条件保持不变。 */}
         <button
@@ -116,7 +145,7 @@ export function OverviewHeader({
         </button>
         {/* 搜索是受控输入：每次按键都写回页面 filter，
             过滤在 useMemo 里完成，不在输入框上做防抖。 */}
-        <div className="search-box">
+        <PanelSearch className="flex-none w-[150px] min-w-[150px]">
           <IconSearch className="i-14" />
           <Input
             type="search"
@@ -128,7 +157,7 @@ export function OverviewHeader({
             value={filter.q}
             onChange={(event) => setFilter((prev) => ({ ...prev, q: event.target.value }))}
           />
-        </div>
+        </PanelSearch>
         {/* SSH / RDP / Agent 会话共用列表，新建统一走一个入口，协议在弹窗里选 */}
         {onResumeDock ? (
           <Button
@@ -147,6 +176,6 @@ export function OverviewHeader({
           会话
         </Button>
       </div>
-    </div>
+    </PanelHeader>
   );
 }

@@ -13,6 +13,8 @@ import { LogPanel } from "./logs/LogPanel";
 import { EventPanel } from "./logs/EventPanel";
 import { Loot } from "./Loot";
 import { TabButton } from "../components/ui/tab";
+import { PanelHeader, PanelTitle, PanelTitleGroup } from "../components/ui/panel-header";
+import { cn } from "../lib/utils";
 
 /** 系统日志页的三个视图；默认看日志文件。 */
 type LogsView = "logs" | "events" | "loot";
@@ -42,27 +44,41 @@ export function Logs() {
   return (
     <section className="panel logs-panel" aria-label="系统日志">
       {/* 面板头：标题 + 视图切换。子面板自己带筛选头，这里只放切换。 */}
-      <div className="panel-head">
-        <div className="panel-title-group">
-          <span className="panel-title">
+      <PanelHeader className="gap-2.5">
+        <PanelTitleGroup className="gap-2.5">
+          <PanelTitle>
             <IconList className="i-16" /> 系统日志
-          </span>
-          <div className="segmented" role="tablist" aria-label="系统日志视图">
-            {VIEW_TABS.map((tab) => (
-              <TabButton
-                key={tab.key}
-                active={view === tab.key}
-                className="seg"
-                role="tab"
-                aria-selected={view === tab.key}
-                onClick={() => setView(tab.key)}
-              >
-                {tab.label}
-              </TabButton>
-            ))}
+          </PanelTitle>
+          <div
+            className="inline-flex items-center gap-0.5 p-[3px] rounded-[9px] bg-surface-3"
+            role="tablist"
+            aria-label="系统日志视图"
+          >
+            {VIEW_TABS.map((tab, index) => {
+              const active = view === tab.key;
+              const prevActive = index > 0 && view === VIEW_TABS[index - 1]?.key;
+              return (
+                <TabButton
+                  key={tab.key}
+                  active={active}
+                  className={cn(
+                    "relative gap-[5px] px-[9px] font-medium",
+                    index > 0 &&
+                      !active &&
+                      !prevActive &&
+                      "before:content-[''] before:absolute before:-left-px before:top-1/2 before:w-px before:h-3 before:-translate-y-1/2 before:bg-line",
+                  )}
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setView(tab.key)}
+                >
+                  {tab.label}
+                </TabButton>
+              );
+            })}
           </div>
-        </div>
-      </div>
+        </PanelTitleGroup>
+      </PanelHeader>
 
       {/* 三个子视图都撑满剩余高度，内部各自滚动 */}
       {view === "logs" ? <LogPanel /> : null}

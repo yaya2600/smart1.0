@@ -5,7 +5,7 @@
 // 右键菜单出「终端 / 桌面 / 文件 / 进程 + 连接 / 编辑 / 删除」与「主机详情」；
 // 左键只做选中高亮，详情由右键菜单打开贴页脚的浮动窗口。
 // 数据：会话来自 useSessions，远程目标来自 useRemoteTargets；本文件只做状态编排。
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "../../lib/utils";
 
 import { useSessions } from "../../lib/useSessions";
@@ -14,8 +14,6 @@ import { useBatchSelection } from "../../lib/useBatchSelection";
 import { useClientPager } from "../../lib/useClientPager";
 import { useToast } from "../../components/ui/toast";
 import { BatchSessionBar } from "../../components/BatchSessionBar";
-import { KillSessionDialog } from "../../components/KillSessionDialog";
-import { UninstallSessionDialog } from "../../components/UninstallSessionDialog";
 import { canUninstallSession } from "../../lib/uninstallAgent";
 import type { BatchDeleteMode } from "../../lib/batchAgentActions";
 import type { RemoteProtocol } from "../../lib/remoteApi";
@@ -33,15 +31,27 @@ import { useOverviewData } from "./useOverviewData";
 import { OverviewHeader } from "./OverviewHeader";
 import { OverviewTable } from "./OverviewTable";
 import { OverviewFooter } from "./OverviewFooter";
-import { Workbench } from "../../components/workbench/Workbench";
 import { OverviewActivity } from "./OverviewActivity";
-import { OverviewDialogs } from "./OverviewDialogs";
 import { RowContextMenu } from "./RowContextMenu";
 import { useRemoteTargetActions } from "./useRemoteTargetActions";
 import { useRowActions } from "./useRowActions";
 import { useBatchRuns } from "./useBatchRuns";
 
 import { Alert } from "../../components/ui/alert";
+
+// 工作台与确认弹窗按需加载：首屏只渲染会话列表，打开会话后再拉取终端 / 桌面等重依赖。
+const Workbench = lazy(() =>
+  import("../../components/workbench/Workbench").then((m) => ({ default: m.Workbench })),
+);
+const KillSessionDialog = lazy(() =>
+  import("../../components/KillSessionDialog").then((m) => ({ default: m.KillSessionDialog })),
+);
+const UninstallSessionDialog = lazy(() =>
+  import("../../components/UninstallSessionDialog").then((m) => ({ default: m.UninstallSessionDialog })),
+);
+const OverviewDialogs = lazy(() =>
+  import("./OverviewDialogs").then((m) => ({ default: m.OverviewDialogs })),
+);
 export interface OverviewProps {
   /** 屏幕流 UDP 地址：内嵌桌面页需要它才知道往哪里订阅画面 */
   screenUdpEndpoint?: ScreenUdpEndpoint;
@@ -73,6 +83,11 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
 
   // 会话坞状态（打开 / 全屏 / 落点页签 / 已连接目标）统一收口到 hook。
   const dock = useDockController({ connect: remoteActions.handleConnect });
+  // 工作台首次打开后才挂载（懒加载）；之后保持挂载仅切 display，避免终端重连丢上下文。
+  const [dockEverOpened, setDockEverOpened] = useState(dock.open);
+  useEffect(() => {
+    if (dock.open) setDockEverOpened(true);
+  }, [dock.open]);
   const [reconnectingSessionId, setReconnectingSessionId] = useState<number | null>(null);
 
   // SSH 断线一键重连（WP-3.2）：复用对应 targetId 重建会话并交由工作台平滑接管旧标签。
@@ -314,27 +329,31 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
 
         {/* 会话坞：首次连接前不占位；display 切换而不是卸载，避免终端重连丢上下文 */}
         <div className="absolute inset-0 z-[5] min-w-0 min-h-0 flex-col bg-surface" style={{ display: dock.open ? "flex" : "none" }}>
-          <Workbench
-            active={dock.open}
-            sessionId={dock.sessionId}
-            onConsumed={dock.consumePreferred}
-            connecting={remoteActions.connectingId !== null}
-            fullscreen={dock.full}
-            onToggleFullscreen={dock.toggleFull}
-            initialTab={dock.tab}
-            agentTabs={dock.agentTabs}
-            agentTab={dock.agentTab}
-            agentSub={dock.agentSub}
-            onSelectAgentTab={dock.selectAgentTab}
-            onSelectSessionTab={dock.selectSessionTab}
-            onCloseAgentTab={dock.closeAgent}
-            onAgentSubTabChange={dock.selectAgentSub}
-            screenUdpEndpoint={screenUdpEndpoint}
-            onHideDock={dock.hideDock}
-            onCloseDock={dock.closeDock}
-            reconnectingSessionId={reconnectingSessionId}
-            onReconnectSession={handleReconnectSession}
-          />
+          {dockEverOpened ? (
+            <Suspense fallback={null}>
+              <Workbench
+                active={dock.open}
+                sessionId={dock.sessionId}
+                onConsumed={dock.consumePreferred}
+                connecting={remoteActions.connectingId !== null}
+                fullscreen={dock.full}
+                onToggleFullscreen={dock.toggleFull}
+                initialTab={dock.tab}
+                agentTabs={dock.agentTabs}
+                agentTab={dock.agentTab}
+                agentSub={dock.agentSub}
+                onSelectAgentTab={dock.selectAgentTab}
+                onSelectSessionTab={dock.selectSessionTab}
+                onCloseAgentTab={dock.closeAgent}
+                onAgentSubTabChange={dock.selectAgentSub}
+                screenUdpEndpoint={screenUdpEndpoint}
+                onHideDock={dock.hideDock}
+                onCloseDock={dock.closeDock}
+                reconnectingSessionId={reconnectingSessionId}
+                onReconnectSession={handleReconnectSession}
+              />
+            </Suspense>
+          ) : null}
         </div>
       </div>
 
@@ -347,37 +366,39 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
         onClose={rowActions.close}
       />
 
-      {/* 结束会话确认 */}
-      {rowActions.killTarget ? (
-        <KillSessionDialog
-          row={rowActions.killTarget}
-          killing={rowActions.killing}
-          onClose={() => rowActions.setKillTarget(null)}
-          onConfirm={(force) => void rowActions.confirmKill(force)}
-        />
-      ) : null}
+      <Suspense fallback={null}>
+        {/* 结束会话确认 */}
+        {rowActions.killTarget ? (
+          <KillSessionDialog
+            row={rowActions.killTarget}
+            killing={rowActions.killing}
+            onClose={() => rowActions.setKillTarget(null)}
+            onConfirm={(force) => void rowActions.confirmKill(force)}
+          />
+        ) : null}
 
-      {/* 卸载 Agent 确认：按家族给出模式说明 */}
-      {rowActions.uninstallTarget ? (
-        <UninstallSessionDialog
-          row={rowActions.uninstallTarget}
-          uninstalling={rowActions.uninstalling}
-          onClose={() => rowActions.setUninstallTarget(null)}
-          onConfirm={(mode) => void rowActions.confirmUninstall(mode)}
-        />
-      ) : null}
+        {/* 卸载 Agent 确认：按家族给出模式说明 */}
+        {rowActions.uninstallTarget ? (
+          <UninstallSessionDialog
+            row={rowActions.uninstallTarget}
+            uninstalling={rowActions.uninstalling}
+            onClose={() => rowActions.setUninstallTarget(null)}
+            onConfirm={(mode) => void rowActions.confirmUninstall(mode)}
+          />
+        ) : null}
 
-      {/* 批量结束 / 批量卸载 / 远程目标表单与删除 */}
-      <OverviewDialogs
-        batch={batch}
-        pickedRows={pickedRows}
-        pickedActive={pickedActive}
-        pickedSleep={pickedSleep}
-        defaultMode={defaultBatchMode}
-        pickedUninstallable={pickedUninstallable}
-        pickedUninstallSkipped={pickedUninstallSkipped}
-        remoteActions={remoteActions}
-      />
+        {/* 批量结束 / 批量卸载 / 远程目标表单与删除 */}
+        <OverviewDialogs
+          batch={batch}
+          pickedRows={pickedRows}
+          pickedActive={pickedActive}
+          pickedSleep={pickedSleep}
+          defaultMode={defaultBatchMode}
+          pickedUninstallable={pickedUninstallable}
+          pickedUninstallSkipped={pickedUninstallSkipped}
+          remoteActions={remoteActions}
+        />
+      </Suspense>
     </section>
   );
 }

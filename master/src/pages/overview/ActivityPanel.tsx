@@ -152,10 +152,13 @@ export function ActivityPanel({
         : remoteFields(view.target, view.connected);
 
   return (
-    <section className="activity-panel is-floating" style={{ height }}>
+    <section
+      className="flex flex-col overflow-hidden bg-surface pointer-events-auto max-h-[min(420px,calc(100%-48px))] max-[1100px]:max-h-[280px] border border-line rounded-[10px] shadow-[0_10px_30px_var(--focus-ring)]"
+      style={{ height }}
+    >
       {/* 拖高条贴面板最上沿：向上拖变高，与浮动窗口从底部生长的方向一致。 */}
       <div
-        className="activity-resize"
+        className="flex-none bg-transparent hover:bg-accent-line active:bg-accent-line"
         role="separator"
         aria-orientation="horizontal"
         aria-label="拖动调整活动窗口高度"
@@ -171,15 +174,19 @@ export function ActivityPanel({
         onLostPointerCapture={handlePointerEnd}
       />
 
-      <div className="activity-head">
-        <span className="activity-title">主机详情</span>
-        <span className="activity-subject" title={subject}>
+      <div className="flex items-center flex-[0_0_32px] gap-2 h-8 pl-3 pr-2 max-[820px]:pl-2">
+        <span className="text-text-2 text-xs font-semibold tracking-[0.02em] whitespace-nowrap">主机详情</span>
+        <span
+          className="flex-1 min-w-0 overflow-hidden text-text font-mono text-xs text-ellipsis whitespace-nowrap"
+          title={subject}
+        >
           {subject}
         </span>
         <Button
           type="button"
           size="icon-sm"
           variant="ghost"
+          className="ml-auto"
           aria-label="关闭活动窗口"
           title="关闭活动窗口"
           onClick={onClose}
@@ -189,20 +196,25 @@ export function ActivityPanel({
       </div>
 
       {view === null ? (
-        <div className="activity-empty">右键任意行 → 主机详情查看主机信息</div>
+        <div className="grid flex-1 place-items-center p-3 text-text-3 text-[12.5px]">
+          右键任意行 → 主机详情查看主机信息
+        </div>
       ) : (
-        <dl className="activity-grid">
+        <dl className="grid flex-1 grid-cols-[repeat(auto-fill,minmax(190px,1fr))] max-[1100px]:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-x-[18px] gap-y-1.5 content-start min-h-0 m-0 px-3 py-2.5 overflow-auto">
           {fields.map((field) => (
-            <div className="activity-item" key={field.label}>
+            <div
+              className="min-w-0 [&_dt]:text-text-3 [&_dt]:text-xs [&_dt]:leading-[1.4] [&_dd]:m-0 [&_dd]:overflow-hidden [&_dd]:text-text [&_dd]:text-[12.5px] [&_dd]:text-ellipsis [&_dd]:whitespace-nowrap"
+              key={field.label}
+            >
               <dt>{field.label}</dt>
-              {/* 值不截断：长路径由 .activity-item dd 的省略样式处理。 */}
+              {/* 值不截断：长路径由 dd 的省略样式处理。 */}
               <dd>{field.value}</dd>
             </div>
           ))}
         </dl>
       )}
 
-      <div className="activity-actions">
+      <div className="flex flex-[0_0_auto] justify-end gap-2 px-3 py-2 border-t border-line">
         {actions.map((action) => (
           <Button
             key={action.id}

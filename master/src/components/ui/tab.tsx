@@ -1,4 +1,4 @@
-// shadcn 风格 TabButton：页签 / 分段控制共用的按钮样式（原 .ui-tab）。
+// shadcn 风格 TabButton：页签 / 分段控制共用的按钮样式。
 import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "../../lib/utils";

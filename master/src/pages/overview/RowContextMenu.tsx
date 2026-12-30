@@ -65,14 +65,19 @@ export function RowContextMenu({ x, y, items, onSelect, onClose }: RowContextMen
   if (items.length === 0) return null;
 
   return createPortal(
-    <div ref={menuRef} className="row-menu" role="menu" style={{ left: position.left, top: position.top }}>
+    <div
+      ref={menuRef}
+      className="fixed z-[120] flex flex-col min-w-[168px] max-[820px]:min-w-[148px] p-1 bg-surface border border-line-strong rounded-md shadow-[var(--shadow-pop)] select-none"
+      role="menu"
+      style={{ left: position.left, top: position.top }}
+    >
       {items.map((item) => (
         <Fragment key={item.id}>
-          {item.separator ? <div className="row-menu-sep" role="separator" /> : null}
+          {item.separator ? <div className="h-px mx-1.5 my-1 bg-line" role="separator" /> : null}
           <button
             type="button"
             role="menuitem"
-            className={item.enabled ? "row-menu-item" : "row-menu-item is-disabled"}
+            className="w-full px-2.5 py-1.5 border-0 rounded-sm bg-transparent text-text text-[12.5px] text-left whitespace-nowrap cursor-pointer hover:enabled:bg-surface-2 focus-visible:outline-2 focus-visible:outline-[var(--accent-line)] disabled:text-text-3 disabled:cursor-default disabled:opacity-55"
             disabled={!item.enabled}
             title={item.enabled ? undefined : item.reason}
             onClick={() => {

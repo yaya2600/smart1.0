@@ -149,7 +149,7 @@ export function OverviewActivity({
   if (!visible) return null;
 
   return (
-    <div className="overview-activity-layer">
+    <div className="absolute left-0 right-0 bottom-9 z-[4] px-3 pointer-events-none">
       <ActivityPanel
         view={view}
         actions={actions}
