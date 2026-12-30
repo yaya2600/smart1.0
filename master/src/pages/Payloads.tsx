@@ -313,7 +313,7 @@ export function Payloads({ embedded = false }: { embedded?: boolean }) {
   return (
     <section className={embedded ? "embedded-panel payload-panel" : "panel payload-panel"} aria-label="载荷生成">
       {/* 面板头：标题 + 格式页签 + 新建按钮 */}
-      <PanelHeader className={embedded ? "px-4" : undefined}>
+      <PanelHeader>
         <PanelTitleGroup>
           {embedded ? null : (
             <PanelTitle>

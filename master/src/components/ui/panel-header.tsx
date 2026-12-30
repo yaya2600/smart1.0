@@ -15,7 +15,7 @@ export function PanelHeader({ className, children, ...props }: PanelHeaderProps)
     <div
       data-slot="panel-header"
       className={cn(
-        "flex-none flex items-center justify-between gap-2 flex-nowrap px-3 py-2.5 border-b border-line max-[760px]:flex-wrap max-[760px]:p-[12px_13px]",
+        "flex-none flex items-center justify-between gap-2 flex-nowrap min-h-11 px-4 py-1 border-b border-line max-[760px]:flex-wrap max-[760px]:px-3 max-[760px]:py-2",
         className,
       )}
       {...props}

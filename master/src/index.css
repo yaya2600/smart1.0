@@ -99,8 +99,8 @@
   --r-sm: 8px;
   --r-md: 10px;
   --r-lg: 12px;
-  --titlebar-h: 42px;
-  --statusbar-h: 26px;
+  --titlebar-h: 44px;
+  --statusbar-h: 28px;
   /* 字号刻度：正文 12、辅助 11；禁止再出现 10px 以下的正文 */
   --fs-2xs: 11px;
   --fs-xs: 12px;
@@ -495,8 +495,8 @@ svg {
   position: sticky;
   top: 0;
   z-index: 2;
-  height: 44px;
-  padding: 0 14px;
+  height: 36px;
+  padding: 0 12px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
   font-size: var(--fs-2xs);
@@ -504,8 +504,8 @@ svg {
   white-space: nowrap;
 }
 .task-table td,.transfer-table td {
-  height: 44px;
-  padding: 0 14px;
+  height: 40px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--row-line);
   color: var(--text-2);
   vertical-align: middle;
@@ -589,7 +589,7 @@ svg {
   position: sticky;
   top: 0;
   z-index: 3;
-  height: 40px;
+  height: 36px;
   /* 12px 比 14px 少 16px/行：给 7%～9% 的窄列留出表头文字宽度，
      否则 nowrap 表头会溢出单元格，成为横向滚动条的来源之一。 */
   padding: 0 12px;
@@ -800,12 +800,12 @@ svg {
 /* ── 空态 / 面板脚 ──────────────────────────────────────────── */
 .panel-foot {
   flex: none;
-  min-height: 36px;
+  min-height: 32px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 6px 16px;
+  padding: 4px 16px;
   border-top: 1px solid var(--line);
   background: var(--surface);
   font-size: var(--fs-2xs);
@@ -850,13 +850,13 @@ svg {
 }
 .transfer-history-foot {
   flex: none;
-  min-height: 36px;
+  min-height: 32px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 6px 12px;
+  padding: 4px 12px;
   border-top: 1px solid var(--line);
   background: var(--surface);
   font-size: var(--fs-2xs);
@@ -2333,7 +2333,7 @@ svg {
   display: flex;
   align-items: center;
   gap: 9px;
-  height: 40px;
+  height: 36px;
   padding: 0 12px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
@@ -2525,8 +2525,8 @@ svg {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  min-height: 38px;
-  padding: 8px 16px;
+  min-height: 32px;
+  padding: 4px 16px;
   border-top: 1px solid var(--line);
   background: var(--surface);
   font-size: 12px;
@@ -3462,7 +3462,8 @@ svg {
 }
 [data-slot="workbench-body"] [data-slot="panel-header"] {
   flex: none;
-  padding: 6px 12px;
+  min-height: 36px;
+  padding: 4px 12px;
 }
 /* 进程面板：此前全仓没有这组定义，内嵌与弹窗两种外壳共用 */
 .process-panel {
@@ -3967,8 +3968,8 @@ svg {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 24px;
-  padding: 0 8px;
+  height: 28px;
+  padding: 0 10px;
   border-top: 1px solid var(--line);
   background: var(--surface-2);
   color: var(--text-3);
@@ -4204,9 +4205,19 @@ svg {
   /* 技能页的「输入框 + 新建 + 刷新」必须同处一行：整条头不许换行，
      宽度不够时由输入框收缩让位，按钮不折到第二行。 */
   flex-wrap: nowrap;
-  padding: 12px 18px;
+  min-height: 44px;
+  padding: 6px 16px;
   border-bottom: 1px solid var(--line);
   background: var(--surface-2);
+}
+/* 页签头条内控件统一 28px，与面板页头 44px 的节奏一致 */
+.settings-pane-head .panel-actions [data-slot="button"] {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+.settings-pane-head .panel-actions [data-slot="input"] {
+  height: 28px;
 }
 /* 页签头右侧操作组：与各页面板头统一的横向排布，禁止换行。 */
 .settings-pane-head .panel-actions {

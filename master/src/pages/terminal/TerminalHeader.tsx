@@ -51,7 +51,7 @@ export function TerminalHeader({
   onClear,
 }: TerminalHeaderProps) {
   return (
-    <PanelHeader className="px-4 py-3">
+    <PanelHeader>
       <PanelTitleGroup>
         <PanelTitle>
           <IconTerminal className="i-14" /> 交互终端

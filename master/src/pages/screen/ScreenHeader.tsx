@@ -223,7 +223,7 @@ export function ScreenHeader({
   }));
 
   return (
-    <PanelHeader className="px-4 py-3">
+    <PanelHeader>
       <PanelTitleGroup>
         <PanelTitle>
           <Monitor className="size-3.5 text-text-2" strokeWidth={1.8} aria-hidden="true" /> 桌面监控

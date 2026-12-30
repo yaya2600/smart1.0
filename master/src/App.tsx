@@ -34,7 +34,7 @@ const KEY_BY_ROUTE: Record<string, string> = Object.fromEntries(
 
 /**
  * 全局状态栏：左侧为本机 Core 健康圆点 + 可点击的在线数 / 监听器快捷入口 + 屏幕 UDP 端口，
- * 右侧展示精简版本号（悬停可见完整构建时间戳）。高 26px，浅灰底色与主内容区拉开层次。
+ * 右侧展示精简版本号（悬停可见完整构建时间戳）。高 28px，浅灰底色与主内容区拉开层次。
  */
 function StatusBar({
   status,

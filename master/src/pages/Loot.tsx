@@ -169,13 +169,7 @@ export function Loot({ embedded = false }: { embedded?: boolean }) {
   return (
     <section className={embedded ? "embedded-panel loot-panel" : "panel loot-panel"} aria-label="抓取结果">
       {/* 面板头：标题 + 类型页签 + 排序 + Agent / 名称输入 + 刷新 */}
-      <PanelHeader
-        className={
-          embedded
-            ? "px-4 gap-2.5 max-[1140px]:flex-wrap"
-            : "gap-2.5 max-[1140px]:flex-wrap"
-        }
-      >
+      <PanelHeader className="gap-2.5 max-[1140px]:flex-wrap">
         <PanelTitleGroup className="gap-2.5 flex-none">
           {embedded ? null : (
             <PanelTitle>

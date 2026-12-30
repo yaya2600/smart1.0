@@ -42,7 +42,7 @@ const NAV_ITEMS = [
 
 /** 标题栏圆角图标按钮公共样式。 */
 const TOOL_BTN =
-  "inline-flex items-center justify-center w-7 h-[26px] border border-transparent rounded-md bg-transparent text-[var(--icon-quiet)] transition-colors hover:bg-surface-2 hover:border-line hover:text-text";
+  "inline-flex items-center justify-center w-7 h-7 border border-transparent rounded-md bg-transparent text-[var(--icon-quiet)] transition-colors hover:bg-surface-2 hover:border-line hover:text-text";
 
 /**
  * 标题栏。

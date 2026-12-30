@@ -251,7 +251,7 @@ export function Listeners({ embedded = false }: { embedded?: boolean }) {
   return (
     <section className={embedded ? "embedded-panel listener-panel" : "panel listener-panel"} aria-label="监听管理">
       {/* 面板头：标题 + 状态页签 + 新建按钮 */}
-      <PanelHeader className={embedded ? "px-4" : undefined}>
+      <PanelHeader>
         <PanelTitleGroup>
           {embedded ? null : (
             <PanelTitle>
