@@ -7,6 +7,7 @@
 // 两处只差外层容器与标题，取数逻辑只有一份。
 import { useEffect, useState } from "react";
 import { Button } from "../../components/ui/button";
+import { EmptyState } from "../../components/ui/empty-state";
 import { PanelActions, PanelHeader, PanelTitle, PanelTitleGroup } from "../../components/ui/panel-header";
 import {
   describeAgentTaskError,
@@ -93,30 +94,29 @@ export function ProcessPanel({ agentId, host, active = true }: ProcessPanelProps
 
       <div className="process-body">
         {loading ? (
-          <div className="task-state" role="status">
-            <span className="task-spinner" aria-hidden="true" />
-            <h3>正在读取进程列表…</h3>
-            <p>已下发 ps 命令，等待 agent 回应，最长 {TASK_TIMEOUT_SECONDS} 秒。</p>
-          </div>
+          <EmptyState
+            icon={<span className="task-spinner" aria-hidden="true" />}
+            title="正在读取进程列表…"
+            description={`已下发 ps 命令，等待 agent 回应，最长 ${TASK_TIMEOUT_SECONDS} 秒。`}
+          />
         ) : error ? (
-          <div className="task-state is-error" role="alert">
-            <span className="task-state-icon" aria-hidden="true">
-              <IconWarning className="i-20" />
-            </span>
-            <h3>进程列表读取失败</h3>
-            <p>{error}</p>
-            <Button variant="soft" type="button" onClick={reload}>
-              重新读取
-            </Button>
-          </div>
+          <EmptyState
+            isError
+            icon={<IconWarning className="i-20" />}
+            title="进程列表读取失败"
+            description={error}
+            actions={
+              <Button variant="soft" type="button" onClick={reload}>
+                重新读取
+              </Button>
+            }
+          />
         ) : rows && rows.length === 0 ? (
-          <div className="task-state">
-            <span className="task-state-icon" aria-hidden="true">
-              <IconInbox className="i-20" />
-            </span>
-            <h3>没有返回进程数据</h3>
-            <p>agent 已回包，但输出里没有可解析的进程行。请确认目标平台支持 ps 命令。</p>
-          </div>
+          <EmptyState
+            icon={<IconInbox className="i-20" />}
+            title="没有返回进程数据"
+            description="agent 已回包，但输出里没有可解析的进程行。请确认目标平台支持 ps 命令。"
+          />
         ) : (
           <div className="task-table-wrap">
             <Table className="task-table process-table">

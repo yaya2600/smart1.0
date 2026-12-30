@@ -34,7 +34,7 @@ const KEY_BY_ROUTE: Record<string, string> = Object.fromEntries(
 
 /**
  * 全局状态栏：左侧为本机 Core 健康圆点 + 可点击的在线数 / 监听器快捷入口 + 屏幕 UDP 端口，
- * 右侧展示精简版本号（悬停可见完整构建时间戳）。高 28px，浅灰底色与主内容区拉开层次。
+ * 右侧展示精简版本号（悬停可见完整构建时间戳）。高 32px，浅灰底色与主内容区拉开层次。
  */
 function StatusBar({
   status,
@@ -69,20 +69,20 @@ function StatusBar({
   }
 
   const statusBtn =
-    "group inline-flex items-center gap-1 h-5 px-1.5 border-0 rounded-[5px] bg-transparent text-inherit whitespace-nowrap flex-none transition-colors hover:bg-surface-3 hover:text-text";
+    "group inline-flex items-center gap-1 h-6 px-2 border-0 rounded-md bg-transparent text-inherit whitespace-nowrap flex-none transition-colors hover:bg-surface-3 hover:text-text";
   const statusIcon = "text-text-3 flex-none group-hover:text-primary";
 
   return (
-    <footer className="z-20 flex-none h-[var(--statusbar-h)] flex items-center justify-between gap-3 px-2.5 bg-surface-2 border-t border-line text-[length:var(--fs-2xs)] text-text-2 tabular-nums max-[760px]:px-2.5">
+    <footer className="z-20 flex-none h-[var(--statusbar-h)] flex items-center justify-between gap-3 px-3 bg-surface-2 border-t border-line text-xs text-text-2 tabular-nums max-[760px]:px-3">
       <div className="flex items-center gap-1 min-w-0 overflow-hidden whitespace-nowrap">
         <span
-          className={`inline-flex items-center gap-[5px] h-5 px-1.5 rounded-[5px] flex-none ${connectionToneClass}`}
+          className={`inline-flex items-center gap-[5px] h-6 px-2 rounded-md flex-none ${connectionToneClass}`}
           title={connectionTitle}
         >
           <span className={`size-1.5 rounded-full flex-none ${dotClass}`} aria-hidden="true" />
           {connectionText}
         </span>
-        <span className="w-px h-[11px] bg-line-strong flex-none mx-0.5" aria-hidden="true" />
+        <span className="w-px h-3 bg-line-strong flex-none mx-0.5" aria-hidden="true" />
         <button
           type="button"
           className={statusBtn}
@@ -92,7 +92,7 @@ function StatusBar({
           <Monitor className={`statusbar-icon size-3 ${statusIcon}`} aria-hidden="true" />
           在线 <span className="mono text-text font-medium">{agentCountText}</span>
         </button>
-        <span className="w-px h-[11px] bg-line-strong flex-none mx-0.5" aria-hidden="true" />
+        <span className="w-px h-3 bg-line-strong flex-none mx-0.5" aria-hidden="true" />
         <button
           type="button"
           className={statusBtn}
@@ -104,9 +104,9 @@ function StatusBar({
         </button>
         {status.screenUdpPort !== null ? (
           <>
-            <span className="w-px h-[11px] bg-line-strong flex-none mx-0.5" aria-hidden="true" />
+            <span className="w-px h-3 bg-line-strong flex-none mx-0.5" aria-hidden="true" />
             <span
-              className="inline-flex items-center gap-[5px] h-5 px-1.5 rounded-[5px] flex-none text-text-2"
+              className="inline-flex items-center gap-[5px] h-6 px-2 rounded-md flex-none text-text-2"
               title={
                 status.screenUdpHost
                   ? `屏幕流 UDP 通道 ${status.screenUdpHost}:${status.screenUdpPort}`
@@ -121,7 +121,7 @@ function StatusBar({
       </div>
       <div className="flex items-center gap-2 min-w-0 whitespace-nowrap">
         <span
-          className="font-mono text-[length:var(--fs-2xs)] text-text-3 px-1 select-none"
+          className="font-mono text-xs text-text-3 px-1 select-none"
           title={APP_DISPLAY_VERSION}
         >
           {APP_SHORT_VERSION}
