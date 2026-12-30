@@ -1,11 +1,17 @@
-// 会话卡片视图的媒体取数：优先最新屏幕截图（loot kind=screenshot），
-// Linux 没有屏幕截图时退化为最近一次 shell 输出预览；都没有时由卡片显示图标占位。
-// 截图字节按需读取并转成 blob URL，卸载或切回列表视图时统一释放，避免位图滞留内存。
+// 会话卡片视图的媒体取数：优先最新屏幕截图（loot kind=screenshot）；
+// 没有截图时对在线的 Windows/图形 agent 主动下发 2510 截图并等待 loot 落库再显示，
+// 截图会随 loot 持久化，下次进入卡片视图直接复用；
+// Linux/Phantom 没有图形截图，退化为最近 shell 输出预览；都没有时由卡片显示图标占位。
 import { useEffect, useRef, useState } from "react";
-import { fetchAgentOutput } from "../../lib/agentApi";
+import { fetchAgentOutput, taskAgent } from "../../lib/agentApi";
 import type { AgentOutputEntry } from "../../lib/agentTypes";
 import { lootGetBytes, lootList } from "../../lib/commands";
-import { imageMimeFromBytes, type LootListItem } from "../../lib/screenSnapshot";
+import {
+  SNAPSHOT_POLL_INTERVAL_MS,
+  imageMimeFromBytes,
+  pickNewestNewLoot,
+  type LootListItem,
+} from "../../lib/screenSnapshot";
 import type { SessionRecord } from "../../lib/sessionTypes";
 
 /** shell 预览最多展示的行数与单行字符上限：卡片是 16:9 缩略图，不宜塞入长文本。 */
@@ -13,6 +19,10 @@ const SHELL_PREVIEW_LINES = 4;
 const SHELL_PREVIEW_CHARS = 64;
 /** 取最近若干条终端记录生成预览，避免一次遍历整份历史输出。 */
 const SHELL_SOURCE_ENTRIES = 8;
+/** 卡片截图等待上限：比屏幕页的 60 秒短，超时后回退图标，不长期占住并发槽位。 */
+const CARD_CAPTURE_TIMEOUT_MS = 20_000;
+/** 同时进行的截图/媒体加载上限：避免进入卡片视图时瞬间向全部 agent 下 2510。 */
+const MAX_CONCURRENT_LOADS = 3;
 
 /** 卡片媒体数据：截图 blob URL 与 shell 文本行（均为按 agent id 索引）。 */
 export interface OverviewThumbnails {
@@ -20,6 +30,36 @@ export interface OverviewThumbnails {
   screenshots: Record<string, string>;
   /** agent id -> shell 预览行（仅 Linux 无截图时生成） */
   shellLines: Record<string, string[]>;
+}
+
+/** 进程内并发信号量：限制卡片截图/输出读取的并行数。 */
+let activeLoads = 0;
+const waitingLoads: Array<() => void> = [];
+
+/** 获取一个加载槽位；槽位满时排队等待。 */
+function acquireLoadSlot(): Promise<void> {
+  if (activeLoads < MAX_CONCURRENT_LOADS) {
+    activeLoads += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    waitingLoads.push(() => {
+      activeLoads += 1;
+      resolve();
+    });
+  });
+}
+
+/** 释放加载槽位，并唤醒队首等待者。 */
+function releaseLoadSlot(): void {
+  activeLoads = Math.max(0, activeLoads - 1);
+  const next = waitingLoads.shift();
+  if (next) next();
+}
+
+/** 轮询间隔等待；可被取消检查打断的简单封装。 */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** 判断会话是否属于无图形桌面截图的 Linux 目标。 */
@@ -51,31 +91,84 @@ export function buildShellPreview(entries: readonly AgentOutputEntry[]): string[
   return lines.slice(-SHELL_PREVIEW_LINES);
 }
 
-/** 拉取单个 agent 的媒体：先查最新截图，Linux 无截图再拉 shell 输出。 */
-async function loadAgentMedia(
-  session: SessionRecord,
-  isAlive: () => boolean,
-  onScreenshot: (id: string, url: string) => void,
-  onShell: (id: string, lines: string[]) => void,
-): Promise<void> {
-  let url: string | null = null;
+/** 读取某 agent 最新一条截图并转成 blob URL；没有截图或失败返回 null。 */
+async function loadLatestScreenshot(agentId: string): Promise<string | null> {
+  try {
+    const page = await lootList<{ items?: LootListItem[] }>({
+      kind: "screenshot",
+      agentId,
+      limit: 1,
+    });
+    const item = page.items?.[0];
+    if (!item) return null;
+    const bytes = await lootGetBytes(item.id);
+    return URL.createObjectURL(new Blob([bytes], { type: imageMimeFromBytes(bytes) }));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 主动请求一张新截图：先记下当前最新 loot id 作为基线，下发 2510 后轮询 loot，
+ * 只能接受比基线更新的记录。成功后 loot 已持久化，下次卡片可直接读到。
+ */
+async function requestFreshScreenshot(session: SessionRecord, isAlive: () => boolean): Promise<string | null> {
+  if (session.status !== "active") return null;
+  let baselineId = 0;
   try {
     const page = await lootList<{ items?: LootListItem[] }>({
       kind: "screenshot",
       agentId: session.id,
       limit: 1,
     });
-    const item = page.items?.[0];
-    if (item) {
-      const bytes = await lootGetBytes(item.id);
-      url = URL.createObjectURL(new Blob([bytes], { type: imageMimeFromBytes(bytes) }));
-    }
+    baselineId = page.items?.[0]?.id ?? 0;
   } catch {
-    // 无截图或读取失败都走后续兜底，不阻塞卡片渲染
+    baselineId = 0;
   }
+  try {
+    await taskAgent(session.id, "screenshot", "screenshot");
+  } catch {
+    return null;
+  }
+  const deadline = Date.now() + CARD_CAPTURE_TIMEOUT_MS;
+  while (Date.now() < deadline && isAlive()) {
+    await sleep(SNAPSHOT_POLL_INTERVAL_MS);
+    if (!isAlive()) return null;
+    try {
+      const page = await lootList<{ items?: LootListItem[] }>({
+        kind: "screenshot",
+        agentId: session.id,
+        limit: 1,
+      });
+      const fresh = pickNewestNewLoot(page.items ?? [], baselineId);
+      if (!fresh) continue;
+      const bytes = await lootGetBytes(fresh.id);
+      return URL.createObjectURL(new Blob([bytes], { type: imageMimeFromBytes(bytes) }));
+    } catch {
+      // 单次轮询失败继续等待下一次
+    }
+  }
+  return null;
+}
+
+/** 拉取单个 agent 的媒体：先查最新截图，没有则在线请求新截图；Linux 回退 shell 输出。 */
+async function loadAgentMedia(
+  session: SessionRecord,
+  isAlive: () => boolean,
+  onScreenshot: (id: string, url: string) => void,
+  onShell: (id: string, lines: string[]) => void,
+): Promise<void> {
+  let url = await loadLatestScreenshot(session.id);
   if (!isAlive()) {
     if (url) URL.revokeObjectURL(url);
     return;
+  }
+  if (!url && !isLinuxSession(session)) {
+    url = await requestFreshScreenshot(session, isAlive);
+    if (!isAlive()) {
+      if (url) URL.revokeObjectURL(url);
+      return;
+    }
   }
   if (url) {
     onScreenshot(session.id, url);
@@ -99,7 +192,8 @@ async function loadAgentMedia(
 export function useOverviewThumbnails(agents: readonly SessionRecord[], enabled: boolean): OverviewThumbnails {
   const [screenshots, setScreenshots] = useState<Record<string, string>>({});
   const [shellLines, setShellLines] = useState<Record<string, string[]>>({});
-  const aliveRef = useRef(true);
+  // 每次挂载/清理递增代号：卸载后仍在途的请求完成后丢弃结果并释放 URL。
+  const generationRef = useRef(0);
   const requestedRef = useRef(new Set<string>());
   const urlsRef = useRef<string[]>([]);
   const agentsRef = useRef(agents);
@@ -107,28 +201,39 @@ export function useOverviewThumbnails(agents: readonly SessionRecord[], enabled:
   const idsKey = agents.map((agent) => agent.id).join(",");
 
   useEffect(() => {
-    aliveRef.current = true;
+    const gen = ++generationRef.current;
     return () => {
-      aliveRef.current = false;
+      if (generationRef.current === gen) generationRef.current += 1;
       for (const url of urlsRef.current) URL.revokeObjectURL(url);
       urlsRef.current = [];
+      requestedRef.current.clear();
     };
   }, []);
 
   useEffect(() => {
     if (!enabled) return;
+    const gen = generationRef.current;
+    const isAlive = () => generationRef.current === gen;
     for (const session of agentsRef.current) {
       if (requestedRef.current.has(session.id)) continue;
       requestedRef.current.add(session.id);
-      void loadAgentMedia(
-        session,
-        () => aliveRef.current,
-        (id, url) => {
-          urlsRef.current.push(url);
-          setScreenshots((prev) => ({ ...prev, [id]: url }));
-        },
-        (id, lines) => setShellLines((prev) => ({ ...prev, [id]: lines })),
-      );
+      void (async () => {
+        await acquireLoadSlot();
+        try {
+          if (!isAlive()) return;
+          await loadAgentMedia(
+            session,
+            isAlive,
+            (id, url) => {
+              urlsRef.current.push(url);
+              setScreenshots((prev) => ({ ...prev, [id]: url }));
+            },
+            (id, lines) => setShellLines((prev) => ({ ...prev, [id]: lines })),
+          );
+        } finally {
+          releaseLoadSlot();
+        }
+      })();
     }
     // idsKey 变化才新增请求；requestedRef 保证同一 agent 只拉一次
   }, [enabled, idsKey]);
