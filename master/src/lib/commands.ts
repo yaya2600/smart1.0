@@ -149,6 +149,10 @@ export const CMD = {
   remoteSaveCredential: "remote_save_credential",
   /** 查询某个目标是否已存有口令。 */
   remoteHasCredential: "remote_has_credential",
+  /** 保存某远程目标最近一次连接缩略图（data URL）。 */
+  remoteThumbSave: "remote_thumb_save",
+  /** 读取某远程目标上次保存的连接缩略图。 */
+  remoteThumbGet: "remote_thumb_get",
   /** 按已存目标建一条会话（SSH / RDP），返回 sessionId。 */
   remoteOpen: "remote_open",
   /** 主动断开一条会话，幂等。 */

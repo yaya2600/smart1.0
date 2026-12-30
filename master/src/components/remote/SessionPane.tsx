@@ -5,6 +5,7 @@ import { Suspense, lazy } from "react";
 import { EmptyState } from "../../pages/remote/EmptyState";
 import type { RemoteSessionInfo } from "../../lib/remoteApi";
 import type { SubTabId } from "../../lib/workbenchTabs";
+import { remoteThumbKey } from "../../lib/remoteThumbnails";
 
 // 重交互视图按需加载：未打开 SSH/RDP 会话时不下载 xterm 与 RDP WebGL 代码块。
 const RdpCanvas = lazy(() => import("../../components/remote/RdpCanvas").then((m) => ({ default: m.RdpCanvas })));
@@ -87,6 +88,7 @@ export function SessionPane({
                   session={session}
                   active={isActive}
                   sub={sshSub}
+                  thumbKey={remoteThumbKey(session.protocol, session.host, session.port)}
                   reconnecting={reconnectingSessionId === session.sessionId}
                   onReconnect={onReconnectSession ? () => onReconnectSession(session) : undefined}
                 />
@@ -95,6 +97,7 @@ export function SessionPane({
                   sessionId={session.sessionId}
                   active={isActive && session.state !== "connecting"}
                   sessionState={session.state}
+                  thumbKey={remoteThumbKey(session.protocol, session.host, session.port)}
                   reconnecting={reconnectingSessionId === session.sessionId}
                   onReconnect={onReconnectSession ? () => onReconnectSession(session) : undefined}
                 />
@@ -116,12 +119,15 @@ function SshSessionView({
   session,
   active,
   sub,
+  thumbKey,
   reconnecting,
   onReconnect,
 }: {
   session: RemoteSessionInfo;
   active: boolean;
   sub: "terminal" | "files";
+  /** 该目标上次连接缩略图的持久化键 */
+  thumbKey: string;
   reconnecting: boolean;
   onReconnect?: () => void;
 }) {
@@ -144,6 +150,7 @@ function SshSessionView({
           sessionState={session.state}
           host={session.host}
           port={session.port}
+          thumbKey={thumbKey}
           reconnecting={reconnecting}
           onReconnect={onReconnect}
         />

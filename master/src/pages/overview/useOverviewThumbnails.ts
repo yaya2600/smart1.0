@@ -13,6 +13,8 @@ import {
   type LootListItem,
 } from "../../lib/screenSnapshot";
 import type { SessionRecord } from "../../lib/sessionTypes";
+import type { RemoteTarget } from "../../lib/remoteApi";
+import { loadRemoteThumbnail, remoteThumbKey } from "../../lib/remoteThumbnails";
 
 /** shell 预览最多展示的行数与单行字符上限：卡片是 16:9 缩略图，不宜塞入长文本。 */
 const SHELL_PREVIEW_LINES = 4;
@@ -30,6 +32,8 @@ export interface OverviewThumbnails {
   screenshots: Record<string, string>;
   /** agent id -> shell 预览行（仅 Linux 无截图时生成） */
   shellLines: Record<string, string[]>;
+  /** remote thumb key -> 上次连接保存的缩略图 data URL */
+  remoteScreenshots: Record<string, string>;
 }
 
 /** 进程内并发信号量：限制卡片截图/输出读取的并行数。 */
@@ -185,20 +189,30 @@ async function loadAgentMedia(
 }
 
 /**
- * 为卡片视图中的 Agent 会话准备缩略媒体。
+ * 为卡片视图中的 Agent 会话与远程目标准备缩略媒体。
  * @param agents 当前页可见的 Agent 会话
+ * @param targets 当前页可见的 SSH / RDP 远程目标
  * @param enabled 仅在卡片视图开启时取数
  */
-export function useOverviewThumbnails(agents: readonly SessionRecord[], enabled: boolean): OverviewThumbnails {
+export function useOverviewThumbnails(
+  agents: readonly SessionRecord[],
+  targets: readonly RemoteTarget[],
+  enabled: boolean,
+): OverviewThumbnails {
   const [screenshots, setScreenshots] = useState<Record<string, string>>({});
   const [shellLines, setShellLines] = useState<Record<string, string[]>>({});
+  const [remoteScreenshots, setRemoteScreenshots] = useState<Record<string, string>>({});
   // 每次挂载/清理递增代号：卸载后仍在途的请求完成后丢弃结果并释放 URL。
   const generationRef = useRef(0);
   const requestedRef = useRef(new Set<string>());
+  const requestedRemoteRef = useRef(new Set<string>());
   const urlsRef = useRef<string[]>([]);
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
+  const targetsRef = useRef(targets);
+  targetsRef.current = targets;
   const idsKey = agents.map((agent) => agent.id).join(",");
+  const targetsKey = targets.map((target) => remoteThumbKey(target.protocol, target.host, target.port)).join(",");
 
   useEffect(() => {
     const gen = ++generationRef.current;
@@ -207,6 +221,7 @@ export function useOverviewThumbnails(agents: readonly SessionRecord[], enabled:
       for (const url of urlsRef.current) URL.revokeObjectURL(url);
       urlsRef.current = [];
       requestedRef.current.clear();
+      requestedRemoteRef.current.clear();
     };
   }, []);
 
@@ -238,5 +253,22 @@ export function useOverviewThumbnails(agents: readonly SessionRecord[], enabled:
     // idsKey 变化才新增请求；requestedRef 保证同一 agent 只拉一次
   }, [enabled, idsKey]);
 
-  return { screenshots, shellLines };
+  // 远程目标（SSH/RDP）读取上次连接保存的缩略图；没有时卡片回退图标。
+  useEffect(() => {
+    if (!enabled) return;
+    const gen = generationRef.current;
+    const isAlive = () => generationRef.current === gen;
+    for (const target of targetsRef.current) {
+      const key = remoteThumbKey(target.protocol, target.host, target.port);
+      if (requestedRemoteRef.current.has(key)) continue;
+      requestedRemoteRef.current.add(key);
+      void loadRemoteThumbnail(key).then((url) => {
+        if (url && isAlive()) {
+          setRemoteScreenshots((prev) => (prev[key] ? prev : { ...prev, [key]: url }));
+        }
+      });
+    }
+  }, [enabled, targetsKey]);
+
+  return { screenshots, shellLines, remoteScreenshots };
 }

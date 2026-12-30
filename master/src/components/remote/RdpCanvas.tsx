@@ -2,10 +2,11 @@
 // 渲染流 / 声音 / 剪贴板由 useRdpStreams 隔离托管，键鼠与补松键在 useRdpInput，
 // 尺寸自适应与 DPR 在 useRdpResize，光标 LRU 与轮询在 useRdpPointer。
 // 页面铁律：只经 remoteApi / Tauri command 与后端通信，不出现 fetch / XHR / WebSocket。
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { RotateCw } from "lucide-react";
 import { Button } from "../ui/button";
 import type { RemoteSessionState } from "../../lib/remoteApi";
+import { encodeRdpThumbnail, saveRemoteThumbnail } from "../../lib/remoteThumbnails";
 import type { ClipboardBridge } from "./rdp/clipboard";
 import type { RdpAudioPlayer } from "./rdp/rdpAudio";
 import type { RdpFrameSink } from "./rdp/rdpRenderer";
@@ -25,6 +26,8 @@ export interface RdpCanvasProps {
   reconnecting?: boolean;
   /** 断线后点击「重新连接」的回调 */
   onReconnect?: () => void;
+  /** 连接缩略图持久化键（protocol://host:port）；缺省时不保存缩略图 */
+  thumbKey?: string;
 }
 
 /**
@@ -36,6 +39,7 @@ export function RdpCanvas({
   sessionState,
   reconnecting = false,
   onReconnect,
+  thumbKey,
 }: RdpCanvasProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -91,6 +95,26 @@ export function RdpCanvas({
   });
 
   useRdpPointer(sessionId, active, canvasRef);
+
+  // 连接期间定期把最新画面保存为远程目标缩略图；切走标签或断线前补存最后一次。
+  const captureThumbnail = useCallback(() => {
+    if (!thumbKey) return;
+    const canvas = canvasRef.current;
+    if (!canvas || canvas.width === 0 || canvas.height === 0) return;
+    const dataUrl = encodeRdpThumbnail(canvas);
+    if (dataUrl) void saveRemoteThumbnail(thumbKey, dataUrl);
+  }, [thumbKey]);
+
+  useEffect(() => {
+    if (!thumbKey || !active || !hasFrame || disconnected) return;
+    const first = setTimeout(captureThumbnail, 1_000);
+    const timer = setInterval(captureThumbnail, 10_000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+      captureThumbnail();
+    };
+  }, [active, captureThumbnail, disconnected, hasFrame, thumbKey]);
 
   return (
     <div

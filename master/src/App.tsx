@@ -130,34 +130,34 @@ function StatusBar({
       </div>
       <div className="flex items-center gap-2 min-w-0 whitespace-nowrap">
         {showViewSwitch ? (
-          <div className="flex items-center gap-1" role="group" aria-label="会话总览视图">
+          <div className="flex items-center gap-1.5" role="group" aria-label="会话总览视图">
             <button
               type="button"
-              className={`w-7 h-6 grid place-items-center rounded-md border transition-colors ${
+              className={`w-8 h-7 inline-flex items-center justify-center rounded-md border transition-colors ${
                 overviewView === "list"
-                  ? "border-primary bg-accent-soft text-primary"
-                  : "border-transparent text-text-3 hover:bg-surface-3 hover:text-text"
+                  ? "border-primary bg-accent-soft text-primary shadow-[var(--shadow-1)]"
+                  : "border-transparent text-text-2 hover:bg-surface-3 hover:text-text"
               }`}
               aria-label="列表视图"
               aria-pressed={overviewView === "list"}
               title="列表视图"
               onClick={() => onOverviewViewChange("list")}
             >
-              <IconViewList className="size-4" />
+              <IconViewList className="size-[18px]" />
             </button>
             <button
               type="button"
-              className={`w-7 h-6 grid place-items-center rounded-md border transition-colors ${
+              className={`w-8 h-7 inline-flex items-center justify-center rounded-md border transition-colors ${
                 overviewView === "cards"
-                  ? "border-primary bg-accent-soft text-primary"
-                  : "border-transparent text-text-3 hover:bg-surface-3 hover:text-text"
+                  ? "border-primary bg-accent-soft text-primary shadow-[var(--shadow-1)]"
+                  : "border-transparent text-text-2 hover:bg-surface-3 hover:text-text"
               }`}
               aria-label="卡片视图"
               aria-pressed={overviewView === "cards"}
               title="卡片视图"
               onClick={() => onOverviewViewChange("cards")}
             >
-              <IconViewCard className="size-4" />
+              <IconViewCard className="size-[18px]" />
             </button>
           </div>
         ) : null}

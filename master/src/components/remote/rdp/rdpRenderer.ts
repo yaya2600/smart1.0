@@ -23,6 +23,7 @@ const UV_OFFSET_BYTES = 8;
 /**
  * WebGL 上下文属性。
  * 不要 alpha / 深度 / 模板，画面是不透明位图；`desynchronized` 降低合成延迟。
+ * 开启 `preserveDrawingBuffer` 让会话缩略图可以在任意时刻从画布取帧（否则合帧后读回为空白）。
  */
 const GL_CONTEXT_ATTRIBUTES: WebGLContextAttributes = {
   alpha: false,
@@ -30,7 +31,7 @@ const GL_CONTEXT_ATTRIBUTES: WebGLContextAttributes = {
   depth: false,
   stencil: false,
   premultipliedAlpha: false,
-  preserveDrawingBuffer: false,
+  preserveDrawingBuffer: true,
   desynchronized: true,
 };
 

@@ -188,3 +188,90 @@ pub async fn remote_save_credential(
 pub async fn remote_has_credential(state: State<'_, Arc<Core>>, id: i64) -> Result<bool, String> {
     state.has_remote_credential(id).await.map_err(db_error)
 }
+
+/// 远程目标缩略图在 `ts_settings` 里的键名前缀；按 `protocol://host:port` 索引，
+/// 与进程内会话 id 解耦，重启后仍能按目标取回上次连接截图。
+const REMOTE_THUMB_KEY_PREFIX: &str = "remote.thumb.";
+
+/// 单张缩略图 data URL 的字符上限：640x360 JPEG 通常几十 KB，1.5M 字符足够覆盖。
+const REMOTE_THUMB_MAX_CHARS: usize = 1_500_000;
+
+/// 键名最大长度：够放 IPv6/域名与端口，又防止异常长键污染设置表。
+const REMOTE_THUMB_MAX_KEY_CHARS: usize = 256;
+
+/// 校验缩略图键并拼上设置表前缀。
+fn thumb_setting_key(key: &str) -> Result<String, String> {
+    let trimmed = key.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > REMOTE_THUMB_MAX_KEY_CHARS
+        || !(trimmed.starts_with("ssh://") || trimmed.starts_with("rdp://"))
+    {
+        return Err(invalid_args("缩略图键必须是 ssh:// 或 rdp://host:port"));
+    }
+    Ok(format!("{REMOTE_THUMB_KEY_PREFIX}{trimmed}"))
+}
+
+/// 校验缩略图必须是图片 data URL 且不超过大小上限。
+fn validate_thumb_data_url(data_url: &str) -> Result<(), String> {
+    if !data_url.starts_with("data:image/") {
+        return Err(invalid_args("缩略图必须是 data:image/ 开头的图片"));
+    }
+    if data_url.len() > REMOTE_THUMB_MAX_CHARS {
+        return Err(invalid_args("缩略图数据超过大小上限"));
+    }
+    Ok(())
+}
+
+/// 保存某远程目标的最近一次连接缩略图（data URL，写入本地设置表）。
+#[tauri::command]
+pub async fn remote_thumb_save(
+    state: State<'_, Arc<Core>>,
+    key: String,
+    data_url: String,
+) -> Result<(), String> {
+    let setting_key = thumb_setting_key(&key)?;
+    validate_thumb_data_url(&data_url)?;
+    state.db.settings().set(&setting_key, &data_url).await.map_err(db_error)
+}
+
+/// 读取某远程目标上次保存的连接缩略图；没有时返回 `None`。
+#[tauri::command]
+pub async fn remote_thumb_get(
+    state: State<'_, Arc<Core>>,
+    key: String,
+) -> Result<Option<String>, String> {
+    let setting_key = thumb_setting_key(&key)?;
+    state.db.settings().get(&setting_key).await.map_err(db_error)
+}
+
+#[cfg(test)]
+mod thumb_tests {
+    use super::*;
+
+    /// 键必须带协议前缀，非法键直接拒绝。
+    #[test]
+    fn thumb_setting_key_requires_protocol_prefix() {
+        assert_eq!(
+            thumb_setting_key("rdp://10.0.0.5:3389").unwrap(),
+            "remote.thumb.rdp://10.0.0.5:3389"
+        );
+        assert_eq!(thumb_setting_key("ssh://host:22").unwrap(), "remote.thumb.ssh://host:22");
+        assert!(thumb_setting_key("").is_err());
+        assert!(thumb_setting_key("10.0.0.5:3389").is_err());
+        assert!(thumb_setting_key(&format!("rdp://{}:3389", "a".repeat(300))).is_err());
+    }
+
+    /// data URL 必须是图片且受长度上限约束。
+    #[test]
+    fn validate_thumb_data_url_checks_prefix_and_size() {
+        assert!(validate_thumb_data_url("data:image/jpeg;base64,AAAA").is_ok());
+        assert!(validate_thumb_data_url("data:text/plain;base64,AAAA").is_err());
+        assert!(
+            validate_thumb_data_url(&format!(
+                "data:image/jpeg;base64,{}",
+                "A".repeat(REMOTE_THUMB_MAX_CHARS)
+            ))
+            .is_err()
+        );
+    }
+}

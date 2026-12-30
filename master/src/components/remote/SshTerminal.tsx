@@ -13,6 +13,7 @@ import { useToast } from "../ui/toast";
 import { CMD } from "../../lib/commands";
 import { remoteApi, type RemoteSessionState } from "../../lib/remoteApi";
 import { THEME_CHANGE_EVENT } from "../../lib/theme";
+import { encodeTerminalThumbnail, saveRemoteThumbnail } from "../../lib/remoteThumbnails";
 import {
   buildReconnectCarryover,
   sshReconnectKey,
@@ -89,6 +90,18 @@ function collectBufferLines(term: Terminal): string[] {
   return lines;
 }
 
+/** 读取终端缓冲区末尾若干非空行，用于生成连接缩略图。 */
+function collectRecentBufferLines(term: Terminal, maxLines = 24): string[] {
+  const buf = term.buffer.active;
+  const lines: string[] = [];
+  const start = Math.max(0, buf.length - maxLines * 2);
+  for (let i = start; i < buf.length; i += 1) {
+    const text = (buf.getLine(i)?.translateToString(true) ?? "").trimEnd();
+    if (text.trim().length > 0) lines.push(text);
+  }
+  return lines.slice(-maxLines);
+}
+
 export interface SshTerminalProps {
   /** 后端会话 id；变化时重建终端并重新挂接推送通道 */
   sessionId: number;
@@ -104,6 +117,8 @@ export interface SshTerminalProps {
   reconnecting?: boolean;
   /** 点击「重新连接」时的回调 */
   onReconnect?: () => void;
+  /** 连接缩略图持久化键（protocol://host:port）；缺省时不保存缩略图 */
+  thumbKey?: string;
 }
 
 /**
@@ -117,6 +132,7 @@ export function SshTerminal({
   port,
   reconnecting = false,
   onReconnect,
+  thumbKey,
 }: SshTerminalProps) {
   const showToast = useToast();
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -141,6 +157,29 @@ export function SshTerminal({
   const [streamEnded, setStreamEnded] = useState(false);
   const matchesRef = useRef<TerminalMatch[]>([]);
   const disconnected = streamEnded || sessionState === "failed" || sessionState === "closed";
+
+  // 连接期间定期把终端最近输出渲染成缩略图保存；切走标签前也补存一张。
+  const captureThumbnail = useCallback(() => {
+    if (!thumbKey) return;
+    const term = termRef.current;
+    if (!term) return;
+    const lines = collectRecentBufferLines(term);
+    if (lines.length === 0) return;
+    const header = host ? (port ? `${host}:${port}` : host) : "SSH";
+    const dataUrl = encodeTerminalThumbnail(lines, `SSH · ${header}`);
+    if (dataUrl) void saveRemoteThumbnail(thumbKey, dataUrl);
+  }, [host, port, thumbKey]);
+
+  useEffect(() => {
+    if (!thumbKey || !active || sessionState === "connecting" || disconnected) return;
+    const first = setTimeout(captureThumbnail, 1_500);
+    const timer = setInterval(captureThumbnail, 10_000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+      captureThumbnail();
+    };
+  }, [active, captureThumbnail, disconnected, sessionState, thumbKey]);
 
   const applyFontSize = useCallback((delta: number) => {
     setFontSize((prev) => stepSshFontSize(prev, delta));

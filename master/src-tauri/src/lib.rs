@@ -377,6 +377,8 @@ pub fn run() {
             commands::remote::remote_delete_target,
             commands::remote::remote_save_credential,
             commands::remote::remote_has_credential,
+            commands::remote::remote_thumb_save,
+            commands::remote::remote_thumb_get,
             // 远程会话：生命周期、SSH PTY 终端与 RDP 画面/输入/剪贴板/声音。
             commands::remote_session::remote_status,
             commands::remote_session::remote_open,

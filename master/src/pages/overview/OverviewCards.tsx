@@ -9,6 +9,7 @@ import { cn } from "../../lib/utils";
 import { IconMonitor, IconTerminal } from "../../components/icons";
 import { EmptyStateBlock, type EmptyStateView } from "./EmptyState";
 import { useOverviewThumbnails } from "./useOverviewThumbnails";
+import { remoteThumbKey } from "../../lib/remoteThumbnails";
 
 /** 卡片视图入参：与表格视图共用同一套筛选/分页/选区结果。 */
 export interface OverviewCardsProps {
@@ -122,7 +123,7 @@ export function OverviewCards({
   onContextRow,
   onContextRemote,
 }: OverviewCardsProps) {
-  const { screenshots, shellLines } = useOverviewThumbnails(paged, !isEmpty);
+  const { screenshots, shellLines, remoteScreenshots } = useOverviewThumbnails(paged, targets, !isEmpty);
 
   return (
     <div
@@ -197,6 +198,7 @@ export function OverviewCards({
                 }}
               >
                 <CardMedia
+                  screenshot={remoteScreenshots[remoteThumbKey(target.protocol, target.host, target.port)]}
                   fallbackIcon={target.protocol === "ssh" ? "terminal" : "monitor"}
                   badge={target.protocol}
                 />
