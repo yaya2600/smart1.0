@@ -141,6 +141,46 @@ export function IconAi({ className, ...rest }: IconProps) {
   );
 }
 
+/** 视图切换：列表视图（四条横线，对应 Windows 11 资源管理器列表按钮）。 */
+export function IconViewList({ className, ...rest }: IconProps) {
+  return (
+    <svg
+      className={`od-icon ${className ?? ""}`}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.55"
+      strokeLinecap="round"
+      aria-hidden="true"
+      focusable="false"
+      {...rest}
+    >
+      <path d="M3.5 4h9M3.5 6.7h9M3.5 9.3h9M3.5 12h9" />
+    </svg>
+  );
+}
+
+/** 视图切换：主机卡片视图（显示器轮廓 + 底座横线）。 */
+export function IconViewCard({ className, ...rest }: IconProps) {
+  return (
+    <svg
+      className={`od-icon ${className ?? ""}`}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.55"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+      {...rest}
+    >
+      <rect x="2.5" y="3" width="11" height="8" rx="1.5" />
+      <path d="M4.5 13.5h7" />
+    </svg>
+  );
+}
+
 /* ── 通用线性图标（lucide-react） ─────────────────────────────── */
 
 function lucideIcon(Component: LucideIcon) {

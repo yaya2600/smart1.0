@@ -7,7 +7,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react
 import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { Cast, Monitor, Radio } from "lucide-react";
 import { Titlebar } from "./components/Titlebar";
-import { SvgBrandDefs } from "./components/icons";
+import { IconViewCard, IconViewList, SvgBrandDefs } from "./components/icons";
 import { Overview } from "./pages/Overview";
 
 // 非首屏主路由与默认收起的 AI 面板按需懒加载，缩短冷启动解析与执行时间。
@@ -15,10 +15,10 @@ const AiPanel = lazy(() => import("./components/AiPanel"));
 const Logs = lazy(() => import("./pages/Logs").then((m) => ({ default: m.Logs })));
 const SettingsPage = lazy(() => import("./pages/settings"));
 import { useServerStatus, type ServerStatus } from "./lib/useServerStatus";
-import { APP_DISPLAY_VERSION, APP_SHORT_VERSION } from "./lib/version";
 import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
 import { loadAiPanelState, saveAiPanelState } from "./lib/panel";
 import { WORKBENCH_FOCUS_EVENT } from "./lib/toolJumpTarget";
+import { loadOverviewView, saveOverviewView, type OverviewView } from "./lib/overviewView";
 
 /** 路由键 → HashRouter 路径 的映射（标题栏主导航 3 项；终端 / 文件 / 屏幕等 agent 深链不入表）。 */
 const ROUTE_BY_KEY: Record<string, string> = {
@@ -39,9 +39,18 @@ const KEY_BY_ROUTE: Record<string, string> = Object.fromEntries(
 function StatusBar({
   status,
   onNavigate,
+  showViewSwitch,
+  overviewView,
+  onOverviewViewChange,
 }: {
   status: ServerStatus;
   onNavigate: (key: string) => void;
+  /** 是否显示会话总览的视图切换按钮（仅会话总览页） */
+  showViewSwitch: boolean;
+  /** 当前会话总览视图 */
+  overviewView: OverviewView;
+  /** 切换会话总览视图 */
+  onOverviewViewChange: (view: OverviewView) => void;
 }) {
   const countsKnown = status.connected === true;
   const agentCountText = countsKnown ? String(status.agentsActive) : "—";
@@ -120,12 +129,38 @@ function StatusBar({
         ) : null}
       </div>
       <div className="flex items-center gap-2 min-w-0 whitespace-nowrap">
-        <span
-          className="font-mono text-xs text-text-3 px-1 select-none"
-          title={APP_DISPLAY_VERSION}
-        >
-          {APP_SHORT_VERSION}
-        </span>
+        {showViewSwitch ? (
+          <div className="flex items-center gap-1" role="group" aria-label="会话总览视图">
+            <button
+              type="button"
+              className={`w-7 h-6 grid place-items-center rounded-md border transition-colors ${
+                overviewView === "list"
+                  ? "border-primary bg-accent-soft text-primary"
+                  : "border-transparent text-text-3 hover:bg-surface-3 hover:text-text"
+              }`}
+              aria-label="列表视图"
+              aria-pressed={overviewView === "list"}
+              title="列表视图"
+              onClick={() => onOverviewViewChange("list")}
+            >
+              <IconViewList className="size-4" />
+            </button>
+            <button
+              type="button"
+              className={`w-7 h-6 grid place-items-center rounded-md border transition-colors ${
+                overviewView === "cards"
+                  ? "border-primary bg-accent-soft text-primary"
+                  : "border-transparent text-text-3 hover:bg-surface-3 hover:text-text"
+              }`}
+              aria-label="卡片视图"
+              aria-pressed={overviewView === "cards"}
+              title="卡片视图"
+              onClick={() => onOverviewViewChange("cards")}
+            >
+              <IconViewCard className="size-4" />
+            </button>
+          </div>
+        ) : null}
       </div>
     </footer>
   );
@@ -142,6 +177,8 @@ function AppShell() {
   // 路由跳转
   const navigate = useNavigate();
 
+  // 会话总览视图偏好：列表（默认）/ 主机卡片，切换后落盘以便重启保留。
+  const [overviewView, setOverviewView] = useState<OverviewView>(loadOverviewView);
   // AI 面板开合：收起时不占宽；首次真正展开前不挂载组件，冷启动不加载 vendor-markdown。
   const [aiOpen, setAiOpen] = useState(() => loadAiPanelState().open);
   const [aiEverOpened, setAiEverOpened] = useState(() => loadAiPanelState().open);
@@ -153,6 +190,11 @@ function AppShell() {
     () => normalizeScreenUdpEndpoint(status.screenUdpPort, status.screenUdpHost),
     [status.screenUdpPort, status.screenUdpHost],
   );
+
+  // 视图偏好落盘：localStorage 写失败不影响本次切换。
+  useEffect(() => {
+    saveOverviewView(overviewView);
+  }, [overviewView]);
 
   // 切换 AI 面板开合：开合状态由外壳持有，收起时面板直接卸载。
   const toggleAi = useCallback(() => setAiOpen((prev) => !prev), []);
@@ -251,10 +293,10 @@ function AppShell() {
       <Titlebar activeKey={activeKey} onNavigate={handleNavigate} aiOpen={aiOpen} onToggleAi={toggleAi} />
       <div className="flex-1 min-h-0 flex">
         <main className="flex-1 min-w-0 flex flex-col">
-          <div className="flex-1 min-h-0 p-0.5 flex flex-col gap-0.5 max-[760px]:overflow-y-auto [@media(max-height:740px)]:overflow-y-auto">
+          <div className="flex-1 min-h-0 px-1 py-0.5 flex flex-col gap-0.5 max-[760px]:overflow-y-auto [@media(max-height:740px)]:overflow-y-auto">
             <Suspense fallback={null}>
               <Routes>
-                <Route path="/" element={<Overview screenUdpEndpoint={screenUdpEndpoint} />} />
+                <Route path="/" element={<Overview screenUdpEndpoint={screenUdpEndpoint} view={overviewView} />} />
                 {/* 系统日志：运行日志 / 事件流 / 抓取结果三视图 */}
                 <Route path="/logs" element={<Logs />} />
                 {/* 系统设置：监听管理 / 载荷生成 / 模型服务 / 技能工具 / MCP / 界面 / 关于诊断 */}
@@ -282,7 +324,13 @@ function AppShell() {
           </Suspense>
         ) : null}
       </div>
-      <StatusBar status={status} onNavigate={handleNavigate} />
+      <StatusBar
+        status={status}
+        onNavigate={handleNavigate}
+        showViewSwitch={location.pathname === "/"}
+        overviewView={overviewView}
+        onOverviewViewChange={setOverviewView}
+      />
     </div>
   );
 }

@@ -30,6 +30,8 @@ import { useDockController } from "./useDockController";
 import { useOverviewData } from "./useOverviewData";
 import { OverviewHeader } from "./OverviewHeader";
 import { OverviewTable } from "./OverviewTable";
+import { OverviewCards } from "./OverviewCards";
+import type { OverviewView } from "../../lib/overviewView";
 import { OverviewFooter } from "./OverviewFooter";
 import { OverviewActivity } from "./OverviewActivity";
 import { RowContextMenu } from "./RowContextMenu";
@@ -55,10 +57,12 @@ const OverviewDialogs = lazy(() =>
 export interface OverviewProps {
   /** 屏幕流 UDP 地址：内嵌桌面页需要它才知道往哪里订阅画面 */
   screenUdpEndpoint?: ScreenUdpEndpoint;
+  /** 展示形态：列表表格（默认）或主机卡片 */
+  view?: OverviewView;
 }
 
 /** 会话总览页。 */
-export function Overview({ screenUdpEndpoint }: OverviewProps) {
+export function Overview({ screenUdpEndpoint, view = "list" }: OverviewProps) {
   // 筛选与排序合并成一个对象，改动时整体替换以触发派生值重算。
   const [filter, setFilter] = useState<FilterState>(INITIAL_FILTER);
   // 当前选中会话 ID（行高亮）
@@ -282,22 +286,38 @@ export function Overview({ screenUdpEndpoint }: OverviewProps) {
             </Alert>
           ) : null}
 
-          {/* 表格只接收已算好的分页行、目标行与选择器，本身不做任何过滤 */}
-          <OverviewTable
-            filter={filter}
-            toggleSort={toggleSort}
-            selection={selection}
-            paged={paged}
-            targets={rowSet.targets}
-            selectedId={selectedId}
-            onConnectRemote={dock.connectTerminal}
-            connectingId={remoteActions.connectingId}
-            error={error}
-            emptyState={emptyState}
-            isEmpty={isEmpty}
-            onContextRow={rowActions.openAgent}
-            onContextRemote={rowActions.openRemote}
-          />
+          {/* 列表 / 卡片两种视图共用同一套筛选、分页、选区与右键菜单 */}
+          {view === "cards" ? (
+            <OverviewCards
+              paged={paged}
+              targets={rowSet.targets}
+              selection={selection}
+              selectedId={selectedId}
+              onConnectRemote={dock.connectTerminal}
+              connectingId={remoteActions.connectingId}
+              error={error}
+              emptyState={emptyState}
+              isEmpty={isEmpty}
+              onContextRow={rowActions.openAgent}
+              onContextRemote={rowActions.openRemote}
+            />
+          ) : (
+            <OverviewTable
+              filter={filter}
+              toggleSort={toggleSort}
+              selection={selection}
+              paged={paged}
+              targets={rowSet.targets}
+              selectedId={selectedId}
+              onConnectRemote={dock.connectTerminal}
+              connectingId={remoteActions.connectingId}
+              error={error}
+              emptyState={emptyState}
+              isEmpty={isEmpty}
+              onContextRow={rowActions.openAgent}
+              onContextRemote={rowActions.openRemote}
+            />
+          )}
 
           {/* 面板脚承担分页：汇总数含远程目标行，分页仍只对 Agent 会话生效 */}
           <OverviewFooter
