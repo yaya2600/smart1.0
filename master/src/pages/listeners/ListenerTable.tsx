@@ -12,15 +12,14 @@ import { Table, TableHeader, TableBody, TableRow, TableHead } from "../../compon
 /** 状态筛选：all=全部、running=运行中、inactive=未运行（含 Created/Stopped/Error）。 */
 export type StatusFilter = "all" | "running" | "inactive";
 
-/** 表头列定义：顺序必须与 ListenerRow 的 <td> 顺序严格一致。 */
-const HEADER_COLUMNS: { className: string; label: string }[] = [
-  { className: "col-name", label: "监听器" },
-  { className: "col-proto", label: "协议" },
-  { className: "col-bind", label: "绑定地址" },
+/** 表头列定义：6 列真单行，顺序必须与 ListenerRow 的 <td> 顺序严格一致。 */
+const HEADER_COLUMNS: { className: string; label: string; align?: "right" }[] = [
+  { className: "col-name", label: "名称" },
+  { className: "col-proto", label: "协议 / TLS" },
+  { className: "col-bind", label: "监听地址" },
   { className: "col-target", label: "回连目标" },
   { className: "col-status", label: "状态" },
-  { className: "col-params", label: "运行参数" },
-  { className: "col-actions", label: "操作" },
+  { className: "col-actions", label: "操作", align: "right" },
 ];
 
 /** 表格区入参。 */
@@ -101,7 +100,10 @@ export function ListenerTable({
         <TableHeader>
           <TableRow>
             {HEADER_COLUMNS.map((column) => (
-              <TableHead key={column.className} className={column.className}>
+              <TableHead
+                key={column.className}
+                className={column.align === "right" ? `${column.className} text-right` : column.className}
+              >
                 {column.label}
               </TableHead>
             ))}

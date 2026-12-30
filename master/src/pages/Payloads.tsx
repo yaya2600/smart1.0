@@ -71,14 +71,14 @@ const FORMAT_EXTENSION: Record<PayloadFormat, string> = {
 };
 
 /** 表头列定义：顺序必须与 PayloadRow 的 <td> 顺序严格一致。 */
-const HEADER_COLUMNS: { className: string; label: string }[] = [
-  { className: "col-payload", label: "载荷" },
+const HEADER_COLUMNS: { className: string; label: string; align?: "right" }[] = [
+  { className: "col-payload", label: "文件名" },
   { className: "col-agent", label: "Agent" },
-  { className: "col-arch", label: "架构" },
+  { className: "col-arch", label: "平台 · 格式" },
   { className: "col-listener", label: "监听器" },
-  { className: "col-size", label: "大小" },
-  { className: "col-built", label: "构建时间" },
-  { className: "col-actions", label: "操作" },
+  { className: "col-size", label: "大小", align: "right" },
+  { className: "col-built", label: "构建时间", align: "right" },
+  { className: "col-actions", label: "", align: "right" },
 ];
 
 /** 构建任务兜底对账间隔（毫秒）；常规跃迁由后端事件即时推送，此定时器仅防漏推。 */
@@ -377,18 +377,19 @@ export function Payloads({ embedded = false }: { embedded?: boolean }) {
           </div>
           <div className="payload-job-actions">
             {jobStatus === "done" && job.status?.payload_id ? (
-              <button
+              <Button
                 type="button"
-                className="row-action is-primary"
+                size="sm"
+                variant="primary"
                 disabled={downloadingId !== null}
                 onClick={() => void handleJobDownload()}
               >
                 {downloadingId !== null ? "下载中…" : "下载产物"}
-              </button>
+              </Button>
             ) : null}
-            <button type="button" className="row-action" onClick={() => setJob(null)}>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setJob(null)}>
               关闭
-            </button>
+            </Button>
           </div>
         </div>
       ) : null}
@@ -399,7 +400,10 @@ export function Payloads({ embedded = false }: { embedded?: boolean }) {
           <TableHeader>
             <TableRow>
               {HEADER_COLUMNS.map((column) => (
-                <TableHead key={column.className} className={column.className}>
+                <TableHead
+                  key={column.className}
+                  className={column.align === "right" ? `${column.className} text-right` : column.className}
+                >
                   {column.label}
                 </TableHead>
               ))}

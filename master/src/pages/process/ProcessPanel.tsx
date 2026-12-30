@@ -1,30 +1,28 @@
-// 进程面板：真实下发 `ps` 命令并解析 agent 回包。
-//
-// 数据来源是本机 Core 的任务下发与输出读取，不读取任何前端演示数据。
-// 等待期间显示明确的加载态；超过 20 秒没有回包时提示「agent 未响应」，
-// 让操作员区分「没有进程」和「命令没送达」。
-// 既供工作台「进程管理」二级标签内嵌使用，也被进程弹窗（会话抽屉入口）复用，
-// 两处只差外层容器与标题，取数逻辑只有一份。
-import { useEffect, useState } from "react";
+// 进程面板：真实下发 `ps` 命令并解析 agent 回包，支持关键词过滤（名称/PID/用户）与列排序。
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { EmptyState } from "../../components/ui/empty-state";
-import { PanelActions, PanelHeader, PanelTitle, PanelTitleGroup } from "../../components/ui/panel-header";
+import { Input } from "../../components/ui/input";
+import { PanelActions, PanelHeader, PanelSearch, PanelTitle, PanelTitleGroup } from "../../components/ui/panel-header";
+import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "../../components/ui/table";
 import {
   describeAgentTaskError,
   runProcessList,
   TASK_TIMEOUT_MS,
   type ProcessRow,
 } from "../../lib/sessionActions";
-import { IconInbox, IconList, IconWarning } from "../../components/icons";
+import { cn } from "../../lib/utils";
+import { IconInbox, IconList, IconSearch, IconSortArrow, IconWarning } from "../../components/icons";
 import { Pager } from "../../components/Pager";
 import { useClientPager } from "../../lib/useClientPager";
-import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "../../components/ui/table";
 
 /** 超时秒数：只用于界面文案，避免在 JSX 里写魔数。 */
 const TASK_TIMEOUT_SECONDS = TASK_TIMEOUT_MS / 1000;
 
-/** 尚未拿到进程数据时复用同一个空数组，避免每轮渲染都生成新引用。 */
+/** 尚未拿到进程数据时复用同一个空数组。 */
 const EMPTY_PROCESS_ROWS: ProcessRow[] = [];
+
+type ProcessSortKey = "name" | "pid" | "ppid" | "threads";
 
 /** 进程面板入参。 */
 export interface ProcessPanelProps {
@@ -38,18 +36,14 @@ export interface ProcessPanelProps {
 
 /** 进程面板。挂载即下发任务，卸载后不再写状态。 */
 export function ProcessPanel({ agentId, host, active = true }: ProcessPanelProps) {
-  // 当前解析出的进程行；null 表示尚未成功返回
   const [rows, setRows] = useState<ProcessRow[] | null>(null);
-  // 请求错误文案；超时、HTTP 错误都统一翻译成中文
   const [error, setError] = useState<string | null>(null);
-  // 是否正在等待 agent 回包
   const [loading, setLoading] = useState(true);
-  // 重试计数：递增一次就重新触发 effect
   const [reloadToken, setReloadToken] = useState(0);
-  // 进程表可能上百行，内嵌时分页展示，避免一次撑满屏幕。
-  const pager = useClientPager(rows ?? EMPTY_PROCESS_ROWS);
+  const [query, setQuery] = useState("");
+  const [sortKey, setSortKey] = useState<ProcessSortKey>("pid");
+  const [sortDir, setSortDir] = useState<1 | -1>(1);
 
-  // 挂载与重试时读取一次进程列表；卸载后忽略迟到的响应。
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -72,12 +66,62 @@ export function ProcessPanel({ agentId, host, active = true }: ProcessPanelProps
     };
   }, [agentId, reloadToken]);
 
+  const filtered = useMemo(() => {
+    const source = rows ?? EMPTY_PROCESS_ROWS;
+    const needle = query.trim().toLowerCase();
+    const list = needle
+      ? source.filter(
+          (row) =>
+            row.name.toLowerCase().includes(needle) ||
+            String(row.pid).includes(needle) ||
+            (row.user ?? "").toLowerCase().includes(needle),
+        )
+      : source.slice();
+    list.sort((a, b) => {
+      if (sortKey === "name") return a.name.localeCompare(b.name) * sortDir;
+      return ((Number(a[sortKey]) || 0) - (Number(b[sortKey]) || 0)) * sortDir;
+    });
+    return list;
+  }, [rows, query, sortKey, sortDir]);
+
+  const pager = useClientPager(filtered);
+  const resetPage = pager.reset;
+
+  useEffect(() => {
+    resetPage();
+  }, [query, sortKey, sortDir, resetPage]);
+
+  const toggleSort = (key: ProcessSortKey) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 1 ? -1 : 1));
+    } else {
+      setSortKey(key);
+      setSortDir(key === "threads" ? -1 : 1);
+    }
+  };
+
   const reload = () => setReloadToken((value) => value + 1);
+
+  const renderSortHead = (key: ProcessSortKey, label: string, className: string, right = false) => (
+    <TableHead
+      className={cn(className, right && "text-right")}
+      aria-sort={sortKey === key ? (sortDir === 1 ? "ascending" : "descending") : "none"}
+    >
+      <button
+        type="button"
+        className={cn("th-sort", sortKey === key && "is-sorted", right && "justify-end")}
+        onClick={() => toggleSort(key)}
+      >
+        {label}
+        <IconSortArrow className="i-12 sort-ico" />
+      </button>
+    </TableHead>
+  );
 
   return (
     <section className="process-panel is-embedded" aria-busy={loading} data-active={active ? "1" : "0"}>
-      <PanelHeader>
-        <PanelTitleGroup>
+      <PanelHeader className="gap-2">
+        <PanelTitleGroup className="gap-2">
           <PanelTitle>
             <IconList className="i-14" /> 进程管理
           </PanelTitle>
@@ -85,8 +129,19 @@ export function ProcessPanel({ agentId, host, active = true }: ProcessPanelProps
             <span className="mono">{agentId}</span> · {host}
           </span>
         </PanelTitleGroup>
-        <PanelActions>
-          <Button variant="ghost" type="button" disabled={loading} onClick={reload}>
+        <PanelActions className="gap-2">
+          <PanelSearch className="w-[200px] min-w-[120px] max-[760px]:w-[140px]">
+            <IconSearch className="i-14" />
+            <Input
+              type="search"
+              placeholder="筛选进程名 / PID / 用户"
+              aria-label="筛选进程"
+              autoComplete="off"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </PanelSearch>
+          <Button variant="soft" size="sm" type="button" disabled={loading} onClick={reload}>
             刷新
           </Button>
         </PanelActions>
@@ -106,7 +161,7 @@ export function ProcessPanel({ agentId, host, active = true }: ProcessPanelProps
             title="进程列表读取失败"
             description={error}
             actions={
-              <Button variant="soft" type="button" onClick={reload}>
+              <Button variant="soft" size="sm" type="button" onClick={reload}>
                 重新读取
               </Button>
             }
@@ -117,32 +172,43 @@ export function ProcessPanel({ agentId, host, active = true }: ProcessPanelProps
             title="没有返回进程数据"
             description="agent 已回包，但输出里没有可解析的进程行。请确认目标平台支持 ps 命令。"
           />
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            icon={<IconInbox className="i-20" />}
+            title="没有匹配的进程"
+            description="清空搜索关键词以查看全部进程。"
+            actions={
+              <Button variant="soft" size="sm" type="button" onClick={() => setQuery("")}>
+                清空筛选
+              </Button>
+            }
+          />
         ) : (
           <div className="task-table-wrap">
             <Table className="task-table process-table">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="col-name">名称</TableHead>
-                  <TableHead className="col-pid">PID</TableHead>
-                  <TableHead className="col-ppid">PPID</TableHead>
-                  <TableHead className="col-session">会话</TableHead>
+                  {renderSortHead("name", "名称", "col-name")}
+                  {renderSortHead("pid", "PID", "col-pid", true)}
+                  {renderSortHead("ppid", "PPID", "col-ppid", true)}
+                  <TableHead className="col-session text-right">会话</TableHead>
                   <TableHead className="col-arch">架构</TableHead>
-                  <TableHead className="col-threads">线程</TableHead>
+                  {renderSortHead("threads", "线程", "col-threads", true)}
                   <TableHead className="col-user">用户</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {pager.slice.map((row) => (
                   <TableRow key={`${row.pid}-${row.name}`}>
-                    <TableCell className="col-name mono" title={row.name}>
+                    <TableCell className="col-name mono font-medium text-text" title={row.name}>
                       {row.name}
                     </TableCell>
-                    <TableCell className="col-pid mono">{row.pid}</TableCell>
-                    <TableCell className="col-ppid mono">{row.ppid}</TableCell>
-                    <TableCell className="col-session mono">{row.session}</TableCell>
-                    <TableCell className="col-arch">{row.arch || "—"}</TableCell>
-                    <TableCell className="col-threads mono">{row.threads}</TableCell>
-                    <TableCell className="col-user" title={row.user || undefined}>
+                    <TableCell className="col-pid mono text-right tabular-nums">{row.pid}</TableCell>
+                    <TableCell className="col-ppid mono text-right tabular-nums text-text-3">{row.ppid}</TableCell>
+                    <TableCell className="col-session mono text-right tabular-nums text-text-3">{row.session}</TableCell>
+                    <TableCell className="col-arch text-text-2">{row.arch || "—"}</TableCell>
+                    <TableCell className="col-threads mono text-right tabular-nums">{row.threads}</TableCell>
+                    <TableCell className="col-user text-text-2" title={row.user || undefined}>
                       {row.user || "—"}
                     </TableCell>
                   </TableRow>
@@ -155,10 +221,16 @@ export function ProcessPanel({ agentId, host, active = true }: ProcessPanelProps
 
       <div className="process-foot">
         <span className="process-count">
-          {loading ? "读取中…" : error ? "读取失败" : `共 ${rows?.length ?? 0} 个进程`}
+          {loading
+            ? "读取中…"
+            : error
+              ? "读取失败"
+              : query.trim()
+                ? `命中 ${filtered.length} / 共 ${rows?.length ?? 0} 个进程`
+                : `共 ${rows?.length ?? 0} 个进程`}
         </span>
         <Pager
-          total={rows?.length ?? 0}
+          total={filtered.length}
           limit={pager.limit}
           offset={pager.offset}
           disabled={loading}

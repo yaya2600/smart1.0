@@ -34,17 +34,15 @@ export const LOOT_ORDER_OPTIONS: { key: LootOrderKey; label: string }[] = [
   { key: "captured_asc", label: "抓取时间↑" },
 ];
 
-/** 表头列定义：顺序必须与 LootTable 行内 <td> 顺序一致。 */
-export const LOOT_COLUMNS: { className: string; label: string }[] = [
+/** 表头列定义：7 列精简版（去掉 ID 与「可预览」两列废话），顺序必须与 LootTable 行内 <td> 一致。 */
+export const LOOT_COLUMNS: { className: string; label: string; align?: "right" }[] = [
   { className: "col-select", label: "" },
-  { className: "col-id", label: "ID" },
-  { className: "col-agent", label: "Agent" },
-  { className: "col-kind", label: "类型" },
   { className: "col-name", label: "名称" },
-  { className: "col-size", label: "大小" },
-  { className: "col-time", label: "抓取时间" },
-  { className: "col-data", label: "正文" },
-  { className: "col-actions", label: "操作" },
+  { className: "col-kind", label: "类型" },
+  { className: "col-agent", label: "Agent" },
+  { className: "col-size", label: "大小", align: "right" },
+  { className: "col-time", label: "抓取时间", align: "right" },
+  { className: "col-actions", label: "", align: "right" },
 ];
 
 /** 已知 kind 集合：只有这些值允许直接拼进 class，其余统一归到 other。 */

@@ -1,12 +1,12 @@
-// 系统设置页：七个页签统一挂在同一个面板里。
+// 系统设置页：左侧 176px 分组导航 + 右侧内容区，消除原三层叠头（外头+页签栏+内头）。
 //
-// 页签拆分口径（v3）：监听管理 / 载荷生成 / 模型服务 / 技能工具 / MCP 服务 / 界面设置 / 关于诊断。
-// 监听与载荷从原侧栏一级入口并入设置，降低主导航层级；每个页签自己负责取数与错误提示，
-// 本文件只做选中态与挂载，不重复取数。页面里没有 fetch / XHR / WebSocket，数据只走 Tauri command。
+// 分组口径：
+// - 基础设施：监听管理 / 载荷生成
+// - 智能助手：模型服务 / 技能工具 / MCP 服务
+// - 应用：界面设置 / 关于诊断
+// 每个子页签自己负责取数与错误提示，本文件只做导航与挂载。
 import { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { Button } from "../../components/ui/button";
-import { PanelHeader, PanelTitle, PanelTitleGroup } from "../../components/ui/panel-header";
 import { cn } from "../../lib/utils";
 import {
   IconCode,
@@ -28,49 +28,65 @@ import { SkillsTab } from "./SkillsTab";
 /** 页签键；顺序即界面顺序。 */
 type SettingsTabKey = "listeners" | "payloads" | "model" | "skills" | "mcp" | "interface" | "about";
 
-/** 页签定义：文案固定，顺序固定。 */
-const TABS: { key: SettingsTabKey; label: string }[] = [
-  { key: "listeners", label: "监听管理" },
-  { key: "payloads", label: "载荷生成" },
-  { key: "model", label: "模型服务" },
-  { key: "skills", label: "技能工具" },
-  { key: "mcp", label: "MCP 服务" },
-  { key: "interface", label: "界面设置" },
-  { key: "about", label: "关于诊断" },
+/** 分组导航定义。 */
+const TAB_GROUPS: { group: string; items: { key: SettingsTabKey; label: string }[] }[] = [
+  {
+    group: "基础设施",
+    items: [
+      { key: "listeners", label: "监听管理" },
+      { key: "payloads", label: "载荷生成" },
+    ],
+  },
+  {
+    group: "智能助手",
+    items: [
+      { key: "model", label: "模型服务" },
+      { key: "skills", label: "技能工具" },
+      { key: "mcp", label: "MCP 服务" },
+    ],
+  },
+  {
+    group: "应用",
+    items: [
+      { key: "interface", label: "界面设置" },
+      { key: "about", label: "关于诊断" },
+    ],
+  },
 ];
+
+const ALL_KEYS: SettingsTabKey[] = TAB_GROUPS.flatMap((g) => g.items.map((item) => item.key));
 
 /** 判断字符串是否为合法页签键；window 事件内容不可信，必须先做类型守卫。 */
 function isSettingsTabKey(value: string): value is SettingsTabKey {
-  return TABS.some((tab) => tab.key === value);
+  return ALL_KEYS.includes(value as SettingsTabKey);
 }
 
-/** 页签图标；与文案一一对应，避免在数组里塞 JSX 造成无谓重渲染。 */
+/** 页签图标；与文案一一对应。 */
 function TabIcon({ tabKey }: { tabKey: SettingsTabKey }) {
   switch (tabKey) {
     case "listeners":
-      return <IconRadar className="i-14" />;
+      return <IconRadar className="size-3.5 shrink-0" />;
     case "payloads":
-      return <IconDownload className="i-14" />;
+      return <IconDownload className="size-3.5 shrink-0" />;
     case "model":
-      return <IconShield className="i-14" />;
+      return <IconShield className="size-3.5 shrink-0" />;
     case "skills":
-      return <IconCode className="i-14" />;
+      return <IconCode className="size-3.5 shrink-0" />;
     case "mcp":
-      return <IconGraph className="i-14" />;
+      return <IconGraph className="size-3.5 shrink-0" />;
     case "interface":
-      return <IconSliders className="i-14" />;
+      return <IconSliders className="size-3.5 shrink-0" />;
     case "about":
-      return <IconInfo className="i-14" />;
+      return <IconInfo className="size-3.5 shrink-0" />;
   }
 }
 
 /** 设置页默认导出；App.tsx 的 `/settings` 路由直接挂它。 */
 export default function SettingsPage() {
   const location = useLocation();
-  // 当前页签；默认落在监听管理，原侧栏首项迁入后保持习惯入口。
   const [active, setActive] = useState<SettingsTabKey>("listeners");
 
-  // 支持 /settings?tab=listeners 深链直达指定页签（状态栏快捷入口 / 旧路由重定向使用）。
+  // 支持 /settings?tab=listeners 深链直达指定页签。
   useEffect(() => {
     const tab = new URLSearchParams(location.search).get("tab");
     if (tab !== null && isSettingsTabKey(tab)) {
@@ -78,8 +94,7 @@ export default function SettingsPage() {
     }
   }, [location.search]);
 
-  // AiPanel 的齿轮按钮通过 window 事件请求打开指定页签（detail.tab）。
-  // 事件可能来自任何脚本，先校验对象与取值，非合法页签一律忽略。
+  // AiPanel 齿轮按钮通过 window 事件请求切页签（detail.tab）。
   useEffect(() => {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<{ tab?: unknown }>).detail;
@@ -93,48 +108,56 @@ export default function SettingsPage() {
   }, []);
 
   return (
-    <section className="panel settings-page" aria-label="设置">
-      {/* 面板头：标题单独一行，页签条独立成 36px 次级栏，窄屏可横向滚动 */}
-      <PanelHeader>
-        <PanelTitleGroup>
-          <PanelTitle>
-            <IconSliders className="i-16" /> 系统设置
-          </PanelTitle>
-        </PanelTitleGroup>
-      </PanelHeader>
-      <div
-        className="flex-none flex items-center gap-1 h-9 px-4 border-b border-line bg-surface overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+    <section
+      className="panel settings-page !flex-row max-[760px]:!flex-col"
+      aria-label="系统设置"
+    >
+      {/* 左侧分组侧栏：桌面 176px 固宽，窄屏退化为单行横滚栏 */}
+      <nav
+        className={cn(
+          "flex w-[176px] shrink-0 flex-col gap-4 overflow-y-auto border-r border-line bg-surface-2 px-2 py-3",
+          "max-[760px]:w-full max-[760px]:flex-row max-[760px]:items-center max-[760px]:gap-1 max-[760px]:overflow-x-auto max-[760px]:border-b max-[760px]:border-r-0 max-[760px]:px-2 max-[760px]:py-1.5",
+        )}
         role="tablist"
-        aria-label="设置页签"
+        aria-label="设置分类"
       >
-        {TABS.map((tab) => {
-          const selected = tab.key === active;
-          return (
-            <Button
-              key={tab.key}
-              type="button"
-              size="sm"
-              variant={selected ? "soft" : "ghost"}
-              className={cn(
-                "shrink-0 gap-1.5",
-                selected && "border-accent-line bg-accent-soft text-accent-strong",
-              )}
-              role="tab"
-              id={`settings-tab-${tab.key}`}
-              aria-selected={selected}
-              aria-controls={`settings-panel-${tab.key}`}
-              onClick={() => setActive(tab.key)}
-            >
-              <TabIcon tabKey={tab.key} />
-              {tab.label}
-            </Button>
-          );
-        })}
-      </div>
+        {TAB_GROUPS.map((section) => (
+          <div key={section.group} className="flex flex-col gap-0.5 max-[760px]:flex-row max-[760px]:gap-1">
+            <div className="px-2 pb-1 text-[11px] font-medium tracking-[0.04em] text-text-3 max-[760px]:hidden">
+              {section.group}
+            </div>
+            {section.items.map((tab) => {
+              const selected = tab.key === active;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  id={`settings-tab-${tab.key}`}
+                  aria-selected={selected}
+                  aria-controls={`settings-panel-${tab.key}`}
+                  className={cn(
+                    "flex h-8 w-full items-center gap-2 rounded-sm px-2.5 text-left text-[12.5px] whitespace-nowrap transition-colors cursor-pointer max-[760px]:w-auto",
+                    selected
+                      ? "bg-surface font-medium text-text shadow-[var(--shadow-1)] ring-1 ring-line"
+                      : "text-text-2 hover:bg-surface/60 hover:text-text",
+                  )}
+                  onClick={() => setActive(tab.key)}
+                >
+                  <span className={selected ? "text-primary" : "text-text-3"}>
+                    <TabIcon tabKey={tab.key} />
+                  </span>
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </nav>
 
-      {/* 页签主体：只渲染当前页签，避免隐藏页签继续轮询或占内存 */}
+      {/* 右侧内容主体：只挂载当前激活页签 */}
       <div
-        className="settings-body"
+        className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface"
         role="tabpanel"
         id={`settings-panel-${active}`}
         aria-labelledby={`settings-tab-${active}`}

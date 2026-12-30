@@ -12,12 +12,12 @@ import { EmptyState } from "../../components/ui/empty-state";
 
 import { Badge } from "../../components/ui/badge";
 /** 表头列定义：顺序必须与行内 <td> 顺序一致。 */
-const HEADER_COLUMNS: { className: string; label: string }[] = [
+const HEADER_COLUMNS: { className: string; label: string; align?: "right" }[] = [
   { className: "col-time", label: "时间" },
-  { className: "col-family", label: "族" },
+  { className: "col-family", label: "模块" },
   { className: "col-kind", label: "类型" },
   { className: "col-summary", label: "摘要" },
-  { className: "col-level", label: "级别" },
+  { className: "col-level", label: "级别", align: "right" },
 ];
 
 /** 组件的全部输入，均为 Events 页的 state 或回调。 */
@@ -63,7 +63,10 @@ export function EventTable({
         <TableHeader>
           <TableRow>
             {HEADER_COLUMNS.map((column) => (
-              <TableHead key={column.className} className={column.className}>
+              <TableHead
+                key={column.className}
+                className={column.align === "right" ? `${column.className} text-right` : column.className}
+              >
                 {column.label}
               </TableHead>
             ))}
@@ -89,7 +92,7 @@ export function EventTable({
                   <TableCell className="col-summary" title={row.summary}>
                     {row.summary}
                   </TableCell>
-                  <TableCell className="col-level">
+                  <TableCell className="col-level text-right">
                     <span className={`events-level is-${row.level}`}>{row.level.toUpperCase()}</span>
                   </TableCell>
                 </TableRow>

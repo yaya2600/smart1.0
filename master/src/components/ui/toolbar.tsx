@@ -80,6 +80,8 @@ export interface ActionMenuItem {
   hint?: string;
   /** 可选的左侧图标节点。 */
   icon?: React.ReactNode;
+  /** 视觉语义：danger 用红色文字强调破坏性操作。 */
+  tone?: "default" | "danger";
   /** 是否禁用该项。 */
   disabled?: boolean;
   /** 是否在菜单中隐藏（不参与渲染）。 */
@@ -91,9 +93,11 @@ export interface ActionMenuItem {
 /** 工具栏动作菜单：触发器按钮 + 浮层菜单。 */
 export interface ActionMenuProps {
   /** 触发器文案。 */
-  label: React.ReactNode;
+  label?: React.ReactNode;
   /** 触发器左侧图标。 */
   icon?: React.ReactNode;
+  /** 隐藏默认下拉箭头（用于纯 `···` 图标按钮触发器）。 */
+  hideChevron?: boolean;
   /** 菜单项列表。 */
   items: readonly ActionMenuItem[];
   /** 无障碍标签。 */
@@ -115,6 +119,7 @@ export interface ActionMenuProps {
 export function ActionMenu({
   label,
   icon,
+  hideChevron = false,
   items,
   ariaLabel,
   title,
@@ -171,7 +176,7 @@ export function ActionMenu({
       >
         {icon}
         {label}
-        <ChevronDown className="size-3" />
+        {hideChevron ? null : <ChevronDown className="size-3" />}
       </Button>
       {open && !disabled ? (
         <div
@@ -190,7 +195,12 @@ export function ActionMenu({
               size="sm"
               variant="ghost"
               disabled={item.disabled}
-              className="h-7 w-full justify-between gap-3 border-0 px-2 text-xs"
+              className={[
+                "h-7 w-full justify-between gap-3 border-0 px-2 text-xs",
+                item.tone === "danger" ? "text-danger hover:bg-danger-soft hover:text-danger" : "",
+              ]
+                .join(" ")
+                .trim()}
               onClick={() => {
                 setOpen(false);
                 item.onSelect();

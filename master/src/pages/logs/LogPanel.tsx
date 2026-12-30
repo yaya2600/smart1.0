@@ -7,7 +7,7 @@
 // - 跨块的半行留在 pending，下一块拼接后再入缓冲；
 // - 文件被 20 份环形覆盖截断（reset = true）时清屏并从 0 重读；
 // - 缓冲上限 5000 行，丢头保尾；用户上滚时暂停自动跟随。
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Input } from "../../components/ui/input";
 import { Button } from "../../components/ui/button";
 import { PanelActions, PanelHeader, PanelSearch, PanelTitle, PanelTitleGroup } from "../../components/ui/panel-header";
@@ -39,7 +39,7 @@ import {
 } from "../../lib/logsApi";
 
 import { Alert } from "../../components/ui/alert";
-export function LogPanel() {
+export function LogPanel({ headerLeft }: { headerLeft?: ReactNode } = {}) {
   // 日志文件列表；目录不存在时后端返回空数组
   const [files, setFiles] = useState<LogFileEntry[]>([]);
   // 当前跟随的文件名；空串表示尚未选中
@@ -258,10 +258,10 @@ export function LogPanel() {
 
   return (
     <div className="logs-panel-body" aria-label="日志文件">
-      {/* 面板头：标题 + 级别页签 + 文件选择 + 搜索 + 暂停 / 清屏 */}
-      <PanelHeader className="gap-2.5 max-[1140px]:flex-wrap">
-        <PanelTitleGroup className="gap-2.5 flex-none">
-          <PanelTitle>日志文件</PanelTitle>
+      {/* 面板头：合并视图分段 + 级别筛选 + 文件选择 + 搜索 + 暂停 / 清屏 */}
+      <PanelHeader className="gap-2 max-[1140px]:flex-wrap">
+        <PanelTitleGroup className="gap-2 flex-none">
+          {headerLeft ?? <PanelTitle>日志文件</PanelTitle>}
           <ToolbarSelect
             value={level}
             options={LEVEL_TABS.map((tab) => ({
@@ -273,10 +273,10 @@ export function LogPanel() {
             title="按日志级别筛选"
           />
         </PanelTitleGroup>
-        <PanelActions className="gap-2.5 max-[1140px]:flex-[1_1_100%] max-[1140px]:flex-wrap max-[1140px]:justify-start">
+        <PanelActions className="gap-2 max-[1140px]:flex-[1_1_100%] max-[1140px]:flex-wrap max-[1140px]:justify-start">
           <Select value={fileName} onValueChange={setFileName}>
             <SelectTrigger
-              className="h-8 w-[210px] min-w-[150px] text-[12px] max-[1140px]:flex-1 max-[1140px]:w-full [&_span]:min-w-0 [&_span]:overflow-hidden [&_span]:text-ellipsis [&_span]:whitespace-nowrap"
+              className="h-[30px] w-[200px] min-w-[140px] text-xs max-[1140px]:flex-1 max-[1140px]:w-full [&_span]:min-w-0 [&_span]:overflow-hidden [&_span]:text-ellipsis [&_span]:whitespace-nowrap"
               aria-label="选择日志文件"
             >
               <SelectValue placeholder="暂无日志文件" />
@@ -289,7 +289,7 @@ export function LogPanel() {
               ))}
             </SelectContent>
           </Select>
-          <PanelSearch className="flex-[1_1_120px] min-w-[84px] max-w-[320px] max-[1140px]:flex-[1_1_100%] max-[1140px]:w-full max-[1140px]:max-w-none">
+          <PanelSearch className="flex-[1_1_120px] min-w-[84px] max-w-[260px] max-[1140px]:flex-[1_1_100%] max-[1140px]:w-full max-[1140px]:max-w-none">
             <IconSearch className="i-14" />
             <Input
               type="search"
@@ -300,10 +300,10 @@ export function LogPanel() {
               onChange={(event) => setQuery(event.target.value)}
             />
           </PanelSearch>
-          <Button variant="soft" type="button" onClick={togglePaused}>
+          <Button variant="soft" size="sm" type="button" onClick={togglePaused}>
             {paused ? "继续刷新" : "暂停刷新"}
           </Button>
-          <Button variant="ghost" type="button" onClick={handleClear}>
+          <Button variant="ghost" size="sm" type="button" onClick={handleClear}>
             清屏
           </Button>
         </PanelActions>

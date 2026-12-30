@@ -6,7 +6,7 @@
 // - 缓冲上限 5000 条，丢头保尾；DOM 只渲染最近 500 行；
 // - 暂停时仍订阅，但只写 ref 缓冲，不 setRows；恢复时一次性补入，避免暂停期间反复重渲染；
 // - 用户上滚离开底部就停止跟随，点「跳到最新」恢复。
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Input } from "../../components/ui/input";
 import { Button } from "../../components/ui/button";
 import { PanelActions, PanelHeader, PanelSearch, PanelTitle, PanelTitleGroup } from "../../components/ui/panel-header";
@@ -30,7 +30,7 @@ import { Alert } from "../../components/ui/alert";
 /** 暂停期间刷新「待补条数」的间隔（毫秒）：只更新页脚计数，不碰表格。 */
 const PAUSED_COUNT_SYNC_MS = 1000;
 
-export function EventPanel() {
+export function EventPanel({ headerLeft }: { headerLeft?: ReactNode } = {}) {
   // 已入缓冲的事件行
   const [rows, setRows] = useState<EventRow[]>([]);
   // 关键词过滤
@@ -183,12 +183,14 @@ export function EventPanel() {
 
   return (
     <div className="events-panel" aria-label="事件流">
-      {/* 面板头：标题 + 族页签 + 搜索 + 暂停 / 清空 */}
-      <PanelHeader className="gap-2.5 max-[1140px]:flex-wrap">
-        <PanelTitleGroup className="gap-2.5 flex-none">
-          <PanelTitle>
-            <IconWarning className="i-16" /> 事件流
-          </PanelTitle>
+      {/* 面板头：合并视图分段 + 模块筛选 + 搜索 + 暂停 / 清空 */}
+      <PanelHeader className="gap-2 max-[1140px]:flex-wrap">
+        <PanelTitleGroup className="gap-2 flex-none">
+          {headerLeft ?? (
+            <PanelTitle>
+              <IconWarning className="i-16" /> 事件流
+            </PanelTitle>
+          )}
           <ToolbarSelect
             value={family}
             options={FAMILY_TABS.map((tab) => ({
@@ -196,12 +198,12 @@ export function EventPanel() {
               label: `${tab.label} (${familyCounts[tab.key] ?? 0})`,
             }))}
             onChange={(value) => setFamily(value as FamilyFilter)}
-            ariaLabel="按事件族筛选"
-            title="按事件族筛选"
+            ariaLabel="按事件模块筛选"
+            title="按事件模块筛选"
           />
         </PanelTitleGroup>
-        <PanelActions className="gap-2.5 max-[1140px]:flex-[1_1_100%] max-[1140px]:flex-wrap max-[1140px]:justify-start">
-          <PanelSearch className="flex-[1_1_120px] min-w-[84px] max-w-[320px] max-[1140px]:flex-[1_1_100%] max-[1140px]:w-full max-[1140px]:max-w-none">
+        <PanelActions className="gap-2 max-[1140px]:flex-[1_1_100%] max-[1140px]:flex-wrap max-[1140px]:justify-start">
+          <PanelSearch className="flex-[1_1_120px] min-w-[84px] max-w-[260px] max-[1140px]:flex-[1_1_100%] max-[1140px]:w-full max-[1140px]:max-w-none">
             <IconSearch className="i-14" />
             <Input
               type="search"
@@ -212,10 +214,10 @@ export function EventPanel() {
               onChange={(event) => setQuery(event.target.value)}
             />
           </PanelSearch>
-          <Button variant="soft" type="button" onClick={togglePaused}>
+          <Button variant="soft" size="sm" type="button" onClick={togglePaused}>
             {paused ? "继续刷新" : "暂停显示"}
           </Button>
-          <Button variant="ghost" type="button" onClick={handleClear}>
+          <Button variant="ghost" size="sm" type="button" onClick={handleClear}>
             清空
           </Button>
         </PanelActions>

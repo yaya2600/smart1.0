@@ -1,34 +1,32 @@
-// 监听器表格单行：7 列字段全部来自 Core 的 listener_list 返回值。
-// 与首页会话行共用 .session-row 的行高、悬停、窄屏卡片规则，保证两页视觉一致。
+// 监听器表格单行：6 列真单行（38px），状态用 6px 圆点 + 文案，低频操作收进 shadcn ActionMenu。
 //
 // 行内写操作对应 Tauri command：
 // - 启动 / 停止 → listener_toggle
-// - 编辑        → listener_update（弹窗由页面层打开，保存时整体替换配置）
-// - 删除        → listener_delete（运行中的会先停止）
-// - 证书        → listener_reload_tls（只对运行中的 HTTPS 监听器开放）
-import { Copy, Download } from "lucide-react";
+// - 编辑        → listener_update
+// - 证书        → listener_reload_tls（运行中 HTTPS）
+// - 删除        → listener_delete
+import { Copy, Download, MoreHorizontal, Pencil, ShieldCheck, Trash2 } from "lucide-react";
 import {
   bindAddress,
-  bindTransport,
   exposureLabel,
   isListenerRunning,
   isListenerTls,
   listenerStatus,
-  protocolDetail,
   protocolLabel,
   runtimeMeta,
   runtimeMode,
   stateDetail,
   targetAddress,
-  targetMeta,
   tlsCertBadge,
 } from "../lib/listenerFormat";
 import type { ListenerActionKind } from "../lib/listenerActions";
 import type { ApiListenerSummary } from "../lib/listenerTypes";
+import { cn } from "../lib/utils";
+import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { TableRow, TableCell } from "./ui/table";
+import { ActionMenu, type ActionMenuItem } from "./ui/toolbar";
 
-import { Badge } from "./ui/badge";
 /** 单行入参：监听器摘要 + 行内写操作回调。 */
 export interface ListenerRowProps {
   /** Core 返回的监听器摘要 */
@@ -51,6 +49,20 @@ export interface ListenerRowProps {
   onExportCert?: (listener: ApiListenerSummary) => void;
 }
 
+/** 监听器状态 → 6px 圆点与文案色调。 */
+function statusDotClass(tone: ReturnType<typeof listenerStatus>["tone"]): string {
+  switch (tone) {
+    case "success":
+      return "bg-success";
+    case "danger":
+      return "bg-danger";
+    case "warning":
+      return "bg-warning";
+    default:
+      return "bg-text-3/60";
+  }
+}
+
 export function ListenerRow({
   listener,
   pending,
@@ -63,30 +75,63 @@ export function ListenerRow({
   onExportCert,
 }: ListenerRowProps) {
   const status = listenerStatus(listener);
-  // 真实错误单独着色；无错误时保持普通辅助文本
   const hasError = Boolean(listener.state?.last_error?.trim());
   const target = targetAddress(listener);
   const bind = bindAddress(listener);
-  // 运行中显示「停止」，其余状态（未启动/已停止/异常）显示「启动」
   const running = isListenerRunning(listener);
-  // 同一行任一操作进行中时，所有按钮都禁用，避免并发写同一监听器
   const busy = pending !== undefined;
-  // 证书热加载的前置条件：运行中 + HTTPS；两项都不满足时按钮禁用
   const tls = isListenerTls(listener);
   const certBadge = tlsCertBadge(listener);
+  const certDisabled = busy || !running || !tls;
+
   const certToneClass =
     certBadge?.tone === "danger"
-      ? "text-rose-500 font-medium"
+      ? "text-danger font-medium"
       : certBadge?.tone === "warn"
-        ? "text-amber-500 font-medium"
-        : "opacity-80";
-  const certDisabled = busy || !running || !tls;
-  // 禁用原因要具体：未运行与明文 HTTP 是两种不同的限制
-  const certHint = !running
-    ? "只有运行中的 HTTPS 监听器才能热加载证书"
-    : !tls
-      ? "明文 HTTP 监听器没有证书可换"
-      : "热加载服务器证书，只影响后续握手";
+        ? "text-warning font-medium"
+        : "text-text-3";
+
+  const menuItems: ActionMenuItem[] = [
+    {
+      id: "edit",
+      label: pending === "update" ? "保存中…" : "编辑配置",
+      icon: <Pencil className="size-3.5" />,
+      disabled: busy,
+      onSelect: () => onEdit(listener),
+    },
+    {
+      id: "reload-tls",
+      label: pending === "reload" ? "应用中…" : "热加载 TLS 证书",
+      icon: <ShieldCheck className="size-3.5" />,
+      disabled: certDisabled,
+      hidden: !tls,
+      onSelect: () => onReloadTls(listener),
+    },
+    {
+      id: "copy-fp",
+      label: "复制证书指纹",
+      icon: <Copy className="size-3.5" />,
+      hidden: !certBadge || !onCopyFingerprint,
+      onSelect: () => certBadge && onCopyFingerprint?.(listener, certBadge.fingerprint),
+    },
+    {
+      id: "export-cert",
+      label: "导出 PEM 证书",
+      icon: <Download className="size-3.5" />,
+      hidden: !certBadge || !onExportCert,
+      onSelect: () => onExportCert?.(listener),
+    },
+    {
+      id: "delete",
+      label: pending === "delete" ? "删除中…" : "删除监听器",
+      icon: <Trash2 className="size-3.5" />,
+      tone: "danger",
+      disabled: busy,
+      onSelect: () => onDelete(listener),
+    },
+  ];
+
+  const targetTitle = `${target}\n运行参数：${runtimeMode(listener)} · ${runtimeMeta(listener)}`;
 
   return (
     <TableRow
@@ -94,107 +139,82 @@ export function ListenerRow({
       data-protocol={listener.protocol}
       data-status={listener.state?.status ?? ""}
     >
-      <TableCell className="col-name" data-label="监听器">
-        <div className="cell-primary">{listener.name}</div>
-        <div className="cell-secondary">{exposureLabel(listener)}</div>
-      </TableCell>
-      <TableCell className="col-proto" data-label="协议">
-        <Badge tone="info" className="font-mono">
-          {protocolLabel(listener.protocol)}
-        </Badge>
-        {certBadge ? (
-          <div className="cell-secondary mt-0.5 flex flex-wrap items-center gap-1" title={certBadge.tooltip}>
-            <span>TLS · {certBadge.sourceLabel}</span>
-            <span className={certToneClass}>({certBadge.expiryLabel})</span>
-            {onCopyFingerprint ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-5 px-1 text-[11px]"
-                title={`点击复制 SHA-256 指纹：\n${certBadge.fingerprint}`}
-                onClick={() => onCopyFingerprint(listener, certBadge.fingerprint)}
-              >
-                <Copy className="size-3" />
-                指纹
-              </Button>
-            ) : null}
-            {onExportCert ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-5 px-1 text-[11px]"
-                title="一键导出 PEM 证书文件 (.crt)"
-                onClick={() => onExportCert(listener)}
-              >
-                <Download className="size-3" />
-                导出
-              </Button>
-            ) : null}
-          </div>
-        ) : (
-          <div className="cell-secondary">{protocolDetail(listener)}</div>
-        )}
-      </TableCell>
-      <TableCell className="col-bind" data-label="绑定地址">
-        <div className="cell-primary mono" title={bind}>
-          {bind}
-        </div>
-        <div className="cell-secondary">{bindTransport(listener)}</div>
-      </TableCell>
-      <TableCell className="col-target" data-label="回连目标">
-        <div className="cell-primary mono" title={target}>
-          {target}
-        </div>
-        <div className="cell-secondary">{targetMeta(listener)}</div>
-      </TableCell>
-      <TableCell className="col-status" data-label="状态">
-        <Badge tone={status.tone}>{status.label}</Badge>
-        <div
-          className={hasError ? "cell-secondary listener-error" : "cell-secondary"}
-          title={hasError ? stateDetail(listener) : undefined}
+      {/* 1. 名称 */}
+      <TableCell className="col-name" data-label="名称">
+        <span
+          className="block truncate text-[13px] font-medium text-text"
+          title={`${listener.name} · ${exposureLabel(listener)}`}
         >
-          {stateDetail(listener)}
+          {listener.name}
+        </span>
+      </TableCell>
+
+      {/* 2. 协议 / TLS */}
+      <TableCell className="col-proto" data-label="协议 / TLS">
+        <div className="flex items-center gap-1.5 min-w-0" title={certBadge?.tooltip}>
+          <Badge tone={tls ? "info" : "neutral"} className="font-mono shrink-0">
+            {protocolLabel(listener.protocol)}
+          </Badge>
+          {certBadge ? (
+            <span className={cn("truncate text-[11px]", certToneClass)}>
+              {certBadge.expiryLabel}
+            </span>
+          ) : null}
         </div>
       </TableCell>
-      <TableCell className="col-params" data-label="运行参数">
-        <div className="cell-primary">{runtimeMode(listener)}</div>
-        <div className="cell-secondary">{runtimeMeta(listener)}</div>
+
+      {/* 3. 监听地址 */}
+      <TableCell className="col-bind" data-label="监听地址">
+        <span className="block truncate font-mono text-xs text-text-2" title={bind}>
+          {bind}
+        </span>
       </TableCell>
-      <TableCell className="col-actions" data-label="操作">
-        <div className="row-actions listener-row-actions" aria-busy={busy}>
-          <button
+
+      {/* 4. 回连目标 */}
+      <TableCell className="col-target" data-label="回连目标">
+        <span className="block truncate font-mono text-xs text-text-2" title={targetTitle}>
+          {target}
+        </span>
+      </TableCell>
+
+      {/* 5. 状态 */}
+      <TableCell className="col-status" data-label="状态">
+        <div
+          className="flex items-center gap-1.5 min-w-0"
+          title={stateDetail(listener)}
+        >
+          <span className={cn("size-[6px] shrink-0 rounded-full", statusDotClass(status.tone))} aria-hidden="true" />
+          <span className={cn("truncate text-xs", hasError ? "text-danger font-medium" : "text-text-2")}>
+            {status.label}
+          </span>
+        </div>
+      </TableCell>
+
+      {/* 6. 操作：单按钮启停 + ActionMenu 收纳编辑/证书/删除 */}
+      <TableCell className="col-actions text-right" data-label="操作">
+        <div className="inline-flex items-center justify-end gap-1" aria-busy={busy}>
+          <Button
             type="button"
-            className={running ? "row-action" : "row-action is-primary"}
+            size="sm"
+            variant={running ? "soft" : "primary"}
+            className="h-7 px-2.5 text-xs"
             disabled={busy}
             onClick={() => (running ? onStop(listener.name) : onStart(listener.name))}
           >
             {running ? (pending === "stop" ? "停止中…" : "停止") : pending === "start" ? "启动中…" : "启动"}
-          </button>
-          {/* 编辑：打开弹窗，保存时走 listener_update（运行中的由 Core 停→换→启） */}
-          <button type="button" className="row-action" disabled={busy} onClick={() => onEdit(listener)}>
-            {pending === "update" ? "保存中…" : "编辑"}
-          </button>
-          {/* 证书：仅运行中的 HTTPS 监听器可热加载 */}
-          <button
-            type="button"
-            className="row-action"
-            disabled={certDisabled}
-            title={certHint}
-            onClick={() => onReloadTls(listener)}
-          >
-            {pending === "reload" ? "应用中…" : "证书"}
-          </button>
-          {/* 删除：二次确认后由页面层调用 listener_delete */}
-          <button
-            type="button"
-            className="row-action is-danger"
+          </Button>
+          <ActionMenu
+            icon={<MoreHorizontal className="size-3.5" />}
+            hideChevron
+            align="right"
+            size="icon-sm"
+            variant="ghost"
+            className="size-7 border-transparent text-text-3 hover:border-line hover:text-text"
+            ariaLabel={`监听器 ${listener.name} 更多操作`}
+            title="更多操作"
             disabled={busy}
-            onClick={() => onDelete(listener)}
-          >
-            {pending === "delete" ? "删除中…" : "删除"}
-          </button>
+            items={menuItems}
+          />
         </div>
       </TableCell>
     </TableRow>

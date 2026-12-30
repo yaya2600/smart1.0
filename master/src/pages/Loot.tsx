@@ -7,7 +7,7 @@
 // - 名称关键字只在当前页做前端过滤（服务端不收 name 参数）；
 // - 选区按「当前可见行」维护，翻页或过滤后由 useBatchSelection 剔除幽灵项；
 // - 批量操作逐条执行后汇总成败，成功才清空选区，失败项留在选区里可重试。
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Input } from "../components/ui/input";
 import { Button } from "../components/ui/button";
 import { PanelActions, PanelHeader, PanelSearch, PanelTitle, PanelTitleGroup } from "../components/ui/panel-header";
@@ -28,7 +28,7 @@ import { errorText, LOOT_ORDER_OPTIONS, LOOT_TABS, type LootTabKey } from "./loo
 import { useLootQuery } from "./loot/useLootQuery";
 
 import { Alert } from "../components/ui/alert";
-export function Loot({ embedded = false }: { embedded?: boolean }) {
+export function Loot({ embedded = false, headerLeft }: { embedded?: boolean; headerLeft?: ReactNode }) {
   // 取数状态机：筛选 / 排序 / 分页 / 加载态 / 错误文案 / 派生视图
   const list = useLootQuery();
   // 当前打开详情的条目；null 表示抽屉关闭
@@ -168,10 +168,12 @@ export function Loot({ embedded = false }: { embedded?: boolean }) {
 
   return (
     <section className={embedded ? "embedded-panel loot-panel" : "panel loot-panel"} aria-label="抓取结果">
-      {/* 面板头：标题 + 类型页签 + 排序 + Agent / 名称输入 + 刷新 */}
-      <PanelHeader className="gap-2.5 max-[1140px]:flex-wrap">
-        <PanelTitleGroup className="gap-2.5 flex-none">
-          {embedded ? null : (
+      {/* 面板头：合并视图分段 + 类型筛选 + 排序 + Agent / 名称输入 + 刷新 */}
+      <PanelHeader className="gap-2 max-[1140px]:flex-wrap">
+        <PanelTitleGroup className="gap-2 flex-none">
+          {headerLeft ? (
+            headerLeft
+          ) : embedded ? null : (
             <PanelTitle>
               <IconKey className="i-16" /> 抓取结果
             </PanelTitle>
@@ -184,9 +186,9 @@ export function Loot({ embedded = false }: { embedded?: boolean }) {
             title="按抓取类型筛选"
           />
         </PanelTitleGroup>
-        <PanelActions className="gap-2.5 max-[1140px]:flex-[1_1_100%] max-[1140px]:flex-wrap max-[1140px]:justify-start">
+        <PanelActions className="gap-2 max-[1140px]:flex-[1_1_100%] max-[1140px]:flex-wrap max-[1140px]:justify-start">
           <Select value={list.order} onValueChange={(value) => handleOrderChange(value as LootOrderKey)}>
-            <SelectTrigger className="h-[30px] w-[120px] shrink-0 text-[12px]" aria-label="选择排序口径">
+            <SelectTrigger className="h-[30px] w-[112px] shrink-0 text-xs" aria-label="选择排序口径">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -197,7 +199,7 @@ export function Loot({ embedded = false }: { embedded?: boolean }) {
               ))}
             </SelectContent>
           </Select>
-          <PanelSearch className="flex-[1_1_120px] min-w-[84px] max-w-[220px] max-[1140px]:flex-[1_1_100%] max-[1140px]:w-full max-[1140px]:max-w-none">
+          <PanelSearch className="flex-[1_1_110px] min-w-[84px] max-w-[180px] max-[1140px]:flex-[1_1_100%] max-[1140px]:w-full max-[1140px]:max-w-none">
             <IconSearch className="i-14" />
             <Input
               type="search"
@@ -208,7 +210,7 @@ export function Loot({ embedded = false }: { embedded?: boolean }) {
               onChange={(event) => list.setAgentInput(event.target.value)}
             />
           </PanelSearch>
-          <PanelSearch className="flex-[1_1_120px] min-w-[84px] max-w-[220px] max-[1140px]:flex-[1_1_100%] max-[1140px]:w-full max-[1140px]:max-w-none">
+          <PanelSearch className="flex-[1_1_110px] min-w-[84px] max-w-[200px] max-[1140px]:flex-[1_1_100%] max-[1140px]:w-full max-[1140px]:max-w-none">
             <IconSearch className="i-14" />
             <Input
               type="search"
@@ -219,11 +221,12 @@ export function Loot({ embedded = false }: { embedded?: boolean }) {
               onChange={(event) => list.setQuery(event.target.value)}
             />
           </PanelSearch>
-          <Button variant="soft" type="button" onClick={handleRefresh} disabled={list.loading}>
+          <Button variant="soft" size="sm" type="button" onClick={handleRefresh} disabled={list.loading}>
             {list.loading ? "加载中…" : "刷新"}
           </Button>
           <Button
             variant="ghost"
+            size="sm"
             type="button"
             onClick={handleExport}
             disabled={exporting}
