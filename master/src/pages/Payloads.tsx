@@ -4,6 +4,7 @@
 // 视觉沿用首页会话面板：同一张白色卡片、44px 表头/行高、同一套筛选与空态样式。
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "../components/ui/button";
+import { PanelActions, PanelHeader, PanelTitle, PanelTitleGroup } from "../components/ui/panel-header";
 import { ToolbarSelect } from "../components/ui/toolbar";
 import { IconDownload, IconInbox, IconRadar, IconWarning } from "../components/icons";
 import { DeletePayloadDialog } from "../components/DeletePayloadDialog";
@@ -311,12 +312,12 @@ export function Payloads({ embedded = false }: { embedded?: boolean }) {
   return (
     <section className={embedded ? "embedded-panel payload-panel" : "panel payload-panel"} aria-label="载荷生成">
       {/* 面板头：标题 + 格式页签 + 新建按钮 */}
-      <div className="panel-head">
-        <div className="panel-title-group">
+      <PanelHeader className={embedded ? "px-4" : undefined}>
+        <PanelTitleGroup>
           {embedded ? null : (
-            <span className="panel-title">
+            <PanelTitle>
               <IconDownload className="i-14" /> 载荷生成
-            </span>
+            </PanelTitle>
           )}
           <ToolbarSelect
             value={filter}
@@ -328,8 +329,8 @@ export function Payloads({ embedded = false }: { embedded?: boolean }) {
             ariaLabel="按输出格式筛选"
             title="按输出格式筛选载荷"
           />
-        </div>
-        <div className="panel-actions">
+        </PanelTitleGroup>
+        <PanelActions className="gap-2.5">
           <Button
             variant="primary"
             type="button"
@@ -341,8 +342,8 @@ export function Payloads({ embedded = false }: { embedded?: boolean }) {
           >
             新建载荷
           </Button>
-        </div>
-      </div>
+        </PanelActions>
+      </PanelHeader>
 
       {/* 刷新失败但仍有旧数据：顶部提示，表格继续展示上次成功结果 */}
       {showAlert ? (

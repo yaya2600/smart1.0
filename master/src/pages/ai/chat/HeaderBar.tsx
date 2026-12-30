@@ -5,6 +5,7 @@
 
 import { IconMenu, IconTerminal } from "../../../components/icons";
 import { Button } from "../../../components/ui/button";
+import { PanelHeader, PanelTitle, PanelTitleGroup } from "../../../components/ui/panel-header";
 
 /** 顶栏入参：只收展示所需的值与点击回调。 */
 // 顶栏不读模块状态，选择器搬走后这里只剩纯展示字段，
@@ -29,10 +30,9 @@ export function ChatHeaderBar(props: ChatHeaderBarProps) {
   const { title } = props;
 
   return (
-    // .panel-head 负责左右分栏与底部分隔线；这里只补动作区间距。
-    <div className="panel-head">
+    <PanelHeader className="gap-2">
       {/* 标题组可能很长：标题本身单行省略，完整内容放进 title 提示。 */}
-      <div className="panel-title-group min-w-0">
+      <PanelTitleGroup className="min-w-0">
         {/* 抽屉开关只在窄屏出现；宽屏侧栏常驻，不需要入口。 */}
         <Button
           variant="ghost"
@@ -45,13 +45,13 @@ export function ChatHeaderBar(props: ChatHeaderBarProps) {
         >
           <IconMenu className="i-14" />
         </Button>
-        <span className="panel-title shrink-0">
+        <PanelTitle className="shrink-0">
           <IconTerminal className="i-14" /> AI 对话
-        </span>
+        </PanelTitle>
         <span className="max-w-[220px] truncate text-[12px] font-semibold text-text-2" title={title}>
           {title}
         </span>
-      </div>
+      </PanelTitleGroup>
 
       {/* 刷新与新建在执行中也保持可用：它们不改变当前 run 的状态机。 */}
       <div className="flex items-center gap-2.5">
@@ -68,6 +68,6 @@ export function ChatHeaderBar(props: ChatHeaderBarProps) {
           新会话
         </Button>
       </div>
-    </div>
+    </PanelHeader>
   );
 }

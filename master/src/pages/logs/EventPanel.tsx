@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Input } from "../../components/ui/input";
 import { Button } from "../../components/ui/button";
+import { PanelActions, PanelHeader, PanelSearch, PanelTitle, PanelTitleGroup } from "../../components/ui/panel-header";
 import { ToolbarSelect } from "../../components/ui/toolbar";
 import { IconSearch, IconWarning } from "../../components/icons";
 import { useToast } from "../../components/ui/toast";
@@ -183,11 +184,11 @@ export function EventPanel() {
   return (
     <div className="events-panel" aria-label="事件流">
       {/* 面板头：标题 + 族页签 + 搜索 + 暂停 / 清空 */}
-      <div className="panel-head">
-        <div className="panel-title-group">
-          <span className="panel-title">
+      <PanelHeader className="gap-2.5 max-[1140px]:flex-wrap">
+        <PanelTitleGroup className="gap-2.5 flex-none">
+          <PanelTitle>
             <IconWarning className="i-16" /> 事件流
-          </span>
+          </PanelTitle>
           <ToolbarSelect
             value={family}
             options={FAMILY_TABS.map((tab) => ({
@@ -198,9 +199,9 @@ export function EventPanel() {
             ariaLabel="按事件族筛选"
             title="按事件族筛选"
           />
-        </div>
-        <div className="panel-actions">
-          <div className="search-box is-compact">
+        </PanelTitleGroup>
+        <PanelActions className="gap-2.5 max-[1140px]:flex-[1_1_100%] max-[1140px]:flex-wrap max-[1140px]:justify-start">
+          <PanelSearch className="flex-[1_1_120px] min-w-[84px] max-w-[320px] max-[1140px]:flex-[1_1_100%] max-[1140px]:w-full max-[1140px]:max-w-none">
             <IconSearch className="i-14" />
             <Input
               type="search"
@@ -210,15 +211,15 @@ export function EventPanel() {
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
-          </div>
+          </PanelSearch>
           <Button variant="soft" type="button" onClick={togglePaused}>
             {paused ? "继续刷新" : "暂停显示"}
           </Button>
           <Button variant="ghost" type="button" onClick={handleClear}>
             清空
           </Button>
-        </div>
-      </div>
+        </PanelActions>
+      </PanelHeader>
 
       {/* 订阅失败：提示文案保留，表格继续可用（后续可能恢复） */}
       {error ? (

@@ -3,10 +3,10 @@
 import { useSyncExternalStore } from "react";
 import type { Window as TauriWindow } from "@tauri-apps/api/window";
 import {
-  IconAi,
   IconBrandMark,
+  IconList,
   IconLogs,
-  IconOverview,
+  IconPanelRight,
   IconSettingsIcon,
   IconVolume,
   IconVolumeMuted,
@@ -35,7 +35,7 @@ async function currentWindow(): Promise<TauriWindow | null> {
 
 /** 标题栏主导航项：key 与 App 的路由键一致。 */
 const NAV_ITEMS = [
-  { key: "overview", label: "会话总览", icon: IconOverview },
+  { key: "overview", label: "会话总览", icon: IconList },
   { key: "logs", label: "系统日志", icon: IconLogs },
   { key: "settings", label: "系统设置", icon: IconSettingsIcon },
 ] as const;
@@ -100,35 +100,31 @@ export function Titlebar({
         </div>
       </div>
 
-      {/* 主导航：居中偏左放在品牌右侧，图标 + 悬停提示，选中项品牌蓝高亮 */}
-      <nav className="flex items-center gap-1 ml-3" aria-label="主导航">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const active = item.key === activeKey;
-          return (
-            <button
-              key={item.key}
-              type="button"
-              className={cn(
-                TOOL_BTN,
-                "w-8",
-                active &&
-                  "bg-accent-soft border-accent-line text-accent-strong hover:bg-accent-soft hover:border-accent-line hover:text-accent-strong",
-              )}
-              aria-label={item.label}
-              aria-current={active ? "page" : undefined}
-              title={item.label}
-              onClick={() => onNavigate(item.key)}
-            >
-              <Icon className="size-4" />
-            </button>
-          );
-        })}
-      </nav>
-
       <div className="ml-auto flex items-center h-full">
-        {/* 应用级功能键：与系统窗口三键以细竖线分区，避免混为一排 */}
+        {/* 应用级功能键：主导航 + 静音 + AI 面板，与系统窗口三键以细竖线分区 */}
         <div className="flex items-center gap-1.5 pr-2.5">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = item.key === activeKey;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                className={cn(
+                  TOOL_BTN,
+                  active &&
+                    "bg-accent-soft border-accent-line text-accent-strong hover:bg-accent-soft hover:border-accent-line hover:text-accent-strong",
+                )}
+                aria-label={item.label}
+                aria-current={active ? "page" : undefined}
+                title={item.label}
+                onClick={() => onNavigate(item.key)}
+              >
+                <Icon className="size-4" />
+              </button>
+            );
+          })}
+          <span className="w-px h-4 flex-none mx-0.5 bg-line-strong" aria-hidden="true" />
           <button
             type="button"
             className={cn(
@@ -156,7 +152,7 @@ export function Titlebar({
             title={aiOpen ? "收起智能助手（Ctrl+J）" : "展开智能助手（Ctrl+J）"}
             onClick={onToggleAi}
           >
-            <IconAi className="size-4" />
+            <IconPanelRight className="size-4" />
           </button>
         </div>
         <span className="w-px h-4 flex-none mr-1 bg-line-strong" aria-hidden="true" />

@@ -5,6 +5,7 @@
 // 本文件只保留状态、回调和布局。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../../components/ui/button";
+import { PanelActions, PanelHeader, PanelSearch, PanelTitle, PanelTitleGroup } from "../../../components/ui/panel-header";
 import { Input } from "../../../components/ui/input";
 import { IconInbox, IconSearch, IconWarning } from "../../../components/icons";
 import { useToast } from "../../../components/ui/toast";
@@ -159,15 +160,15 @@ export default function MemoryPage() {
   };
   return (
     <section className="panel knowledge-page" aria-label="长期记忆">
-      <div className="panel-head">
-        <div className="panel-title-group">
-          <span className="panel-title">
+      <PanelHeader>
+        <PanelTitleGroup>
+          <PanelTitle>
             <IconInbox className="i-14" /> 长期记忆
-          </span>
+          </PanelTitle>
           <span className="knowledge-subtitle">按作用域隔离的事实、偏好、流程与教训；工具写入默认不可信</span>
-        </div>
-        <div className="panel-actions">
-          <label className="search-box is-compact">
+        </PanelTitleGroup>
+        <PanelActions>
+          <PanelSearch className="flex-none w-[150px]">
             <IconSearch className="i-14" />
             <Input
               value={draftQuery}
@@ -175,9 +176,9 @@ export default function MemoryPage() {
               aria-label="搜索长期记忆"
               onChange={(event) => setDraftQuery(event.target.value)}
             />
-          </label>
-        </div>
-      </div>
+          </PanelSearch>
+        </PanelActions>
+      </PanelHeader>
 
       <MemoryFilters
         scope={scope}

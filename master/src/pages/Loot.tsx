@@ -10,6 +10,7 @@
 import { useState } from "react";
 import { Input } from "../components/ui/input";
 import { Button } from "../components/ui/button";
+import { PanelActions, PanelHeader, PanelSearch, PanelTitle, PanelTitleGroup } from "../components/ui/panel-header";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { ToolbarSelect } from "../components/ui/toolbar";
 import { IconKey, IconSearch } from "../components/icons";
@@ -168,12 +169,18 @@ export function Loot({ embedded = false }: { embedded?: boolean }) {
   return (
     <section className={embedded ? "embedded-panel loot-panel" : "panel loot-panel"} aria-label="抓取结果">
       {/* 面板头：标题 + 类型页签 + 排序 + Agent / 名称输入 + 刷新 */}
-      <div className="panel-head">
-        <div className="panel-title-group">
+      <PanelHeader
+        className={
+          embedded
+            ? "px-4 gap-2.5 max-[1140px]:flex-wrap"
+            : "gap-2.5 max-[1140px]:flex-wrap"
+        }
+      >
+        <PanelTitleGroup className="gap-2.5 flex-none">
           {embedded ? null : (
-            <span className="panel-title">
+            <PanelTitle>
               <IconKey className="i-16" /> 抓取结果
-            </span>
+            </PanelTitle>
           )}
           <ToolbarSelect
             value={list.kind}
@@ -182,8 +189,8 @@ export function Loot({ embedded = false }: { embedded?: boolean }) {
             ariaLabel="按抓取类型筛选"
             title="按抓取类型筛选"
           />
-        </div>
-        <div className="panel-actions">
+        </PanelTitleGroup>
+        <PanelActions className="gap-2.5 max-[1140px]:flex-[1_1_100%] max-[1140px]:flex-wrap max-[1140px]:justify-start">
           <Select value={list.order} onValueChange={(value) => handleOrderChange(value as LootOrderKey)}>
             <SelectTrigger className="h-[30px] w-[120px] shrink-0 text-[12px]" aria-label="选择排序口径">
               <SelectValue />
@@ -196,7 +203,7 @@ export function Loot({ embedded = false }: { embedded?: boolean }) {
               ))}
             </SelectContent>
           </Select>
-          <div className="search-box is-compact">
+          <PanelSearch className="flex-[1_1_120px] min-w-[84px] max-w-[220px] max-[1140px]:flex-[1_1_100%] max-[1140px]:w-full max-[1140px]:max-w-none">
             <IconSearch className="i-14" />
             <Input
               type="search"
@@ -206,8 +213,8 @@ export function Loot({ embedded = false }: { embedded?: boolean }) {
               value={list.agentInput}
               onChange={(event) => list.setAgentInput(event.target.value)}
             />
-          </div>
-          <div className="search-box is-compact">
+          </PanelSearch>
+          <PanelSearch className="flex-[1_1_120px] min-w-[84px] max-w-[220px] max-[1140px]:flex-[1_1_100%] max-[1140px]:w-full max-[1140px]:max-w-none">
             <IconSearch className="i-14" />
             <Input
               type="search"
@@ -217,7 +224,7 @@ export function Loot({ embedded = false }: { embedded?: boolean }) {
               value={list.query}
               onChange={(event) => list.setQuery(event.target.value)}
             />
-          </div>
+          </PanelSearch>
           <Button variant="soft" type="button" onClick={handleRefresh} disabled={list.loading}>
             {list.loading ? "加载中…" : "刷新"}
           </Button>
@@ -230,8 +237,8 @@ export function Loot({ embedded = false }: { embedded?: boolean }) {
           >
             {exporting ? "导出中…" : "导出 CSV"}
           </Button>
-        </div>
-      </div>
+        </PanelActions>
+      </PanelHeader>
 
       {/* 批量工具条：有选中项才出现，避免常态占位 */}
       {selection.selected.size > 0 ? (

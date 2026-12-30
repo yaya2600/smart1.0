@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Input } from "../../components/ui/input";
 import { Button } from "../../components/ui/button";
+import { PanelActions, PanelHeader, PanelSearch, PanelTitle, PanelTitleGroup } from "../../components/ui/panel-header";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { ToolbarSelect } from "../../components/ui/toolbar";
 import { IconSearch } from "../../components/icons";
@@ -258,9 +259,9 @@ export function LogPanel() {
   return (
     <div className="logs-panel-body" aria-label="日志文件">
       {/* 面板头：标题 + 级别页签 + 文件选择 + 搜索 + 暂停 / 清屏 */}
-      <div className="panel-head">
-        <div className="panel-title-group">
-          <span className="panel-title">日志文件</span>
+      <PanelHeader className="gap-2.5 max-[1140px]:flex-wrap">
+        <PanelTitleGroup className="gap-2.5 flex-none">
+          <PanelTitle>日志文件</PanelTitle>
           <ToolbarSelect
             value={level}
             options={LEVEL_TABS.map((tab) => ({
@@ -271,10 +272,13 @@ export function LogPanel() {
             ariaLabel="按日志级别筛选"
             title="按日志级别筛选"
           />
-        </div>
-        <div className="panel-actions">
+        </PanelTitleGroup>
+        <PanelActions className="gap-2.5 max-[1140px]:flex-[1_1_100%] max-[1140px]:flex-wrap max-[1140px]:justify-start">
           <Select value={fileName} onValueChange={setFileName}>
-            <SelectTrigger className="h-8 w-[210px] text-[12px]" aria-label="选择日志文件">
+            <SelectTrigger
+              className="h-8 w-[210px] min-w-[150px] text-[12px] max-[1140px]:flex-1 max-[1140px]:w-full [&_span]:min-w-0 [&_span]:overflow-hidden [&_span]:text-ellipsis [&_span]:whitespace-nowrap"
+              aria-label="选择日志文件"
+            >
               <SelectValue placeholder="暂无日志文件" />
             </SelectTrigger>
             <SelectContent>
@@ -285,7 +289,7 @@ export function LogPanel() {
               ))}
             </SelectContent>
           </Select>
-          <div className="search-box is-compact">
+          <PanelSearch className="flex-[1_1_120px] min-w-[84px] max-w-[320px] max-[1140px]:flex-[1_1_100%] max-[1140px]:w-full max-[1140px]:max-w-none">
             <IconSearch className="i-14" />
             <Input
               type="search"
@@ -295,15 +299,15 @@ export function LogPanel() {
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
-          </div>
+          </PanelSearch>
           <Button variant="soft" type="button" onClick={togglePaused}>
             {paused ? "继续刷新" : "暂停刷新"}
           </Button>
           <Button variant="ghost" type="button" onClick={handleClear}>
             清屏
           </Button>
-        </div>
-      </div>
+        </PanelActions>
+      </PanelHeader>
 
       {/* 读取失败：保留已有缓冲，只显示一条可读错误 */}
       {(tailError ?? listError) ? (

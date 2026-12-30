@@ -13,6 +13,7 @@ export interface PanelHeaderProps extends HTMLAttributes<HTMLDivElement> {
 export function PanelHeader({ className, children, ...props }: PanelHeaderProps) {
   return (
     <div
+      data-slot="panel-header"
       className={cn(
         "flex-none flex items-center justify-between gap-2 flex-nowrap px-3 py-2.5 border-b border-line max-[760px]:flex-wrap max-[760px]:p-[12px_13px]",
         className,

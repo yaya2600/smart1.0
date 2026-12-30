@@ -24,6 +24,7 @@ import {
   type ScreenResolutionHeight,
 } from "../../lib/screenStreamCommand";
 import { Button } from "../../components/ui/button";
+import { PanelActions, PanelHeader, PanelTitle, PanelTitleGroup } from "../../components/ui/panel-header";
 import { ActionMenu, ToolbarSelect } from "../../components/ui/toolbar";
 
 import { Badge } from "../../components/ui/badge";
@@ -222,11 +223,11 @@ export function ScreenHeader({
   }));
 
   return (
-    <div className="panel-head">
-      <div className="panel-title-group">
-        <span className="panel-title">
+    <PanelHeader className="px-4 py-3">
+      <PanelTitleGroup>
+        <PanelTitle>
           <Monitor className="size-3.5 text-text-2" strokeWidth={1.8} aria-hidden="true" /> 桌面监控
-        </span>
+        </PanelTitle>
         <Badge tone={tone.tone === "is-live" ? "success" : tone.tone === "is-pending" ? "warning" : tone.tone === "is-warn" ? "danger" : "neutral"}>{tone.text}</Badge>
         {controlling ? (
           <span className="term-badge is-warn" title="按 ESC 可随时释放键鼠">
@@ -238,8 +239,8 @@ export function ScreenHeader({
             会话同步失败
           </span>
         ) : null}
-      </div>
-      <div className="panel-actions">
+      </PanelTitleGroup>
+      <PanelActions>
         <Button
           size="sm"
           variant={controlling ? "danger-soft" : "ghost"}
@@ -323,7 +324,7 @@ export function ScreenHeader({
             className="min-w-[68px]"
           />
         ) : null}
-      </div>
-    </div>
+      </PanelActions>
+    </PanelHeader>
   );
 }

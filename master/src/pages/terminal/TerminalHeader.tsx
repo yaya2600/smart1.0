@@ -1,6 +1,7 @@
 // 终端头部：标题 + 快捷命令 + 复制 / 清屏。
 // 仅内嵌在工作台 Agent 二级标签中，目标由一级标签固定。
 import { Button } from "../../components/ui/button";
+import { PanelActions, PanelHeader, PanelTitle, PanelTitleGroup } from "../../components/ui/panel-header";
 import { ActionMenu, ToolbarSelect } from "../../components/ui/toolbar";
 import { IconTerminal } from "../../components/icons";
 
@@ -50,11 +51,11 @@ export function TerminalHeader({
   onClear,
 }: TerminalHeaderProps) {
   return (
-    <div className="panel-head">
-      <div className="panel-title-group">
-        <span className="panel-title">
+    <PanelHeader className="px-4 py-3">
+      <PanelTitleGroup>
+        <PanelTitle>
           <IconTerminal className="i-14" /> 交互终端
-        </span>
+        </PanelTitle>
         <ToolbarSelect
           value={selectedShell}
           options={shellOptions.map((option) => ({ value: option.program, label: option.label }))}
@@ -69,8 +70,8 @@ export function TerminalHeader({
             会话同步失败
           </span>
         ) : null}
-      </div>
-      <div className="panel-actions">
+      </PanelTitleGroup>
+      <PanelActions>
         <ActionMenu
           label="快捷命令"
           items={quickCommands.map((item) => ({
@@ -89,7 +90,7 @@ export function TerminalHeader({
         <Button variant="ghost" size="sm" type="button" onClick={onClear}>
           清屏
         </Button>
-      </div>
-    </div>
+      </PanelActions>
+    </PanelHeader>
   );
 }

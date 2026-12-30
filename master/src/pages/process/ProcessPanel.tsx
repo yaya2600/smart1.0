@@ -7,6 +7,7 @@
 // 两处只差外层容器与标题，取数逻辑只有一份。
 import { useEffect, useState } from "react";
 import { Button } from "../../components/ui/button";
+import { PanelActions, PanelHeader, PanelTitle, PanelTitleGroup } from "../../components/ui/panel-header";
 import {
   describeAgentTaskError,
   runProcessList,
@@ -74,21 +75,21 @@ export function ProcessPanel({ agentId, host, active = true }: ProcessPanelProps
 
   return (
     <section className="process-panel is-embedded" aria-busy={loading} data-active={active ? "1" : "0"}>
-      <div className="panel-head">
-        <div className="panel-title-group">
-          <span className="panel-title">
+      <PanelHeader>
+        <PanelTitleGroup>
+          <PanelTitle>
             <IconList className="i-14" /> 进程管理
-          </span>
+          </PanelTitle>
           <span className="process-target" title={`${agentId} · ${host}`}>
             <span className="mono">{agentId}</span> · {host}
           </span>
-        </div>
-        <div className="panel-actions">
+        </PanelTitleGroup>
+        <PanelActions>
           <Button variant="ghost" type="button" disabled={loading} onClick={reload}>
             刷新
           </Button>
-        </div>
-      </div>
+        </PanelActions>
+      </PanelHeader>
 
       <div className="process-body">
         {loading ? (

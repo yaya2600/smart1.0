@@ -516,35 +516,6 @@ svg {
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-1);
 }
-.panel-head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: nowrap;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
-}
-.panel-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 13px;
-  font-weight: 650;
-  color: var(--navy);
-  white-space: nowrap;
-}
-.panel-title .od-icon {
-  color: var(--accent);
-}
-.panel-title-group {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  flex-wrap: nowrap;
-  min-width: 0;
-}
 .panel-actions {
   display: flex;
   align-items: center;
@@ -556,47 +527,6 @@ svg {
 }
 .panel-actions [data-slot="select-trigger"] {
   flex: 0 0 auto;
-}
-.search-box {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  /* 工具区固定「仅在线 + 搜索 + + 会话」三件：搜索框定宽 150px，不参与伸缩 */
-  width: 150px;
-  height: 32px;
-  padding: 0 9px;
-  background: var(--surface-2);
-  border: 1px solid var(--control-line);
-  border-radius: var(--r-sm);
-  transition: background var(--dur-1) var(--ease);
-}
-.search-box .od-icon {
-  color: var(--text-3);
-  transition: color var(--dur-1) var(--ease);
-}
-/* 聚焦反馈只把放大镜压深一档：不加边框、不加外环、不换底色 */
-.search-box:focus-within .od-icon {
-  color: var(--text);
-}
-.search-box input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  font-size: 12px;
-  color: var(--text);
-}
-/* Input 原语自带键盘聚焦描边；外层容器已经有边框，内层再画一层会叠成双线 */
-.search-box input:focus,
-.search-box input:focus-visible {
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-  outline: 0;
-}
-.search-box input::placeholder {
-  color: var(--text-3);
 }
 
 /* ── 会话表格 ───────────────────────────────────────────────── */
@@ -1484,14 +1414,6 @@ svg {
   .cell-primary {
     white-space: normal;
   }
-  .panel-head {
-    padding: 12px 13px;
-  }
-  .panel-title-group {
-    width: 100%;
-    justify-content: space-between;
-    gap: 10px;
-  }
   .panel-foot {
     flex-wrap: wrap;
     gap: 6px;
@@ -1521,8 +1443,6 @@ svg {
     grid-template-columns: 1fr;
   }
 }
-@media (max-width: 420px) {
-}
 @media (max-height: 740px) {
   .sessions {
     min-height: 380px;
@@ -1541,11 +1461,6 @@ svg {
 .term-panel {
   height: 100%;
   min-height: 0;
-}
-
-/* 头部操作区：紧凑按钮，避免快捷命令把标题挤成两行 */
-.term-panel .panel-head {
-  padding: 12px 16px;
 }
 
 /* 会话同步失败角标：黄色（warn 语义），不新增颜色 */
@@ -1769,12 +1684,6 @@ svg {
 
 /* 窄屏：输出区减小内边距，错误浮层留出安全边距 */
 @media (max-width: 760px) {
-  .term-panel .panel-head {
-    padding: 12px 13px;
-  }
-  .term-panel .panel-actions {
-    width: 100%;
-  }
   .term-body {
     padding: 12px 13px;
   }
@@ -1814,11 +1723,6 @@ svg {
 /* 行本身不可点击，去掉会话行的手型光标，避免误导 */
 .listener-row {
   cursor: default;
-}
-.listener-panel .panel-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
 }
 /* 协议胶囊：仅 HTTP（蓝） */
 /* 状态胶囊：运行中绿、未启动灰、已停止黄、异常红；四色即 Toast 三色 + 中性灰 */
@@ -1980,11 +1884,6 @@ svg {
   }
   .row-actions {
     justify-content: flex-start;
-  }
-  .listener-panel .panel-actions {
-    width: 100%;
-    justify-content: space-between;
-    flex-wrap: wrap;
   }
   
 }
@@ -2207,11 +2106,6 @@ svg {
 /* 行本身不可点击，去掉会话行的手型光标 */
 .payload-row {
   cursor: default;
-}
-.payload-panel .panel-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
 }
 /* Agent 胶囊：沿用首页会话行的四种 agent 配色 */
 
@@ -2456,11 +2350,6 @@ svg {
   .payload-table .col-size {
     display: block;
   }
-  .payload-panel .panel-actions {
-    width: 100%;
-    justify-content: space-between;
-    flex-wrap: wrap;
-  }
   
   .payload-job {
     margin: 10px 13px 0;
@@ -2589,11 +2478,6 @@ svg {
 .screen-panel {
   height: 100%;
   min-height: 0;
-}
-
-/* 头部：与 .term-panel 保持完全一致的紧凑度 */
-.screen-panel .panel-head {
-  padding: 12px 16px;
 }
 
 /* 连接状态胶囊：绿=实时、黄=连接中、红=异常、灰=空闲/已断开 */
@@ -2786,12 +2670,6 @@ svg {
 
 /* 窄屏：头部内边距收紧，错误浮层留安全边距（与 .term-* 断点对齐） */
 @media (max-width: 760px) {
-  .screen-panel .panel-head {
-    padding: 12px 13px;
-  }
-  .screen-panel .panel-actions {
-    width: 100%;
-  }
   .screen-foot {
     padding: 8px 13px;
     gap: 8px;
@@ -3179,33 +3057,6 @@ svg {
     padding: 12px;
   }
 }
-
-/* ============================================================
- * 13. 运行日志与事件流
- * ============================================================ */
-/* ===== 运行日志页（logs_list / logs_tail 增量跟随） =====
-   组件：pages/Logs.tsx（薄壳，切「运行日志 / 事件流」）+ pages/logs/LogPanel.tsx + pages/logs/LogStream.tsx
-   面板本体沿用 .panel / .panel-head / .panel-foot；这里只补流视图、空态与选择控件。 */
-/* 薄壳里的两个子面板：占满剩余高度，内部自己滚动 */
-.logs-panel-body,
-.events-panel {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-/* 面板头在窄屏要优先保住文件选择与搜索，比审计页再紧一点 */
-.logs-panel .panel-head {
-  gap: 10px;
-}
-.logs-panel .panel-title-group {
-  gap: 10px;
-}
-/* 搜索框固定宽一点，避免和下拉、两个按钮挤成两行 */
-.logs-panel .search-box.is-compact {
-  width: 190px;
-}
 /* 流视图容器：占满剩余高度并作为「跳到最新」的定位父级 */
 .logs-body {
   position: relative;
@@ -3312,27 +3163,9 @@ svg {
 }
 
 @media (max-width: 760px) {
-  /* 窄屏：文件选择与搜索各占一行，避免按钮被挤出可视区 */
-
-  .logs-panel .search-box.is-compact {
-    width: 100%;
-  }
   .logs-foot-file {
     max-width: 180px;
   }
-}
-/* ===== 事件流视图（agent:event 实时订阅） =====
-   组件：pages/logs/EventPanel.tsx + pages/logs/EventTable.tsx，由运行日志页签切进来；
-   外层面板 .panel 由 pages/Logs.tsx 提供，这里补事件表列宽、族与级别徽章、展开详情和「跳到最新」浮层。 */
-/* 面板头：与运行日志同一节奏，页签优先，搜索与按钮靠右 */
-.events-panel .panel-head {
-  gap: 10px;
-}
-.events-panel .panel-title-group {
-  gap: 10px;
-}
-.events-panel .search-box.is-compact {
-  width: 200px;
 }
 /* 表格容器：作为「跳到最新」浮层的定位父级 */
 .events-wrap {
@@ -3471,27 +3304,12 @@ svg {
 }
 
 @media (max-width: 760px) {
-  /* 窄屏：搜索独占一行，类型列让位给摘要 */
-  .events-panel .search-box.is-compact {
-    width: 100%;
-  }
   .events-table .col-kind {
     display: none;
   }
   .events-foot-family {
     display: none;
   }
-}
-
-/* ============================================================
- * 14. 抓取结果页
- * ============================================================ */
-/* ===== 抓取结果页（loot 浏览 / 预览 / 另存） =====
-   组件：pages/Loot.tsx + pages/loot/LootTable.tsx + pages/loot/LootDrawer.tsx
-   面板沿用 .panel / .panel-head / .panel-foot / .table-wrap；这里补列宽、行态、类型徽章与预览。 */
-/* 两个搜索框并排时各收窄到 200px，给页签与刷新按钮留出同一行空间 */
-.loot-panel .search-box.is-compact {
-  width: 200px;
 }
 /* 列宽必须带 .loot-table 前缀，否则会被通用 .session-table th.col-id 规则覆盖 */
 .loot-table {
@@ -3533,13 +3351,6 @@ svg {
 .loot-table th.col-actions,
 .loot-table td.col-actions {
   width: 12%;
-}
-/* 面板头右侧工具组：排序下拉 + 两个搜索框 + 刷新按钮同一行，窄屏自动换行 */
-.loot-panel .panel-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
 }
 /* 操作列：两个图标按钮右对齐；列宽只有 12%，按钮压到 28px */
 .loot-actions {
@@ -3659,10 +3470,6 @@ svg {
 }
 
 @media (max-width: 760px) {
-  /* 窄屏：两个搜索框各占一行，刷新按钮跟随其后 */
-  .loot-panel .search-box.is-compact {
-    width: 100%;
-  }
   /* 窄屏隐藏勾选 / 操作 / Agent / 大小 / 正文五列，把宽度让给名称与时间 */
   .loot-table .col-select,
   .loot-table .col-actions,
@@ -3688,106 +3495,6 @@ svg {
     width: 30%;
   }
   .loot-drawer {
-    width: 100%;
-  }
-}
-
-/* ===== 面板头单行（抓取结果 / 日志文件 / 事件流） =====
-   三处工具组（下拉 + 搜索 + 按钮）内容多，通用规则会把它们折成两排甚至三排。
-   做法：面板头禁止换行；标题与页签保持原宽；工具组吃掉剩余宽度；
-   搜索框改为可收缩的弹性宽度（内部 input 已是 flex:1 + min-width:0），
-   并设上限避免宽屏下拉成一条长条；按钮不收缩，防止中文被压断。
-   日志文件下拉允许收缩到 150px，长文件名交给触发器自带的 truncate 省略。
-   窄屏还原见本段末尾的 1140px 覆写。 */
-.loot-panel .panel-head,
-.logs-panel-body .panel-head,
-.events-panel .panel-head {
-  flex-wrap: nowrap;
-}
-/* 标题与页签是定宽内容，被压窄只会让页签文字折断 */
-.loot-panel .panel-title-group,
-.logs-panel-body .panel-title-group,
-.events-panel .panel-title-group {
-  flex: 0 0 auto;
-  flex-wrap: nowrap;
-}
-/* 日志 / 事件两个工具组此前没有 flex 声明，子元素（下拉、搜索框都是块级 flex）
-   会各占一行，这里补成与抓取结果同一套横向排布 */
-.loot-panel .panel-actions,
-.logs-panel-body .panel-actions,
-.events-panel .panel-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 10px;
-  flex: 1 1 auto;
-  /* 允许工具组被压到比内容更窄，多出来的宽度由搜索框让出 */
-  min-width: 0;
-  flex-wrap: nowrap;
-}
-/* 搜索框：可伸可缩，下限 84px 仍能看见放大镜和几个字，上限 320px 防止宽屏拉成条 */
-.loot-panel .panel-actions .search-box,
-.logs-panel-body .panel-actions .search-box,
-.events-panel .panel-actions .search-box {
-  flex: 1 1 120px;
-  width: auto;
-  min-width: 84px;
-  max-width: 320px;
-}
-/* 抓取结果的两个搜索框并排，上限再收紧一点，和原来 200px 的观感对齐 */
-.loot-panel .panel-actions .search-box {
-  max-width: 220px;
-}
-/* 下拉触发器：抓取结果按 120px 固定；日志文件按 210px 起步，空间不够时可缩到 150px */
-.loot-panel .panel-actions [data-slot="select-trigger"] {
-  flex: none;
-  width: 120px;
-}
-.logs-panel-body .panel-actions [data-slot="select-trigger"] {
-  flex: 0 1 auto;
-  width: 210px;
-  min-width: 150px;
-  /* 日志文件名动辄 30 多个字符，不省略就会把触发器撑成三行高 */
-  overflow: hidden;
-}
-.logs-panel-body .panel-actions [data-slot="select-trigger"] span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* 按钮不参与收缩，避免中文按钮文字被压断 */
-.loot-panel .panel-actions > button:not([data-slot="select-trigger"]),
-.logs-panel-body .panel-actions > button:not([data-slot="select-trigger"]),
-.events-panel .panel-actions > button:not([data-slot="select-trigger"]) {
-  flex: none;
-}
-
-@media (max-width: 1140px) {
-  /* 断点定在 1140 而非更小的值：侧栏 244px + 内容内边距 52px 吃掉近 300px，
-     1100px 窗口下工具组只剩约 800px，而日志页“标题+5 个页签”单独就要 396px，
-     单行最低需求约 810px，再窄必定溢出。低于 1140px 恢复换行，搜索框独占一行。 */
-  .loot-panel .panel-head,
-  .logs-panel-body .panel-head,
-  .events-panel .panel-head {
-    flex-wrap: wrap;
-  }
-  .loot-panel .panel-actions,
-  .logs-panel-body .panel-actions,
-  .events-panel .panel-actions {
-    flex: 1 1 100%;
-    flex-wrap: wrap;
-    justify-content: flex-start;
-  }
-  .loot-panel .panel-actions .search-box,
-  .logs-panel-body .panel-actions .search-box,
-  .events-panel .panel-actions .search-box {
-    flex: 1 1 100%;
-    width: 100%;
-    max-width: none;
-  }
-  .logs-panel-body .panel-actions [data-slot="select-trigger"] {
-    flex: 1 1 100%;
     width: 100%;
   }
 }
@@ -3839,7 +3546,7 @@ svg {
   box-shadow: none;
   background: transparent;
 }
-[data-slot="workbench-body"] .panel-head {
+[data-slot="workbench-body"] [data-slot="panel-header"] {
   flex: none;
   padding: 6px 12px;
 }
@@ -3897,13 +3604,6 @@ svg {
    各页面头部改用一个或两个下拉框收纳多选项，动作多的收进「更多」菜单；
    桌面宽度下面板头不再折行，标题定宽、工具区贴右。窄屏再允许换行。 */
 @media (max-width: 760px) {
-  .panel-head {
-    flex-wrap: wrap;
-  }
-  .panel-title-group {
-    flex-wrap: wrap;
-    width: 100%;
-  }
   .panel-actions {
     flex-wrap: wrap;
     width: 100%;
@@ -4597,9 +4297,6 @@ svg {
   flex-direction: column;
   overflow: hidden;
   background: var(--surface);
-}
-.embedded-panel > .panel-head {
-  padding: 10px 16px;
 }
 
 /* 页签主体：撑满剩余高度，内部不再产生第二层纵向滚动条。 */

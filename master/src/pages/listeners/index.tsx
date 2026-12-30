@@ -10,6 +10,7 @@
 // 五个写命令与一个读命令全部接线；表格与空态拆到 ListenerTable.tsx，本文件只保留页面编排。
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "../../components/ui/button";
+import { PanelActions, PanelHeader, PanelTitle, PanelTitleGroup } from "../../components/ui/panel-header";
 import { ToolbarSelect } from "../../components/ui/toolbar";
 import { DeleteListenerDialog } from "../../components/DeleteListenerDialog";
 import { IconRadar } from "../../components/icons";
@@ -250,12 +251,12 @@ export function Listeners({ embedded = false }: { embedded?: boolean }) {
   return (
     <section className={embedded ? "embedded-panel listener-panel" : "panel listener-panel"} aria-label="监听管理">
       {/* 面板头：标题 + 状态页签 + 新建按钮 */}
-      <div className="panel-head">
-        <div className="panel-title-group">
+      <PanelHeader className={embedded ? "px-4" : undefined}>
+        <PanelTitleGroup>
           {embedded ? null : (
-            <span className="panel-title">
+            <PanelTitle>
               <IconRadar className="i-14" /> 监听管理
-            </span>
+            </PanelTitle>
           )}
           <ToolbarSelect
             value={filter}
@@ -267,13 +268,13 @@ export function Listeners({ embedded = false }: { embedded?: boolean }) {
             ariaLabel="按运行状态筛选"
             title="按运行状态筛选监听器"
           />
-        </div>
-        <div className="panel-actions">
+        </PanelTitleGroup>
+        <PanelActions className="gap-2.5">
           <Button variant="primary" type="button" onClick={() => setCreateOpen(true)}>
             新建监听器
           </Button>
-        </div>
-      </div>
+        </PanelActions>
+      </PanelHeader>
 
       {/* 刷新失败但仍有旧数据：顶部提示，表格继续展示上次成功结果 */}
       {showAlert ? (
