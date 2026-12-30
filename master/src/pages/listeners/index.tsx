@@ -45,7 +45,7 @@ const STATUS_TABS: { key: StatusFilter; label: string }[] = [
   { key: "inactive", label: "未运行" },
 ];
 
-export function Listeners() {
+export function Listeners({ embedded = false }: { embedded?: boolean }) {
   const { listeners, loading, refreshing, error, refresh, upsertListener, removeListener } = useListeners();
   // 全局 Toast：成功/进展/失败三色提示
   const toast = useToast();
@@ -248,13 +248,15 @@ export function Listeners() {
   };
 
   return (
-    <section className="panel listener-panel" aria-label="监听管理">
+    <section className={embedded ? "embedded-panel listener-panel" : "panel listener-panel"} aria-label="监听管理">
       {/* 面板头：标题 + 状态页签 + 新建按钮 */}
       <div className="panel-head">
         <div className="panel-title-group">
-          <span className="panel-title">
-            <IconRadar className="i-14" /> 监听管理
-          </span>
+          {embedded ? null : (
+            <span className="panel-title">
+              <IconRadar className="i-14" /> 监听管理
+            </span>
+          )}
           <ToolbarSelect
             value={filter}
             options={STATUS_TABS.map((tab) => ({

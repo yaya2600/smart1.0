@@ -1,11 +1,22 @@
-// 设置页：五个页签统一挂在同一个面板里。
+// 系统设置页：七个页签统一挂在同一个面板里。
 //
-// 页签拆分口径（v2）：模型服务 / 技能工具 / MCP 服务 / 界面设置 / 关于诊断。
-// 每个页签自己负责取数与错误提示，本文件只做选中态与挂载，不重复取数。
-// 页面里没有 fetch / XHR / WebSocket，数据只走 Tauri command。
+// 页签拆分口径（v3）：监听管理 / 载荷生成 / 模型服务 / 技能工具 / MCP 服务 / 界面设置 / 关于诊断。
+// 监听与载荷从原侧栏一级入口并入设置，降低主导航层级；每个页签自己负责取数与错误提示，
+// 本文件只做选中态与挂载，不重复取数。页面里没有 fetch / XHR / WebSocket，数据只走 Tauri command。
 import { useEffect, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { Button } from "../../components/ui/button";
-import { IconCode, IconGraph, IconInfo, IconShield, IconSliders } from "../../components/icons";
+import {
+  IconCode,
+  IconDownload,
+  IconGraph,
+  IconInfo,
+  IconRadar,
+  IconShield,
+  IconSliders,
+} from "../../components/icons";
+import { Listeners } from "../Listeners";
+import { Payloads } from "../Payloads";
 import { AboutTab } from "./AboutTab";
 import { InterfaceTab } from "./InterfaceTab";
 import { McpTab } from "./McpTab";
@@ -13,10 +24,12 @@ import { ModelTab } from "./ModelTab";
 import { SkillsTab } from "./SkillsTab";
 
 /** 页签键；顺序即界面顺序。 */
-type SettingsTabKey = "model" | "skills" | "mcp" | "interface" | "about";
+type SettingsTabKey = "listeners" | "payloads" | "model" | "skills" | "mcp" | "interface" | "about";
 
 /** 页签定义：文案固定，顺序固定。 */
 const TABS: { key: SettingsTabKey; label: string }[] = [
+  { key: "listeners", label: "监听管理" },
+  { key: "payloads", label: "载荷生成" },
   { key: "model", label: "模型服务" },
   { key: "skills", label: "技能工具" },
   { key: "mcp", label: "MCP 服务" },
@@ -32,6 +45,10 @@ function isSettingsTabKey(value: string): value is SettingsTabKey {
 /** 页签图标；与文案一一对应，避免在数组里塞 JSX 造成无谓重渲染。 */
 function TabIcon({ tabKey }: { tabKey: SettingsTabKey }) {
   switch (tabKey) {
+    case "listeners":
+      return <IconRadar className="i-14" />;
+    case "payloads":
+      return <IconDownload className="i-14" />;
     case "model":
       return <IconShield className="i-14" />;
     case "skills":
@@ -47,8 +64,17 @@ function TabIcon({ tabKey }: { tabKey: SettingsTabKey }) {
 
 /** 设置页默认导出；App.tsx 的 `/settings` 路由直接挂它。 */
 export default function SettingsPage() {
-  // 当前页签；默认落在模型服务，常用项先出现。
-  const [active, setActive] = useState<SettingsTabKey>("model");
+  const location = useLocation();
+  // 当前页签；默认落在监听管理，原侧栏首项迁入后保持习惯入口。
+  const [active, setActive] = useState<SettingsTabKey>("listeners");
+
+  // 支持 /settings?tab=listeners 深链直达指定页签（状态栏快捷入口 / 旧路由重定向使用）。
+  useEffect(() => {
+    const tab = new URLSearchParams(location.search).get("tab");
+    if (tab !== null && isSettingsTabKey(tab)) {
+      setActive(tab);
+    }
+  }, [location.search]);
 
   // AiPanel 的齿轮按钮通过 window 事件请求打开指定页签（detail.tab）。
   // 事件可能来自任何脚本，先校验对象与取值，非合法页签一律忽略。
@@ -70,7 +96,7 @@ export default function SettingsPage() {
       <div className="panel-head settings-head">
         <div className="panel-title-group">
           <span className="panel-title">
-            <IconSliders className="i-16" /> 设置
+            <IconSliders className="i-16" /> 系统设置
           </span>
         </div>
         <div className="settings-tabs" role="tablist" aria-label="设置页签">
@@ -104,6 +130,8 @@ export default function SettingsPage() {
         id={`settings-panel-${active}`}
         aria-labelledby={`settings-tab-${active}`}
       >
+        {active === "listeners" ? <Listeners embedded /> : null}
+        {active === "payloads" ? <Payloads embedded /> : null}
         {active === "model" ? <ModelTab /> : null}
         {active === "skills" ? <SkillsTab /> : null}
         {active === "mcp" ? <McpTab /> : null}

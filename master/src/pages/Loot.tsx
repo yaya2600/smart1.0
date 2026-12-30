@@ -27,7 +27,7 @@ import { errorText, LOOT_ORDER_OPTIONS, LOOT_TABS, type LootTabKey } from "./loo
 import { useLootQuery } from "./loot/useLootQuery";
 
 import { Alert } from "../components/ui/alert";
-export function Loot() {
+export function Loot({ embedded = false }: { embedded?: boolean }) {
   // 取数状态机：筛选 / 排序 / 分页 / 加载态 / 错误文案 / 派生视图
   const list = useLootQuery();
   // 当前打开详情的条目；null 表示抽屉关闭
@@ -166,13 +166,15 @@ export function Loot() {
   };
 
   return (
-    <section className="panel loot-panel" aria-label="抓取结果">
+    <section className={embedded ? "embedded-panel loot-panel" : "panel loot-panel"} aria-label="抓取结果">
       {/* 面板头：标题 + 类型页签 + 排序 + Agent / 名称输入 + 刷新 */}
       <div className="panel-head">
         <div className="panel-title-group">
-          <span className="panel-title">
-            <IconKey className="i-16" /> 抓取结果
-          </span>
+          {embedded ? null : (
+            <span className="panel-title">
+              <IconKey className="i-16" /> 抓取结果
+            </span>
+          )}
           <ToolbarSelect
             value={list.kind}
             options={LOOT_TABS.map((tab) => ({ value: tab.key, label: tab.label }))}

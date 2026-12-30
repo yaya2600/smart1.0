@@ -20,11 +20,14 @@ import {
   Lock,
   Menu,
   Minus,
+  Monitor,
   MonitorCheck,
   Plus,
   Radar,
   RefreshCw,
+  ScrollText,
   Search,
+  Settings,
   Shield,
   SlidersHorizontal,
   Square,
@@ -100,9 +103,15 @@ export function SvgBrandDefs() {
 }
 
 /** 品牌标记：标题栏/断线卡/最小化坞共用，尺寸由外层 CSS 控制。 */
-export function IconBrandMark(props: IconProps) {
+export function IconBrandMark({ className, ...rest }: IconProps) {
   return (
-    <svg className="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false" {...props}>
+    <svg
+      className={className}
+      viewBox="0 0 32 32"
+      aria-hidden="true"
+      focusable="false"
+      {...rest}
+    >
       <use href="#brandMark" />
     </svg>
   );
@@ -177,5 +186,8 @@ export const IconClose = lucideIcon(X);
 export const IconTerminal = lucideIcon(Terminal);
 export const IconFolder = lucideIcon(Folder);
 export const IconMonitor = lucideIcon(MonitorCheck);
+export const IconOverview = lucideIcon(Monitor);
+export const IconLogs = lucideIcon(ScrollText);
+export const IconSettingsIcon = lucideIcon(Settings);
 export const IconList = lucideIcon(List);
 export const IconWarning = lucideIcon(TriangleAlert);

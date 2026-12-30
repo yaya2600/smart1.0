@@ -100,7 +100,7 @@ interface ActiveJob {
   pollError: string | null;
 }
 
-export function Payloads() {
+export function Payloads({ embedded = false }: { embedded?: boolean }) {
   const { payloads, loading, refreshing, error, refresh } = usePayloads();
   // 当前主机的构建能力：Windows 主机上 Phantom 不可构建；打开弹窗时重查一次
   const { capabilities, refresh: refreshCapabilities } = usePayloadCapabilities();
@@ -309,13 +309,15 @@ export function Payloads() {
   const jobElapsedSeconds = job === null ? 0 : Math.max(0, Math.floor((clock - job.submittedAt) / 1_000));
 
   return (
-    <section className="panel payload-panel" aria-label="载荷生成">
+    <section className={embedded ? "embedded-panel payload-panel" : "panel payload-panel"} aria-label="载荷生成">
       {/* 面板头：标题 + 格式页签 + 新建按钮 */}
       <div className="panel-head">
         <div className="panel-title-group">
-          <span className="panel-title">
-            <IconDownload className="i-14" /> 载荷生成
-          </span>
+          {embedded ? null : (
+            <span className="panel-title">
+              <IconDownload className="i-14" /> 载荷生成
+            </span>
+          )}
           <ToolbarSelect
             value={filter}
             options={FORMAT_TABS.map((tab) => ({

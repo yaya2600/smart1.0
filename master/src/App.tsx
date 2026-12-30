@@ -8,15 +8,11 @@ import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate } from "r
 import { Cast, Monitor, Radio } from "lucide-react";
 import { Titlebar } from "./components/Titlebar";
 import { SvgBrandDefs } from "./components/icons";
-import { Sidebar } from "./components/Sidebar";
 import { Overview } from "./pages/Overview";
 
 // 非首屏主路由与默认收起的 AI 面板按需懒加载，缩短冷启动解析与执行时间。
 const AiPanel = lazy(() => import("./components/AiPanel"));
-const Listeners = lazy(() => import("./pages/Listeners").then((m) => ({ default: m.Listeners })));
-const Payloads = lazy(() => import("./pages/Payloads").then((m) => ({ default: m.Payloads })));
 const Logs = lazy(() => import("./pages/Logs").then((m) => ({ default: m.Logs })));
-const Loot = lazy(() => import("./pages/Loot").then((m) => ({ default: m.Loot })));
 const SettingsPage = lazy(() => import("./pages/settings"));
 import { useServerStatus, type ServerStatus } from "./lib/useServerStatus";
 import { APP_DISPLAY_VERSION, APP_SHORT_VERSION } from "./lib/version";
@@ -24,37 +20,17 @@ import { normalizeScreenUdpEndpoint } from "./lib/screenStreamCommand";
 import { loadAiPanelState, saveAiPanelState } from "./lib/panel";
 import { WORKBENCH_FOCUS_EVENT } from "./lib/toolJumpTarget";
 
-/** localStorage 键名：记录侧栏收起状态（与原型一致）。 */
-const SIDEBAR_KEY = "smartlink.sidebar";
-
-/** 路由键 → HashRouter 路径 的映射（主导航 6 项；终端 / 文件 / 屏幕等 agent 深链不入表）。 */
+/** 路由键 → HashRouter 路径 的映射（标题栏主导航 3 项；终端 / 文件 / 屏幕等 agent 深链不入表）。 */
 const ROUTE_BY_KEY: Record<string, string> = {
   overview: "/",
-  listener: "/listeners",
-  payload: "/payloads",
-  loot: "/loot",
-  settings: "/settings",
-  // 运行日志回归一级菜单；状态栏保留同名快捷入口。
   logs: "/logs",
+  settings: "/settings",
 };
 
 /** HashRouter 路径 → 导航键 的反查表，用于侧栏高亮回填。 */
 const KEY_BY_ROUTE: Record<string, string> = Object.fromEntries(
   Object.entries(ROUTE_BY_KEY).map(([key, path]) => [path, key]),
 );
-
-/**
- * 读取侧栏收起状态：localStorage 读取失败时按展开处理。
- * 与原型 try/catch 包裹的读取逻辑等价。
- */
-function loadCollapsed(): boolean {
-  try {
-    return window.localStorage.getItem(SIDEBAR_KEY) === "collapsed";
-  } catch {
-    // 隐私模式或禁用存储时忽略持久化
-    return false;
-  }
-}
 
 /**
  * 全局状态栏：左侧为本机 Core 健康圆点 + 可点击的在线数 / 监听器快捷入口 + 屏幕 UDP 端口，
@@ -73,67 +49,81 @@ function StatusBar({
 
   let connectionText: string;
   let connectionTitle: string;
-  let connectionStateClass: string;
+  let connectionToneClass: string;
+  let dotClass: string;
   if (status.connected === true) {
     connectionText = "Core 已连接";
     connectionTitle = "本机 Core 健康检查正常，每 8 秒自动刷新";
-    connectionStateClass = "statusbar-item is-online";
+    connectionToneClass = "text-text font-medium";
+    dotClass = "bg-success shadow-[0_0_0_2px_var(--green-soft)]";
   } else if (status.connected === false) {
     connectionText = "Core 未连接";
     connectionTitle = status.error ? `本机 Core 健康检查失败：${status.error}` : "本机 Core 健康检查失败";
-    connectionStateClass = "statusbar-item is-offline";
+    connectionToneClass = "text-danger font-medium";
+    dotClass = "bg-danger shadow-[0_0_0_2px_var(--red-soft)]";
   } else {
     connectionText = "Core 探测中";
     connectionTitle = "本机 Core 尚未返回首次健康检查结果";
-    connectionStateClass = "statusbar-item is-probing";
+    connectionToneClass = "";
+    dotClass = "bg-warning shadow-[0_0_0_2px_var(--amber-soft)]";
   }
 
+  const statusBtn =
+    "group inline-flex items-center gap-1 h-5 px-1.5 border-0 rounded-[5px] bg-transparent text-inherit whitespace-nowrap flex-none transition-colors hover:bg-surface-3 hover:text-text";
+  const statusIcon = "text-text-3 flex-none group-hover:text-primary";
+
   return (
-    <footer className="statusbar">
-      <div className="statusbar-left">
-        <span className={connectionStateClass} title={connectionTitle}>
-          <span className="statusbar-dot" aria-hidden="true" />
+    <footer className="z-20 flex-none h-[var(--statusbar-h)] flex items-center justify-between gap-3 px-2.5 bg-surface-2 border-t border-line text-[length:var(--fs-2xs)] text-text-2 tabular-nums max-[760px]:px-2.5">
+      <div className="flex items-center gap-1 min-w-0 overflow-hidden whitespace-nowrap">
+        <span
+          className={`inline-flex items-center gap-[5px] h-5 px-1.5 rounded-[5px] flex-none ${connectionToneClass}`}
+          title={connectionTitle}
+        >
+          <span className={`size-1.5 rounded-full flex-none ${dotClass}`} aria-hidden="true" />
           {connectionText}
         </span>
-        <span className="statusbar-sep" aria-hidden="true" />
+        <span className="w-px h-[11px] bg-line-strong flex-none mx-0.5" aria-hidden="true" />
         <button
           type="button"
-          className="statusbar-btn"
+          className={statusBtn}
           title="在线 agent 数（点击切到会话总览）"
           onClick={() => onNavigate("overview")}
         >
-          <Monitor className="statusbar-icon size-3" aria-hidden="true" />
-          在线 <span className="mono">{agentCountText}</span>
+          <Monitor className={`statusbar-icon size-3 ${statusIcon}`} aria-hidden="true" />
+          在线 <span className="mono text-text font-medium">{agentCountText}</span>
         </button>
-        <span className="statusbar-sep" aria-hidden="true" />
+        <span className="w-px h-[11px] bg-line-strong flex-none mx-0.5" aria-hidden="true" />
         <button
           type="button"
-          className="statusbar-btn"
-          title="运行中的监听器数 / 总数（点击切到监听管理）"
+          className={statusBtn}
+          title="运行中的监听器数 / 总数（点击切到系统设置 · 监听管理）"
           onClick={() => onNavigate("listener")}
         >
-          <Radio className="statusbar-icon size-3" aria-hidden="true" />
-          监听 <span className="mono">{listenerCountText}</span>
+          <Radio className={`statusbar-icon size-3 ${statusIcon}`} aria-hidden="true" />
+          监听 <span className="mono text-text font-medium">{listenerCountText}</span>
         </button>
         {status.screenUdpPort !== null ? (
           <>
-            <span className="statusbar-sep" aria-hidden="true" />
+            <span className="w-px h-[11px] bg-line-strong flex-none mx-0.5" aria-hidden="true" />
             <span
-              className="statusbar-item"
+              className="inline-flex items-center gap-[5px] h-5 px-1.5 rounded-[5px] flex-none text-text-2"
               title={
                 status.screenUdpHost
                   ? `屏幕流 UDP 通道 ${status.screenUdpHost}:${status.screenUdpPort}`
                   : `屏幕流 UDP 通道端口 ${status.screenUdpPort}`
               }
             >
-              <Cast className="statusbar-icon size-3" aria-hidden="true" />
-              屏幕 <span className="mono">{status.screenUdpPort}</span>
+              <Cast className={`statusbar-icon size-3 ${statusIcon}`} aria-hidden="true" />
+              屏幕 <span className="mono text-text font-medium">{status.screenUdpPort}</span>
             </span>
           </>
         ) : null}
       </div>
-      <div className="status-right">
-        <span className="statusbar-version" title={APP_DISPLAY_VERSION}>
+      <div className="flex items-center gap-2 min-w-0 whitespace-nowrap">
+        <span
+          className="font-mono text-[length:var(--fs-2xs)] text-text-3 px-1 select-none"
+          title={APP_DISPLAY_VERSION}
+        >
           {APP_SHORT_VERSION}
         </span>
       </div>
@@ -147,18 +137,14 @@ function StatusBar({
  * 因此改挂 .app.is-collapsed，CSS 侧已同步改写。
  */
 function AppShell() {
-  // 当前路由（用于侧栏高亮）
+  // 当前路由（用于标题栏高亮）
   const location = useLocation();
   // 路由跳转
   const navigate = useNavigate();
 
-  // 侧栏收起状态：首次进入读 localStorage
-  const [collapsed, setCollapsed] = useState(loadCollapsed);
   // AI 面板开合：收起时不占宽；首次真正展开前不挂载组件，冷启动不加载 vendor-markdown。
   const [aiOpen, setAiOpen] = useState(() => loadAiPanelState().open);
   const [aiEverOpened, setAiEverOpened] = useState(() => loadAiPanelState().open);
-  // 窄屏（≤820px）侧栏浮层是否打开
-  const [mobileOpen, setMobileOpen] = useState(false);
   // 核心服务实时状态：健康检查 + 监听器，8 秒一轮
   const status = useServerStatus();
   // 屏幕流 UDP 端点：从健康检查的 screen_udp_port / screen_udp_host 归一化。
@@ -167,15 +153,6 @@ function AppShell() {
     () => normalizeScreenUdpEndpoint(status.screenUdpPort, status.screenUdpHost),
     [status.screenUdpPort, status.screenUdpHost],
   );
-
-  // 收起态持久化（与原型 setItem 时机一致：切换时立即写）
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(SIDEBAR_KEY, collapsed ? "collapsed" : "expanded");
-    } catch {
-      // 存储不可用时静默降级，不影响界面
-    }
-  }, [collapsed]);
 
   // 切换 AI 面板开合：开合状态由外壳持有，收起时面板直接卸载。
   const toggleAi = useCallback(() => setAiOpen((prev) => !prev), []);
@@ -247,19 +224,17 @@ function AppShell() {
     return () => window.removeEventListener(WORKBENCH_FOCUS_EVENT, onWorkbenchFocus);
   }, [location.pathname, navigate]);
 
-  // 窄屏浮层打开时按 Esc 关闭：键盘用户可以退出抽屉，不必非要点遮罩
-  useEffect(() => {
-    if (!mobileOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMobileOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mobileOpen]);
-
-  // 侧栏导航点击：跳转对应路由
+  // 标题栏 / 状态栏导航点击：跳转对应路由；旧监听/载荷入口落到设置对应页签
   const handleNavigate = useCallback(
     (key: string) => {
+      if (key === "listener") {
+        navigate("/settings?tab=listeners");
+        return;
+      }
+      if (key === "payload") {
+        navigate("/settings?tab=payloads");
+        return;
+      }
       const path = ROUTE_BY_KEY[key];
       if (path) navigate(path);
     },
@@ -270,38 +245,24 @@ function AppShell() {
   const activeKey = KEY_BY_ROUTE[location.pathname] ?? "";
 
   return (
-    <div className={collapsed ? "app is-collapsed" : "app"} id="app">
+    <div className="h-screen min-w-[320px] flex flex-col bg-background" id="app">
       {/* 内联 SVG 素材定义：品牌标记 symbol 必须挂载后才能被 <use> 引用 */}
       <SvgBrandDefs />
-      <Titlebar
-        onToggleNav={() => setMobileOpen((prev) => !prev)}
-        navOpen={mobileOpen}
-        aiOpen={aiOpen}
-        onToggleAi={toggleAi}
-      />
-      <div className="shell">
-        <Sidebar
-          activeKey={activeKey}
-          onNavigate={handleNavigate}
-          collapsed={collapsed}
-          onToggleCollapse={() => setCollapsed((prev) => !prev)}
-          mobileOpen={mobileOpen}
-          onCloseMobile={() => setMobileOpen(false)}
-        />
-        <main className="main">
-          <div className="content">
+      <Titlebar activeKey={activeKey} onNavigate={handleNavigate} aiOpen={aiOpen} onToggleAi={toggleAi} />
+      <div className="flex-1 min-h-0 flex">
+        <main className="flex-1 min-w-0 flex flex-col">
+          <div className="flex-1 min-h-0 p-[12px_14px] flex flex-col max-[1120px]:p-[22px_24px_16px] max-[1120px]:gap-4 max-[1100px]:p-[22px_26px_16px] max-[820px]:p-[18px_18px_14px] max-[760px]:p-[16px_14px_14px] max-[760px]:gap-3.5 max-[760px]:overflow-y-auto [@media(max-height:740px)]:overflow-y-auto">
             <Suspense fallback={null}>
               <Routes>
                 <Route path="/" element={<Overview screenUdpEndpoint={screenUdpEndpoint} />} />
-                {/* 监听管理：真实列表 */}
-                <Route path="/listeners" element={<Listeners />} />
-                <Route path="/payloads" element={<Payloads />} />
-                {/* 运行日志：一级菜单页；状态栏快捷入口也指向这里 */}
+                {/* 系统日志：运行日志 / 事件流 / 抓取结果三视图 */}
                 <Route path="/logs" element={<Logs />} />
-                {/* 抓取结果：浏览 agent 上传的文件 / 凭据，支持预览与另存 */}
-                <Route path="/loot" element={<Loot />} />
-                {/* 系统设置：模型服务 / 技能工具 / MCP / 界面 / 关于诊断五个页签 */}
+                {/* 系统设置：监听管理 / 载荷生成 / 模型服务 / 技能工具 / MCP / 界面 / 关于诊断 */}
                 <Route path="/settings" element={<SettingsPage />} />
+                {/* 旧一级入口深链重定向到新归属页 */}
+                <Route path="/listeners" element={<Navigate to="/settings?tab=listeners" replace />} />
+                <Route path="/payloads" element={<Navigate to="/settings?tab=payloads" replace />} />
+                <Route path="/loot" element={<Navigate to="/logs?view=loot" replace />} />
                 {/* 未知或旧深链统一落回会话总览 */}
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
@@ -322,10 +283,6 @@ function AppShell() {
         ) : null}
       </div>
       <StatusBar status={status} onNavigate={handleNavigate} />
-      {/* 窄屏侧栏浮层的遮罩，仅在 820px 以下由 CSS 显示 */}
-      {mobileOpen ? (
-        <div className="nav-scrim" aria-hidden="true" onClick={() => setMobileOpen(false)} />
-      ) : null}
     </div>
   );
 }
