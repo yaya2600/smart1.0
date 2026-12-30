@@ -24,8 +24,8 @@ import {
   Plus,
   Radar,
   RefreshCw,
-  Logs,
   PanelRight,
+  ScrollText,
   Search,
   Settings,
   Shield,
@@ -186,7 +186,7 @@ export const IconClose = lucideIcon(X);
 export const IconTerminal = lucideIcon(Terminal);
 export const IconFolder = lucideIcon(Folder);
 export const IconMonitor = lucideIcon(MonitorCheck);
-export const IconLogs = lucideIcon(Logs);
+export const IconLogs = lucideIcon(ScrollText);
 export const IconPanelRight = lucideIcon(PanelRight);
 export const IconSettingsIcon = lucideIcon(Settings);
 export const IconList = lucideIcon(List);

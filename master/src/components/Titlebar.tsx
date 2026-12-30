@@ -159,11 +159,11 @@ export function Titlebar({
           </button>
         </div>
         <span className="w-px h-4 flex-none mr-1 bg-line-strong" aria-hidden="true" />
-        {/* Windows 三键：关闭键 hover 变红 */}
-        <div className="flex items-stretch">
+        {/* Windows 三键：与工具图标同高圆角，悬停不再出现整条长方形底色 */}
+        <div className="flex items-center gap-0.5 pr-2">
           <button
             type="button"
-            className="w-[42px] h-full grid place-items-center border-0 bg-transparent text-text-2 transition-colors hover:bg-surface-3 hover:text-text"
+            className="w-9 h-7 rounded-md grid place-items-center border-0 bg-transparent text-text-2 transition-colors hover:bg-surface-3 hover:text-text"
             aria-label="最小化窗口"
             onClick={minimize}
           >
@@ -171,7 +171,7 @@ export function Titlebar({
           </button>
           <button
             type="button"
-            className="w-[42px] h-full grid place-items-center border-0 bg-transparent text-text-2 transition-colors hover:bg-surface-3 hover:text-text"
+            className="w-9 h-7 rounded-md grid place-items-center border-0 bg-transparent text-text-2 transition-colors hover:bg-surface-3 hover:text-text"
             aria-label="最大化或还原窗口"
             onClick={toggleMaximize}
           >
@@ -179,7 +179,7 @@ export function Titlebar({
           </button>
           <button
             type="button"
-            className="w-[42px] h-full grid place-items-center border-0 bg-transparent text-text-2 transition-colors hover:bg-[var(--titlebar-close)] hover:text-[var(--danger-foreground)]"
+            className="w-9 h-7 rounded-md grid place-items-center border-0 bg-transparent text-text-2 transition-colors hover:bg-[var(--titlebar-close)] hover:text-[var(--danger-foreground)]"
             aria-label="关闭窗口"
             onClick={close}
           >
