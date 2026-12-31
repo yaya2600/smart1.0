@@ -258,7 +258,8 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   `dispatch/network_entry.rs` → `plugin::handle_net` 路由，master 把 `CommandNet`
   映射到 `net` 资产。插件 WTS 用户名测试在本机因短用户名/UPN 差异标记 ignored。
 - **验证**：token plugin 15、net plugin 19 passed / 1 ignored、plugin host 3 tests、
-  app 162 passed、common 571 passed；specter 648 passed / 1 既有 WTS 环境失败 / 5 ignored；
+  app 162 passed、common 571 passed、payload-builder 313 passed；specter 649 passed /
+  1 既有 WTS 环境失败 / 5 ignored；
   五个 crate 的 `clippy --lib` 均为 0 警告；release 从 2,132,480 降到 2,103,808 字节，
   `token.dll` 与 `net.dll` 均未嵌入，静态门 PASS。下一步继续清理 agent 内核签名/依赖，
   评估屏幕流插件化。
