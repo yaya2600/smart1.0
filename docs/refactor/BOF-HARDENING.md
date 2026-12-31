@@ -31,6 +31,9 @@ cargo build -p specter --release --bin specter
 
 # 静态回归门（对 release 产物）
 pwsh -File scripts\verify-bof-hardening.ps1 -Exe target\release\specter.exe
+
+# 活动进程内存扫描：列出私有可执行页并搜索旧明文标记（只读；需可读目标进程）
+powershell -ExecutionPolicy Bypass -File scripts\scan-bof-memory.ps1 -ProcessName specter
 ```
 
 `scripts/yara/smartlink_bof_legacy.yar` 是加固前的特征参考，加固后的 release `specter.exe` 应为 0 命中。
@@ -43,4 +46,4 @@ WTS 会话枚举在本机测试会话中不含当前用户，与本次改动无�
 
 - 原生回落实现仍在源码中（Windows 非测试构建为 dead code，以 `#![cfg_attr(windows, allow(dead_code))]` 显式标注）；后续可单独清理删除。
 - 错误响应体（`error_output_response`）里的文本是新写的，不含 `BOF`/`Beacon` 字样；如果后续新增提示语，注意不要重新引入明文标记。
-- `scripts/verify-bof-hardening.ps1` 是静态门；行为检测（ETW/hook 视角）仍需在实验环境另行验证。
+- `scripts/verify-bof-hardening.ps1` 是静态门，`scripts/scan-bof-memory.ps1` 是活动进程内存扫描门；ETW/hook 级的时序行为验证仍需在实验环境另行进行。
