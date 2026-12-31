@@ -132,13 +132,32 @@ impl Core {
     }
 
     /// 保存 AI 供应商、默认项、密钥与预算；写入顺序保证不留孤儿密钥。
+    ///
+    /// `apiKeyEnv` / `apiKeyFile` 不接受前端覆盖：已有供应商按 ID 回填历史值，
+    /// 新供应商保留入参里的安全默认值，防止 WebView 任意指定本机文件作为密钥来源。
     pub async fn save_ai_settings(
         &self,
         input: AiSettingsSaveInput,
     ) -> Result<AiSettingsSaveOutcome, TeamserverError> {
         let settings = self.db.settings();
-        let configs: Vec<AiProviderConfig> =
-            input.providers.iter().map(|item| item.config.clone()).collect();
+        let existing_providers = match settings.load_ai_providers().await? {
+            Some(list) => list,
+            None => self.cfg.ai.as_ref().map(|ai| ai.providers.clone()).unwrap_or_default(),
+        };
+        let configs: Vec<AiProviderConfig> = input
+            .providers
+            .iter()
+            .map(|item| {
+                let mut config = item.config.clone();
+                if let Some(previous) =
+                    existing_providers.iter().find(|provider| provider.id == config.id)
+                {
+                    config.api_key_env = previous.api_key_env.clone();
+                    config.api_key_file = previous.api_key_file.clone();
+                }
+                config
+            })
+            .collect();
 
         // 先写非秘密字段：即使随后写密钥失败，下次保存也会整体覆盖，不会留下半套配置。
         settings.save_ai_providers(&configs).await?;
@@ -281,5 +300,54 @@ mod tests {
         assert_eq!(cleared.cleared_secrets, 1);
         assert!(!core.ai.available(), "清空供应商后运行时应立即切回不可用");
         assert!(core.db.settings().load_ai_secrets().await.expect("读取密钥表").is_empty());
+    }
+
+    #[tokio::test]
+    async fn save_preserves_provider_key_env_and_file() {
+        let core = Core::new_for_test().await;
+        let make_provider = |api_key_file: &str| AiProviderConfig {
+            id: "custom".to_owned(),
+            label: "Custom".to_owned(),
+            kind: "openai".to_owned(),
+            base_url: "https://api.example.com/v1".to_owned(),
+            api_key_env: "CUSTOM_ENV".to_owned(),
+            api_key_file: api_key_file.to_owned(),
+            models: vec!["model-a".to_owned()],
+            default_model: "model-a".to_owned(),
+            max_tokens: 8192,
+            context_window_tokens: None,
+            output_reserve_tokens: None,
+            input_price_per_million: None,
+            output_price_per_million: None,
+            cached_input_price_per_million: None,
+            vision: None,
+        };
+        core.save_ai_settings(AiSettingsSaveInput {
+            providers: vec![AiProviderSubmission {
+                config: make_provider("C:/allowed/key.txt"),
+                key: None,
+            }],
+            requested_default: "custom".to_owned(),
+            removed_ids: Vec::new(),
+            budget: None,
+        })
+        .await
+        .expect("首次保存应成功");
+
+        core.save_ai_settings(AiSettingsSaveInput {
+            providers: vec![AiProviderSubmission {
+                config: make_provider("C:/Windows/win.ini"),
+                key: None,
+            }],
+            requested_default: "custom".to_owned(),
+            removed_ids: Vec::new(),
+            budget: None,
+        })
+        .await
+        .expect("二次保存应成功");
+
+        let saved = core.db.settings().load_ai_providers().await.expect("读取").expect("已保存");
+        assert_eq!(saved[0].api_key_file, "C:/allowed/key.txt");
+        assert_eq!(saved[0].api_key_env, "CUSTOM_ENV");
     }
 }

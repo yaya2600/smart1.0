@@ -93,10 +93,10 @@ pub(super) fn parse_providers(value: Option<&Value>) -> Result<Vec<SubmittedProv
             .unwrap_or_else(|| models[0].clone());
         let label =
             text(map.get("label")).filter(|value| !value.is_empty()).unwrap_or_else(|| id.clone());
-        let api_key_env = text(map.get("apiKeyEnv"))
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| DEFAULT_API_KEY_ENV.to_owned());
-        let api_key_file = text(map.get("apiKeyFile")).unwrap_or_default();
+        // `apiKeyEnv` / `apiKeyFile` 只读透传：忽略前端提交值，新供应商固定使用默认环境变量且不绑定本地文件；
+        // 已有供应商的历史配置由 Core::save_ai_settings 按 ID 回填保留，避免 WebView 任意指定本机密钥文件。
+        let api_key_env = DEFAULT_API_KEY_ENV.to_owned();
+        let api_key_file = String::new();
         let key = text(map.get("key")).filter(|value| !value.is_empty());
 
         parsed.push(SubmittedProvider {
@@ -213,5 +213,20 @@ mod tests {
         }]);
         let parsed = parse_providers(Some(&payload)).expect("应能解析");
         assert!(parsed[0].key.is_none());
+    }
+
+    /// 前端提交的 apiKeyFile / apiKeyEnv 必须被忽略，避免指定本机任意文件作为密钥来源。
+    #[test]
+    fn submitted_api_key_file_is_ignored() {
+        let payload = json!([{
+            "id": "a",
+            "baseUrl": "https://a.invalid/v1",
+            "models": ["m"],
+            "apiKeyEnv": "WIN_PATH",
+            "apiKeyFile": "C:/Windows/win.ini",
+        }]);
+        let parsed = parse_providers(Some(&payload)).expect("应能解析");
+        assert_eq!(parsed[0].config.api_key_env, DEFAULT_API_KEY_ENV);
+        assert!(parsed[0].config.api_key_file.is_empty());
     }
 }
