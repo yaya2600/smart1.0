@@ -40,7 +40,9 @@ pub(crate) mod input;
 #[cfg(any(test, not(windows)))]
 mod kerberos;
 mod kerberos_entry;
+#[cfg(any(test, not(windows)))]
 mod network;
+mod network_entry;
 mod persist;
 mod process;
 mod screenshot;
@@ -481,7 +483,7 @@ pub fn dispatch_with_transport(
         DemonCommand::CommandProcList => {
             process::handle_proc_list(&package.payload, package.request_id)
         }
-        DemonCommand::CommandNet => network::handle_net(&package.payload),
+        DemonCommand::CommandNet => network_entry::handle_net(&package.payload),
         DemonCommand::CommandToken => token_entry::handle_token(&package.payload, token_vault),
         DemonCommand::CommandMemFile => {
             filesystem::handle_memfile(&package.payload, package.request_id, mem_files)

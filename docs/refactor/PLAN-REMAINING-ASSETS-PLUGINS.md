@@ -253,10 +253,15 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   token 原生实现仅在 `cfg(all(windows, test))` 编译，旧 dispatch 只在 test/non-Windows
   编译；release 仍保留很小的 `TokenVault`/类型以兼容 dispatch 函数签名，后续可继续
   收缩。插件宿主测试新增真实 token DLL 的 List 分发通过；token 插件单测 15 passed。
-- **验证**：token plugin 15 tests、plugin host 2 tests、app 161 passed、common 571 passed；
-  specter 647 passed / 1 既有 WTS 环境失败 / 5 ignored；四个 crate 的 `clippy --lib` 均为 0 警告；
-  release 从 2,132,480 降到 2,116,608 字节，`token.dll` 未嵌入，静态门 PASS。
-  下一步继续 network 枚举插件化，再清理 agent 内核签名与依赖。
+- **network 插件化**：新增 `agent/specter/plugins/net-plugin`（`specter-net-plugin`），
+  network 的 handlers/platform/types 整体迁入 DLL；生产 Windows `CommandNet` 经
+  `dispatch/network_entry.rs` → `plugin::handle_net` 路由，master 把 `CommandNet`
+  映射到 `net` 资产。插件 WTS 用户名测试在本机因短用户名/UPN 差异标记 ignored。
+- **验证**：token plugin 15、net plugin 19 passed / 1 ignored、plugin host 3 tests、
+  app 162 passed、common 571 passed；specter 648 passed / 1 既有 WTS 环境失败 / 5 ignored；
+  五个 crate 的 `clippy --lib` 均为 0 警告；release 从 2,132,480 降到 2,103,808 字节，
+  `token.dll` 与 `net.dll` 均未嵌入，静态门 PASS。下一步继续清理 agent 内核签名/依赖，
+  评估屏幕流插件化。
 
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 

@@ -50,3 +50,19 @@ Copy-Item target\x86_64-pc-windows-gnu\release\specter_token_plugin.dll `
 
 生产 Windows 的 `CommandToken` 会先由 master 下发 `token` 资产，再进入插件；
 agent 中只保留 `TokenVault`/类型给单测与非 Windows 构建的旧路径。
+
+## net.dll
+
+- 源码：`agent/specter/plugins/net-plugin/`（network 枚举的 Windows 实现与命令分发）
+- 生产 Windows 的 `CommandNet` 由 master 预下发 `net` 资产并路由到插件
+- 重建：
+
+```powershell
+$env:RUSTFLAGS='-C target-feature=+crt-static'
+cargo build -p specter-net-plugin --release --target x86_64-pc-windows-gnu
+Copy-Item target\x86_64-pc-windows-gnu\release\specter_net_plugin.dll `
+  app\assets\plugins\net.dll -Force
+```
+
+插件侧 WTS 用户名测试因短用户名/UPN 差异标记为 ignored；agent 宿主侧原有环境测试
+仍按原样保留。

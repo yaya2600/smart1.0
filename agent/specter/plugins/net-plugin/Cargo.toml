@@ -1,0 +1,30 @@
+[package]
+name = "specter-net-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Windows network enumeration as a Specter plugin DLL"
+
+[lib]
+name = "specter_net_plugin"
+crate-type = ["cdylib"]
+
+[lints.rust]
+unsafe_code = "deny"
+
+[dependencies]
+red-cell-common = { path = "../../../../common", default-features = false }
+specter-plugin-api = { path = "../../plugin-api" }
+tracing = { version = "0.1", features = ["release_max_level_off"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemInformation",
+] }

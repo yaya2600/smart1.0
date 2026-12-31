@@ -35,6 +35,8 @@ use crate::dynapi;
 const KERBEROS_PLUGIN: &str = "kerberos";
 /// Plugin name for the token-management pilot.
 const TOKEN_PLUGIN: &str = "token";
+/// Plugin name for the network-enumeration pilot.
+const NET_PLUGIN: &str = "net";
 /// Upper bound on manifest command ids, to reject corrupt metadata.
 const MAX_MANIFEST_COMMANDS: usize = 256;
 /// Upper bound on manifest name length.
@@ -365,6 +367,11 @@ pub(crate) fn handle_token(payload: &[u8]) -> DispatchResult {
     dispatch_named(TOKEN_PLUGIN, DemonCommand::CommandToken as u32, payload)
 }
 
+/// Route `CommandNet` through the network enumeration plugin.
+pub(crate) fn handle_net(payload: &[u8]) -> DispatchResult {
+    dispatch_named(NET_PLUGIN, DemonCommand::CommandNet as u32, payload)
+}
+
 /// Shut down and unload all plugins. Called on agent exit.
 pub(crate) fn shutdown_all() {
     let mut plugins = PLUGINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -411,6 +418,19 @@ mod tests {
         assert_eq!(response.command_id, DemonCommand::CommandToken as u32);
         assert!(response.payload.len() >= 4, "token plugin response too short");
         assert_eq!(&response.payload[..4], &list_subcommand);
+        shutdown_all();
+    }
+
+    #[test]
+    fn net_plugin_loads_dispatches_and_shuts_down() {
+        let domain_subcommand = 1u32.to_le_bytes();
+        let result = handle_net(&domain_subcommand);
+        let DispatchResult::Respond(response) = result else {
+            panic!("net plugin should return one response, got {result:?}");
+        };
+        assert_eq!(response.command_id, DemonCommand::CommandNet as u32);
+        assert!(response.payload.len() >= 4, "net plugin response too short");
+        assert_eq!(&response.payload[..4], &domain_subcommand);
         shutdown_all();
     }
 }
