@@ -177,7 +177,8 @@ export function useOverviewThumbnails(
   const [loadingIds, setLoadingIds] = useState<Set<string>>(() => new Set());
   const [tick, setTick] = useState(0);
   const generationRef = useRef(0);
-  const requestedRef = useRef(new Set<string>());
+  // agent id -> 上次发起加载时的状态签名：状态变化（如休眠→在线）时允许重新抓图。
+  const requestedRef = useRef(new Map<string, string>());
   const requestedRemoteRef = useRef(new Set<string>());
   const inFlightRemoteRef = useRef(new Set<string>());
   const blobUrlsRef = useRef<Record<string, string>>({});
@@ -187,7 +188,8 @@ export function useOverviewThumbnails(
   targetsRef.current = targets;
   const lastAgentSignalRef = useRef({ tick: -1, refreshToken });
   const lastRemoteSignalRef = useRef({ tick: -1, refreshToken });
-  const idsKey = agents.map((agent) => agent.id).join(",");
+  // 状态纳入依赖：Agent 从休眠→在线时触发一次补抓，而不是等下一轮 300 秒定时器。
+  const idsKey = agents.map((agent) => `${agent.id}:${agent.status}`).join(",");
   const targetsKey = targets.map((target) => remoteThumbKey(target.protocol, target.host, target.port)).join(",");
 
   useEffect(() => {
@@ -231,8 +233,9 @@ export function useOverviewThumbnails(
     };
 
     for (const session of agentsRef.current) {
-      if (requestedRef.current.has(session.id)) continue;
-      requestedRef.current.add(session.id);
+      const signature = session.status;
+      if (requestedRef.current.get(session.id) === signature) continue;
+      requestedRef.current.set(session.id, signature);
       void (async () => {
         await acquireLoadSlot();
         try {

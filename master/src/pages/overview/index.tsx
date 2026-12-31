@@ -250,7 +250,7 @@ export function Overview({ screenUdpEndpoint, view = "list" }: OverviewProps) {
 
   const canResumeDock = !dock.open && (dock.agentTabs.length > 0 || dock.connectedTargetId !== null);
   // 远程目标 TCP 延迟：仅在列表可见且存在远程目标时后台定时探测
-  const pings = useRemotePings(!dock.open && view === "list", rowSet.targets.length);
+  const pings = useRemotePings(!dock.open && view === "list", rowSet.targets);
   const openAgentTerminal = useCallback(
     (row: (typeof sessions)[number]) => dock.openAgent(row.id, row.host, "terminal"),
     [dock],
