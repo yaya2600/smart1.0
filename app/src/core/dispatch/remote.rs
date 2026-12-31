@@ -359,7 +359,7 @@ pub(super) async fn target_delete_typed(core: &Core, target_id: i64) -> Result<V
         .await
         .map_err(|e| db_error("读取远程目标", e))?
         .ok_or_else(|| ToolError::not_found(format!("远程目标 {target_id} 不存在")))?;
-    core.remote_targets.delete(target_id).await.map_err(|e| db_error("删除远程目标", e))?;
+    core.delete_remote_target(target_id).await.map_err(|e| db_error("删除远程目标", e))?;
     Ok(json!({ "deleted": true }))
 }
 

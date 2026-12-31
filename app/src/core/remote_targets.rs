@@ -6,10 +6,30 @@
 //! - 替换凭据时先写新密文再换指针，换指针失败删新密文，换成功后再删旧密文。
 
 use smartlink_core::database::TeamserverError;
+use smartlink_core::remote::targets::protocol_as_str;
 use smartlink_core::remote::{REMOTE_LOG_TARGET, RemoteTarget, RemoteTargetDraft};
 use tracing::warn;
 
 use super::Core;
+
+/// 远程目标缩略图在 `ts_settings` 里的键名前缀，按 `protocol://host:port` 索引。
+const REMOTE_THUMB_KEY_PREFIX: &str = "remote.thumb.";
+
+/// 拼出远程目标缩略图键；与前端 `remoteThumbKey` 及 Tauri 缩略图命令保持同一格式。
+fn remote_thumb_key(
+    protocol: smartlink_core::remote::RemoteProtocol,
+    host: &str,
+    port: u16,
+) -> String {
+    format!("{REMOTE_THUMB_KEY_PREFIX}{}://{host}:{port}", protocol_as_str(protocol))
+}
+
+/// 忽略清理失败并告警：缩略图只是缓存，不应阻塞目标修改或删除。
+async fn delete_thumb_key(core: &Core, key: &str) {
+    if let Err(error) = core.db.settings().delete(key).await {
+        warn!(target: REMOTE_LOG_TARGET, %error, "远程目标缩略图缓存清理失败");
+    }
+}
 
 /// 远程目标与凭据编排错误。
 #[derive(Debug, thiserror::Error)]
@@ -58,25 +78,37 @@ impl Core {
     }
 
     /// 覆盖目标的可编辑字段；不动凭据与最近使用时间。
+    ///
+    /// 当 `protocol` / `host` / `port` 变化时顺手清理旧键缩略图，避免残留脏缓存。
     pub async fn update_remote_target(
         &self,
         id: i64,
         draft: &RemoteTargetDraft,
     ) -> Result<(), RemoteTargetError> {
-        if self.remote_targets.get(id).await?.is_none() {
-            return Err(RemoteTargetError::NotFound(id));
-        }
+        let existing = self.remote_targets.get(id).await?.ok_or(RemoteTargetError::NotFound(id))?;
+        let previous_thumb_key = remote_thumb_key(existing.protocol, &existing.host, existing.port);
         self.remote_targets.update(id, draft).await?;
+        let next_thumb_key = remote_thumb_key(draft.protocol, &draft.host, draft.port);
+        if previous_thumb_key != next_thumb_key {
+            delete_thumb_key(self, &previous_thumb_key).await;
+        }
         Ok(())
     }
 
-    /// 删除目标并连带删除其凭据（先删凭据再删目标，防止凭据失败留下悬空引用）。
+    /// 删除目标并连带删除其凭据与缩略图缓存（先删凭据再删目标，防止凭据失败留下悬空引用）。
     pub async fn delete_remote_target(&self, id: i64) -> Result<(), TeamserverError> {
         let existing = self.remote_targets.get(id).await?;
+        let thumb_key = existing
+            .as_ref()
+            .map(|target| remote_thumb_key(target.protocol, &target.host, target.port));
         if let Some(reference) = existing.and_then(|target| target.credential_ref) {
             self.remote_vault.delete(&reference).await?;
         }
-        self.remote_targets.delete(id).await
+        self.remote_targets.delete(id).await?;
+        if let Some(key) = thumb_key {
+            delete_thumb_key(self, &key).await;
+        }
+        Ok(())
     }
 
     /// 保存或替换目标口令：新凭据落库并替换指针后再删旧密文，换指针失败回滚新密文。
@@ -165,5 +197,22 @@ mod tests {
             core.update_remote_target(id, &sample_draft("10.0.0.2")).await,
             Err(RemoteTargetError::NotFound(missing)) if missing == id
         ));
+    }
+
+    #[tokio::test]
+    async fn update_and_delete_clean_remote_thumbnail_cache() {
+        let core = Core::new_for_test().await;
+        let id =
+            core.create_remote_target(&sample_draft("10.0.0.1"), None).await.expect("创建目标");
+        let old_key = "remote.thumb.rdp://10.0.0.1:3389";
+        let new_key = "remote.thumb.rdp://10.0.0.2:3389";
+        core.db.settings().set(old_key, "data:image/jpeg;base64,AAAA").await.expect("写入旧缩略图");
+
+        core.update_remote_target(id, &sample_draft("10.0.0.2")).await.expect("修改地址应成功");
+        assert!(core.db.settings().get(old_key).await.expect("读旧缩略图").is_none());
+        core.db.settings().set(new_key, "data:image/jpeg;base64,BBBB").await.expect("写入新缩略图");
+
+        core.delete_remote_target(id).await.expect("删除目标应成功");
+        assert!(core.db.settings().get(new_key).await.expect("读新缩略图").is_none());
     }
 }

@@ -168,21 +168,10 @@ pub async fn remote_update_target(
     state.update_remote_target(id, &draft).await.map_err(target_error)
 }
 
-/// 删除目标并连带删除它的凭据与残留缩略图。
+/// 删除目标并连带删除它的凭据与残留缩略图（统一由 `Core::delete_remote_target` 收口）。
 #[tauri::command]
 pub async fn remote_delete_target(state: State<'_, Arc<Core>>, id: i64) -> Result<(), String> {
-    let existing = state.get_remote_target(id).await.map_err(db_error)?;
-    state.delete_remote_target(id).await.map_err(db_error)?;
-    if let Some(target) = existing {
-        let thumb_key = format!(
-            "{REMOTE_THUMB_KEY_PREFIX}{}://{}:{}",
-            protocol_as_str(target.protocol),
-            target.host,
-            target.port
-        );
-        let _ = state.db.settings().delete(&thumb_key).await;
-    }
-    Ok(())
+    state.delete_remote_target(id).await.map_err(db_error)
 }
 
 /// 保存 / 替换一个目标的口令。
