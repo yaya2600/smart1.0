@@ -23,6 +23,7 @@ pub mod hwbp;
 pub mod job;
 pub mod kerberos;
 pub mod metadata;
+pub mod nativecall;
 pub mod pe_stomp;
 pub mod platform;
 pub mod protocol;

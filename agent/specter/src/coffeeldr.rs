@@ -308,15 +308,10 @@ pub fn coffee_execute(
         std::ptr::null_mut()
     } else {
         // SAFETY: 只申请可读写内存，大小已做溢出检查；失败返回空指针。
-        (unsafe {
-            windows_sys::Win32::System::Memory::VirtualAlloc(
-                std::ptr::null(),
-                total_section_bytes,
-                windows_sys::Win32::System::Memory::MEM_COMMIT
-                    | windows_sys::Win32::System::Memory::MEM_RESERVE,
-                windows_sys::Win32::System::Memory::PAGE_READWRITE,
-            )
-        }) as *mut u8
+        crate::nativecall::virtual_alloc(
+            total_section_bytes,
+            windows_sys::Win32::System::Memory::PAGE_READWRITE,
+        ) as *mut u8
     };
     if total_section_bytes > 0 && section_region.is_null() {
         return BofResult {
@@ -422,16 +417,12 @@ pub fn coffee_execute(
                 if hint == 0 || !reachable(hint) {
                     continue;
                 }
-                // SAFETY: 只申请内存，地址最终由系统决定；hint 仅表达偏好。
-                let page = unsafe {
-                    windows_sys::Win32::System::Memory::VirtualAlloc(
-                        hint as usize as *const core::ffi::c_void,
-                        NEAR_PAGE_SIZE,
-                        windows_sys::Win32::System::Memory::MEM_COMMIT
-                            | windows_sys::Win32::System::Memory::MEM_RESERVE,
-                        windows_sys::Win32::System::Memory::PAGE_READWRITE,
-                    )
-                } as *mut u8;
+                // 只申请内存，地址最终由系统决定；hint 仅表达偏好。
+                let page = crate::nativecall::virtual_alloc_hint(
+                    hint as usize as *const core::ffi::c_void,
+                    NEAR_PAGE_SIZE,
+                    windows_sys::Win32::System::Memory::PAGE_READWRITE,
+                ) as *mut u8;
                 if !page.is_null() {
                     pages.push(page);
                     return page;
@@ -727,22 +718,10 @@ pub fn coffee_execute(
 
         // Cleanup
         if !section_region.is_null() {
-            unsafe {
-                windows_sys::Win32::System::Memory::VirtualFree(
-                    section_region.cast(),
-                    0,
-                    windows_sys::Win32::System::Memory::MEM_RELEASE,
-                );
-            }
+            crate::nativecall::virtual_free(section_region.cast());
         }
         for &page in &near_pages {
-            unsafe {
-                windows_sys::Win32::System::Memory::VirtualFree(
-                    page.cast(),
-                    0,
-                    windows_sys::Win32::System::Memory::MEM_RELEASE,
-                );
-            }
+            crate::nativecall::virtual_free(page.cast());
         }
 
         return BofResult { callbacks };
@@ -855,27 +834,15 @@ pub fn coffee_execute(
             (false, false) => windows_sys::Win32::System::Memory::PAGE_READONLY,
         };
 
-        let mut old_prot: u32 = 0;
-        unsafe {
-            windows_sys::Win32::System::Memory::VirtualProtect(
-                section_bases[i].cast(),
-                size,
-                prot,
-                &mut old_prot,
-            );
-        }
+        let _ = crate::nativecall::virtual_protect(section_bases[i].cast(), size, prot);
     }
     // 跳板页收尾：装配期只申请 RW，执行前统一降成 RX（全程无 RWX 窗口）。
     for &page in &near_pages {
-        let mut old_prot: u32 = 0;
-        unsafe {
-            windows_sys::Win32::System::Memory::VirtualProtect(
-                page.cast(),
-                NEAR_PAGE_SIZE,
-                windows_sys::Win32::System::Memory::PAGE_EXECUTE_READ,
-                &mut old_prot,
-            );
-        }
+        let _ = crate::nativecall::virtual_protect(
+            page.cast(),
+            NEAR_PAGE_SIZE,
+            windows_sys::Win32::System::Memory::PAGE_EXECUTE_READ,
+        );
     }
 
     tracing::info!(
@@ -991,24 +958,12 @@ pub fn coffee_execute(
     // ── Cleanup ─────────────────────────────────────────────────────────
 
     if !section_region.is_null() {
-        unsafe {
-            windows_sys::Win32::System::Memory::VirtualFree(
-                section_region.cast(),
-                0,
-                windows_sys::Win32::System::Memory::MEM_RELEASE,
-            );
-        }
+        crate::nativecall::virtual_free(section_region.cast());
     }
 
     // 跳板与指针槽只在 BOF 执行期间有用，执行结束后随即释放。
     for &page in &near_pages {
-        unsafe {
-            windows_sys::Win32::System::Memory::VirtualFree(
-                page.cast(),
-                0,
-                windows_sys::Win32::System::Memory::MEM_RELEASE,
-            );
-        }
+        crate::nativecall::virtual_free(page.cast());
     }
 
     // Clear TLS pointer — the bof_output Vec is about to go out of scope.
