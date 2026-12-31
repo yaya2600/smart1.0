@@ -153,7 +153,7 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 ## 7. 未完成清单（汇总）
 
 - [x] WS-A 持久化 spec（A1–A4，2026-12-31 完成，见下方实现记录）
-- [ ] WS-B 资产通道 + 7 个 BOF 外置（B1–B4）
+- [x] WS-B 资产通道 + 7 个 BOF 外置（B1–B4，2026-12-31 完成，见下方实现记录）
 - [ ] WS-C 动态 API 解析 + 导入表最小化（C1–C3）
 - [ ] WS-D 插件宿主 + 试点（D1–D4）
 - [ ] WS-E 迁移与瘦身
@@ -173,6 +173,26 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - **A4**：生产构建 `WinSync*` 默认常量全部 `#[cfg(test)]`，`handle_persist` 缺 spec 直接报错；
   测试 helper 自动携带等价的缺省 spec。`com_stub.ini` 文件名与 COM CLSID 仍为 master 固定字段
   （com-stub DLL 内部硬编码，重编 DLL 前不能随机化）。
+
+### 7.2 WS-B 实现记录（2026-12-31）
+
+- **B1**：`common/src/asset.rs` 定义版本 1 的 `CommandAsset(3020)` 线格式：
+  `[version u8][op u8][name_len u16][name][sha256 32][data_len u32][data]`；
+  `op=1 Put`、`op=2 Get`，单资产上限 1 MiB；解析校验槽位名字符集、长度、尾字节与 SHA-256。
+  下发成功以 `CommandOutput` 文本回执（Ack）。
+- **B2**：`agent/specter/src/dispatch/asset.rs` 实现进程内 `AssetStore`（按槽位名索引 +
+  SHA-256 绑定，LRU 上限 32 条 / 16 MiB），`dispatch` 新增 `CommandAsset` 分支。
+  `#[cfg(test)]` 的 7 个内置 `.o` 只用于既有单测，不进入 release。
+- **B3**：`app/src/core/dispatch/asset_library.rs` 把 7 个 `.o`（仍在
+  `agent/specter/bofs/` 作为构建产物）嵌进 SmartLink；`agent_send_raw` 对 Specter 的
+  fs/proc/inject/harvest/screenshot/input/clipboard 命令先下发资产，按
+  `(agent_id, process_pid, 槽位)` 去重。实时 KCP 的输入/剪贴板走原生路径不依赖资产，
+  只有回落 HTTP 队列时才预下发；PID 变化视为新进程并重新下发。
+- **B4**：7 个 dispatch handler 全部改为 `asset::object("<slot>")`，缺失时返回明确错误、
+  不再内嵌或回退原生实现；删除 `build.rs` 的 `.o` 掩码循环与 `bof_blob.rs`。
+  release 体积由 2,272,768 降到 2,125,824 字节，`verify-bof-hardening.ps1` PASS（7 个
+  raw BOF 指纹均缺席）。质量门：specter 649 passed / 1 既有 WTS 环境失败 / 5 ignored，
+  app 159 passed，common asset 单测 6 passed。
 
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 

@@ -3,6 +3,7 @@
 pub mod agent_protocol;
 #[cfg(feature = "operator")]
 pub mod app_event;
+pub mod asset;
 pub mod callback_seq;
 pub mod clipboard;
 #[cfg(feature = "config")]

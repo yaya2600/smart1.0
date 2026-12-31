@@ -10,10 +10,13 @@
 //! [`Core::agent_show`]、[`Core::agent_exec`]、[`Core::agent_send_raw`] 等），
 //! 本文件的 JSON 路由与 `master` 的 Tauri 命令都只是参数解析与结果序列化。
 
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use red_cell_common::AgentRecord;
 use red_cell_common::app_event::{AppEvent, EventMeta, EventPayload};
+use red_cell_common::asset::{ASSET_ID_LEN, encode_put, sha256_id};
 use red_cell_common::demon::{COMMAND_PROC_CREATE_ID, DemonCommand};
 use red_cell_common::operator::{AgentTaskInfo, FlatInfo};
 use serde::Serialize;
@@ -78,6 +81,15 @@ const ERROR_RESPONSE_TYPE: &str = "error";
 
 /// 任务入队失败时返回给 AI 工具的错误码。
 const AGENT_TASK_FAILED: &str = "AGENT_TASK_FAILED";
+
+/// 资产下发键：`(agent_id, process_pid, 槽位名)`。
+///
+/// 用进程 PID 作为会话代际：agent 重启后即使沿用同一个 agent_id，也会
+/// 重新下发资产，避免命中过期的内存缓存判断。
+type AssetDispatchKey = (u32, u32, &'static str);
+/// 已入队资产的映射表。
+type SentAssetMap = HashMap<AssetDispatchKey, [u8; ASSET_ID_LEN]>;
+static SENT_ASSETS: LazyLock<Mutex<SentAssetMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// 移除 agent 记录失败时返回给 AI 工具的错误码。
 const AGENT_REMOVE_FAILED: &str = "AGENT_REMOVE_FAILED";
@@ -904,6 +916,40 @@ impl Core {
         Ok(payload)
     }
 
+    /// 在发送依赖 BOF 资产命令前，确保对应资产已排到该 agent 的 HTTP 队列前面。
+    async fn ensure_specter_asset(
+        &self,
+        agent_id: u32,
+        process_pid: u32,
+        command_id: u32,
+    ) -> Result<(), ToolError> {
+        let Some(asset) = super::asset_library::for_command(command_id) else {
+            return Ok(());
+        };
+        let id = sha256_id(asset.bytes);
+        let key = (agent_id, process_pid, asset.name);
+        {
+            let sent = SENT_ASSETS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if sent.get(&key) == Some(&id) {
+                return Ok(());
+            }
+        }
+        let payload = encode_put(asset.name, asset.bytes).map_err(|error| {
+            ToolError::api(AGENT_TASK_FAILED, format!("BOF 资产编码失败：{error}"))
+        })?;
+        enqueue_raw_command_via_http(
+            self,
+            agent_id,
+            u32::from(DemonCommand::CommandAsset),
+            &format!("asset {}", asset.name),
+            payload,
+        )
+        .await?;
+        let mut sent = SENT_ASSETS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        sent.insert(key, id);
+        Ok(())
+    }
+
     /// 直接按原始二进制载荷把一条 agent 任务入队（零 Base64，供 Tauri 2 二进制 IPC 调用）。
     ///
     /// 2600（输入批次）与 2610（剪贴板）在入队前用 `red_cell_common` 原生编解码器校验；
@@ -916,11 +962,12 @@ impl Core {
         payload: Vec<u8>,
     ) -> Result<AgentSendRawResult, ToolError> {
         let parsed_agent_id = parse_agent_or_invalid(agent_id)?;
-        let _agent = self
+        let agent = self
             .agents
             .get(parsed_agent_id)
             .await
             .ok_or_else(|| ToolError::not_found(format!("agent `{agent_id}` 不存在")))?;
+        let process_pid = agent.process_pid;
 
         // 持久化名称 spec 只对 Specter 生效；Phantom/Archon 的同号命令不使用这套 TLV。
         let is_specter = self.agents.agent_kind(parsed_agent_id).await == Some(AgentKind::Specter);
@@ -935,6 +982,14 @@ impl Core {
         };
         // COM 劫持安装：追加 master 端的 stub DLL（agent 内不再携带该资产）。
         let payload = Self::append_com_stub_if_needed(command_id, payload)?;
+        // 非实时命令在入队前先下发其 BOF 资产；实时 KCP 的输入/剪贴板走原生路径，
+        // 只有回落到 HTTP 队列时才需要预下发。
+        if is_specter
+            && command_id != u32::from(DemonCommand::CommandInput)
+            && command_id != u32::from(DemonCommand::CommandClipboard)
+        {
+            self.ensure_specter_asset(parsed_agent_id, process_pid, command_id).await?;
+        }
 
         if command_id == u32::from(DemonCommand::CommandInput) {
             red_cell_common::input::decode(&payload).map_err(|error| {
@@ -956,6 +1011,9 @@ impl Core {
                     });
                 }
                 Err(returned_payload) => {
+                    if is_specter {
+                        self.ensure_specter_asset(parsed_agent_id, process_pid, command_id).await?;
+                    }
                     return enqueue_raw_command_via_http(
                         self,
                         parsed_agent_id,
@@ -985,6 +1043,9 @@ impl Core {
                     });
                 }
                 Err(returned_payload) => {
+                    if is_specter {
+                        self.ensure_specter_asset(parsed_agent_id, process_pid, command_id).await?;
+                    }
                     return enqueue_raw_command_via_http(
                         self,
                         parsed_agent_id,

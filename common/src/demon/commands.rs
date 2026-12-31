@@ -110,6 +110,10 @@ protocol_enum! {
         ///
         /// 仅 Specter 实现；Demon / Archon / Phantom 收到后返回「不支持」错误。
         CommandUninstall = 3010,
+        /// master 向 agent 下发命名资产（BOF、后续插件等），按 SHA-256 校验并缓存。
+        ///
+        /// 仅 Specter 实现；其他家族收到后返回不支持错误。
+        CommandAsset = 3020,
     }
 }
 

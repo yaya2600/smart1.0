@@ -8,6 +8,7 @@
 //! job、杂项。每个文件只依赖 `Core` 的公开字段与对应仓储，不反向调用 UI。
 
 pub(crate) mod agents;
+mod asset_library;
 mod credentials;
 mod jobs;
 mod listeners;

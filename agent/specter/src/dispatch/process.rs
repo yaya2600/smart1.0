@@ -31,13 +31,10 @@ const PROC_SELECTOR_LIST: u32 = 12;
 #[cfg(windows)]
 const PROC_SELECTOR_COMMAND: u32 = 4112;
 
-/// `bofs/proc/proc.c` 编译出的 COFF 目标文件，仅 Windows 参与编译。
-#[cfg(windows)]
-const PROC_BOF_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/proc.o.obf"));
-/// 打包态目标文件；首次使用时解包并缓存，产物里不出现 COFF 明文。
-#[cfg(windows)]
+/// 仅测试构建直接读取 `.o` 校验 COFF 头；生产构建从 master 下发的资产缓存取。
+#[cfg(test)]
 static PROC_BOF_OBJECT: std::sync::LazyLock<Vec<u8>> =
-    std::sync::LazyLock::new(|| crate::bof_blob::unpack(PROC_BOF_PACKED));
+    std::sync::LazyLock::new(|| include_bytes!("../../bofs/proc/proc.o").to_vec());
 
 /// 把 BOF selector 映射回 Demon 命令号。
 ///
@@ -66,7 +63,16 @@ fn run_proc_bof(selector: u32, payload: &[u8], request_id: u32) -> DispatchResul
     // 挂错号会让分片落进别的回调（静默超时）。两份 tests 也按它断言。
     let command = proc_bof_command(selector);
 
-    match run_once(&PROC_BOF_OBJECT, &args, request_id) {
+    let object = match super::asset::object("proc") {
+        Ok(object) => object,
+        Err(message) => {
+            warn!(%message, "CommandProc: BOF asset unavailable");
+            return error_output_response(&format!(
+                "CommandProc: BOF asset unavailable: {message}"
+            ));
+        }
+    };
+    match run_once(&object, &args, request_id) {
         Ok(chunks) => DispatchResult::MultiRespond(
             chunks.into_iter().map(|chunk| Response::new(command, chunk)).collect(),
         ),

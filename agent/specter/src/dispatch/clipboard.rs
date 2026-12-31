@@ -26,13 +26,10 @@ use super::{Response, error_output_response};
 
 /// 2610 剪贴板 BOF 的 COFF 目标文件，编译自 `bofs/clipboard/clipboard.c`。
 ///
-/// 只在 Windows 上参与编译：非 Windows 构建没有 BOF 加载器。
-#[cfg(windows)]
-const CLIPBOARD_BOF_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/clipboard.o.obf"));
-/// 打包态目标文件；首次使用时解包并缓存，产物里不出现 COFF 明文。
-#[cfg(windows)]
+/// 仅测试构建直接读取 `.o` 校验 COFF 头；生产构建从 master 下发的资产缓存取。
+#[cfg(test)]
 static CLIPBOARD_BOF_OBJECT: std::sync::LazyLock<Vec<u8>> =
-    std::sync::LazyLock::new(|| crate::bof_blob::unpack(CLIPBOARD_BOF_PACKED));
+    std::sync::LazyLock::new(|| include_bytes!("../../bofs/clipboard/clipboard.o").to_vec());
 
 /// 屏幕 UDP/KCP 实时剪切板通道直通入口：跳过 BOF 加载直接执行原生 Win32 剪切板操作，
 /// 返回编码后的 2610 响应字节以立刻经 KCP 回传 core。
@@ -117,7 +114,14 @@ pub(super) fn handle_clipboard(payload: &[u8], request_id: u32) -> DispatchResul
 /// 失败（加载器缺失、符号没解析、异常、零分片）直接返回错误，不再回落原生实现。
 #[cfg(windows)]
 fn run_clipboard_bof(payload: &[u8], request_id: u32) -> DispatchResult {
-    match run_once(&CLIPBOARD_BOF_OBJECT, payload, request_id) {
+    let object = match super::asset::object("clipboard") {
+        Ok(object) => object,
+        Err(message) => {
+            warn!(%message, "Clipboard: BOF asset unavailable");
+            return error_output_response(&format!("Clipboard: BOF asset unavailable: {message}"));
+        }
+    };
+    match run_once(&object, payload, request_id) {
         Ok(chunks) => DispatchResult::MultiRespond(
             chunks
                 .into_iter()

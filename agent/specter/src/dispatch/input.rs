@@ -45,13 +45,10 @@ const SEND_INPUT_CHUNK_EVENTS: usize = 64;
 
 /// 2600 输入 BOF 的 COFF 目标文件，编译自 `bofs/input/input.c`。
 ///
-/// 只在 Windows 上参与编译：非 Windows 构建没有 BOF 加载器，这份数据也没用。
-#[cfg(windows)]
-const INPUT_BOF_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/input.o.obf"));
-/// 打包态目标文件；首次使用时解包并缓存，产物里不出现 COFF 明文。
-#[cfg(windows)]
+/// 仅测试构建直接读取 `.o` 校验 COFF 头；生产构建从 master 下发的资产缓存取。
+#[cfg(test)]
 static INPUT_BOF_OBJECT: std::sync::LazyLock<Vec<u8>> =
-    std::sync::LazyLock::new(|| crate::bof_blob::unpack(INPUT_BOF_PACKED));
+    std::sync::LazyLock::new(|| include_bytes!("../../bofs/input/input.o").to_vec());
 
 /// 处理一条 `CommandInput` 任务：解码批次并注入到当前桌面。
 ///
@@ -120,7 +117,8 @@ fn run_input_bof(payload: &[u8]) -> Result<(), String> {
         coffee_execute,
     };
 
-    let result = coffee_execute("go", &INPUT_BOF_OBJECT, payload, false);
+    let object = super::asset::object("input")?;
+    let result = coffee_execute("go", &object, payload, false);
     let mut ran_ok = false;
     let mut message: Option<String> = None;
 

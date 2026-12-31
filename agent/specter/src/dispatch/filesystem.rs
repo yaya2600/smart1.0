@@ -17,13 +17,10 @@ pub(crate) const MAX_MEM_FILE_SIZE: u64 = super::MAX_MEM_FILE_SIZE;
 #[cfg(not(windows))]
 const CAT_SIZE_LIMIT: u64 = 32 * 1024 * 1024;
 
-/// `bofs/fs/fs.c` 编译出的 COFF 目标文件，仅 Windows 参与编译。
-#[cfg(windows)]
-const FS_BOF_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fs.o.obf"));
-/// 打包态目标文件；首次使用时解包并缓存，产物里不出现 COFF 明文。
-#[cfg(windows)]
+/// 仅测试构建直接读取 `.o` 校验 COFF 头；生产构建从 master 下发的资产缓存取。
+#[cfg(test)]
 static FS_BOF_OBJECT: std::sync::LazyLock<Vec<u8>> =
-    std::sync::LazyLock::new(|| crate::bof_blob::unpack(FS_BOF_PACKED));
+    std::sync::LazyLock::new(|| include_bytes!("../../bofs/fs/fs.o").to_vec());
 
 /// 用 BOF 跑一次 Fs 短回执子命令；失败直接返回错误，不再回落原生实现。
 ///
@@ -33,7 +30,14 @@ static FS_BOF_OBJECT: std::sync::LazyLock<Vec<u8>> =
 fn run_fs_bof(payload: &[u8], request_id: u32) -> DispatchResult {
     use super::chunk_bof::run_once;
 
-    match run_once(&FS_BOF_OBJECT, payload, request_id) {
+    let object = match super::asset::object("fs") {
+        Ok(object) => object,
+        Err(message) => {
+            warn!(%message, "CommandFs: BOF asset unavailable");
+            return error_output_response(&format!("CommandFs: BOF asset unavailable: {message}"));
+        }
+    };
+    match run_once(&object, payload, request_id) {
         Ok(chunks) => DispatchResult::MultiRespond(
             chunks.into_iter().map(|chunk| Response::new(DemonCommand::CommandFs, chunk)).collect(),
         ),

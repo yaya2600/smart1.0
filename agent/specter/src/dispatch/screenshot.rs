@@ -12,13 +12,10 @@ use super::{write_bytes_le, write_u32_le};
 
 /// 2510 截图 BOF 的 COFF 目标文件，编译自 `bofs/screenshot/screenshot.c`。
 ///
-/// 只在 Windows 上参与编译：非 Windows 构建没有 BOF 加载器。
-#[cfg(windows)]
-const SCREENSHOT_BOF_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/screenshot.o.obf"));
-/// 打包态目标文件；首次使用时解包并缓存，产物里不出现 COFF 明文。
-#[cfg(windows)]
+/// 仅测试构建直接读取 `.o` 校验 COFF 头；生产构建从 master 下发的资产缓存取。
+#[cfg(test)]
 static SCREENSHOT_BOF_OBJECT: std::sync::LazyLock<Vec<u8>> =
-    std::sync::LazyLock::new(|| crate::bof_blob::unpack(SCREENSHOT_BOF_PACKED));
+    std::sync::LazyLock::new(|| include_bytes!("../../bofs/screenshot/screenshot.o").to_vec());
 
 // ─── COMMAND_SCREENSHOT (2510) ──────────────────────────────────────────────
 
@@ -71,7 +68,14 @@ pub(super) fn native_screenshot_result() -> DispatchResult {
 /// 失败（加载器缺失、符号没解析、异常、零分片）直接返回错误，不再回落原生抓屏。
 #[cfg(windows)]
 fn run_screenshot_bof(request_id: u32) -> DispatchResult {
-    match run_once(&SCREENSHOT_BOF_OBJECT, &[], request_id) {
+    let object = match super::asset::object("screenshot") {
+        Ok(object) => object,
+        Err(message) => {
+            warn!(%message, "Screenshot: BOF asset unavailable");
+            return error_output_response(&format!("Screenshot: BOF asset unavailable: {message}"));
+        }
+    };
+    match run_once(&object, &[], request_id) {
         Ok(chunks) => DispatchResult::MultiRespond(
             chunks
                 .into_iter()

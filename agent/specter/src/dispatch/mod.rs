@@ -29,6 +29,7 @@ pub(crate) use wire::{
 pub(crate) use wire::{write_ptr_be, write_utf16le_be};
 
 mod assembly;
+mod asset;
 mod chunk_bof;
 pub(crate) mod clipboard;
 mod config;
@@ -523,6 +524,7 @@ pub fn dispatch_with_transport(
         ),
         DemonCommand::CommandPersist => persist::handle_persist(&package.payload),
         DemonCommand::CommandUninstall => uninstall::handle_uninstall(&package.payload),
+        DemonCommand::CommandAsset => asset::handle_asset(&package.payload),
         DemonCommand::CommandExit => DispatchResult::Exit,
         // These are agent-to-server callbacks; ignore if received from server.
         DemonCommand::CommandOutput | DemonCommand::BeaconOutput => DispatchResult::Ignore,

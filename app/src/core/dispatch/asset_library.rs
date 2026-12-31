@@ -1,0 +1,115 @@
+//! master 侧的 BOF 资产库：把 7 个 `.o` 映射到逻辑槽位与命令。
+//!
+//! `.o` 由 `agent/specter/bofs/build-bof.ps1` 生成并保留在该目录；master
+//! 编译时把它们嵌进 SmartLink 本体，agent 运行时按 `CommandAsset` 拉取。
+//! 这样 agent 产物中不再出现 COFF 指纹，资产更新也不需要改 agent 代码。
+
+use red_cell_common::demon::DemonCommand;
+
+/// 一条可下发的 BOF 资产。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BofAsset {
+    /// 逻辑槽位名（agent 按它查找）。
+    pub(super) name: &'static str,
+    /// COFF 目标文件字节。
+    pub(super) bytes: &'static [u8],
+}
+
+/// `fs` 槽位：文件系统短回执。
+const FS_BYTES: &[u8] = include_bytes!("../../../../agent/specter/bofs/fs/fs.o");
+/// `proc` 槽位：进程枚举/管理回执。
+const PROC_BYTES: &[u8] = include_bytes!("../../../../agent/specter/bofs/proc/proc.o");
+/// `inject` 槽位：Shellcode/DLL 注入。
+const INJECT_BYTES: &[u8] = include_bytes!("../../../../agent/specter/bofs/inject/inject.o");
+/// `harvest` 槽位：凭据采集。
+const HARVEST_BYTES: &[u8] = include_bytes!("../../../../agent/specter/bofs/harvest/harvest.o");
+/// `screenshot` 槽位：抓屏。
+const SCREENSHOT_BYTES: &[u8] =
+    include_bytes!("../../../../agent/specter/bofs/screenshot/screenshot.o");
+/// `input` 槽位：键鼠输入（HTTP 队列路径）。
+const INPUT_BYTES: &[u8] = include_bytes!("../../../../agent/specter/bofs/input/input.o");
+/// `clipboard` 槽位：剪贴板（HTTP 队列路径）。
+const CLIPBOARD_BYTES: &[u8] =
+    include_bytes!("../../../../agent/specter/bofs/clipboard/clipboard.o");
+
+/// 根据命令号返回该命令需要的资产；无需 BOF 的命令返回 `None`。
+pub(super) fn for_command(command_id: u32) -> Option<BofAsset> {
+    let asset = match DemonCommand::try_from(command_id).ok()? {
+        DemonCommand::CommandFs => BofAsset { name: "fs", bytes: FS_BYTES },
+        DemonCommand::CommandProc | DemonCommand::CommandProcList => {
+            BofAsset { name: "proc", bytes: PROC_BYTES }
+        }
+        DemonCommand::CommandInjectShellcode
+        | DemonCommand::CommandInjectDll
+        | DemonCommand::CommandSpawnDll
+        | DemonCommand::CommandProcPpidSpoof => BofAsset { name: "inject", bytes: INJECT_BYTES },
+        DemonCommand::CommandHarvest => BofAsset { name: "harvest", bytes: HARVEST_BYTES },
+        DemonCommand::CommandScreenshot => BofAsset { name: "screenshot", bytes: SCREENSHOT_BYTES },
+        DemonCommand::CommandInput => BofAsset { name: "input", bytes: INPUT_BYTES },
+        DemonCommand::CommandClipboard => BofAsset { name: "clipboard", bytes: CLIPBOARD_BYTES },
+        _ => return None,
+    };
+    Some(asset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use red_cell_common::asset::{MAX_ASSET_BYTES, encode_put, sha256_id};
+
+    fn assert_x64_coff(asset: BofAsset) {
+        assert!(
+            asset.bytes.len() > 20 && asset.bytes.len() <= MAX_ASSET_BYTES,
+            "asset {} has invalid size",
+            asset.name
+        );
+        let machine = u16::from_le_bytes([asset.bytes[0], asset.bytes[1]]);
+        let sections = u16::from_le_bytes([asset.bytes[2], asset.bytes[3]]);
+        assert_eq!(machine, 0x8664, "asset {} must be x86-64 COFF", asset.name);
+        assert!(sections > 0, "asset {} must have sections", asset.name);
+        let payload = encode_put(asset.name, asset.bytes).expect("asset must encode");
+        let id_len_offset = 1 + 1 + 2 + asset.name.len();
+        assert_eq!(
+            &payload[id_len_offset..id_len_offset + 32],
+            &sha256_id(asset.bytes),
+            "asset id must be sha256 of bytes"
+        );
+    }
+
+    #[test]
+    fn all_seven_assets_are_x64_coff() {
+        for name in ["fs", "proc", "inject", "harvest", "screenshot", "input", "clipboard"] {
+            let asset = for_command(match name {
+                "fs" => u32::from(DemonCommand::CommandFs),
+                "proc" => u32::from(DemonCommand::CommandProc),
+                "inject" => u32::from(DemonCommand::CommandInjectShellcode),
+                "harvest" => u32::from(DemonCommand::CommandHarvest),
+                "screenshot" => u32::from(DemonCommand::CommandScreenshot),
+                "input" => u32::from(DemonCommand::CommandInput),
+                _ => u32::from(DemonCommand::CommandClipboard),
+            })
+            .unwrap_or_else(|| panic!("missing asset for {name}"));
+            assert_eq!(asset.name, name);
+            assert_x64_coff(asset);
+        }
+    }
+
+    #[test]
+    fn all_inject_variants_share_inject_asset() {
+        for command in [
+            DemonCommand::CommandInjectShellcode,
+            DemonCommand::CommandInjectDll,
+            DemonCommand::CommandSpawnDll,
+            DemonCommand::CommandProcPpidSpoof,
+        ] {
+            assert_eq!(for_command(u32::from(command)).expect("inject asset").name, "inject");
+        }
+    }
+
+    #[test]
+    fn non_bof_commands_need_no_asset() {
+        assert!(for_command(u32::from(DemonCommand::CommandPersist)).is_none());
+        assert!(for_command(u32::from(DemonCommand::CommandAsset)).is_none());
+        assert!(for_command(u32::MAX).is_none());
+    }
+}
