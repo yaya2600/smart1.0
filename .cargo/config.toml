@@ -6,3 +6,9 @@
 [build]
 # 4 个任务：16GB 内存机器上峰值 RSS 仍可控。
 jobs = 4
+# 去掉 panic Location / debuginfo 里的源码路径前缀（产物里不再出现
+# agent\specter\src\...）。同时给出 POSIX 与 Windows 两种分隔符形式。
+rustflags = [
+    "--remap-path-prefix=agent/specter=agent/x",
+    "--remap-path-prefix=agent\\specter=agent\\x",
+]

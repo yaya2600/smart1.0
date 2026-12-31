@@ -446,8 +446,9 @@ impl Nv12Converter {
                 video_context.VideoProcessorSetOutputColorSpace(&processor, &output_space);
             }
 
-            let initial_slots = std::env::var("SPECTER_NV12_SLOTS")
-                .ok()
+            const H_ENV: u64 = crate::strhash::fnv1a64(b"SPECTER_NV12_SLOTS");
+            let initial_slots = crate::strhash::env_var_hashed(H_ENV)
+                .and_then(|v| v.into_string().ok())
                 .and_then(|raw| raw.trim().parse::<usize>().ok())
                 .filter(|count| (1..=MAX_OUTPUT_SLOT_COUNT).contains(count))
                 .unwrap_or(INITIAL_OUTPUT_SLOT_COUNT);

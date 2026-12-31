@@ -186,7 +186,9 @@ fn remove_all_persistence(lines: &mut Vec<String>, failures: &mut Vec<String>) {
                 persist_scheduled_task(PhantomPersistOp::Remove, "", ScheduledTaskScope::System)
             }
             SpecterPersistMethod::Service => persist_service(PhantomPersistOp::Remove, ""),
-            SpecterPersistMethod::ComHijack => persist_com_hijack(PhantomPersistOp::Remove, ""),
+            SpecterPersistMethod::ComHijack => {
+                persist_com_hijack(PhantomPersistOp::Remove, "", &[])
+            }
         };
 
         match result {

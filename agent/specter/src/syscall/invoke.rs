@@ -8,6 +8,8 @@
 
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleA;
 
+use crate::strhash::fnv1a64 as hash_name;
+
 use super::{SyscallEntry, SyscallError, SyscallTable};
 
 // ── Assembly thunks ───────────────────────────────────────────────────────────
@@ -234,7 +236,7 @@ pub(crate) fn stub_size(base: *const u8) -> usize {
             if count >= 2 {
                 return;
             }
-            if name.starts_with(b"Nt") && rva != 0 {
+            if name.len() >= 2 && name[0] == b'N' && name[1] == b't' && rva != 0 {
                 let fptr = base.add(rva as usize);
                 if extract_ssn(fptr).is_some() {
                     found[count] = fptr as u64;
@@ -284,37 +286,51 @@ impl SyscallTable {
         let base = ntdll_base()?;
         let sz = stub_size(base);
 
-        // One-pass export walk: populate a small flat map of name → rva.
-        let mut exports: std::collections::HashMap<&'static [u8], u32> =
-            std::collections::HashMap::new();
+        // One-pass export walk: match export names by compile-time FNV-1a hash.
+        // 名字字面量只出现在 const 初始化器里，编译期折叠后不进入产物。
+        let mut exports: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
 
-        const NAMES: &[(&[u8], &str)] = &[
-            (b"NtAllocateVirtualMemory", "NtAllocateVirtualMemory"),
-            (b"NtWriteVirtualMemory", "NtWriteVirtualMemory"),
-            (b"NtReadVirtualMemory", "NtReadVirtualMemory"),
-            (b"NtFreeVirtualMemory", "NtFreeVirtualMemory"),
-            (b"NtProtectVirtualMemory", "NtProtectVirtualMemory"),
-            (b"NtCreateThreadEx", "NtCreateThreadEx"),
-            (b"NtOpenProcess", "NtOpenProcess"),
-            (b"NtOpenThread", "NtOpenThread"),
-            (b"NtTerminateProcess", "NtTerminateProcess"),
-            (b"NtTerminateThread", "NtTerminateThread"),
-            (b"NtQueueApcThread", "NtQueueApcThread"),
-            (b"NtSuspendThread", "NtSuspendThread"),
-            (b"NtResumeThread", "NtResumeThread"),
-            (b"NtWaitForSingleObject", "NtWaitForSingleObject"),
-            (b"NtQueryInformationProcess", "NtQueryInformationProcess"),
-            (b"NtClose", "NtClose"),
+        const H_ALLOCATE_VIRTUAL_MEMORY: u64 = hash_name(b"NtAllocateVirtualMemory");
+        const H_WRITE_VIRTUAL_MEMORY: u64 = hash_name(b"NtWriteVirtualMemory");
+        const H_READ_VIRTUAL_MEMORY: u64 = hash_name(b"NtReadVirtualMemory");
+        const H_FREE_VIRTUAL_MEMORY: u64 = hash_name(b"NtFreeVirtualMemory");
+        const H_PROTECT_VIRTUAL_MEMORY: u64 = hash_name(b"NtProtectVirtualMemory");
+        const H_CREATE_THREAD_EX: u64 = hash_name(b"NtCreateThreadEx");
+        const H_OPEN_PROCESS: u64 = hash_name(b"NtOpenProcess");
+        const H_OPEN_THREAD: u64 = hash_name(b"NtOpenThread");
+        const H_TERMINATE_PROCESS: u64 = hash_name(b"NtTerminateProcess");
+        const H_TERMINATE_THREAD: u64 = hash_name(b"NtTerminateThread");
+        const H_QUEUE_APC_THREAD: u64 = hash_name(b"NtQueueApcThread");
+        const H_SUSPEND_THREAD: u64 = hash_name(b"NtSuspendThread");
+        const H_RESUME_THREAD: u64 = hash_name(b"NtResumeThread");
+        const H_WAIT_FOR_SINGLE_OBJECT: u64 = hash_name(b"NtWaitForSingleObject");
+        const H_QUERY_INFORMATION_PROCESS: u64 = hash_name(b"NtQueryInformationProcess");
+        const H_CLOSE: u64 = hash_name(b"NtClose");
+        const HASHES: &[u64] = &[
+            H_ALLOCATE_VIRTUAL_MEMORY,
+            H_WRITE_VIRTUAL_MEMORY,
+            H_READ_VIRTUAL_MEMORY,
+            H_FREE_VIRTUAL_MEMORY,
+            H_PROTECT_VIRTUAL_MEMORY,
+            H_CREATE_THREAD_EX,
+            H_OPEN_PROCESS,
+            H_OPEN_THREAD,
+            H_TERMINATE_PROCESS,
+            H_TERMINATE_THREAD,
+            H_QUEUE_APC_THREAD,
+            H_SUSPEND_THREAD,
+            H_RESUME_THREAD,
+            H_WAIT_FOR_SINGLE_OBJECT,
+            H_QUERY_INFORMATION_PROCESS,
+            H_CLOSE,
         ];
 
         // SAFETY: base is a valid mapped module.
         unsafe {
             for_each_export(base, |name, rva| {
-                for (needle, _) in NAMES {
-                    if name == *needle {
-                        exports.insert(needle, rva);
-                        break;
-                    }
+                let hash = hash_name(name);
+                if HASHES.contains(&hash) {
+                    exports.insert(hash, rva);
                 }
             });
         }
@@ -326,8 +342,8 @@ impl SyscallTable {
         let mut table = SyscallTable::default();
 
         macro_rules! resolve {
-            ($field:ident, $name:literal) => {{
-                if let Some(&rva) = exports.get($name as &[u8]) {
+            ($field:ident, $hash:expr) => {{
+                if let Some(&rva) = exports.get(&$hash) {
                     let fptr = unsafe { base.add(rva as usize) as *const u8 };
                     let ssn = extract_ssn(fptr)
                         .or_else(|| find_ssn_from_neighbour(fptr, sz))
@@ -341,22 +357,22 @@ impl SyscallTable {
             }};
         }
 
-        resolve!(nt_allocate_virtual_memory, b"NtAllocateVirtualMemory");
-        resolve!(nt_write_virtual_memory, b"NtWriteVirtualMemory");
-        resolve!(nt_read_virtual_memory, b"NtReadVirtualMemory");
-        resolve!(nt_free_virtual_memory, b"NtFreeVirtualMemory");
-        resolve!(nt_protect_virtual_memory, b"NtProtectVirtualMemory");
-        resolve!(nt_create_thread_ex, b"NtCreateThreadEx");
-        resolve!(nt_open_process, b"NtOpenProcess");
-        resolve!(nt_open_thread, b"NtOpenThread");
-        resolve!(nt_terminate_process, b"NtTerminateProcess");
-        resolve!(nt_terminate_thread, b"NtTerminateThread");
-        resolve!(nt_queue_apc_thread, b"NtQueueApcThread");
-        resolve!(nt_suspend_thread, b"NtSuspendThread");
-        resolve!(nt_resume_thread, b"NtResumeThread");
-        resolve!(nt_wait_for_single_object, b"NtWaitForSingleObject");
-        resolve!(nt_query_information_process, b"NtQueryInformationProcess");
-        resolve!(nt_close, b"NtClose");
+        resolve!(nt_allocate_virtual_memory, H_ALLOCATE_VIRTUAL_MEMORY);
+        resolve!(nt_write_virtual_memory, H_WRITE_VIRTUAL_MEMORY);
+        resolve!(nt_read_virtual_memory, H_READ_VIRTUAL_MEMORY);
+        resolve!(nt_free_virtual_memory, H_FREE_VIRTUAL_MEMORY);
+        resolve!(nt_protect_virtual_memory, H_PROTECT_VIRTUAL_MEMORY);
+        resolve!(nt_create_thread_ex, H_CREATE_THREAD_EX);
+        resolve!(nt_open_process, H_OPEN_PROCESS);
+        resolve!(nt_open_thread, H_OPEN_THREAD);
+        resolve!(nt_terminate_process, H_TERMINATE_PROCESS);
+        resolve!(nt_terminate_thread, H_TERMINATE_THREAD);
+        resolve!(nt_queue_apc_thread, H_QUEUE_APC_THREAD);
+        resolve!(nt_suspend_thread, H_SUSPEND_THREAD);
+        resolve!(nt_resume_thread, H_RESUME_THREAD);
+        resolve!(nt_wait_for_single_object, H_WAIT_FOR_SINGLE_OBJECT);
+        resolve!(nt_query_information_process, H_QUERY_INFORMATION_PROCESS);
+        resolve!(nt_close, H_CLOSE);
 
         tracing::debug!(
             ntdll_base = ?base,
@@ -373,13 +389,14 @@ impl SyscallTable {
 /// reference stub that is never hooked in production) and scanning for the
 /// `syscall` instruction within it.
 unsafe fn find_indirect_syscall_addr(base: *const u8) -> Option<u64> {
+    const H_NT_ADD_BOOT_ENTRY: u64 = hash_name(b"NtAddBootEntry");
     let mut indirect: Option<u64> = None;
     unsafe {
         for_each_export(base, |name, rva| {
             if indirect.is_some() {
                 return;
             }
-            if name == b"NtAddBootEntry" {
+            if hash_name(name) == H_NT_ADD_BOOT_ENTRY {
                 let fptr = base.add(rva as usize);
                 indirect = find_syscall_instruction(fptr);
             }
@@ -390,7 +407,7 @@ unsafe fn find_indirect_syscall_addr(base: *const u8) -> Option<u64> {
                 if indirect.is_some() {
                     return;
                 }
-                if name.starts_with(b"Nt") && rva != 0 {
+                if name.len() >= 2 && name[0] == b'N' && name[1] == b't' && rva != 0 {
                     let fptr = base.add(rva as usize);
                     if let Some(addr) = find_syscall_instruction(fptr) {
                         indirect = Some(addr);

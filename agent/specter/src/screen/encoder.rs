@@ -22,17 +22,17 @@ use super::mf_software_encoder::MfSoftwareH264Encoder;
 ///
 /// 取值为 `1` / `true` / `yes`（不区分大小写）时直接跳过硬件编码器。
 /// 用于在已知硬件驱动不稳定的机器上做端到端验证，也可作为线上应急开关。
-const SOFTWARE_ENCODER_ENV: &str = "SPECTER_SCREEN_SOFTWARE";
+const SOFTWARE_ENCODER_ENV: u64 = crate::strhash::fnv1a64(b"SPECTER_SCREEN_SOFTWARE");
 
 /// 强制走硬件编码的环境变量名。
 ///
 /// 只供排障使用：即使编码器命中下面的崩溃名单，也仍然尝试硬件路径。
-const HARDWARE_ENCODER_ENV: &str = "SPECTER_SCREEN_HARDWARE";
+const HARDWARE_ENCODER_ENV: u64 = crate::strhash::fnv1a64(b"SPECTER_SCREEN_HARDWARE");
 
 /// 强制硬件编码器走 NV12 CPU 回读输入的环境变量名。
 ///
 /// 取值为 `1` / `true` / `yes` 时跳过 D3D11 显存零拷贝直通，用于排查特定驱动兼容性。
-const CPU_INPUT_ENCODER_ENV: &str = "SPECTER_SCREEN_CPU_INPUT";
+const CPU_INPUT_ENCODER_ENV: u64 = crate::strhash::fnv1a64(b"SPECTER_SCREEN_CPU_INPUT");
 
 /// 已知会让宿主进程直接崩溃的硬件编码器名称片段。
 ///
@@ -55,8 +55,11 @@ fn parse_flag_value(value: &str) -> bool {
 }
 
 /// 读取布尔型环境变量；变量不存在或取值不认识时一律按关闭处理。
-fn env_flag(name: &str) -> bool {
-    std::env::var(name).map(|value| parse_flag_value(&value)).unwrap_or(false)
+fn env_flag(name_hash: u64) -> bool {
+    crate::strhash::env_var_hashed(name_hash)
+        .and_then(|v| v.into_string().ok())
+        .map(|value| parse_flag_value(&value))
+        .unwrap_or(false)
 }
 
 /// 判断编码器名称是否命中已知崩溃名单。

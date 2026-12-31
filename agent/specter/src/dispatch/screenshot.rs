@@ -4,7 +4,9 @@ use red_cell_common::demon::DemonCommand;
 use tracing::warn;
 
 use super::chunk_bof::run_once;
-use super::{DispatchResult, Response, error_output_response, write_bytes_le, write_u32_le};
+use super::{DispatchResult, Response, error_output_response};
+#[cfg(any(not(windows), test))]
+use super::{write_bytes_le, write_u32_le};
 
 // ─── 2510 截图 BOF ─────────────────────────────────────────────────────────
 
@@ -48,7 +50,7 @@ pub(super) fn handle_screenshot(request_id: u32) -> DispatchResult {
 ///
 /// BOF 路径不可用时由 [`handle_screenshot`] 调用；单测也直接调它来校验原生
 /// 回包格式，避免依赖 BOF 是否可用。
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg(any(not(windows), test))]
 pub(super) fn native_screenshot_result() -> DispatchResult {
     let bmp = crate::platform::capture_screenshot();
     let mut out = Vec::new();

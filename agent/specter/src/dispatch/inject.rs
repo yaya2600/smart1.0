@@ -1,12 +1,13 @@
 //! Process injection, DLL loading, and PPID spoofing handlers.
 //!
 //! Windows 构建只走内联执行；原生注入实现仅非 Windows 构建使用，
-//! 因此 Windows 非测试构建会触发 dead_code 警告，这里按模块显式放行。
-#![cfg_attr(windows, allow(dead_code))]
+//! 通过 `cfg` 显式排除出 Windows 非测试构建。
 
+use red_cell_common::demon::DemonCommand;
+#[cfg(any(not(windows), test))]
+use red_cell_common::demon::DemonInjectError;
 #[cfg(not(windows))]
 use red_cell_common::demon::DemonInjectWay;
-use red_cell_common::demon::{DemonCommand, DemonInjectError};
 #[cfg(not(windows))]
 use tracing::debug;
 use tracing::{info, warn};
@@ -396,6 +397,7 @@ fn handle_spawn_dll_native(payload: &[u8]) -> DispatchResult {
 }
 
 /// Build a single-u32-status injection response payload (LE).
+#[cfg(any(not(windows), test))]
 pub(super) fn inject_status_response(
     cmd: DemonCommand,
     status: DemonInjectError,
@@ -407,8 +409,8 @@ pub(super) fn inject_status_response(
 
 // ─── Platform-native injection implementations ──────────────────────────────
 
-#[cfg(windows)]
-#[allow(unsafe_code)]
+#[cfg(all(windows, test))]
+#[allow(unsafe_code, dead_code)]
 mod inject_native {
     use red_cell_common::demon::{DemonInjectError, DemonInjectWay};
     use tracing::{info, warn};
@@ -783,6 +785,7 @@ mod inject_native {
 }
 
 /// Delegate to the platform-native shellcode injection implementation.
+#[cfg(not(windows))]
 fn inject_shellcode_native(
     way: u32,
     method: u32,
@@ -794,6 +797,7 @@ fn inject_shellcode_native(
 }
 
 /// Delegate to the platform-native reflective DLL injection implementation.
+#[cfg(not(windows))]
 fn inject_dll_native(
     technique: u32,
     pid: u32,
@@ -805,6 +809,7 @@ fn inject_dll_native(
 }
 
 /// Delegate to the platform-native spawn + DLL injection implementation.
+#[cfg(not(windows))]
 fn spawn_dll_native(loader: &[u8], dll: &[u8], args: &[u8]) -> DemonInjectError {
     inject_native::spawn_dll(loader, dll, args)
 }

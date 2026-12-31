@@ -1,6 +1,8 @@
 //! Filesystem, in-memory file staging, transfer, and package-dropped handlers.
 
+#[cfg(not(windows))]
 use std::io::Read as _;
+#[cfg(not(windows))]
 use std::time::UNIX_EPOCH;
 
 use super::MEMFILE_DISK_STAGING_THRESHOLD;
@@ -12,6 +14,7 @@ use super::MEMFILE_DISK_STAGING_THRESHOLD;
 pub(crate) const MAX_MEM_FILE_SIZE: u64 = super::MAX_MEM_FILE_SIZE;
 
 /// Cat 读取上限（32 MiB），超过即截断。
+#[cfg(not(windows))]
 const CAT_SIZE_LIMIT: u64 = 32 * 1024 * 1024;
 
 /// `bofs/fs/fs.c` 编译出的 COFF 目标文件，仅 Windows 参与编译。
@@ -48,9 +51,11 @@ use tracing::{info, warn};
 
 use crate::download::{DOWNLOAD_MODE_OPEN, DownloadTracker};
 
+#[cfg(not(windows))]
+use super::write_bytes_le;
 use super::{
     DispatchResult, MemFile, MemFileStore, Response, decode_utf16le_null, error_output_response,
-    parse_bytes_le, parse_u32_le, parse_u64_le, write_bytes_le, write_u32_le, write_utf16le,
+    parse_bytes_le, parse_u32_le, parse_u64_le, write_u32_le, write_utf16le,
 };
 
 // ─── COMMAND_FS (15) ─────────────────────────────────────────────────────────
@@ -84,35 +89,46 @@ pub(super) fn handle_fs(
     info!(subcommand = ?subcmd, "CommandFs dispatch");
 
     // Download / Upload 依赖 DownloadTracker / MemFileStore 的内存状态，
-    // 必须留在 Rust 侧；其余八条短回执只走 BOF——失败直接报错，不回退原生实现。
-    if !matches!(subcmd, DemonFilesystemCommand::Download | DemonFilesystemCommand::Upload) {
-        #[cfg(windows)]
-        {
-            return run_fs_bof(payload, request_id);
+    // 必须留在 Rust 侧；其余八条短回执在 Windows 只走 BOF——失败直接报错。
+    // 原生实现仅保留给非 Windows 构建与单测，不编进 Windows 非测试构建。
+    #[cfg(windows)]
+    {
+        match subcmd {
+            DemonFilesystemCommand::Download => {
+                handle_fs_download(subcmd_raw, &payload[offset..], request_id, downloads)
+            }
+            DemonFilesystemCommand::Upload => {
+                handle_fs_upload(subcmd_raw, &payload[offset..], mem_files)
+            }
+            _ => run_fs_bof(payload, request_id),
         }
     }
 
-    match subcmd {
-        DemonFilesystemCommand::GetPwd => handle_fs_pwd(subcmd_raw),
-        DemonFilesystemCommand::Cd => handle_fs_cd(subcmd_raw, &payload[offset..]),
-        DemonFilesystemCommand::Dir => handle_fs_dir(subcmd_raw, &payload[offset..]),
-        DemonFilesystemCommand::Download => {
-            handle_fs_download(subcmd_raw, &payload[offset..], request_id, downloads)
+    #[cfg(not(windows))]
+    {
+        match subcmd {
+            DemonFilesystemCommand::GetPwd => handle_fs_pwd(subcmd_raw),
+            DemonFilesystemCommand::Cd => handle_fs_cd(subcmd_raw, &payload[offset..]),
+            DemonFilesystemCommand::Dir => handle_fs_dir(subcmd_raw, &payload[offset..]),
+            DemonFilesystemCommand::Download => {
+                handle_fs_download(subcmd_raw, &payload[offset..], request_id, downloads)
+            }
+            DemonFilesystemCommand::Upload => {
+                handle_fs_upload(subcmd_raw, &payload[offset..], mem_files)
+            }
+            DemonFilesystemCommand::Cat => handle_fs_cat(subcmd_raw, &payload[offset..]),
+            DemonFilesystemCommand::Remove => handle_fs_remove(subcmd_raw, &payload[offset..]),
+            DemonFilesystemCommand::Mkdir => handle_fs_mkdir(subcmd_raw, &payload[offset..]),
+            DemonFilesystemCommand::Copy => handle_fs_copy(subcmd_raw, &payload[offset..]),
+            DemonFilesystemCommand::Move => handle_fs_move(subcmd_raw, &payload[offset..]),
         }
-        DemonFilesystemCommand::Upload => {
-            handle_fs_upload(subcmd_raw, &payload[offset..], mem_files)
-        }
-        DemonFilesystemCommand::Cat => handle_fs_cat(subcmd_raw, &payload[offset..]),
-        DemonFilesystemCommand::Remove => handle_fs_remove(subcmd_raw, &payload[offset..]),
-        DemonFilesystemCommand::Mkdir => handle_fs_mkdir(subcmd_raw, &payload[offset..]),
-        DemonFilesystemCommand::Copy => handle_fs_copy(subcmd_raw, &payload[offset..]),
-        DemonFilesystemCommand::Move => handle_fs_move(subcmd_raw, &payload[offset..]),
     }
 }
 
 /// `COMMAND_FS / GetPwd (9)` — return the current working directory.
 ///
 /// Outgoing payload (LE): `[9: u32][path: bytes (UTF-16LE null-terminated)]`
+#[cfg(not(windows))]
 fn handle_fs_pwd(subcmd_raw: u32) -> DispatchResult {
     let path = match std::env::current_dir() {
         Ok(p) => p.display().to_string(),
@@ -134,6 +150,7 @@ fn handle_fs_pwd(subcmd_raw: u32) -> DispatchResult {
 ///
 /// Incoming args (LE): `[path: bytes (UTF-16LE)]`
 /// Outgoing payload (LE): `[4: u32][path: bytes (UTF-16LE null-terminated)]`
+#[cfg(not(windows))]
 fn handle_fs_cd(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
     let mut offset = 0;
     let path_bytes = match parse_bytes_le(rest, &mut offset) {
@@ -177,6 +194,7 @@ fn handle_fs_cd(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
 ///     [name: bytes]
 ///     (if !list_only) [is_dir: u32][size: u64][day][month][year][min][hour]
 /// ```
+#[cfg(not(windows))]
 fn handle_fs_dir(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
     let mut offset = 0;
 
@@ -310,7 +328,7 @@ fn handle_fs_dir(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
 /// Convert a UNIX timestamp (seconds since epoch) to `(day, month, year, minute, hour)`.
 ///
 /// Uses Howard Hinnant's civil-from-days algorithm for the date part.
-#[cfg_attr(test, allow(dead_code))]
+#[cfg(any(not(windows), test))]
 pub(super) fn unix_secs_to_ymd_hm(secs: u64) -> (u32, u32, u32, u32, u32) {
     // Days since 1970-01-01 shifted to the civil epoch (Mar 1, year 0).
     let z = (secs / 86400) as i64 + 719_468;
@@ -494,6 +512,7 @@ pub(super) fn handle_fs_upload(
 /// `[10: u32][path: utf16le][success=1: u32][contents: length-prefixed bytes]`
 ///
 /// Files larger than [`CAT_SIZE_LIMIT`] are truncated with a notice appended.
+#[cfg(not(windows))]
 fn handle_fs_cat(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
     let mut offset = 0;
     let path_bytes = match parse_bytes_le(rest, &mut offset) {
@@ -545,6 +564,7 @@ fn handle_fs_cat(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
 /// Incoming args (LE): `[path: bytes (UTF-16LE)]`
 ///
 /// Outgoing payload (LE): `[5: u32][is_dir: u32][path: utf16le]`
+#[cfg(not(windows))]
 fn handle_fs_remove(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
     let mut offset = 0;
     let path_bytes = match parse_bytes_le(rest, &mut offset) {
@@ -581,6 +601,7 @@ fn handle_fs_remove(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
 /// Incoming args (LE): `[path: bytes (UTF-16LE)]`
 ///
 /// Outgoing payload (LE): `[6: u32][path: utf16le]`
+#[cfg(not(windows))]
 fn handle_fs_mkdir(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
     let mut offset = 0;
     let path_bytes = match parse_bytes_le(rest, &mut offset) {
@@ -612,6 +633,7 @@ fn handle_fs_mkdir(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
 /// Incoming args (LE): `[from: bytes (UTF-16LE)][to: bytes (UTF-16LE)]`
 ///
 /// Outgoing payload (LE): `[7: u32][success=1: u32][from: utf16le][to: utf16le]`
+#[cfg(not(windows))]
 fn handle_fs_copy(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
     let mut offset = 0;
     let from_bytes = match parse_bytes_le(rest, &mut offset) {
@@ -653,6 +675,7 @@ fn handle_fs_copy(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
 /// Incoming args (LE): `[from: bytes (UTF-16LE)][to: bytes (UTF-16LE)]`
 ///
 /// Outgoing payload (LE): `[8: u32][success=1: u32][from: utf16le][to: utf16le]`
+#[cfg(not(windows))]
 fn handle_fs_move(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
     let mut offset = 0;
     let from_bytes = match parse_bytes_le(rest, &mut offset) {

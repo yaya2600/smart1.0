@@ -450,12 +450,13 @@ pub(super) fn create_capture_backend(
 ) -> Result<CaptureBackend, ScreenStreamError> {
     // 排障开关：真机 DXGI 正常时也要能单独验证降级链路，
     // 否则兜底代码只有到虚拟机上才会第一次执行。
-    match std::env::var("SPECTER_SCREEN_CAPTURE") {
-        Ok(value) if value.eq_ignore_ascii_case("gdi") => {
+    const H_SCREEN_CAPTURE: u64 = crate::strhash::fnv1a64(b"SPECTER_SCREEN_CAPTURE");
+    match crate::strhash::env_var_hashed(H_SCREEN_CAPTURE).and_then(|v| v.into_string().ok()) {
+        Some(value) if value.eq_ignore_ascii_case("gdi") => {
             warn!("SPECTER_SCREEN_CAPTURE=gdi：按配置强制使用 GDI 兜底采集");
             return create_gdi_backend();
         }
-        Ok(value) if value.eq_ignore_ascii_case("wgc") => {
+        Some(value) if value.eq_ignore_ascii_case("wgc") => {
             warn!("SPECTER_SCREEN_CAPTURE=wgc：按配置强制使用 WGC 采集");
             return create_wgc_backend().map(CaptureBackend::Wgc);
         }

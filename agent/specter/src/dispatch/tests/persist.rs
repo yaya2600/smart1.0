@@ -3,13 +3,14 @@ use std::collections::HashMap;
 use red_cell_common::demon::{DemonCommand, DemonPackage, PhantomPersistOp};
 
 use super::super::persist::{
-    COM_STUB_DLL_BYTES, COM_STUB_DLL_FILE_NAME, COM_STUB_INI_FILE_NAME,
-    SPECTER_COM_SCRIPTLET_FILE_NAME, SPECTER_PERSIST_MARKER, SPECTER_RUN_VALUE_NAME,
-    SPECTER_STARTUP_FILE_NAME, TestPersistGuard, write_text_file,
+    COM_STUB_DLL_FILE_NAME, COM_STUB_INI_FILE_NAME, SPECTER_COM_SCRIPTLET_FILE_NAME,
+    SPECTER_PERSIST_MARKER, SPECTER_RUN_VALUE_NAME, SPECTER_STARTUP_FILE_NAME, TestPersistGuard,
+    write_text_file,
 };
 use super::super::{DispatchResult, dispatch};
 use super::{
-    decode_command_output_text, decode_error_text, make_test_persist_dir, persist_payload,
+    TEST_COM_STUB_DLL, decode_command_output_text, decode_error_text, make_test_persist_dir,
+    persist_payload,
 };
 use crate::config::SpecterConfig;
 use crate::download::DownloadTracker;
@@ -217,7 +218,7 @@ fn command_persist_unknown_method_returns_error_callback() {
     };
     assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
     let text = decode_error_text(&resp.payload);
-    assert!(text.contains("unknown Specter persist method 99"), "unexpected text: {text}");
+    assert!(text.contains("unknown persist method 99"), "unexpected text: {text}");
 }
 
 #[test]
@@ -402,7 +403,7 @@ fn command_persist_com_hijack_install_writes_stub_dll() {
 
     // DLL 必须是嵌进二进制的那个 stub：长度一致，说明没有写空文件。
     let dll = std::fs::read(&dll_path).expect("read stub dll");
-    assert_eq!(dll.len(), COM_STUB_DLL_BYTES.len(), "stub dll size mismatch");
+    assert_eq!(dll, TEST_COM_STUB_DLL, "stub dll must be the blob sent by master");
 
     // ini 必须保留完整命令；stub 读它来拉起载荷。
     let ini = std::fs::read_to_string(&ini_path).expect("read stub ini");

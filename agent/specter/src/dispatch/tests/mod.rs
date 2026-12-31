@@ -75,6 +75,9 @@ pub(super) fn dir_request_payload(
     v
 }
 
+/// 测试用最小“DLL”（只需要通过 agent 的 MZ 头校验）。
+pub(super) const TEST_COM_STUB_DLL: &[u8] = b"MZ\x90\x00TEST-COM-STUB";
+
 pub(super) fn persist_payload(method: u32, op: u32, command: &str) -> Vec<u8> {
     let mut payload = Vec::new();
     payload.extend_from_slice(&method.to_le_bytes());
@@ -82,6 +85,11 @@ pub(super) fn persist_payload(method: u32, op: u32, command: &str) -> Vec<u8> {
     if op == u32::from(PhantomPersistOp::Install) {
         payload.extend_from_slice(&(command.len() as u32).to_le_bytes());
         payload.extend_from_slice(command.as_bytes());
+    }
+    // COM 劫持（method 7）安装：master 会在 command 之后追加 [len][stub dll]。
+    if method == 7 && op == u32::from(PhantomPersistOp::Install) {
+        payload.extend_from_slice(&(TEST_COM_STUB_DLL.len() as u32).to_le_bytes());
+        payload.extend_from_slice(TEST_COM_STUB_DLL);
     }
     payload
 }
@@ -381,8 +389,8 @@ fn dispatch_unhandled_command_returns_beacon_output_error_message() {
         u32::from_le_bytes(resp.payload[4..8].try_into().expect("text len u32")) as usize;
     let text = std::str::from_utf8(&resp.payload[8..8 + text_len]).expect("utf8 text");
     assert!(
-        text.contains("specter does not implement"),
-        "error text must mention 'specter does not implement', got: {text:?}"
+        text.contains("unsupported command"),
+        "error text must mention 'unsupported command', got: {text:?}"
     );
     assert!(text.contains("DemonInfo"), "error text must include the command name, got: {text:?}");
 }

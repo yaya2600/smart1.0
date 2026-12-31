@@ -95,7 +95,9 @@ const STREAM_ACQUIRE_WAIT_MS_MAX: u32 = 100;
 /// 环境变量 `SPECTER_STREAM_TARGET_FPS` 用于现场调档；缺省、非法或越界
 /// 一律回退到 [`STREAM_TARGET_FPS_DEFAULT`]。
 fn target_fps() -> u32 {
-    parse_target_fps(std::env::var("SPECTER_STREAM_TARGET_FPS").ok().as_deref())
+    const H_ENV: u64 = crate::strhash::fnv1a64(b"SPECTER_STREAM_TARGET_FPS");
+    let raw = crate::strhash::env_var_hashed(H_ENV).and_then(|v| v.into_string().ok());
+    parse_target_fps(raw.as_deref())
 }
 
 /// 解析目标帧率文本；抽出来便于单测，不依赖进程环境变量。
@@ -123,7 +125,9 @@ fn stream_acquire_wait_ms(interval: Duration) -> u32 {
     // 毫秒向下取整：30 fps 的 33.333 ms 取 33 ms，宁可短等一次，也不要让
     // 采集等待超过帧间隔把节拍拖慢。
     let default_ms = interval.as_millis().clamp(1, u128::from(STREAM_ACQUIRE_WAIT_MS_MAX)) as u32;
-    parse_acquire_wait_ms(std::env::var("SPECTER_STREAM_SLICE_MS").ok().as_deref(), default_ms)
+    const H_ENV: u64 = crate::strhash::fnv1a64(b"SPECTER_STREAM_SLICE_MS");
+    let raw = crate::strhash::env_var_hashed(H_ENV).and_then(|v| v.into_string().ok());
+    parse_acquire_wait_ms(raw.as_deref(), default_ms)
 }
 
 /// 解析采集等待覆盖值；非法、0 或超过上限一律用调用方给的缺省值。

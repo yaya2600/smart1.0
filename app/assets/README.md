@@ -1,9 +1,10 @@
-# agent/specter/assets
+# app/assets（master 侧资产）
 
 ## com_stub.dll 是什么
 
 COM 劫持用的极薄 in-proc 服务器。源在 `agent/specter/com-stub/`，产物拷到本目录，
-再被 `agent/specter/src/dispatch/persist.rs` 用 `include_bytes!` 嵌进 Specter 可执行文件。
+由 master（`app/src/core/dispatch/agents.rs::agent_send_raw`）在安装 COM 劫持时追加到
+`CommandPersist` payload 尾部下发给 agent；**agent 不再内嵌这个 DLL**。
 
 为什么需要它：COM 劫持的注册表项 `InprocServer32` 只能指向 DLL，而 Specter 的编译产物是
 exe（`[[bin]]`），导出表里没有 `DllGetClassObject`，系统加载时会直接拒绝。这个 DLL 不含
@@ -22,7 +23,7 @@ exe（`[[bin]]`），导出表里没有 `DllGetClassObject`，系统加载时会
 ```powershell
 $env:RUSTFLAGS='-C target-feature=+crt-static'
 cargo build --release -p specter-com-stub --target x86_64-pc-windows-msvc
-Copy-Item target\x86_64-pc-windows-msvc\release\specter_com_stub.dll agent\specter\assets\com_stub.dll -Force
+Copy-Item target\x86_64-pc-windows-msvc\release\specter_com_stub.dll app\assets\com_stub.dll -Force
 ```
 
 要点：
@@ -44,8 +45,8 @@ Copy-Item target\x86_64-pc-windows-msvc\release\specter_com_stub.dll agent\spect
 
 Specter 安装 COM 劫持时自己释放文件，操作员不需要手工拷贝：
 
-- `%LOCALAPPDATA%\SmartLink\com_stub.dll`（从本目录嵌入的字节写出）
-- `%LOCALAPPDATA%\SmartLink\com_stub.ini`（第一行是载荷 exe 的**绝对路径**，可带参数）
+- `%LOCALAPPDATA%\WinSync\winstub.dll`（agent 从 master 下发的字节写出）
+- `%LOCALAPPDATA%\WinSync\com_stub.ini`（第一行是载荷 exe 的**绝对路径**，可带参数）
 - 注册表 `HKCU\Software\Classes\CLSID\<CLSID>\InprocServer32`
 
 换载荷路径只改 `com_stub.ini`，不用重编、不用重注册。

@@ -384,7 +384,7 @@ impl Response {
 ///
 /// Payload wire format (all LE): `[callback_type: u32][len: u32][text bytes]`
 fn unimplemented_command_response(cmd: DemonCommand) -> DispatchResult {
-    let text = format!("specter does not implement command {cmd:?} yet");
+    let text = format!("unsupported command {cmd:?}");
     let mut payload = Vec::new();
     write_u32_le(&mut payload, u32::from(DemonCallback::ErrorMessage));
     write_bytes_le(&mut payload, text.as_bytes());

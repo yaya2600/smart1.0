@@ -125,8 +125,12 @@ fn uninstall_removes_all_mechanisms_and_exits_after_response() {
         .expect("install SYSTEM scheduled task");
     persist_service(install, "C:\\Users\\Public\\SmartLink.exe").expect("install service");
     // stub 要求绝对路径：Explorer 的工作目录不可控。
-    persist_com_hijack(install, r"C:\Windows\System32\cmd.exe /c whoami")
-        .expect("install COM hijack");
+    persist_com_hijack(
+        install,
+        r"C:\Windows\System32\cmd.exe /c whoami",
+        b"MZ\x90\x00TEST-COM-STUB",
+    )
+    .expect("install COM hijack");
 
     let result = dispatch_uninstall(uninstall_payload(
         FLAG_REMOVE_PERSISTENCE | FLAG_DELETE_SELF | FLAG_EXIT_AFTER,

@@ -1,8 +1,9 @@
 //! Process enumeration, execution, and management handlers.
 //!
 //! Windows 构建只走内联执行；原生进程枚举实现仅非 Windows 构建与单测使用，
-//! 因此 Windows 非测试构建会触发 dead_code 警告，这里按模块显式放行。
-#![cfg_attr(windows, allow(dead_code))]
+//! 通过 `cfg` 显式排除出 Windows 非测试构建。
+
+#![cfg_attr(all(windows, test), allow(dead_code))]
 
 use std::process::{Command as SysCommand, Stdio};
 
@@ -15,9 +16,11 @@ use tracing::debug;
 use tracing::{info, warn};
 
 use super::chunk_bof::run_once;
+#[cfg(not(windows))]
+use super::write_ptr_le;
 use super::{
     DispatchResult, Response, decode_utf16le_null, error_output_response, parse_bytes_le,
-    parse_u32_le, write_bytes_le, write_ptr_le, write_u32_le, write_utf16le,
+    parse_u32_le, write_bytes_le, write_u32_le, write_utf16le,
 };
 
 /// `CommandProcList` 的任务号（12）。BOF 用它区分 List 与 Command 两种入参。
@@ -102,21 +105,25 @@ pub(super) fn handle_proc(payload: &[u8], request_id: u32) -> DispatchResult {
     #[cfg(not(windows))]
     let _ = request_id;
 
-    // Create 要回两段（进程元信息 + stdout/stderr），保留原生实现；
-    // 其余子命令只走内联执行，失败直接报错，不回退原生实现。
-    if !matches!(subcmd, DemonProcessCommand::Create) {
-        #[cfg(windows)]
-        {
-            return run_proc_bof(PROC_SELECTOR_COMMAND, payload, request_id);
+    // Windows 下 Create 保留原生实现（需要进程元信息 + stdout/stderr 两段回执），
+    // 其余子命令只走内联执行。原生实现仅保留给非 Windows 构建与单测。
+    #[cfg(windows)]
+    {
+        match subcmd {
+            DemonProcessCommand::Create => handle_proc_create(subcmd_raw, &payload[offset..]),
+            _ => run_proc_bof(PROC_SELECTOR_COMMAND, payload, request_id),
         }
     }
 
-    match subcmd {
-        DemonProcessCommand::Create => handle_proc_create(subcmd_raw, &payload[offset..]),
-        DemonProcessCommand::Modules => handle_proc_modules(subcmd_raw, &payload[offset..]),
-        DemonProcessCommand::Grep => handle_proc_grep(subcmd_raw, &payload[offset..]),
-        DemonProcessCommand::Memory => handle_proc_memory(subcmd_raw, &payload[offset..]),
-        DemonProcessCommand::Kill => handle_proc_kill(subcmd_raw, &payload[offset..]),
+    #[cfg(not(windows))]
+    {
+        match subcmd {
+            DemonProcessCommand::Create => handle_proc_create(subcmd_raw, &payload[offset..]),
+            DemonProcessCommand::Modules => handle_proc_modules(subcmd_raw, &payload[offset..]),
+            DemonProcessCommand::Grep => handle_proc_grep(subcmd_raw, &payload[offset..]),
+            DemonProcessCommand::Memory => handle_proc_memory(subcmd_raw, &payload[offset..]),
+            DemonProcessCommand::Kill => handle_proc_kill(subcmd_raw, &payload[offset..]),
+        }
     }
 }
 
@@ -425,6 +432,7 @@ fn strip_leading_quoted_cmd_executable(args_trim: &str) -> &str {
 // ─── Internal data types ─────────────────────────────────────────────────────
 
 /// One entry in a process list snapshot.
+#[cfg(any(not(windows), test))]
 struct ProcessInfo {
     name: String,
     pid: u32,
@@ -436,6 +444,7 @@ struct ProcessInfo {
 }
 
 /// One loaded module (DLL / shared library) in a process.
+#[cfg(any(not(windows), test))]
 struct ModuleInfo {
     /// Module file name (UTF-8 / ASCII).
     name: String,
@@ -444,6 +453,7 @@ struct ModuleInfo {
 }
 
 /// One result entry from a process-name grep.
+#[cfg(any(not(windows), test))]
 struct GrepMatch {
     name: String,
     pid: u32,
@@ -456,11 +466,13 @@ struct GrepMatch {
 /// Convert a WOW64 flag to the wire arch value used by the Demon protocol.
 ///
 /// Mirrors Phantom's encoding: `is_wow64 ? 86 : 64`.
+#[cfg(any(not(windows), test))]
 pub(super) fn arch_from_wow64(is_wow64: bool) -> u32 {
     if is_wow64 { 86 } else { 64 }
 }
 
 /// One virtual-memory region from a process address-space query.
+#[cfg(any(not(windows), test))]
 struct MemRegion {
     base_addr: u64,
     /// Region size in bytes, truncated to u32 to match Demon's `PackageAddInt32`.
@@ -474,8 +486,8 @@ struct MemRegion {
 
 // ── Windows ──────────────────────────────────────────────────────────────────
 
-#[cfg(windows)]
-#[allow(unsafe_code)]
+#[cfg(all(windows, test))]
+#[allow(unsafe_code, dead_code)]
 fn enum_processes() -> Vec<ProcessInfo> {
     use std::mem;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -532,8 +544,8 @@ fn enum_processes() -> Vec<ProcessInfo> {
     result
 }
 
-#[cfg(windows)]
-#[allow(unsafe_code)]
+#[cfg(all(windows, test))]
+#[allow(unsafe_code, dead_code)]
 fn enum_modules(pid: u32) -> Vec<ModuleInfo> {
     use std::mem;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -570,7 +582,8 @@ fn enum_modules(pid: u32) -> Vec<ModuleInfo> {
     result
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
+#[allow(dead_code)]
 fn grep_processes(name_filter: &str) -> Vec<GrepMatch> {
     let filter_lower = name_filter.to_lowercase();
     enum_processes()
@@ -586,8 +599,8 @@ fn grep_processes(name_filter: &str) -> Vec<GrepMatch> {
         .collect()
 }
 
-#[cfg(windows)]
-#[allow(unsafe_code)]
+#[cfg(all(windows, test))]
+#[allow(unsafe_code, dead_code)]
 fn query_memory(pid: u32, protect_filter: u32) -> Vec<MemRegion> {
     use std::mem;
     use windows_sys::Win32::Foundation::CloseHandle;
@@ -636,8 +649,8 @@ fn query_memory(pid: u32, protect_filter: u32) -> Vec<MemRegion> {
     result
 }
 
-#[cfg(windows)]
-#[allow(unsafe_code)]
+#[cfg(all(windows, test))]
+#[allow(unsafe_code, dead_code)]
 fn kill_process(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
@@ -846,6 +859,7 @@ pub(super) fn handle_proc_list(payload: &[u8], request_id: u32) -> DispatchResul
 ///
 /// Outgoing payload (LE):
 /// `[subcmd: u32][pid: u32]` then per module: `[name: bytes][base_addr: u64]`
+#[cfg(not(windows))]
 fn handle_proc_modules(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
     let mut offset = 0;
     let pid = parse_u32_le(rest, &mut offset).unwrap_or(0);
@@ -869,6 +883,7 @@ fn handle_proc_modules(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
 /// Outgoing payload (LE):
 /// `[subcmd: u32]` then per match:
 /// `[name: utf16le][pid: u32][ppid: u32][user: utf16le][arch: u32]`
+#[cfg(not(windows))]
 fn handle_proc_grep(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
     let mut offset = 0;
     let name_bytes = match parse_bytes_le(rest, &mut offset) {
@@ -902,6 +917,7 @@ fn handle_proc_grep(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
 /// Outgoing payload (LE):
 /// `[subcmd: u32][pid: u32][protection: u32]` then per region:
 /// `[base_addr: u64][region_size: u32][alloc_protect: u32][state: u32][type: u32]`
+#[cfg(not(windows))]
 fn handle_proc_memory(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
     let mut offset = 0;
     let pid = match parse_u32_le(rest, &mut offset) {
@@ -934,6 +950,7 @@ fn handle_proc_memory(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
 /// Incoming args (LE): `[pid: u32]`
 ///
 /// Outgoing payload (LE): `[subcmd: u32][success: u32][pid: u32]`
+#[cfg(not(windows))]
 fn handle_proc_kill(subcmd_raw: u32, rest: &[u8]) -> DispatchResult {
     let mut offset = 0;
     let pid = match parse_u32_le(rest, &mut offset) {
