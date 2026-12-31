@@ -301,6 +301,12 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   652 passed / 1 既有 WTS 环境失败 / 5 ignored，clippy 0 警告，release 2,105,856 字节，
   静态门 PASS。
 
+- **F3 尝试与限制**：将 Cronos 加密回调的 PE 头保护切换从
+  `PAGE_EXECUTE_READWRITE → PAGE_NOACCESS` 改为直接 `PAGE_NOACCESS` 后，
+  `cronos_sleep_respects_duration_on_windows` 触发 `STATUS_ACCESS_VIOLATION`
+  （回调恢复期需要可写窗口），已回滚。Shelter 类 ROP 睡眠需要独立的无 timer
+  设计，不应在现有 Cronos 上做局部保护位调整。
+
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 
 ### 8.1 先校正认识
