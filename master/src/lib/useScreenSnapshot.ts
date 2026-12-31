@@ -81,6 +81,8 @@ export function useScreenSnapshot({
   const [captureError, setCaptureError] = useState<string | null>(null);
   // state 更新是异步的，连点两次会并发下发两条 2510；用 ref 做同步互斥。
   const captureBusyRef = useRef(false);
+  // 目标切换 / 卸载 / 手动重置时递增，旧轮询代数发现变化后静默退出且不再回写状态。
+  const generationRef = useRef(0);
 
   // 旧 blob URL 必须显式释放：每次抓图都是一张新位图，不释放就一直占内存。
   useEffect(() => {
@@ -90,11 +92,25 @@ export function useScreenSnapshot({
     };
   }, [snapshot]);
 
-  /** 清空预览与错误；blob URL 由上面的 effect 统一回收。 */
+  /**
+   * 清空预览、错误与抓取中状态，并取消仍在轮询的旧任务。
+   * blob URL 由上面的 effect 统一回收。
+   */
   const resetSnapshot = useCallback(() => {
+    generationRef.current += 1;
+    captureBusyRef.current = false;
     setSnapshot(null);
     setCaptureError(null);
+    setCapturing(false);
   }, []);
+
+  // 切换目标或卸载时取消旧目标仍在进行的截图轮询，避免旧结果写进新目标页面。
+  useEffect(() => {
+    resetSnapshot();
+    return () => {
+      generationRef.current += 1;
+    };
+  }, [agentId, resetSnapshot]);
 
   /**
    * 下发 2510 并等待 loot 里出现新记录。
@@ -104,6 +120,8 @@ export function useScreenSnapshot({
    */
   const captureSnapshot = useCallback(async () => {
     if (!agentId || !targetKnown || targetOffline || captureBusyRef.current) return;
+    const runId = generationRef.current;
+    const isActive = () => generationRef.current === runId;
     captureBusyRef.current = true;
     setCapturing(true);
     setCaptureError(null);
@@ -116,33 +134,47 @@ export function useScreenSnapshot({
         agentId,
         limit: 1,
       });
+      if (!isActive()) return;
       const baselineId = baselinePage.items?.[0]?.id ?? 0;
       await taskAgent(agentId, "screenshot", "screenshot");
+      if (!isActive()) return;
 
       const deadline = Date.now() + SNAPSHOT_TIMEOUT_MS;
       while (Date.now() < deadline) {
         await sleep(SNAPSHOT_POLL_INTERVAL_MS);
+        if (!isActive()) return;
         const page = await lootList<{ items?: LootListItem[] }>({
           kind: "screenshot",
           agentId,
           limit: 1,
         });
+        if (!isActive()) return;
         const fresh = pickNewestNewLoot(page.items ?? [], baselineId);
         if (!fresh) continue;
         const bytes = await lootGetBytes(fresh.id);
+        if (!isActive()) return;
         const url = URL.createObjectURL(new Blob([bytes], { type: imageMimeFromBytes(bytes) }));
+        if (!isActive()) {
+          URL.revokeObjectURL(url);
+          return;
+        }
         setSnapshot({ id: fresh.id, name: fresh.name, url });
         toast(`已获取截图 ${fresh.name}`, "success");
         return;
       }
+      if (!isActive()) return;
       throw new Error("等待截图超时（60 秒）；目标可能没有图形桌面");
     } catch (error) {
+      if (!isActive()) return;
       const message = error instanceof Error ? error.message : String(error);
       setCaptureError(message);
       toast(`截图失败：${message}`, "error");
     } finally {
-      captureBusyRef.current = false;
-      setCapturing(false);
+      // 仅当前代数负责收尾；旧任务退出时不能清掉新目标正在使用的 busy 状态。
+      if (isActive()) {
+        captureBusyRef.current = false;
+        setCapturing(false);
+      }
     }
   }, [agentId, targetKnown, targetOffline, onCaptureStart, toast]);
 

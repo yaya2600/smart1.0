@@ -103,16 +103,25 @@ export function useScreenClipboard({
   const [error, setError] = useState<string | null>(null);
   // state 更新是异步的；连点两次会并发下发两条 2610，用 ref 做同步互斥。
   const busyRef = useRef(false);
+  // 目标切换 / 卸载时递增；旧轮询代数发现变化后静默退出，不再回写结果和 toast。
+  const generationRef = useRef(0);
 
-  /** 清空结果与错误。 */
+  /** 清空结果与错误（不取消正在进行的轮询）。 */
   const reset = useCallback(() => {
     setResult(null);
     setError(null);
   }, []);
 
-  // 切换目标必须清空：否则会把上一台机器的剪切板内容留在界面上。
+  // 切换目标必须清空并取消旧目标的剪切板等待：否则旧结果会串到新目标页面，
+  // 且 busyRef 会一直锁住新目标的按钮直到旧任务超时。
   useEffect(() => {
+    generationRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
     reset();
+    return () => {
+      generationRef.current += 1;
+    };
   }, [agentId, reset]);
 
   /**
@@ -125,6 +134,8 @@ export function useScreenClipboard({
     async (op: "get" | "set", text: string) => {
       if (!agentId || !targetKnown || targetOffline || !canClipboard) return;
       if (busyRef.current) return;
+      const runId = generationRef.current;
+      const isActive = () => generationRef.current === runId;
       busyRef.current = true;
       setBusy(true);
       setError(null);
@@ -132,10 +143,12 @@ export function useScreenClipboard({
         // 基线：先拉一次全量分页，用最后一行 id 当新旧分界；
         // 没有任何历史时基线为 0，此时任何回执都算新的。
         const baselinePage = await fetchAgentOutput(agentId);
+        if (!isActive()) return;
         const lastEntry = baselinePage.entries[baselinePage.entries.length - 1];
         const baselineId = lastEntry?.id ?? 0;
 
         await sendClipboard(agentId, op, text);
+        if (!isActive()) return;
 
         // 优先走 `agent:event` 事件即时唤醒（配合 KCP 2610 实测 ~10~30ms），
         // 每 1000ms 兜底检查一次以防事件丢失。
@@ -157,10 +170,13 @@ export function useScreenClipboard({
           off = await onAgentEvent<unknown>(() => {
             wakeup?.();
           });
+          if (!isActive()) return;
           const deadline = Date.now() + CLIPBOARD_TIMEOUT_MS;
           while (Date.now() < deadline) {
             await waitNext();
+            if (!isActive()) return;
             const page = await fetchAgentOutput(agentId);
+            if (!isActive()) return;
             const hit = pickClipboardResponse(page.entries, baselineId);
             if (!hit) continue;
             const status = statusFromResponseType(hit.response_type);
@@ -175,19 +191,24 @@ export function useScreenClipboard({
             toast(hit.message, toneFromStatus(status));
             return;
           }
+          if (!isActive()) return;
           throw new Error("15 秒内没有收到剪切板回执；目标可能已离线或忽略了 2610");
         } finally {
           off?.();
         }
       } catch (cause) {
+        if (!isActive()) return;
         // 本地 RangeError（超限 / Get 带文本）与网络错误走同一出口，
         // 页面只需要一句可读的原因。
         const message = cause instanceof Error ? cause.message : String(cause);
         setError(message);
         toast(`剪切板操作失败：${message}`, "error");
       } finally {
-        busyRef.current = false;
-        setBusy(false);
+        // 仅当前代数负责收尾；旧任务退出时不能清掉新目标正在使用的 busy 状态。
+        if (isActive()) {
+          busyRef.current = false;
+          setBusy(false);
+        }
       }
     },
     [agentId, targetKnown, targetOffline, canClipboard, toast],
