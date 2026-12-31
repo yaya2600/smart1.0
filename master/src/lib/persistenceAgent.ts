@@ -108,14 +108,6 @@ export function setBootPersistenceWith(
   );
 }
 
-/** 生产环境封装：向一个 Phantom 会话下发开机自启/取消自启命令。 */
-export function setBootPersistence(
-  agentId: string,
-  install: boolean,
-  command: string = PHANTOM_BOOT_COMMAND,
-): Promise<AgentTaskQueued> {
-  return setBootPersistenceWith(defaultAgentGateway, agentId, install, command);
-}
 
 /** 单个持久化方式选项（Specter Windows 7 种 / Phantom Linux 3 种）。 */
 export interface AgentPersistenceOption {

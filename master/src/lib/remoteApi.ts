@@ -111,18 +111,6 @@ export function targetDisplayTitle(target: RemoteTarget): string {
   return target.username !== "" ? `${target.username}@${target.host}` : target.host;
 }
 
-/** 两位补零：日期展示固定宽度，避免列表里冒号上下跳动。 */
-function pad2(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
-/** 把最近使用时间格式化成「mm-dd hh:mm」；null 表示从未使用。 */
-export function formatLastUsedLabel(ms: number | null): string | null {
-  if (ms === null) return null;
-  const date = new Date(ms);
-  if (Number.isNaN(date.getTime())) return null;
-  return `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-}
 /** 会话状态机的四个取值；与 Rust 侧 `SessionState` 序列化名一致。 */
 export type RemoteSessionState = "connecting" | "ready" | "closed" | "failed";
 

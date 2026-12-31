@@ -144,10 +144,6 @@ export async function sendAgentTaskWith(
   return gateway.task(agentId, body);
 }
 
-/** 生产环境封装：下发任意 agent 任务。 */
-export function sendAgentTask(agentId: string, body: AgentTaskRequest): Promise<AgentTaskQueued> {
-  return sendAgentTaskWith(defaultAgentGateway, agentId, body);
-}
 
 /** 任务类别：通用 shell 命令走 CommandProc create，截图走 CommandScreenshot。 */
 export type AgentTaskKind = "shell" | "screenshot";

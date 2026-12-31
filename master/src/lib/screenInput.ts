@@ -18,8 +18,6 @@
 //!
 //! 协议契约见 `docs/SCREEN-STREAM-PROTOCOL.md`「输入通道（2600）」。
 
-/** 输入通道命令号：`DemonCommand::CommandInput` = 2600。 */
-export const INPUT_COMMAND_ID = "2600";
 
 /** 单批最多事件数。出处：`docs/PLAN-SMARTLINK-V1.md` §5「最多 32 事件 / 批」。 */
 export const INPUT_BATCH_MAX_EVENTS = 32;

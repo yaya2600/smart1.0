@@ -92,20 +92,12 @@ export function setAiInfo(next: AiStatus | null): void {
   aiInfo = next;
 }
 
-/** 读取状态错误。 */
-export function getStatusError(): string | null {
-  return statusError;
-}
 
 /** 写入状态错误。 */
 export function setStatusError(next: string | null): void {
   statusError = next;
 }
 
-/** 读取状态加载标记。 */
-export function getStatusLoading(): boolean {
-  return statusLoading;
-}
 
 /** 写入状态加载标记。 */
 export function setStatusLoading(next: boolean): void {

@@ -11,7 +11,6 @@ import {
   ChevronDown,
   Code,
   Download,
-  File,
   Folder,
   Inbox,
   Info,
@@ -34,7 +33,6 @@ import {
   Terminal,
   Trash2,
   TriangleAlert,
-  Upload,
   Volume2,
   VolumeX,
   X,
@@ -209,10 +207,8 @@ export const IconVolumeMuted = lucideIcon(VolumeX);
 export const IconRadar = lucideIcon(Radar);
 export const IconDownload = lucideIcon(Download);
 export const IconTrash = lucideIcon(Trash2);
-export const IconUpload = lucideIcon(Upload);
 export const IconKey = lucideIcon(KeyRound);
 export const IconGraph = lucideIcon(BarChart3);
-export const IconFile = lucideIcon(File);
 export const IconCode = lucideIcon(Code);
 export const IconSliders = lucideIcon(SlidersHorizontal);
 export const IconInfo = lucideIcon(Info);

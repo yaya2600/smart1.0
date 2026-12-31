@@ -58,11 +58,6 @@ export const UNINSTALL_MODE_FLAGS: Record<UninstallMode, number> = {
   full: DEFAULT_UNINSTALL_FLAGS,
 };
 
-/** 模式的中文名，用于按钮与 Toast。 */
-export const UNINSTALL_MODE_LABEL: Record<UninstallMode, string> = {
-  persistence: "仅清持久化",
-  full: "完整卸载",
-};
 
 /** 批量卸载的单条结果。 */
 export interface BatchUninstallResult {

@@ -303,14 +303,6 @@ export async function runProcessListWith(
   return parseProcessTable(extractText(entries));
 }
 
-/** 生产环境：下发目录列举并返回解析后的目录。 */
-export async function runFileList(
-  agentId: string,
-  path: string,
-  options?: AwaitTaskOptions,
-): Promise<DirectoryListing> {
-  return runFileListWith(defaultAgentGateway, agentId, path, options);
-}
 
 /** 可注入 gateway 的目录列举实现。 */
 export async function runFileListWith(

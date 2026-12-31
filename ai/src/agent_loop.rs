@@ -1051,37 +1051,6 @@ fn render_for_model(
     parts.join("\n")
 }
 
-/// 把消息历史转成调试字符串，仅日志使用。
-#[allow(dead_code)]
-fn describe_messages(messages: &[ChatMessage]) -> Value {
-    let items: Vec<Value> = messages
-        .iter()
-        .map(|message| {
-            let blocks: Vec<Value> = message
-                .blocks
-                .iter()
-                .map(|block| match block {
-                    MessageBlock::Text(text) => {
-                        json!({ "type": "text", "chars": text.chars().count() })
-                    }
-                    MessageBlock::ToolUse { id, name, .. } => {
-                        json!({ "type": "tool_use", "id": id, "name": name })
-                    }
-                    MessageBlock::ToolResult { tool_use_id, content, is_error, images } => json!({
-                        "type": "tool_result",
-                        "tool_use_id": tool_use_id,
-                        "chars": content.chars().count(),
-                        "images": images.len(),
-                        "is_error": is_error,
-                    }),
-                })
-                .collect();
-            json!({ "role": format!("{:?}", message.role), "blocks": blocks })
-        })
-        .collect();
-    Value::Array(items)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

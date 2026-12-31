@@ -8,7 +8,6 @@
 
 import type { RunEvent } from "../../aiRunTypes.ts";
 import { onAgentEvent, onAiToken } from "../../events.ts";
-import type { ChatTurn } from "../chatState/types.ts";
 import { applyRunEvents, isTerminal } from "../runEvents.ts";
 import { runNextQueued } from "./actions.ts";
 import { updateTurn } from "./mutate.ts";
@@ -146,10 +145,4 @@ export async function startAiEventBridge(): Promise<void> {
   }
 }
 
-/** 判断事件桥是否已经建立；仅测试与诊断使用。 */
-export function isEventBridgeStarted(): boolean {
-  return bridgeStarted;
-}
 
-/** 供测试注入的占位类型出口；避免未使用 import 报错。 */
-export type BridgeTurn = ChatTurn;

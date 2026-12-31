@@ -29,8 +29,6 @@ export const LINUX_QUICK_COMMANDS: { label: string; command: string }[] = [
   { label: "pwd", command: "pwd" },
 ];
 
-/** 保留旧导出名（默认 Windows 快捷命令列表）。 */
-export const QUICK_COMMANDS = WINDOWS_QUICK_COMMANDS;
 
 /** 终端错误的结构化展示：把 HTTP 状态码与业务错误码从原始文本里拆出来。 */
 export interface TerminalErrorView {

@@ -123,7 +123,3 @@ export async function revalidateRestoredTurns(): Promise<void> {
   }
 }
 
-/** 判断核对是否在途；仅测试与诊断使用。 */
-export function isRevalidating(): boolean {
-  return revalidateGuard;
-}

@@ -53,15 +53,6 @@ export interface RemoteListing {
   entries: RemoteEntry[];
 }
 
-/** 上传 / 下载共用的当前目标信息。 */
-export interface TransferTarget {
-  /** agent 短 id（8 位十六进制）。 */
-  agentId: string;
-  /** 本地目录绝对路径。 */
-  localDir: string;
-  /** 远端目录绝对路径。 */
-  remoteDir: string;
-}
 
 /** 传输进度：上传与下载共用一套展示字段。 */
 export interface TransferProgress {

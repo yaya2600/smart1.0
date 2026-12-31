@@ -4,7 +4,7 @@
 // 的 normalizeLootQuery 说明），所以 name 关键字只能在本页做前端过滤，
 // 其余筛选（类型页签、Agent、排序、分页）都交给 loot_query_ordered。
 
-import { DEFAULT_LOOT_PAGE_SIZE, normalizeLootQuery, type LootItem } from "../../lib/lootApi";
+import { DEFAULT_LOOT_PAGE_SIZE, type LootItem } from "../../lib/lootApi";
 
 /** 默认每页条数：显式写 50，与 core 的默认分页保持一致。 */
 export const DEFAULT_PAGE_SIZE = DEFAULT_LOOT_PAGE_SIZE;
@@ -63,32 +63,6 @@ export function kindClass(kind: string): string {
   return KNOWN_KINDS.includes(kind) ? kind : "other";
 }
 
-/**
- * 把页面状态折成 `loot_list` 的参数。
- *
- * 先走 normalizeLootQuery 做空串剔除与 limit 夹取，再把 `agent_id` 改名成
- * Rust 侧读取的 `agentId`；`name` / `file_path` / `since` / `until` 服务端不收，
- * 留在参数里只会静默失效，因此这里只输出四键。
- */
-export function buildListParams(
-  kind: LootTabKey,
-  agentId: string,
-  limit: number,
-  offset: number,
-): Record<string, unknown> {
-  const normalized = normalizeLootQuery({ kind, agentId, limit, offset });
-  const params: Record<string, unknown> = {
-    limit: normalized.limit,
-    offset: normalized.offset,
-  };
-  if (typeof normalized.kind === "string") {
-    params.kind = normalized.kind;
-  }
-  if (typeof normalized.agent_id === "string") {
-    params.agentId = normalized.agent_id;
-  }
-  return params;
-}
 
 /**
  * 按名称 / 路径做本页过滤。
@@ -108,10 +82,6 @@ export function filterLootByName(items: LootItem[], query: string): LootItem[] {
   });
 }
 
-/** 是否有可预览正文：内联数据或落盘数据任一存在即可。 */
-export function canPreview(item: LootItem): boolean {
-  return item.hasData || item.hasInlineData;
-}
 
 /** 把错误对象转成可展示文案，兼容字符串与 Error。 */
 export function errorText(error: unknown): string {

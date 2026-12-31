@@ -46,18 +46,6 @@ export function protocolLabel(protocol: string): string {
   return protocol ? protocol.toUpperCase() : "--";
 }
 
-/** 协议样式类：当前只有 http，保留样式钩子便于后续扩展。 */
-export function protocolClass(protocol: string): string {
-  return protocol.toLowerCase() === "http" ? "is-http" : "";
-}
-
-/** 协议副文案：HTTP 区分 TLS/明文。 */
-export function protocolDetail(listener: ApiListenerSummary): string {
-  if (listener.protocol.toLowerCase() !== "http") {
-    return "--";
-  }
-  return runtimeConfig(listener).secure ? "TLS" : "明文";
-}
 
 /** 证书临期告警阈值（天）：剩余天数不大于该值时标黄提示。 */
 export const TLS_CERT_EXPIRING_SOON_DAYS = 30;
@@ -137,42 +125,11 @@ export function bindAddress(listener: ApiListenerSummary): string {
   return "--";
 }
 
-/** 绑定地址的传输层说明。 */
-export function bindTransport(listener: ApiListenerSummary): string {
-  return listener.protocol.toLowerCase() === "http" ? "TCP" : "--";
-}
-
 /** 回连目标：HTTP 取 hosts。 */
 export function targetAddress(listener: ApiListenerSummary): string {
   const config = runtimeConfig(listener);
   if (Array.isArray(config.hosts) && config.hosts.length > 0) {
     return config.hosts.join("、");
-  }
-  return "--";
-}
-
-/** 主机轮询策略文案。 */
-function rotationLabel(value: string): string {
-  switch (value.toLowerCase()) {
-    case "round-robin":
-      return "轮询";
-    case "random":
-      return "随机";
-    case "failover":
-      return "故障转移";
-    default:
-      return value;
-  }
-}
-
-/** 回连目标的附加说明：轮询策略 / TLS。 */
-export function targetMeta(listener: ApiListenerSummary): string {
-  const config = runtimeConfig(listener);
-  if (config.host_rotation) {
-    return rotationLabel(config.host_rotation);
-  }
-  if (config.secure) {
-    return "TLS";
   }
   return "--";
 }

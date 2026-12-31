@@ -21,8 +21,6 @@ export const THEME_CHANGE_EVENT = "smartlink:theme-change";
 /** 系统深浅色媒体查询文案；集中一处，避免各处手写拼错。 */
 const DARK_MEDIA_QUERY = "(prefers-color-scheme: dark)";
 
-/** 合法偏好列表；界面选项顺序与校验共用同一份。 */
-export const THEME_PREFERENCES: readonly ThemePreference[] = ["light", "dark", "system"];
 
 /** 类型守卫：外部字符串或损坏数据只认三档合法值。 */
 export function isThemePreference(value: unknown): value is ThemePreference {

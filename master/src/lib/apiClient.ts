@@ -87,10 +87,6 @@ export interface LocalListing {
   entries: LocalEntry[];
 }
 
-/** 列出本地目录；path 为空时由 Rust 侧回落到用户主目录。 */
-export async function localList(path?: string): Promise<LocalListing> {
-  return tauriInvoke<LocalListing>("local_list", { path: path ?? null });
-}
 
 /** 本地文件元信息：Rust 侧 `LocalFileStat`（serde camelCase）。 */
 export interface LocalFileStat {
@@ -102,7 +98,3 @@ export interface LocalFileStat {
   size: number;
 }
 
-/** 读取本地文件元信息（只读 metadata，不载入内容）。 */
-export async function localFileStat(path: string): Promise<LocalFileStat> {
-  return tauriInvoke<LocalFileStat>("local_file_stat", { path });
-}

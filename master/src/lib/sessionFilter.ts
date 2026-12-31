@@ -137,19 +137,4 @@ export function tabCounts(rows: SessionRecord[]): Record<OsTab, number> {
   };
 }
 
-/**
- * 心跳新鲜度分级：供列表行与图例着色。
- * 阈值与原型 CSS 分级一致：fresh≤30s、warm≤120s、stale>120s。
- */
-export function heartbeatGrade(seconds: number): "fresh" | "warm" | "stale" {
-  if (seconds <= 30) return "fresh";
-  if (seconds <= 120) return "warm";
-  return "stale";
-}
 
-/** 权限徽章样式类：SYSTEM=红、管理员=黄、标准用户=灰（原型 perm-pill 三态）。 */
-export function permPillClass(perm: string): string {
-  if (perm === "SYSTEM") return "perm-pill is-system";
-  if (perm === "管理员") return "perm-pill is-admin";
-  return "perm-pill is-user";
-}
