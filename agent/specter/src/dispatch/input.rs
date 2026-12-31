@@ -47,7 +47,11 @@ const SEND_INPUT_CHUNK_EVENTS: usize = 64;
 ///
 /// 只在 Windows 上参与编译：非 Windows 构建没有 BOF 加载器，这份数据也没用。
 #[cfg(windows)]
-const INPUT_BOF_OBJECT: &[u8] = include_bytes!("../../bofs/input/input.o");
+const INPUT_BOF_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/input.o.obf"));
+/// 打包态目标文件；首次使用时解包并缓存，产物里不出现 COFF 明文。
+#[cfg(windows)]
+static INPUT_BOF_OBJECT: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| crate::bof_blob::unpack(INPUT_BOF_PACKED));
 
 /// 处理一条 `CommandInput` 任务：解码批次并注入到当前桌面。
 ///
@@ -66,21 +70,24 @@ pub(super) fn handle_input(payload: &[u8]) -> DispatchResult {
     debug!(seq = batch.seq, events = batch.events.len(), "CommandInput: 收到输入批次");
 
     #[cfg(windows)]
-    if let Some(bof_result) = run_input_bof(payload) {
-        return match bof_result {
+    {
+        match run_input_bof(payload) {
             Ok(()) => DispatchResult::Ignore,
             Err(message) => {
-                warn!(seq = batch.seq, %message, "CommandInput: BOF 注入失败");
+                warn!(seq = batch.seq, %message, "CommandInput: 内联注入失败");
                 error_output_response(&message)
             }
-        };
+        }
     }
 
-    match imp::apply(&batch) {
-        Ok(()) => DispatchResult::Ignore,
-        Err(message) => {
-            warn!(seq = batch.seq, %message, "CommandInput: 注入失败");
-            error_output_response(&message)
+    #[cfg(not(windows))]
+    {
+        match imp::apply(&batch) {
+            Ok(()) => DispatchResult::Ignore,
+            Err(message) => {
+                warn!(seq = batch.seq, %message, "CommandInput: 注入失败");
+                error_output_response(&message)
+            }
         }
     }
 }
@@ -104,17 +111,16 @@ pub(crate) fn apply_raw_input_batch(payload: &[u8]) {
 
 /// 用 BOF 执行一次输入注入。
 ///
-/// 返回 `None` 表示 BOF 路径不可用（加载器缺失、符号没解析、运行时异常），
-/// 调用方应回落原生实现；`Some(Ok)` 是成功且静默；`Some(Err)` 是 BOF 自己
-/// 报出的参数错误或 SendInput 注入条数不符。
+/// `Ok(())` 是成功且静默；`Err` 是加载器/符号/异常失败或 BOF 自己报出的
+/// 参数错误、SendInput 注入条数不符。失败不再回落原生实现。
 #[cfg(windows)]
-fn run_input_bof(payload: &[u8]) -> Option<Result<(), String>> {
+fn run_input_bof(payload: &[u8]) -> Result<(), String> {
     use crate::coffeeldr::{
         BOF_CALLBACK_OUTPUT, BOF_COULD_NOT_RUN, BOF_EXCEPTION, BOF_RAN_OK, BOF_SYMBOL_NOT_FOUND,
         coffee_execute,
     };
 
-    let result = coffee_execute("go", INPUT_BOF_OBJECT, payload, false);
+    let result = coffee_execute("go", &INPUT_BOF_OBJECT, payload, false);
     let mut ran_ok = false;
     let mut message: Option<String> = None;
 
@@ -139,30 +145,26 @@ fn run_input_bof(payload: &[u8]) -> Option<Result<(), String>> {
             }
             BOF_RAN_OK => ran_ok = true,
             BOF_COULD_NOT_RUN => {
-                debug!("CommandInput: BOF 加载器不可用，回落原生 SendInput");
-                return None;
+                return Err("内联执行不可用（加载器或符号解析失败）".to_owned());
             }
             BOF_SYMBOL_NOT_FOUND => {
-                warn!("CommandInput: BOF 符号解析失败，回落原生 SendInput");
-                return None;
+                return Err("内联执行符号解析失败".to_owned());
             }
             BOF_EXCEPTION => {
-                warn!("CommandInput: BOF 执行异常，回落原生 SendInput");
-                return None;
+                return Err("内联执行异常".to_owned());
             }
             other => debug!(callback_type = other, "CommandInput: 忽略未知 BOF 回调"),
         }
     }
 
     if let Some(text) = message {
-        return Some(Err(text));
+        return Err(text);
     }
     if ran_ok {
-        return Some(Ok(()));
+        return Ok(());
     }
-    // 既没有完成标记也没有错误文本：加载器行为异常，回落原生实现兜底。
-    debug!("CommandInput: BOF 未返回完成标记，回落原生 SendInput");
-    None
+    // 既没有完成标记也没有错误文本：加载器行为异常，直接判失败。
+    Err("内联执行未返回完成标记".to_owned())
 }
 // ─── Windows 实现 ────────────────────────────────────────────────────────────
 

@@ -98,7 +98,8 @@ fn handle_fs_cd_missing_path_returns_error_response() {
     let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
     let text = decode_error_text(&resp.payload);
-    assert!(text.contains("Cd: failed to parse path"), "unexpected text: {text}");
+    // Windows 只走内联执行：非法入参由 BOF 判失败（零分片），不再回落原生实现。
+    assert!(text.contains("内联执行失败"), "unexpected text: {text}");
 }
 
 // ── handle_fs dir ────────────────────────────────────────────────────────
@@ -536,7 +537,7 @@ fn handle_fs_cd_nonexistent_directory_returns_error_response() {
     let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
     let text = decode_error_text(&resp.payload);
-    assert!(text.contains("Cd failed for"), "unexpected text: {text}");
+    assert!(text.contains("内联执行失败"), "unexpected text: {text}");
 }
 
 // ── handle_fs_dir edge cases ─────────────────────────────────────────────
@@ -560,7 +561,7 @@ fn handle_fs_dir_nonexistent_path_returns_error_response() {
     let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
     let text = decode_error_text(&resp.payload);
-    assert!(text.contains("Dir failed for"), "unexpected text: {text}");
+    assert!(text.contains("内联执行失败"), "unexpected text: {text}");
 }
 
 #[test]
@@ -792,7 +793,7 @@ fn handle_fs_cat_missing_file_returns_error_response() {
     let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
     let text = decode_error_text(&resp.payload);
-    assert!(text.contains("Cat failed for"), "unexpected text: {text}");
+    assert!(text.contains("内联执行失败"), "unexpected text: {text}");
 }
 
 // ── handle_fs remove ──────────────────────────────────────────────────────

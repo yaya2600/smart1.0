@@ -223,7 +223,7 @@ fn handle_proc_grep_missing_name_returns_error() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert_error_response(result, "ProcGrep: failed to parse process name");
+    assert_error_response(result, "内联执行失败");
 }
 
 #[test]
@@ -321,7 +321,7 @@ fn handle_proc_memory_missing_pid_returns_error() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert_error_response(result, "ProcMemory: failed to parse pid");
+    assert_error_response(result, "内联执行失败");
 }
 
 // ── handle_proc_kill ─────────────────────────────────────────────────────
@@ -365,7 +365,7 @@ fn handle_proc_kill_missing_pid_returns_error() {
         &mut Vec::new(),
         &crate::coffeeldr::new_bof_output_queue(),
     );
-    assert_error_response(result, "ProcKill: failed to parse pid");
+    assert_error_response(result, "内联执行失败");
 }
 
 #[test]

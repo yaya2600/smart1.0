@@ -16,37 +16,35 @@ const CAT_SIZE_LIMIT: u64 = 32 * 1024 * 1024;
 
 /// `bofs/fs/fs.c` 编译出的 COFF 目标文件，仅 Windows 参与编译。
 #[cfg(windows)]
-const FS_BOF_OBJECT: &[u8] = include_bytes!("../../bofs/fs/fs.o");
+const FS_BOF_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fs.o.obf"));
+/// 打包态目标文件；首次使用时解包并缓存，产物里不出现 COFF 明文。
+#[cfg(windows)]
+static FS_BOF_OBJECT: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| crate::bof_blob::unpack(FS_BOF_PACKED));
 
-/// 用 BOF 跑一次 Fs 短回执子命令；`None` 表示应当回落原生实现。
+/// 用 BOF 跑一次 Fs 短回执子命令；失败直接返回错误，不再回落原生实现。
 ///
 /// 入参与原生 `handle_fs` 完全一致（首个 u32 就是子命令号），不需要额外
 /// 前置选择字段。Download / Upload 依赖 Rust 侧的内存状态，调用方已排除。
 #[cfg(windows)]
-fn run_fs_bof(payload: &[u8], request_id: u32) -> Option<DispatchResult> {
-    use super::chunk_bof::{ChunkedBofOutcome, run_once};
+fn run_fs_bof(payload: &[u8], request_id: u32) -> DispatchResult {
+    use super::chunk_bof::run_once;
 
-    match run_once(FS_BOF_OBJECT, payload, request_id) {
-        ChunkedBofOutcome::Unavailable => {
-            debug!("CommandFs: BOF 加载器不可用，回落原生实现");
-            None
-        }
-        ChunkedBofOutcome::Failed(message) => {
-            warn!(%message, "CommandFs: BOF 执行异常，回落原生实现");
-            None
-        }
-        ChunkedBofOutcome::Chunks(chunks) if chunks.is_empty() => {
-            warn!("CommandFs: BOF 未产出任何分片，回落原生实现");
-            None
-        }
-        ChunkedBofOutcome::Chunks(chunks) => Some(DispatchResult::MultiRespond(
+    match run_once(&FS_BOF_OBJECT, payload, request_id) {
+        Ok(chunks) => DispatchResult::MultiRespond(
             chunks.into_iter().map(|chunk| Response::new(DemonCommand::CommandFs, chunk)).collect(),
-        )),
+        ),
+        Err(message) => {
+            warn!(%message, "CommandFs: 内联执行失败");
+            error_output_response(&format!("CommandFs: 内联执行失败：{message}"))
+        }
     }
 }
 
 use red_cell_common::demon::{DemonCommand, DemonFilesystemCommand};
-use tracing::{debug, info, warn};
+#[cfg(not(windows))]
+use tracing::debug;
+use tracing::{info, warn};
 
 use crate::download::{DOWNLOAD_MODE_OPEN, DownloadTracker};
 
@@ -86,12 +84,11 @@ pub(super) fn handle_fs(
     info!(subcommand = ?subcmd, "CommandFs dispatch");
 
     // Download / Upload 依赖 DownloadTracker / MemFileStore 的内存状态，
-    // 必须留在 Rust 侧；其余八条短回执优先走 BOF，加载器不可用或零分片
-    // 时自动回落下面的原生实现。
+    // 必须留在 Rust 侧；其余八条短回执只走 BOF——失败直接报错，不回退原生实现。
     if !matches!(subcmd, DemonFilesystemCommand::Download | DemonFilesystemCommand::Upload) {
         #[cfg(windows)]
-        if let Some(result) = run_fs_bof(payload, request_id) {
-            return result;
+        {
+            return run_fs_bof(payload, request_id);
         }
     }
 

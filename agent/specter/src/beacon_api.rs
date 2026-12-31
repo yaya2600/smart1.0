@@ -654,53 +654,94 @@ pub(crate) unsafe extern "C" fn sl_emit_chunk(
 /// Resolve a `__imp_Beacon*` or `__imp_toWideChar` symbol name to the
 /// corresponding Beacon API function pointer, or `None` if the name is not
 /// a known Beacon API.
+///
+/// 产物里不留 API 明文名：匹配键是 FNV-1a 64 位哈希，所有字面量都在编译期
+/// 折叠成 u64 常量，运行期只比较哈希值。符号名字符串只来自 BOF 目标文件。
 #[allow(dead_code)]
 pub(crate) fn resolve_beacon_api(sym_name: &str) -> Option<u64> {
     // Strip the `__imp_` prefix to get the bare function name.
     let bare = sym_name.strip_prefix("__imp_")?;
-    let addr: u64 = match bare {
-        // Data-parsing APIs
-        "BeaconDataParse" => beacon_data_parse as *const () as u64,
-        "BeaconDataInt" => beacon_data_int as *const () as u64,
-        "BeaconDataShort" => beacon_data_short as *const () as u64,
-        "BeaconDataExtract" => beacon_data_extract as *const () as u64,
-        "BeaconDataLength" => beacon_data_length as *const () as u64,
-        // Output APIs
-        "BeaconOutput" => beacon_output as *const () as u64,
-        "BeaconPrintf" => bof_beacon_printf as *const () as u64,
-        // Spawn/inject APIs
-        "BeaconGetSpawnTo" => beacon_get_spawn_to as *const () as u64,
-        "BeaconSpawnTemporaryProcess" => beacon_spawn_temporary_process as *const () as u64,
-        "BeaconInjectProcess" => beacon_inject_process as *const () as u64,
-        "BeaconInjectTemporaryProcess" => beacon_inject_temporary_process as *const () as u64,
-        "BeaconCleanupProcess" => beacon_cleanup_process as *const () as u64,
-        // Token APIs
-        "BeaconIsAdmin" => beacon_is_admin as *const () as u64,
-        "BeaconUseToken" => beacon_use_token as *const () as u64,
-        "BeaconRevertToken" => beacon_revert_token as *const () as u64,
-        // 本项目桥接导出：名字不以 Beacon 开头，走同一张函数指针表分发
-        "SlJobStopRequested" => sl_job_stop_requested as *const () as u64,
-        "SlEmitChunk" => sl_emit_chunk as *const () as u64,
-        // 子项 5 新增：BOF 的 TCP 桥接（监听 / 接受 / 连接 / 收发 / 关闭）。
-        // 句柄是当前 BOF 线程私有的整数，socket 由 agent 侧统一管理。
-        "SlTcpListen" => crate::bof_net::sl_tcp_listen as *const () as u64,
-        "SlTcpPort" => crate::bof_net::sl_tcp_port as *const () as u64,
-        "SlTcpAccept" => crate::bof_net::sl_tcp_accept as *const () as u64,
-        "SlTcpOpen" => crate::bof_net::sl_tcp_open as *const () as u64,
-        "SlTcpSend" => crate::bof_net::sl_tcp_send as *const () as u64,
-        "SlTcpRecv" => crate::bof_net::sl_tcp_recv as *const () as u64,
-        "SlTcpShutdown" => crate::bof_net::sl_tcp_shutdown as *const () as u64,
-        "SlTcpClose" => crate::bof_net::sl_tcp_close as *const () as u64,
-        // 子项 6 新增：BOF 复用的 KCP lane 收发（走 2590 屏幕 UDP socket）。
-        // 无会话或参数非法时返回负数，与 SlTcp* 的错误约定一致。
-        "SlTransportSend" => crate::bof_transport::sl_transport_send as *const () as u64,
-        "SlTransportRecv" => crate::bof_transport::sl_transport_recv as *const () as u64,
-        // Utility APIs
-        "toWideChar" => to_wide_char as *const () as u64,
-        _ => {
-            // Unknown Beacon API — return None so caller can decide.
-            return None;
-        }
+    // 每个常量都由 const fn 在编译期求值，字节字面量不会作为明文数据进产物。
+    const H_BEACON_DATA_PARSE: u64 = hash_symbol_name(b"BeaconDataParse");
+    const H_BEACON_DATA_INT: u64 = hash_symbol_name(b"BeaconDataInt");
+    const H_BEACON_DATA_SHORT: u64 = hash_symbol_name(b"BeaconDataShort");
+    const H_BEACON_DATA_EXTRACT: u64 = hash_symbol_name(b"BeaconDataExtract");
+    const H_BEACON_DATA_LENGTH: u64 = hash_symbol_name(b"BeaconDataLength");
+    const H_BEACON_OUTPUT: u64 = hash_symbol_name(b"BeaconOutput");
+    const H_BEACON_PRINTF: u64 = hash_symbol_name(b"BeaconPrintf");
+    const H_BEACON_GET_SPAWN_TO: u64 = hash_symbol_name(b"BeaconGetSpawnTo");
+    const H_BEACON_SPAWN_TEMP: u64 = hash_symbol_name(b"BeaconSpawnTemporaryProcess");
+    const H_BEACON_INJECT_PROCESS: u64 = hash_symbol_name(b"BeaconInjectProcess");
+    const H_BEACON_INJECT_TEMP: u64 = hash_symbol_name(b"BeaconInjectTemporaryProcess");
+    const H_BEACON_CLEANUP_PROCESS: u64 = hash_symbol_name(b"BeaconCleanupProcess");
+    const H_BEACON_IS_ADMIN: u64 = hash_symbol_name(b"BeaconIsAdmin");
+    const H_BEACON_USE_TOKEN: u64 = hash_symbol_name(b"BeaconUseToken");
+    const H_BEACON_REVERT_TOKEN: u64 = hash_symbol_name(b"BeaconRevertToken");
+    const H_SL_JOB_STOP_REQUESTED: u64 = hash_symbol_name(b"SlJobStopRequested");
+    const H_SL_EMIT_CHUNK: u64 = hash_symbol_name(b"SlEmitChunk");
+    const H_SL_TCP_LISTEN: u64 = hash_symbol_name(b"SlTcpListen");
+    const H_SL_TCP_PORT: u64 = hash_symbol_name(b"SlTcpPort");
+    const H_SL_TCP_ACCEPT: u64 = hash_symbol_name(b"SlTcpAccept");
+    const H_SL_TCP_OPEN: u64 = hash_symbol_name(b"SlTcpOpen");
+    const H_SL_TCP_SEND: u64 = hash_symbol_name(b"SlTcpSend");
+    const H_SL_TCP_RECV: u64 = hash_symbol_name(b"SlTcpRecv");
+    const H_SL_TCP_SHUTDOWN: u64 = hash_symbol_name(b"SlTcpShutdown");
+    const H_SL_TCP_CLOSE: u64 = hash_symbol_name(b"SlTcpClose");
+    const H_SL_TRANSPORT_SEND: u64 = hash_symbol_name(b"SlTransportSend");
+    const H_SL_TRANSPORT_RECV: u64 = hash_symbol_name(b"SlTransportRecv");
+    const H_TO_WIDE_CHAR: u64 = hash_symbol_name(b"toWideChar");
+
+    let addr: u64 = match hash_symbol_name(bare.as_bytes()) {
+        // 数据解析类
+        H_BEACON_DATA_PARSE => beacon_data_parse as *const () as u64,
+        H_BEACON_DATA_INT => beacon_data_int as *const () as u64,
+        H_BEACON_DATA_SHORT => beacon_data_short as *const () as u64,
+        H_BEACON_DATA_EXTRACT => beacon_data_extract as *const () as u64,
+        H_BEACON_DATA_LENGTH => beacon_data_length as *const () as u64,
+        // 输出类
+        H_BEACON_OUTPUT => beacon_output as *const () as u64,
+        H_BEACON_PRINTF => bof_beacon_printf as *const () as u64,
+        // 进程派生 / 注入类
+        H_BEACON_GET_SPAWN_TO => beacon_get_spawn_to as *const () as u64,
+        H_BEACON_SPAWN_TEMP => beacon_spawn_temporary_process as *const () as u64,
+        H_BEACON_INJECT_PROCESS => beacon_inject_process as *const () as u64,
+        H_BEACON_INJECT_TEMP => beacon_inject_temporary_process as *const () as u64,
+        H_BEACON_CLEANUP_PROCESS => beacon_cleanup_process as *const () as u64,
+        // 令牌类
+        H_BEACON_IS_ADMIN => beacon_is_admin as *const () as u64,
+        H_BEACON_USE_TOKEN => beacon_use_token as *const () as u64,
+        H_BEACON_REVERT_TOKEN => beacon_revert_token as *const () as u64,
+        // 本项目桥接导出
+        H_SL_JOB_STOP_REQUESTED => sl_job_stop_requested as *const () as u64,
+        H_SL_EMIT_CHUNK => sl_emit_chunk as *const () as u64,
+        // TCP 桥接：句柄是当前 BOF 线程私有的整数，socket 由 agent 侧统一管理。
+        H_SL_TCP_LISTEN => crate::bof_net::sl_tcp_listen as *const () as u64,
+        H_SL_TCP_PORT => crate::bof_net::sl_tcp_port as *const () as u64,
+        H_SL_TCP_ACCEPT => crate::bof_net::sl_tcp_accept as *const () as u64,
+        H_SL_TCP_OPEN => crate::bof_net::sl_tcp_open as *const () as u64,
+        H_SL_TCP_SEND => crate::bof_net::sl_tcp_send as *const () as u64,
+        H_SL_TCP_RECV => crate::bof_net::sl_tcp_recv as *const () as u64,
+        H_SL_TCP_SHUTDOWN => crate::bof_net::sl_tcp_shutdown as *const () as u64,
+        H_SL_TCP_CLOSE => crate::bof_net::sl_tcp_close as *const () as u64,
+        // BOF 复用的 KCP lane 收发（走 2590 屏幕 UDP socket）。
+        H_SL_TRANSPORT_SEND => crate::bof_transport::sl_transport_send as *const () as u64,
+        H_SL_TRANSPORT_RECV => crate::bof_transport::sl_transport_recv as *const () as u64,
+        // 工具类
+        H_TO_WIDE_CHAR => to_wide_char as *const () as u64,
+        _ => return None,
     };
     Some(addr)
+}
+
+/// FNV-1a 64 位。只用于把符号名折叠为匹配键：调用点都是 const 上下文，
+/// 名字字面量在编译期折叠为整数，不进入产物的只读数据。
+pub(crate) const fn hash_symbol_name(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        hash ^= bytes[i] as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        i += 1;
+    }
+    hash
 }

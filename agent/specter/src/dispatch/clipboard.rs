@@ -21,14 +21,18 @@ use red_cell_common::demon::DemonCommand;
 use tracing::{debug, warn};
 
 use super::DispatchResult;
-use super::chunk_bof::{ChunkedBofOutcome, run_once};
+use super::chunk_bof::run_once;
 use super::{Response, error_output_response};
 
 /// 2610 剪贴板 BOF 的 COFF 目标文件，编译自 `bofs/clipboard/clipboard.c`。
 ///
 /// 只在 Windows 上参与编译：非 Windows 构建没有 BOF 加载器。
 #[cfg(windows)]
-const CLIPBOARD_BOF_OBJECT: &[u8] = include_bytes!("../../bofs/clipboard/clipboard.o");
+const CLIPBOARD_BOF_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/clipboard.o.obf"));
+/// 打包态目标文件；首次使用时解包并缓存，产物里不出现 COFF 明文。
+#[cfg(windows)]
+static CLIPBOARD_BOF_OBJECT: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| crate::bof_blob::unpack(CLIPBOARD_BOF_PACKED));
 
 /// 屏幕 UDP/KCP 实时剪切板通道直通入口：跳过 BOF 加载直接执行原生 Win32 剪切板操作，
 /// 返回编码后的 2610 响应字节以立刻经 KCP 回传 core。
@@ -74,66 +78,56 @@ pub(super) fn handle_clipboard(payload: &[u8], request_id: u32) -> DispatchResul
         "CommandClipboard: 收到剪切板请求"
     );
 
-    // 请求已解码通过，可以安全地把原始字节交给 BOF：BOF 的入参格式就是
-    // 2610 请求本身，core 不用再编一套 BOF 专用参数。
+    // 请求已解码通过，可以安全地把原始字节交给内联载荷：入参格式就是
+    // 2610 请求本身。失败直接报错，不再回落原生实现。
     #[cfg(windows)]
-    if let Some(result) = run_clipboard_bof(payload, request_id) {
-        return result;
+    {
+        run_clipboard_bof(payload, request_id)
     }
 
     #[cfg(not(windows))]
-    let _ = request_id;
+    {
+        let _ = request_id;
+        let response = imp::apply(&request);
 
-    let response = imp::apply(&request);
+        let encoded = match clipboard::encode_response(&response) {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                // 响应正文已经过本端校验，正常不会失败；真失败说明平台返回了
+                // 超过 256 KiB 的文本，按协议错误上报，不静默截断。
+                warn!(%error, "CommandClipboard: 回执编码失败");
+                return error_output_response(&format!("CommandClipboard: {error}"));
+            }
+        };
 
-    let encoded = match clipboard::encode_response(&response) {
-        Ok(encoded) => encoded,
-        Err(error) => {
-            // 响应正文已经过本端校验，正常不会失败；真失败说明平台返回了
-            // 超过 256 KiB 的文本，按协议错误上报，不静默截断。
-            warn!(%error, "CommandClipboard: 回执编码失败");
-            return error_output_response(&format!("CommandClipboard: {error}"));
-        }
-    };
+        debug!(
+            status = ?response.status,
+            text_bytes = response.text.len(),
+            "CommandClipboard: 回执已编码"
+        );
 
-    debug!(
-        status = ?response.status,
-        text_bytes = response.text.len(),
-        "CommandClipboard: 回执已编码"
-    );
-
-    DispatchResult::Respond(Response::new(DemonCommand::CommandClipboard, encoded))
+        DispatchResult::Respond(Response::new(DemonCommand::CommandClipboard, encoded))
+    }
 }
 
 // ─── BOF 执行 ────────────────────────────────────────────────────────────────
 
 /// 用 BOF 跑一次剪切板操作。
 ///
-/// 返回 `None` 表示 BOF 路径不可用（加载器缺失、符号没解析、异常、零分片），
-/// 调用方应回落原生实现；`Some` 是已经编好分片回包的结果。
+/// 失败（加载器缺失、符号没解析、异常、零分片）直接返回错误，不再回落原生实现。
 #[cfg(windows)]
-fn run_clipboard_bof(payload: &[u8], request_id: u32) -> Option<DispatchResult> {
-    match run_once(CLIPBOARD_BOF_OBJECT, payload, request_id) {
-        ChunkedBofOutcome::Unavailable => {
-            debug!("CommandClipboard: BOF 加载器不可用，回落原生实现");
-            None
-        }
-        ChunkedBofOutcome::Failed(message) => {
-            warn!(%message, "CommandClipboard: BOF 执行异常，回落原生实现");
-            None
-        }
-        ChunkedBofOutcome::Chunks(chunks) if chunks.is_empty() => {
-            // BOF 正常路径一定会发至少 1 片（空响应也会补片），零分片说明
-            // 执行被提前打断，补一次原生实现比让操作员干等更可靠。
-            warn!("CommandClipboard: BOF 未产出任何分片，回落原生实现");
-            None
-        }
-        ChunkedBofOutcome::Chunks(chunks) => Some(DispatchResult::MultiRespond(
+fn run_clipboard_bof(payload: &[u8], request_id: u32) -> DispatchResult {
+    match run_once(&CLIPBOARD_BOF_OBJECT, payload, request_id) {
+        Ok(chunks) => DispatchResult::MultiRespond(
             chunks
                 .into_iter()
                 .map(|chunk| Response::new(DemonCommand::CommandInlineExecute, chunk))
                 .collect(),
-        )),
+        ),
+        Err(message) => {
+            warn!(%message, "CommandClipboard: 内联执行失败");
+            error_output_response(&format!("CommandClipboard: 内联执行失败：{message}"))
+        }
     }
 }
 

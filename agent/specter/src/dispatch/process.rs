@@ -1,4 +1,8 @@
 //! Process enumeration, execution, and management handlers.
+//!
+//! Windows 构建只走内联执行；原生进程枚举实现仅非 Windows 构建与单测使用，
+//! 因此 Windows 非测试构建会触发 dead_code 警告，这里按模块显式放行。
+#![cfg_attr(windows, allow(dead_code))]
 
 use std::process::{Command as SysCommand, Stdio};
 
@@ -6,9 +10,11 @@ use std::process::{Command as SysCommand, Stdio};
 use std::os::windows::process::CommandExt;
 
 use red_cell_common::demon::{DemonCommand, DemonProcessCommand};
-use tracing::{debug, info, warn};
+#[cfg(not(windows))]
+use tracing::debug;
+use tracing::{info, warn};
 
-use super::chunk_bof::{ChunkedBofOutcome, run_once};
+use super::chunk_bof::run_once;
 use super::{
     DispatchResult, Response, decode_utf16le_null, error_output_response, parse_bytes_le,
     parse_u32_le, write_bytes_le, write_ptr_le, write_u32_le, write_utf16le,
@@ -24,7 +30,11 @@ const PROC_SELECTOR_COMMAND: u32 = 4112;
 
 /// `bofs/proc/proc.c` 编译出的 COFF 目标文件，仅 Windows 参与编译。
 #[cfg(windows)]
-const PROC_BOF_OBJECT: &[u8] = include_bytes!("../../bofs/proc/proc.o");
+const PROC_BOF_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/proc.o.obf"));
+/// 打包态目标文件；首次使用时解包并缓存，产物里不出现 COFF 明文。
+#[cfg(windows)]
+static PROC_BOF_OBJECT: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| crate::bof_blob::unpack(PROC_BOF_PACKED));
 
 /// 把 BOF selector 映射回 Demon 命令号。
 ///
@@ -39,12 +49,12 @@ fn proc_bof_command(selector: u32) -> DemonCommand {
     }
 }
 
-/// 用 BOF 跑一次 Proc 子命令；`None` 表示应当回落原生实现。
+/// 用 BOF 跑一次 Proc 子命令；失败直接返回错误，不再回落原生实现。
 ///
 /// `selector` 追加在原 payload 前面：BOF 的 `go` 约定第一个 u32 区分
 /// ProcList（12）与 CommandProc（4112），其后原样是命令正文。
 #[cfg(windows)]
-fn run_proc_bof(selector: u32, payload: &[u8], request_id: u32) -> Option<DispatchResult> {
+fn run_proc_bof(selector: u32, payload: &[u8], request_id: u32) -> DispatchResult {
     let mut args = Vec::with_capacity(4 + payload.len());
     args.extend_from_slice(&selector.to_le_bytes());
     args.extend_from_slice(payload);
@@ -53,22 +63,14 @@ fn run_proc_bof(selector: u32, payload: &[u8], request_id: u32) -> Option<Dispat
     // 挂错号会让分片落进别的回调（静默超时）。两份 tests 也按它断言。
     let command = proc_bof_command(selector);
 
-    match run_once(PROC_BOF_OBJECT, &args, request_id) {
-        ChunkedBofOutcome::Unavailable => {
-            debug!("CommandProc: BOF 加载器不可用，回落原生实现");
-            None
-        }
-        ChunkedBofOutcome::Failed(message) => {
-            warn!(%message, "CommandProc: BOF 执行异常，回落原生实现");
-            None
-        }
-        ChunkedBofOutcome::Chunks(chunks) if chunks.is_empty() => {
-            warn!("CommandProc: BOF 未产出任何分片，回落原生实现");
-            None
-        }
-        ChunkedBofOutcome::Chunks(chunks) => Some(DispatchResult::MultiRespond(
+    match run_once(&PROC_BOF_OBJECT, &args, request_id) {
+        Ok(chunks) => DispatchResult::MultiRespond(
             chunks.into_iter().map(|chunk| Response::new(command, chunk)).collect(),
-        )),
+        ),
+        Err(message) => {
+            warn!(%message, "CommandProc: 内联执行失败");
+            error_output_response(&format!("CommandProc: 内联执行失败：{message}"))
+        }
     }
 }
 
@@ -101,11 +103,11 @@ pub(super) fn handle_proc(payload: &[u8], request_id: u32) -> DispatchResult {
     let _ = request_id;
 
     // Create 要回两段（进程元信息 + stdout/stderr），保留原生实现；
-    // 其余子命令搬进 BOF，加载器不可用或零分片时自动回落。
+    // 其余子命令只走内联执行，失败直接报错，不回退原生实现。
     if !matches!(subcmd, DemonProcessCommand::Create) {
         #[cfg(windows)]
-        if let Some(result) = run_proc_bof(PROC_SELECTOR_COMMAND, payload, request_id) {
-            return result;
+        {
+            return run_proc_bof(PROC_SELECTOR_COMMAND, payload, request_id);
         }
     }
 
@@ -810,29 +812,30 @@ fn kill_process(pid: u32) -> bool {
 /// `[process_ui: u32]` then per process:
 /// `[name: utf16le][pid: u32][is_wow64: u32][ppid: u32][session: u32][threads: u32][user: utf16le]`
 pub(super) fn handle_proc_list(payload: &[u8], request_id: u32) -> DispatchResult {
-    #[cfg(not(windows))]
-    let _ = request_id;
-
     #[cfg(windows)]
-    if let Some(result) = run_proc_bof(PROC_SELECTOR_LIST, payload, request_id) {
-        return result;
+    {
+        run_proc_bof(PROC_SELECTOR_LIST, payload, request_id)
     }
 
-    let mut offset = 0;
-    let process_ui = parse_u32_le(payload, &mut offset).unwrap_or(0);
-    let processes = enum_processes();
-    let mut response = Vec::new();
-    write_u32_le(&mut response, process_ui);
-    for p in &processes {
-        write_utf16le(&mut response, &p.name);
-        write_u32_le(&mut response, p.pid);
-        write_u32_le(&mut response, u32::from(p.is_wow64));
-        write_u32_le(&mut response, p.ppid);
-        write_u32_le(&mut response, p.session_id);
-        write_u32_le(&mut response, p.num_threads);
-        write_utf16le(&mut response, &p.user);
+    #[cfg(not(windows))]
+    {
+        let _ = request_id;
+        let mut offset = 0;
+        let process_ui = parse_u32_le(payload, &mut offset).unwrap_or(0);
+        let processes = enum_processes();
+        let mut response = Vec::new();
+        write_u32_le(&mut response, process_ui);
+        for p in &processes {
+            write_utf16le(&mut response, &p.name);
+            write_u32_le(&mut response, p.pid);
+            write_u32_le(&mut response, u32::from(p.is_wow64));
+            write_u32_le(&mut response, p.ppid);
+            write_u32_le(&mut response, p.session_id);
+            write_u32_le(&mut response, p.num_threads);
+            write_utf16le(&mut response, &p.user);
+        }
+        DispatchResult::Respond(Response::new(DemonCommand::CommandProcList, response))
     }
-    DispatchResult::Respond(Response::new(DemonCommand::CommandProcList, response))
 }
 
 // ─── COMMAND_PROC / Modules (2) ──────────────────────────────────────────────

@@ -172,11 +172,10 @@ fn handle_inject_shellcode_spawn_returns_response() {
 }
 
 #[test]
-fn handle_inject_shellcode_empty_payload_returns_invalid_param() {
+fn handle_inject_shellcode_empty_payload_returns_error() {
     let result = handle_inject_shellcode(&[], 1);
-    let resp = flatten_chunks(result);
-    let status = u32::from_le_bytes(resp.payload[..4].try_into().unwrap());
-    assert_eq!(status, u32::from(DemonInjectError::InvalidParam));
+    // Windows 只走内联执行：空入参由 BOF 判失败，响应是可读错误文本。
+    assert_error_response(result, "内联执行失败");
 }
 
 #[test]
