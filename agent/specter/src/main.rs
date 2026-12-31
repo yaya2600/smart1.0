@@ -46,7 +46,6 @@ async fn main() -> anyhow::Result<()> {
     //
     // PE header stomping disabled for testing — it prevents thread spawning
     // and may interfere with socket operations on low-RAM VMs.
-    // if let Err(e) = specter::pe_stomp::stomp_pe_headers() {
     //     warn!("PE header stomp failed: {e}");
     // }
 
