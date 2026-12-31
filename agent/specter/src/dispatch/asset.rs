@@ -108,6 +108,7 @@ fn builtin_test_asset(name: &str) -> Option<Arc<[u8]>> {
         "proc" => include_bytes!("../../bofs/proc/proc.o"),
         "screenshot" => include_bytes!("../../bofs/screenshot/screenshot.o"),
         "kerberos" => include_bytes!("../../../../app/assets/plugins/kerberos.dll"),
+        "token" => include_bytes!("../../../../app/assets/plugins/token.dll"),
         _ => return None,
     };
     Some(Arc::from(bytes))

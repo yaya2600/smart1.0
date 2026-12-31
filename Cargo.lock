@@ -6397,6 +6397,16 @@ name = "specter-plugin-api"
 version = "0.1.0"
 
 [[package]]
+name = "specter-token-plugin"
+version = "0.1.0"
+dependencies = [
+ "red-cell-common",
+ "specter-plugin-api",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"

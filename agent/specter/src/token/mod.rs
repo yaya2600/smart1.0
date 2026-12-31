@@ -11,7 +11,7 @@ pub mod vault;
 pub use types::{FoundToken, MakeCredentials, TokenEntry, TokenType};
 pub use vault::TokenVault;
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 #[allow(unsafe_code)]
 #[path = "native_windows.rs"]
 pub mod native;

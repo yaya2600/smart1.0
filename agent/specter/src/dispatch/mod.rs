@@ -44,7 +44,9 @@ mod network;
 mod persist;
 mod process;
 mod screenshot;
+#[cfg(any(test, not(windows)))]
 mod token;
+mod token_entry;
 mod transfer;
 mod uninstall;
 
@@ -480,7 +482,7 @@ pub fn dispatch_with_transport(
             process::handle_proc_list(&package.payload, package.request_id)
         }
         DemonCommand::CommandNet => network::handle_net(&package.payload),
-        DemonCommand::CommandToken => token::handle_token(&package.payload, token_vault),
+        DemonCommand::CommandToken => token_entry::handle_token(&package.payload, token_vault),
         DemonCommand::CommandMemFile => {
             filesystem::handle_memfile(&package.payload, package.request_id, mem_files)
         }

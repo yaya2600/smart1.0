@@ -33,6 +33,8 @@ const CLIPBOARD_BYTES: &[u8] =
     include_bytes!("../../../../agent/specter/bofs/clipboard/clipboard.o");
 /// `kerberos` 槽位：Kerberos 插件 DLL（由 `specter-kerberos-plugin` 构建）。
 const KERBEROS_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/kerberos.dll");
+/// `token` 槽位：token 管理插件 DLL（由 `specter-token-plugin` 构建）。
+const TOKEN_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/token.dll");
 
 /// 根据命令号返回该命令需要的资产；无需资产的命令返回 `None`。
 pub(super) fn for_command(command_id: u32) -> Option<AssetBlob> {
@@ -54,6 +56,7 @@ pub(super) fn for_command(command_id: u32) -> Option<AssetBlob> {
         DemonCommand::CommandKerberos => {
             AssetBlob { name: "kerberos", bytes: KERBEROS_PLUGIN_BYTES }
         }
+        DemonCommand::CommandToken => AssetBlob { name: "token", bytes: TOKEN_PLUGIN_BYTES },
         _ => return None,
     };
     Some(asset)
@@ -135,5 +138,14 @@ mod tests {
             &sha256_id(asset.bytes),
             "plugin id must be sha256 of bytes"
         );
+    }
+
+    #[test]
+    fn token_command_maps_to_plugin_dll() {
+        let asset = for_command(u32::from(DemonCommand::CommandToken)).expect("token plugin asset");
+        assert_eq!(asset.name, "token");
+        assert_eq!(&asset.bytes[..2], b"MZ");
+        assert!(asset.bytes.windows(21).any(|window| window == b"specter_plugin_handle"));
+        assert!(asset.bytes.len() <= MAX_ASSET_BYTES);
     }
 }

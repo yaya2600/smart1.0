@@ -33,3 +33,20 @@ Copy-Item target\x86_64-pc-windows-gnu\release\specter_kerberos_plugin.dll `
 3. 首次 `CommandKerberos` 懒加载插件；退出命令触发 `shutdown` + `FreeLibrary`。
 4. 当前 pilot 使用系统加载器 + 临时文件（加载后尽量立即删除），
    纯反射映射留待后续硬化。
+
+## token.dll
+
+- 源码：`agent/specter/plugins/token-plugin/`（token 模块与 dispatch 逻辑随插件走，
+  token vault 状态保存在插件进程内）
+- 导出/ABI 同上；宿主按 `token` 槽位懒加载
+- 重建（GNU 工具链示例）：
+
+```powershell
+$env:RUSTFLAGS='-C target-feature=+crt-static'
+cargo build -p specter-token-plugin --release --target x86_64-pc-windows-gnu
+Copy-Item target\x86_64-pc-windows-gnu\release\specter_token_plugin.dll `
+  app\assets\plugins\token.dll -Force
+```
+
+生产 Windows 的 `CommandToken` 会先由 master 下发 `token` 资产，再进入插件；
+agent 中只保留 `TokenVault`/类型给单测与非 Windows 构建的旧路径。

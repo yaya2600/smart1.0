@@ -156,7 +156,7 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - [x] WS-B 资产通道 + 7 个 BOF 外置（B1–B4，2026-12-31 完成，见下方实现记录）
 - [x] WS-C 动态 API 解析 + 导入表最小化（C1–C3，2026-12-31 完成，见下方实现记录）
 - [x] WS-D 插件宿主 + 试点（D1–D4，2026-12-31 完成，见下方实现记录）
-- [ ] WS-E 迁移与瘦身
+- [ ] WS-E 迁移与瘦身（进行中：token 已插件化）
 - [ ] WS-F1 基线测量；F2–F7 行为层升级
 - [ ] WS-G 卫生（G1–G5）
 - [ ] 扩展静态门 + E2E；MSVC 机复验
@@ -242,6 +242,21 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   5 ignored；release 2,132,480 字节，未嵌入插件（`kerberos.dll` 字符串 0），静态门 PASS。
   **限制/后续**：临时 DLL 在加载期间可能留在 `%TEMP%`（退出时删）；反射加载、更多插件
   （token/屏幕流）和 master 插件管理 UI 留待后续波次。
+
+### 7.5 WS-E 进度记录（2027-01-01）
+
+- **token 插件化**：新增 `agent/specter/plugins/token-plugin`（`specter-token-plugin`），
+  把 token 的 Windows 原生实现、`TokenVault`、命令编解码整体搬进 DLL；vault 由插件
+  进程内 `LazyLock<Mutex<TokenVault>>` 持有，`shutdown` 时关闭句柄并 revert。
+  master `asset_library.rs` 把 `CommandToken` 映射到 `token` 插件 DLL；生产 Windows
+  `CommandToken` 经 `dispatch/token_entry.rs` → `plugin::handle_token` 路由。agent 侧
+  token 原生实现仅在 `cfg(all(windows, test))` 编译，旧 dispatch 只在 test/non-Windows
+  编译；release 仍保留很小的 `TokenVault`/类型以兼容 dispatch 函数签名，后续可继续
+  收缩。插件宿主测试新增真实 token DLL 的 List 分发通过；token 插件单测 15 passed。
+- **验证**：token plugin 15 tests、plugin host 2 tests、app 161 passed、common 571 passed；
+  specter 647 passed / 1 既有 WTS 环境失败 / 5 ignored；四个 crate 的 `clippy --lib` 均为 0 警告；
+  release 从 2,132,480 降到 2,116,608 字节，`token.dll` 未嵌入，静态门 PASS。
+  下一步继续 network 枚举插件化，再清理 agent 内核签名与依赖。
 
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 

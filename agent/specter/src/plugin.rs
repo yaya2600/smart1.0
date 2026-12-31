@@ -33,6 +33,8 @@ use crate::dynapi;
 
 /// Plugin name for the Kerberos pilot; must match the master asset slot.
 const KERBEROS_PLUGIN: &str = "kerberos";
+/// Plugin name for the token-management pilot.
+const TOKEN_PLUGIN: &str = "token";
 /// Upper bound on manifest command ids, to reject corrupt metadata.
 const MAX_MANIFEST_COMMANDS: usize = 256;
 /// Upper bound on manifest name length.
@@ -358,6 +360,11 @@ pub(crate) fn handle_kerberos(payload: &[u8]) -> DispatchResult {
     dispatch_named(KERBEROS_PLUGIN, DemonCommand::CommandKerberos as u32, payload)
 }
 
+/// Route `CommandToken` through the token plugin.
+pub(crate) fn handle_token(payload: &[u8]) -> DispatchResult {
+    dispatch_named(TOKEN_PLUGIN, DemonCommand::CommandToken as u32, payload)
+}
+
 /// Shut down and unload all plugins. Called on agent exit.
 pub(crate) fn shutdown_all() {
     let mut plugins = PLUGINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -391,6 +398,19 @@ mod tests {
         assert_eq!(response.command_id, DemonCommand::CommandKerberos as u32);
         assert!(response.payload.len() >= 8, "plugin response too short");
         assert_eq!(&response.payload[..4], &payload);
+        shutdown_all();
+    }
+
+    #[test]
+    fn token_plugin_loads_dispatches_and_shuts_down() {
+        let list_subcommand = 3u32.to_le_bytes();
+        let result = handle_token(&list_subcommand);
+        let DispatchResult::Respond(response) = result else {
+            panic!("token plugin should return one response, got {result:?}");
+        };
+        assert_eq!(response.command_id, DemonCommand::CommandToken as u32);
+        assert!(response.payload.len() >= 4, "token plugin response too short");
+        assert_eq!(&response.payload[..4], &list_subcommand);
         shutdown_all();
     }
 }
