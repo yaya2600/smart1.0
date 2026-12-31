@@ -144,3 +144,120 @@ TLV tags（缺失字段 = agent 默认值，作为首版兼容）：
 - [ ] P6 no-op 配置/死代码/文档/默认 UA/回连地址/com-stub 重编
 - [ ] 验证门扩展（`verify-bof-hardening.ps1`）与 E2E
 - [ ] `git push origin main`（本机无 GitHub 凭据，待解决）
+
+## 9. AMSI / ETW / EDR 技术面深入（2026-12-31 补充）
+
+### 9.1 谁在产生遥测（先认清检测面）
+
+| 层 | 产生方 | 能看到的 | 用户态能否绕过 |
+|---|---|---|---|
+| AMSI | amsi.dll / AMSI provider；PowerShell、.NET、VBA、JScript/WMI 等在进程内调用 | 将要执行/加载的脚本、程序集、宏内容 | 只影响“进程内内容扫描”；进程外执行不在其范围 |
+| ETW 用户 provider | 业务/运行时（.NET、PowerShell、Defender 提供者等） | 进程内事件 | 可 patch，但补丁本身是强行为特征 |
+| ETW-TI（Threat-Intelligence） | 内核提供者，EDR 专用 | 内存分配/保护、句柄、线程、注入链等内核事件 | **不能**从用户态可靠绕过 |
+| 内核回调/过滤驱动 | 进程/线程/镜像加载/注册表/文件/网络回调、WFP、minifilter | 行为本身 | **不能** |
+| 内存扫描/完整性 | EDR 定期扫内存、比对 ntdll/amsi 代码页、扫可执行私有页、扫字符串 | 补丁、无背书可执行页、sleep 前后差异 | 只能降低异常度 |
+
+结论：**边界在“进程内解释型内容的扫描 + 用户态 API hook”**；越靠后的内核遥测越不可能靠 user-mode 技巧消除。
+
+### 9.2 AMSI 技术面
+
+| 技术 | 机理 | 价值/时效 |
+|---|---|---|
+| 内联 patch `AmsiScanBuffer`（返回 `E_INVALIDARG` 或直接返回干净） | 改 `.text` 前几个字节 | 经典、强信号；本项目已删（`bypass.rs`）——不建议恢复 |
+| patch `AmsiOpenSession` / `AmsiInitialize` / `AmsiScanString` 等相邻导出 | 改变返回/会话状态 | 同上，补丁痕迹明显 |
+| HWBP（Dr0–Dr7 + VEH）拦截 AMSI/ETW 返回值 | 调试寄存器改写 | 已删（`hwbp.rs`）；EDR 对 `SetThreadContext`/DR 写有遥测，属高信号 |
+| 重新加载干净 `amsi.dll` 副本（unhooking 思路） | 绕开已被 patch 的代码页 | 理论可行；EDR 有模块完整性检查，收益有限 |
+| AMSI provider 滥用（改 AmsiProvider/CLSID 指向自建 provider） | 让 AMSI 不报或报错 | 持久化式改动，AV/EDR 直接监控，不建议 |
+| .NET 反射/代理篡改（仅 in-proc .NET 场景） | 改托管层委托/回调 | 与运行时版本强绑定、脆弱 |
+| **进程外化**：PowerShell/.NET 不在 agent 进程内执行（spawn 子进程 / 独立 host） | 宿主进程不做内容扫描；AMSI 只覆盖真正执行内容的进程 | **现代首选**；本项目 .NET execute-assembly 已删，只剩 BOF/原生路径 |
+| **不用会被 AMSI 扫的载体**（BOF/原生 API/LOLBins） | 不把内容交给 AMSI | 推荐；与 BOF 优先策略一致 |
+
+现状判断：Specter 的 AMSI 绕过已全部移除，进程内 .NET 也已删除；**除非未来恢复 in-process .NET/PowerShell，否则 AMSI 面基本为空**。需要清理的只是 no-op 的 `AmsiEtwMode`/`--amsi-etw` 配置与残留文档。
+
+### 9.3 ETW 技术面
+
+| 技术 | 说明 | 判断 |
+|---|---|---|
+| patch `EtwEventWrite` / `NtTraceEvent`（返回 0） | 掐断用户态事件写入 | 本项目已删；补丁本身强信号，且对 ETW-TI 无效 |
+| 关停/遮挡特定 provider（`EtwEventUnregister` / 改 provider 状态） | 降低事件量 | 依赖运行时细节，EDR 对异常 provider 状态敏感 |
+| HWBP/VEH hook ETW 函数 | 同上 | 已删；高信号 |
+| 不去 patch，改为 **ETW-TI 感知的行为降噪** | 减少内核可见动作（少用高风险 API/链、控频、模板化调用栈） | **唯一可持续方向** |
+| 用真实 EDR 的 ETW-TI 遥测做自测（Sysmon、ETW TI 采集、EDR 试用版） | 量化“哪个动作触发什么” | 必做，见 9.9 |
+
+结论：**ETW 用户态补丁属于过时层面**；现代 EDR 的核心遥测（ETW-TI）在用户态不可绕过。保留 `bypass/hwbp` 反而增加告警面，删除是正确决定；后续价值在检测验证与行为降噪，不在补丁。
+
+### 9.4 用户态 hook / syscall / 调用栈
+
+| 技术 | 说明 | 本项目状态 | 建议 |
+|---|---|---|---|
+| ntdll unhook（干净副本 / KnownDlls 映射 / 手动加载） | 绕开 EDR 在 ntdll 入口挂的 hook | 未做 | P1 增加 |
+| direct syscall（代码段内自带 `syscall` 指令） | 绕 hook，但 syscall 来自无背书页 | 未用（当前是 indirect） | 保持 indirect；direct 反成特征 |
+| indirect syscall（SSN + 跳 ntdll 内 `syscall` 指令） | 绕 hook 且执行点干净 | **已实现并接入**（`nativecall`） | 扩展到更多 API |
+| SSN 解析变体：Hell's Gate / Halo's Gate / Tartarus Gate / HellHall / FreshyCalls | 应对被 hook 的 stub / 版本差异 | `syscall/invoke.rs` 已做 stub 扫描 + 邻接推断；名字已哈希 | 保留，增加跨版本回归测试 |
+| 调用栈伪造（SilentMoonwalk / Vulcan / ThreadStackSpoofer，模板参考 WMI/RPC/svchost） | 让栈的中间帧落在合法模块 | 仅 `OpenProcess` 走 `spoof_call_4` | **P0：全量覆盖间接 syscall 与高风险 Win32 调用** |
+| `.pdata`/`RtlAddFunctionTable` | 让 JIT/generated code 可被正确展开（栈回溯不“断”） | 未做 | 与栈伪造一起做 |
+| 动态 API 解析（DInvoke_rs） | 敏感 API 不走静态导入表 | 部分（哈希表 + 运行时 lookup） | 继续扩展到剩余静态导入 |
+
+### 9.5 睡眠 / 内存 / 加载
+
+| 技术 | 代表 | 状态/判断 |
+|---|---|---|
+| 定时器队列睡眠加密 | **Cronos**（本项目 `bypass` 之外，是当前实现） | 已做 hardened：堆/`.rdata` XOR、PE 头 `NOACCESS`；但 timer queue 回调是已知检测面，且多线程时降级 |
+| ROP 睡眠（无 timer/APC/HWBP，睡眠期去执行权限，整 PE 加密） | **Shelter**（Kudaes，2025）、hypnus（joaoviictorti，2025） | **未做；P0 建议升级** |
+| 原版 Ekko / Foliage | 早期 ROP 计时器方案 | 参考即可 |
+| module stomping / overloading（`NtCreateSection`+`NtMapViewOfSection`） | PlantyStrike / KaplaStrike | 未做；BOF 仍执行于私有 RX 页 |
+| 反射映射/手动 PE 加载 | 各种 loader | 未做（BOF loader 是 COFF） |
+| PE 头抹除 | `pe_stomp.rs` | 已禁用（对落盘 agent 属于负收益）→ 死代码，删 |
+| 内存加密/字符串加密 | 项目已做 API 名/哈希、`.o` 掩码、部分字面量 | 继续收口（见 §6） |
+
+### 9.6 注入 / 执行
+
+| 技术 | 代表 | 本项目状态/判断 |
+|---|---|---|
+| `VAllocEx`+`WriteProcessMemory`+`CreateRemoteThread` | 经典链 | BOF 版 `inject.o` 内部仍走这套（`CreateProcessW`/`CreateRemoteThread` 导入仍可见）——强信号 |
+| APC early bird / `NtQueueApcThread` | 更隐蔽的调度 | 未做；可作为注入插件后端 |
+| 线程池/回调注入 | PoolParty（2023）、RefinedPool（2026）、LibTPLoadLib | 未做；历史已公开，EDR 规则已覆盖一部分，需要按目标实测 |
+| 进程 ghosting/doppelganging / transacted hollowing | 无文件/事务空洞 | 未做；部分已过时（补丁多） |
+| 调用栈清理/模板化 | Vulcan / stack spoofing | 仅 OpenProcess；注入路径未覆盖 |
+| 旧 .NET/C# 注入路径 | — | 已删除，不再考虑 |
+
+### 9.7 项目内「已过时 / 建议清理」清单
+
+| 项 | 位置 | 处理动作 |
+|---|---|---|
+| `AmsiEtwMode` / `--amsi-etw` 已无实现（no-op） | `config.rs`、`agent/mod.rs` | 删除枚举/参数/帮助文本；或显式报 “unsupported” |
+| `pe_stomp.rs` 已禁用 | `agent/specter/src/pe_stomp.rs`、`main.rs` 注释 | 删除文件与注释 |
+| 旧 `.NET execute-assembly` / hwbp / bypass 的文档与注释 | docs、源码注释 | 清理，更新为当前架构 |
+| 内嵌 BOF `.o` 与 com-stub DLL 在 agent 中 | `build.rs`、`agent/specter/bofs` | P2/P1 资产外置后删除 |
+| 固定持久化名称（WinSync 等） | `persist.rs` | P1 改为 master 下发 spec + 随机名 |
+| `com_stub.ini` 硬编码 + com-stub 内 PDB 名 | `com-stub/src/lib.rs`、`app/assets/com_stub.dll` | 重编 stub（改名 INI、strip 调试信息）并替换资产 |
+| 默认 UA / 默认回连地址写死在 agent | `config.rs` | 改为必填/由 master 下发/中性值 |
+| 默认弹窗确认缺失（AI 工具直调 `Arc<Core>`） | AI/MCP | 单独安全评审（提示注入面） |
+
+### 9.8 建议增加的先进项（按优先级）
+
+| 优先级 | 项 | 参考 | 解决什么 |
+|---|---|---|---|
+| **P0** | 全量调用栈伪造（所有 indirect syscall + 高风险 Win32 调用） + `.pdata` 注册 | Kudaes/Unwinder、SilentMoonwalk、WithSecureLabs/CallStackSpoofer、KaplaStrike | 栈回溯不再出现私有内存帧 |
+| **P0** | Shelter 类 ROP 睡眠（无 timer/APC/HWBP、去执行权限、整 PE 加密）或 hypnus crate 过渡 | Kudaes/Shelter、joaoviictorti/hypnus | 对抗内存扫描与睡眠检测 |
+| **P0** | shellcode/BOF 资产彻底外置（P2） + 持久化 spec（P1） | 本方案 §1–§2 | 静态指纹 + 可按目标变化 |
+| **P1** | fresh ntdll / KnownDlls unhook | 公开 Unhooking 实践 | 绕 user-mode hook |
+| **P1** | module-backed 执行（`NtCreateSection`/`NtMapViewOfSection` + `.pdata`） | KaplaStrike、PlantyStrike | 去掉“private RX”信号 |
+| **P1** | 注入后端可插拔（APC / 线程池 / 回调 + 栈形状控制） | PoolParty、RefinedPool、LibTPLoadLib | 替换经典注入链 |
+| **P1** | ETW-TI 感知的 OPSEC profile + 真实 EDR 自测矩阵 | MITRE ATT&CK T1055、Atomic Red Team、Moneta、pe-sieve、Hunt-Sleeping-Beacons | 用测量替代猜测 |
+| **P2** | 插件宿主 + 非 BOF 能力插件化（P3/P4） | 本方案 §3–§4 | agent 最小内核 |
+| **不推荐** | kernel driver / BYOVD / 反沙箱花活 | — | 成本、风险与项目定位不符 |
+
+### 9.9 验证参考（检测侧工具与来源）
+
+- 内存：**Moneta**、**pe-sieve**、**Hunt-Sleeping-Beacons**
+- 遥测/行为：Sysmon（sysmon-modular 配置）、ETW-TI 采集（Sealighter 等）、Defender for Endpoint / Elastic Defend / LimaCharlie 试用环境
+- 基线与用例：MITRE ATT&CK **T1055**（Process Injection）、**Atomic Red Team**
+- 代码参考（GitHub 已核验，2026-12-31）：Kudaes/Unwinder、Kudaes/Shelter、joaoviictorti/hypnus、WithSecureLabs/CallStackSpoofer、Maldev-Academy/HellHall、Kudaes/DInvoke_rs、SafeBreach-Labs/PoolParty、Vith0r/RefinedPool、AlmondOffSec/LibTPLoadLib、kapla0011/KaplaStrike、hakaioffsec/coffee、trustedsec/COFFLoader、rasta-mouse/Crystal-Kit、BishopFox/sliver、its-a-feature/Mythic、Adaptix-Framework/AdaptixC2
+
+### 9.10 对 P5 的落点重排
+
+1. 先做能「可测」的：EDR 试用环境 + Sysmon/ETW-TI + Moneta/pe-sieve 基线，测出当前 Specter 的告警矩阵。
+2. 再上 P0：全量栈伪造、Shelter 类睡眠（先 `hypnus` 或 Shelter 单点验证）。
+3. 再上 P1：fresh ntdll、module-backed、注入后端、ETW-TI 感知 profile。
+4. P2（插件宿主/瘦身）按 §1–§4 独立推进。
