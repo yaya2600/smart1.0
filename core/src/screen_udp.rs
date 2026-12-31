@@ -202,6 +202,8 @@ struct AgentUdpEntry {
     session_key: Vec<u8>,
     /// 上一次向该 agent 发送静默 RTT 探针的单调微秒时刻；0 表示尚未发送。
     last_rtt_probe_us: u64,
+    /// 上次同步到 AgentRegistry 的 KCP RTT（毫秒）；避免每拍重复写注册表。
+    last_registered_rtt: Option<u32>,
     /// 上一次输出 ChannelStats 快照的单调微秒时刻，用于验收日志解析。
     last_stats_log_us: u64,
     /// 是否已收到过该 agent 的屏幕 lane 数据报；KCP 冷启动条目初始为 false。
@@ -504,6 +506,7 @@ mod tests {
             idr_backoff_until_us: 0,
             session_key: TEST_KEY.to_vec(),
             last_rtt_probe_us: 0,
+            last_registered_rtt: None,
             last_stats_log_us: 0,
             screen_lane_seen: true,
             kcp: None,

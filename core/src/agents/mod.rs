@@ -57,8 +57,8 @@ struct AgentEntry {
     packet_ring: Mutex<packet_ring::PacketRingBuffer>,
     /// 已确认安装生效的持久化方式列表（去重保序，与 `ts_agents.persistence` 同步）。
     persistence: RwLock<Vec<String>>,
-    /// 最近一次观测到的链路往返延迟（毫秒，内存态，不落库）。
-    last_rtt_ms: Mutex<Option<u32>>,
+    /// 最近一次观测到的链路往返延迟（毫秒与来源，内存态，不落库）。
+    last_rtt_ms: Mutex<Option<(u32, &'static str)>>,
 }
 
 /// Transport and session state passed to [`AgentEntry::new`].

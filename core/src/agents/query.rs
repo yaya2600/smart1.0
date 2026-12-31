@@ -28,6 +28,10 @@ pub enum AgentKind {
     Specter,
 }
 
+/// 列表查询返回的运行时元信息行：记录、监听器、家族、持久化方式与最近观测链路延迟。
+pub type AgentRuntimeRow =
+    (AgentRecord, String, AgentKind, Vec<String>, Option<(u32, &'static str)>);
+
 impl AgentKind {
     /// 转成 REST/前端使用的固定字符串。
     pub fn as_str(self) -> &'static str {
@@ -151,9 +155,7 @@ impl AgentRegistry {
 
     /// 返回全部 agent 快照及监听器、家族、持久化状态与内存态延迟。
     #[instrument(skip(self))]
-    pub async fn list_with_runtime_meta(
-        &self,
-    ) -> Vec<(AgentRecord, String, AgentKind, Vec<String>, Option<u32>)> {
+    pub async fn list_with_runtime_meta(&self) -> Vec<AgentRuntimeRow> {
         let entries = self.entries.read().await;
         let handles: Vec<_> = entries.values().cloned().collect();
         drop(entries);

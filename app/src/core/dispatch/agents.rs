@@ -539,12 +539,12 @@ impl Core {
         let agents = self.agents.list_with_runtime_meta().await;
         Ok(agents
             .into_iter()
-            .map(|(record, listener, kind, persistence, tcp_rtt_ms)| {
+            .map(|(record, listener, kind, persistence, observed_rtt)| {
                 let udp_rtt = self.screen.udp_metrics(record.agent_id).rtt_ms;
                 let (rtt_ms, rtt_source) = match udp_rtt {
                     Some(ms) => (Some(ms), Some("kcp")),
-                    None => match tcp_rtt_ms {
-                        Some(ms) => (Some(ms), Some("tcp")),
+                    None => match observed_rtt {
+                        Some((ms, source)) => (Some(ms), Some(source)),
                         None => (None, None),
                     },
                 };

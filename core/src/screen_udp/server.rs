@@ -347,6 +347,17 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
                     );
                 }
                 let rtt_ms = entry.kcp.as_ref().map(KcpSession::srtt_ms).filter(|&ms| ms > 0);
+                // KCP RTT 变化时同步到 AgentRegistry，屏幕流关闭后总览仍可显示最近一次链路延迟。
+                if let Some(plane) = data_plane.as_ref()
+                    && entry.last_registered_rtt != rtt_ms
+                {
+                    entry.last_registered_rtt = rtt_ms;
+                    let registry = plane.registry.clone();
+                    let observed = rtt_ms.map(|ms| (ms, "kcp"));
+                    tokio::spawn(async move {
+                        registry.set_rtt_ms(agent_id, observed).await;
+                    });
+                }
                 hub.set_udp_metrics(
                     agent_id,
                     ScreenUdpMetrics {

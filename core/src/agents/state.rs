@@ -252,8 +252,8 @@ impl AgentRegistry {
         Ok(next)
     }
 
-    /// 记录最近一次观测到的链路往返延迟（毫秒，内存态）。
-    pub async fn set_rtt_ms(&self, agent_id: u32, rtt_ms: Option<u32>) {
+    /// 记录最近一次观测到的链路往返延迟（毫秒与来源，内存态）。
+    pub async fn set_rtt_ms(&self, agent_id: u32, rtt_ms: Option<(u32, &'static str)>) {
         let Some(entry) = self.entry(agent_id).await else { return };
         *entry.last_rtt_ms.lock().await = rtt_ms;
     }
