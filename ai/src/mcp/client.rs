@@ -191,10 +191,10 @@ impl McpHub {
         configs.remove(index);
         self.save_configs(&configs).await?;
 
-        // secret 键没有单独索引；全表读一次按前缀过滤，单用户库规模很小。
+        // 按前缀只读相关 secret 键，避免把 ts_settings 里的缩略图等大行整表读入内存。
         let prefix = format!("{KEY_MCP_SECRET_PREFIX}{name}.");
-        let all = self.settings.load_all().await.map_err(|err| err.to_string())?;
-        for key in all.keys().filter(|key| key.starts_with(&prefix)) {
+        let all = self.settings.list_by_prefix(&prefix).await.map_err(|err| err.to_string())?;
+        for key in all.keys() {
             self.settings.delete(key).await.map_err(|err| err.to_string())?;
         }
 

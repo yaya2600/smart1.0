@@ -107,6 +107,23 @@ impl SettingsRepository {
         Ok(rows.into_iter().collect())
     }
 
+    /// 只读出指定键名前缀的键值，避免把大体积缩略图等无关行整表读入内存。
+    #[instrument(skip(self))]
+    pub async fn list_by_prefix(
+        &self,
+        prefix: &str,
+    ) -> Result<HashMap<String, String>, TeamserverError> {
+        let escaped = escape_like_prefix(prefix);
+        let pattern = format!("{escaped}%");
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT key, value FROM ts_settings WHERE key LIKE ? ESCAPE '\\'")
+                .bind(pattern)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(TeamserverError::Sqlx)?;
+        Ok(rows.into_iter().collect())
+    }
+
     // ─── AI 供应商 ─────────────────────────────────────────────────────────────
 
     /// 读出界面保存的供应商列表；从未保存过时返回 `None`。
@@ -186,7 +203,7 @@ impl SettingsRepository {
     /// 明文存储，直接按 `ai.secret.` 前缀收集；空值等于没配，跳过。
     #[instrument(skip(self))]
     pub async fn load_ai_secrets(&self) -> Result<HashMap<String, String>, TeamserverError> {
-        let all = self.load_all().await?;
+        let all = self.list_by_prefix(KEY_AI_SECRET_PREFIX).await?;
         let mut secrets = HashMap::new();
         for (key, value) in all {
             let Some(provider_id) = key.strip_prefix(KEY_AI_SECRET_PREFIX) else {
@@ -198,6 +215,18 @@ impl SettingsRepository {
         }
         Ok(secrets)
     }
+}
+
+/// 转义 SQLite `LIKE` 模式里的通配符，保证前缀按字面匹配。
+fn escape_like_prefix(prefix: &str) -> String {
+    let mut escaped = String::with_capacity(prefix.len() + 1);
+    for character in prefix.chars() {
+        if matches!(character, '%' | '_' | '\\') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 #[cfg(test)]
 mod tests {
@@ -251,6 +280,20 @@ mod tests {
 
         repo.delete_ai_secret("deepseek").await.expect("delete");
         assert!(repo.load_ai_secret("deepseek").await.expect("gone").is_none());
+    }
+
+    #[tokio::test]
+    async fn list_by_prefix_only_reads_matching_keys() {
+        let repo = test_repo().await;
+        repo.set("ai.secret.alpha", "sk-alpha").await.expect("set");
+        repo.set("remote.thumb.agent://00000001", "data:image/jpeg;base64,AAAA")
+            .await
+            .expect("set");
+        repo.set("aiXsecret.beta", "sk-beta").await.expect("set");
+
+        let secrets = repo.list_by_prefix("ai.secret.").await.expect("prefix query");
+        assert_eq!(secrets.len(), 1, "只应返回前缀命中的键");
+        assert_eq!(secrets.get("ai.secret.alpha").map(String::as_str), Some("sk-alpha"));
     }
     #[tokio::test]
     async fn provider_json_does_not_contain_secret() {
