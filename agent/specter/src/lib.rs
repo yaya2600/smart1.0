@@ -19,6 +19,8 @@ pub mod dynapi;
 pub mod ecdh;
 pub mod error;
 pub mod file_log;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod fresh_ntdll;
 pub mod job;
 #[cfg(any(test, not(windows)))]
 pub mod kerberos;

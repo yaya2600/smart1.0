@@ -281,6 +281,22 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   release 静态门新增 `Chrome/136`、`127.0.0.1:40056` 标记，均为 0。
 - **G5**：每个工作流独立提交后推送 `origin/main`。
 
+### 7.7 WS-F 阶段记录（2027-01-01）
+
+- **F2 尝试与限制**：将 `spoof_call_4/6` 接入全部间接 syscall 包装器的尝试在本机 Windows
+  触发 `STATUS_STACK_BUFFER_OVERRUN` / `STATUS_ACCESS_VIOLATION`。已定位为现有
+  `spoof_trampoline` 的 10 参调用帧仅适用于 `OpenProcess` 单点路径，不能泛化到 4/5/6 参
+  `sys_invoke_*`；已回滚到稳定间接 syscall 路径，`nativecall`/`syscall` 单测恢复通过。
+  后续如要全量栈伪造，需按 Unwinder/uwd 实现独立的、符合 Win64 ABI 与 CET 的 trampoline，
+  并先在诊断模式验证，不可直接复用现有 trampoline。
+- **F4 第 1 步（已落地）**：新增 `agent/specter/src/fresh_ntdll.rs`，通过
+  `NtOpenSection` / `NtMapViewOfSection` 只读映射 `\KnownDlls\ntdll.dll`，
+  提供 `fresh_base()`、`compare_export(hash)` 与 `hook_summary(hashes)`，
+  用干净副本对照进程内 ntdll 的 NT stub SSN，检测用户态 hook 漂移；只读映射不改变
+  当前间接 syscall 执行路径，失败时返回 `Missing`/`None` 并保留原路径。
+  新增 Wdk 特性 `Wdk_System_Memory`、`Wdk_Foundation`；`fresh_ntdll` 2 个运行期测试
+  （KnownDlls 映射与导出比对）通过，specter clippy 0 警告，静态门 PASS。
+
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 
 ### 8.1 先校正认识
