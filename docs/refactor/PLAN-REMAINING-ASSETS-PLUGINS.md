@@ -261,3 +261,23 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - W1 之前加 **W0（半天）**：接 RedEdr + EDR-Telemetry，跑一遍当前 Specter，产出基线矩阵；
 - W7 的 F2/F3 依据 9.2 的"首选"实施，并把 uwd/Unwinder 的引入方式（crate 依赖 vs 树内）作为第一个决策点；
 - 其余波次（W1–W6）不变。
+
+## 10. 工期与里程碑估算（单人、顺序推进）
+
+| 波次 | 内容 | 估算 | 完成标志 |
+|---|---|---|---|
+| **W0** | 遥测基线（RedEdr + EDR-Telemetry + Moneta/pe-sieve/Hunt-Sleeping-Beacons，跑一遍 Specter） | 0.5–1 天 | 动作→遥测→告警矩阵 |
+| **W1** | WS-A 持久化 spec（agent TLV + master 生成/保存/下发 + 3010 卸载 + 删默认值） | 1–2 天 | 随机名称生效、WinSync* 归零 |
+| **W2** | WS-B 资产通道 + 7 个 BOF 外置（`CommandAsset`、AssetStore、master 资产库） | 2–4 天 | agent 无 `.o` 指纹、BOF E2E 通过 |
+| **W3** | WS-G 快赢（no-op 配置/pe_stomp/文档/门脚本） | 0.5 天 | 死代码清零、门脚本扩展 |
+| **W4** | WS-C 动态 API 解析 + 导入表最小化 | 2–3 天 | 敏感导入 0、dynapi 单测 |
+| **W5** | WS-D 插件宿主 + token/kerberos 试点 | 3–5 天 | 插件可装卸、命令等价 |
+| **W6** | WS-E 迁移与瘦身（token→kerberos→network→KCP 实时→屏幕流） | 5–10 天 | 体积/依赖收缩、E2E 通过 |
+| **W7** | WS-F 行为层（F1 基线已做则 F2 栈伪造、F3 Shelter 睡眠、F5 模块背书、F4/F6/F7） | 5–10 天（可与 W4 并行） | EDR 实测矩阵改善 + soak 通过 |
+
+**总计**：单人约 **4–6 周**（W0 可并行；W7 的 F2/F3 可与 W4 并行；其余按顺序 W1→W2→W4→W5→W6）。
+关键路径：**W1 → W2 → W5 → W6**（持久化 spec 与资产通道是插件化的前置条件）。
+
+**每个波次的出口门**：`cargo fmt --all -- --check` → `cargo clippy -p <crate> --lib` →
+`cargo check -p <crate> --all-targets` → `cargo test -p <crate> --lib -- --test-threads=1` →
+相关 E2E → 文档更新 → 独立提交。
