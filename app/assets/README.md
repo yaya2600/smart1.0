@@ -10,7 +10,7 @@ COM 劫持用的极薄 in-proc 服务器。源在 `agent/specter/com-stub/`，�
 exe（`[[bin]]`），导出表里没有 `DllGetClassObject`，系统加载时会直接拒绝。这个 DLL 不含
 任何业务逻辑，只做两件事：
 
-1. 被 Explorer 加载后，读同目录 `com_stub.ini` 的第一条命令行，把真正的载荷拉起来；
+1. 被 Explorer 加载后，读同目录 `winstub.cfg` 的第一条命令行，把真正的载荷拉起来；
 2. 把 `DllGetClassObject` 转发给 HKLM 下同一 CLSID 的系统原实现，让被劫持的组件功能不退化。
 
 启动动作放在 `DllGetClassObject` 而不是 `DllMain`：`DllMain` 持有加载器锁，在里面
@@ -23,7 +23,7 @@ exe（`[[bin]]`），导出表里没有 `DllGetClassObject`，系统加载时会
 ```powershell
 $env:RUSTFLAGS='-C target-feature=+crt-static'
 cargo build --release -p specter-com-stub --target x86_64-pc-windows-msvc
-Copy-Item target\x86_64-pc-windows-msvc\release\specter_com_stub.dll app\assets\com_stub.dll -Force
+Copy-Item target\x86_64-pc-windows-msvc\release\winstub.dll app\assets\com_stub.dll -Force
 ```
 
 要点：
@@ -31,7 +31,7 @@ Copy-Item target\x86_64-pc-windows-msvc\release\specter_com_stub.dll app\assets\
 - **必须静态 CRT**（`+crt-static`）。否则目标机没装 VC++ 运行库就加载失败，劫持等于没装。
 - `CreateProcessW` 在 windows-sys 0.59 里被 `#[cfg(feature = "Win32_Security")]` 门控，
   `com-stub/Cargo.toml` 的 features 里漏了它就会 `unresolved import`。
-- 产物名是 `specter_com_stub.dll`（`[lib] name`），拷进来要改名成 `com_stub.dll`。
+- 产物名是 `winstub.dll`（`[lib] name`），拷进来要改名成 `com_stub.dll`。
 - 重建后文件大小会变（当前 226,304 字节），**不要在任何地方写死 hash**。
 
 ## 必须与 Specter 保持一致
@@ -46,10 +46,11 @@ Copy-Item target\x86_64-pc-windows-msvc\release\specter_com_stub.dll app\assets\
 Specter 安装 COM 劫持时自己释放文件，操作员不需要手工拷贝：
 
 - `%LOCALAPPDATA%\WinSync\winstub.dll`（agent 从 master 下发的字节写出）
-- `%LOCALAPPDATA%\WinSync\com_stub.ini`（第一行是载荷 exe 的**绝对路径**，可带参数）
+- `%LOCALAPPDATA%\<data_dir>\winstub.cfg`（第一行是载荷 exe 的**绝对路径**，可带参数；
+  `data_dir` 由 master 的持久化 spec 决定）
 - 注册表 `HKCU\Software\Classes\CLSID\<CLSID>\InprocServer32`
 
-换载荷路径只改 `com_stub.ini`，不用重编、不用重注册。
+换载荷路径只改 `winstub.cfg`，不用重编、不用重注册。
 
 ## 已知边界
 

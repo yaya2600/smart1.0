@@ -54,7 +54,7 @@ const TAG_STUB_INI_NAME: u8 = 11;
 const TAG_COM_CLSID: u8 = 12;
 
 /// com-stub DLL 内部硬编码读取的 INI 文件名；改这里必须同步重编 DLL。
-const COM_STUB_INI_NAME: &str = "com_stub.ini";
+const COM_STUB_INI_NAME: &str = "winstub.cfg";
 /// com-stub DLL 内部硬编码的劫持目标；改这里必须同步重编 DLL。
 const COM_HIJACK_CLSID: &str = "{42aedc87-2188-41fd-b9a3-0c966feabec1}";
 /// FNV-1a 64 位初始值。

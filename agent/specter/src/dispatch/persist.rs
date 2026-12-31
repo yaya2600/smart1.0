@@ -96,7 +96,7 @@ pub(super) const DEFAULT_STUB_DLL_NAME: &str = "winstub.dll";
 
 /// stub 读取的配置文件：第一行非注释内容是完整载荷命令行。
 #[cfg(test)]
-pub(super) const DEFAULT_STUB_INI_NAME: &str = "com_stub.ini";
+pub(super) const DEFAULT_STUB_INI_NAME: &str = "winstub.cfg";
 
 /// 启动外部命令时不弹黑窗的进程创建标志（Win32 Process Creation Flags 的 `CREATE_NO_WINDOW`）。
 /// 不设置的话 schtasks.exe 会闪一下控制台，等于告诉用户「有人在本机动手」。
@@ -1224,7 +1224,7 @@ pub(super) fn persist_com_hijack(
     }
 }
 
-/// `com_stub.ini` 内容：一行注释 + 一行完整载荷命令行。
+/// `winstub.cfg` 内容：一行注释 + 一行完整载荷命令行。
 /// 要求绝对路径：Explorer 的工作目录不可控，相对路径会找不到文件。
 fn com_stub_ini_contents(command: &str) -> Result<String, String> {
     // 命令行可以带参数，但可执行文件本体必须是绝对路径。

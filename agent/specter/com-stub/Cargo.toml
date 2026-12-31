@@ -8,7 +8,7 @@ rust-version.workspace = true
 description = "COM 劫持用的极薄 in-proc 服务器：拉起 Specter 载荷，并把接口转发给系统原本的实现"
 
 [lib]
-name = "specter_com_stub"
+name = "winstub"
 crate-type = ["cdylib"]
 
 [lints.rust]

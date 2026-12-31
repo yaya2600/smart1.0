@@ -158,7 +158,7 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - [x] WS-D 插件宿主 + 试点（D1–D4，2026-12-31 完成，见下方实现记录）
 - [ ] WS-E 迁移与瘦身（进行中：token 已插件化）
 - [ ] WS-F1 基线测量；F2–F7 行为层升级
-- [ ] WS-G 卫生（G1–G5）
+- [ ] WS-G 卫生（进行中：G1/G2/G4 已完成，G3 默认值、G5 持续 push 待收尾）
 - [ ] 扩展静态门 + E2E；MSVC 机复验
 
 ### 7.1 WS-A 实现记录（2026-12-31）
@@ -262,6 +262,19 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   五个 crate 的 `clippy --lib` 均为 0 警告；release 从 2,132,480 降到 2,103,808 字节，
   `token.dll` 与 `net.dll` 均未嵌入，静态门 PASS。下一步继续清理 agent 内核签名/依赖，
   评估屏幕流插件化。
+
+### 7.6 WS-G 进度记录（2027-01-01）
+
+- **G1**：删除 `pe_stomp.rs` 与主入口注释（提交 `1af2931`）；删除 Specter 的
+  `AmsiEtwMode`、`--amsi-etw`、`SPECTER_AMSI_ETW`、编译期烘焙与旧测试（提交 `d260223`）。
+  Archon 自身的 AMSI/ETW 代码未动。
+- **G2**：`agent/specter/com-stub` 的 INI 名改为 `winstub.cfg`、`[lib] name` 改为 `winstub`；
+  用 GNU 静态 CRT + `strip=symbols` + `-s` 重编，DLL 内 `com_stub.ini` / `specter_com_stub` /
+  `.pdb` 字符串均为 0，仅保留 `winstub.cfg` 与内部模块名 `winstub.dll`。
+  同步更新 agent 默认名、master `persist_names.rs` 的 `COM_STUB_INI_NAME`、资产说明与旧文档注记；
+  新 DLL 已替换 `app/assets/com_stub.dll`。
+- **G4**：静态门已扩展 PE 导入表解析（WS-C）；持续在每次提交前运行。
+- **待办**：G3 默认 UA/回连地址去硬编码；G5 持续推送。
 
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 

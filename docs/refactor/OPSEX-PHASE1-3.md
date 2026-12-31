@@ -51,7 +51,7 @@
     `SmartLink.sct` → `WinSync.sct`；服务显示名 `Red Cell` → `Windows Sync Service`；
     PowerShell profile 标记 `# smartlink:specter` → `# win-sync:managed`；COM stub 落盘名 `com_stub.dll` → `winstub.dll`，
     `%LOCALAPPDATA%\SmartLink` → `%LOCALAPPDATA%\WinSync`。
-  - `com_stub.ini` 文件名**保持**不变：`com-stub` DLL 内部硬编码该名字，改名需要重新编译并重嵌入 DLL。
+  - `com_stub.ini` 文件名：**2027-01-01 G2 已改名为 `winstub.cfg` 并重编 DLL**（本行保留为当时记录）。
   - 相关单测（`dispatch/tests/persist.rs`）的期望字面量同步更新。
 
 ## 验证记录
