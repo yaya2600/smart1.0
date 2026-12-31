@@ -108,7 +108,7 @@ pub const KCP_CONV_FALLBACK: u32 = 1;
 /// 会话的重传包串进新会话。空标识也返回确定值。
 pub fn derive_conv(session_id: &[u8]) -> u32 {
     /// 域分隔前缀：防止同一份会话标识在别的哈希用途里撞出相同结果。
-    const DOMAIN: &[u8] = b"smartlink-kcp-conv-v1";
+    const DOMAIN: &[u8] = b"kcp-conv-v2-7c1e";
 
     use sha2::{Digest, Sha256};
 
