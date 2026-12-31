@@ -100,6 +100,19 @@ pub fn fresh_base() -> Option<*const u8> {
     fresh().map(|image| image.base)
 }
 
+/// Resolve an NT stub SSN from the clean KnownDlls ntdll image.
+///
+/// Used by syscall resolution even when the live ntdll `.text` is hooked:
+/// KnownDlls is an immutable on-disk-backed section so the prologue carries
+/// the authoritative service number.
+#[must_use]
+pub fn fresh_ssn(function_hash: u64) -> Option<u16> {
+    let image = fresh()?;
+    let rva = export_rva(image.base, function_hash)?;
+    // SAFETY: rva is from the clean mapped KnownDlls image.
+    stub_ssn(unsafe { image.base.add(rva as usize) })
+}
+
 /// Result of comparing one NT export against the clean KnownDlls copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookState {
@@ -272,5 +285,13 @@ mod tests {
         const H_CLOSE: u64 = hash_name(b"NtClose");
         let summary = hook_summary(&[H_ALLOCATE, H_CLOSE]);
         assert_eq!(summary.0 + summary.1 + summary.2, 2);
+    }
+
+    #[test]
+    fn clean_ssns_are_resolvable() {
+        const H_ALLOCATE: u64 = hash_name(b"NtAllocateVirtualMemory");
+        const H_CLOSE: u64 = hash_name(b"NtClose");
+        assert!(fresh_ssn(H_ALLOCATE).is_some());
+        assert!(fresh_ssn(H_CLOSE).is_some());
     }
 }

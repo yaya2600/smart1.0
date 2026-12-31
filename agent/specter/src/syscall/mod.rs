@@ -153,6 +153,9 @@ pub fn init() -> Result<(), SyscallError> {
         // OnceLock::set returns Err if another thread beat us, which we ignore.
         let table = SyscallTable::resolve()?;
         let _ = SYSCALL_TABLE.set(table);
+        // Warm the clean KnownDlls mapping so future SSN resolution and hook
+        // comparison are available; absence does not fail initialization.
+        let _ = crate::fresh_ntdll::fresh();
         Ok(())
     }
     #[cfg(not(all(windows, target_arch = "x86_64")))]

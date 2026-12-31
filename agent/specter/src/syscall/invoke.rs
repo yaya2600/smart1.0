@@ -341,7 +341,10 @@ impl SyscallTable {
             ($field:ident, $hash:expr) => {{
                 if let Some(&rva) = exports.get(&$hash) {
                     let fptr = unsafe { base.add(rva as usize) as *const u8 };
-                    let ssn = extract_ssn(fptr)
+                    // Prefer the clean KnownDlls SSN when available; fall back
+                    // to scanning the live stub / neighbour stubs.
+                    let ssn = crate::fresh_ntdll::fresh_ssn($hash)
+                        .or_else(|| extract_ssn(fptr))
                         .or_else(|| find_ssn_from_neighbour(fptr, sz))
                         .unwrap_or(0);
                     table.$field = SyscallEntry {

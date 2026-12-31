@@ -294,8 +294,12 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   提供 `fresh_base()`、`compare_export(hash)` 与 `hook_summary(hashes)`，
   用干净副本对照进程内 ntdll 的 NT stub SSN，检测用户态 hook 漂移；只读映射不改变
   当前间接 syscall 执行路径，失败时返回 `Missing`/`None` 并保留原路径。
-  新增 Wdk 特性 `Wdk_System_Memory`、`Wdk_Foundation`；`fresh_ntdll` 2 个运行期测试
-  （KnownDlls 映射与导出比对）通过，specter clippy 0 警告，静态门 PASS。
+  **F4 第 2 步（已落地）**：`fresh_ssn(hash)` 从 KnownDlls 只读副本解析权威 SSN，
+  `SyscallTable::resolve` 优先采用干净 SSN，失败才回退现有 live stub/邻接扫描；
+  `syscall::init` 预热映射。新增 Wdk 特性 `Wdk_System_Memory`、`Wdk_Foundation`；
+  `fresh_ntdll` 3 个运行期测试与 `nativecall` 往返测试通过，specter
+  652 passed / 1 既有 WTS 环境失败 / 5 ignored，clippy 0 警告，release 2,105,856 字节，
+  静态门 PASS。
 
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 
