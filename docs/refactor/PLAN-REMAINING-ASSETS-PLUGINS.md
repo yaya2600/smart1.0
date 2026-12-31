@@ -160,3 +160,62 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - [ ] WS-F1 基线测量；F2–F7 行为层升级
 - [ ] WS-G 卫生（G1–G5）
 - [ ] 扩展静态门 + E2E；MSVC 机复验
+
+## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
+
+### 8.1 先校正认识
+
+- 行为检测看的是**内核可见的事实**：进程/线程创建、句柄访问掩码、内存分配与保护位变化、镜像加载、
+  注册表/文件/网络操作、令牌操作等。换一个更冷门的 API **不会让这些事实消失**，只是换了调用路径。
+- 冷门/未公开 API 能帮到的层面只有：静态导入表特征、用户态 hook 特征、便宜的 API 序列规则；
+  对 ETW-TI / 内核回调 / 内存扫描无效。**稀有 API 组合本身也是异常特征**（"为什么这个进程只调这些冷门函数"）。
+- 因此原则是：**换行为，而不是只换 API 名**；API 选择只是第二层。
+
+### 8.2 真正有效的优先级
+
+| 优先级 | 策略 | 说明 |
+|---|---|---|
+| 1 | **减少观测面本身** | 能在进程内 BOF 完成的就不做跨进程注入；能用自身令牌就不 OpenProcess/AdjustTokenPrivileges；能读已有对象就不新建 |
+| 2 | **让调用栈可信** | indirect syscall + 全量调用栈伪造（F2）；代码页走合法模块背书（F5），避免私有 RX 页 |
+| 3 | **走更底层调用路径** | ntdll 的 `Nt*`/`Zw*` 直接 syscall，绕开 Win32 包装与用户态 hook（已有 `nativecall`/`syscall`，继续扩展到 F2/F5） |
+| 4 | **选用低噪声机制** | 优先复用现有进程/线程/句柄；减少高风险操作（见 8.4）；控制频率与时间窗（低慢、抖动、批量） |
+| 5 | **冷门 API 只是第 5 层** | 躲静态导入名单、旧式 hook；需要兼容性矩阵 + 实测，不作为主策略 |
+
+### 8.3 可作为"更底层路径"的 API 类别（不是"安全 API"，EDR 同样在看）
+
+| 能力 | 可考虑的低层调用 | 备注 |
+|---|---|---|
+| 内存 | `NtAllocateVirtualMemory`、`NtProtectVirtualMemory`、`NtFreeVirtualMemory`、`NtMapViewOfSection`、`NtCreateSection` | 已有间接 syscall；改保护位仍会被内核记录 |
+| 线程/执行 | `NtCreateThreadEx`、`NtQueueApcThread`、`NtSetContextThread`、`NtContinue`、`RtlCreateUserThread`、线程池回调（`TpAllocWork`/`TpPostWork`、`RtlRegisterWait`） | 线程创建/APC 投递仍是高价值遥测 |
+| 进程 | `NtCreateUserProcess`（+ `RtlCreateProcessParametersEx`）、`NtResumeProcess`、`NtTerminateProcess` | 比 `CreateProcessW` 少一层用户态路径，但内核进程创建回调照旧 |
+| 枚举 | `NtQuerySystemInformation`（SystemProcessInformation / SystemModuleInformation / SystemHandleInformation）、`NtQueryInformationProcess`、PEB/Ldr 遍历 | 比 Toolhelp32 少一些特征，但仍可被枚举遥测看到 |
+| 令牌/权限 | `NtOpenProcessToken`、`NtAdjustPrivilegesToken`、`NtSetInformationToken`、`NtImpersonateThread` | 提权语义本身是强信号 |
+| 对象/注册表/文件 | `NtOpenDirectoryObject`、`NtQuerySymbolicLinkObject`、`NtCreateFile`/`NtOpenFile`/`NtSetInformationFile`、`NtOpenKey`/`NtSetValueKey` | 覆盖范围广，兼容性需矩阵验证 |
+| 模块加载 | `LdrLoadDll`、`LdrGetProcedureAddress`、`LdrRegisterDllNotification` | 比 LoadLibrary/GetProcAddress 少用户态包装；加载行为本身有遥测 |
+| 同步/等待 | `NtDelayExecution`、`NtCreateEvent`、`NtWaitForSingleObject` | 睡眠/定时器模式本身是特征（sleep obfuscation 相关） |
+
+**不要误以为"用了 Nt* 就隐身"**：这些正是 EDR 主要 hook/采集的对象；`NtSetInformationThread(ThreadHideFromDebugger)`、
+`NtQueueApcThread`、`NtMapViewOfSection` 等早已是公开的告警点。
+
+### 8.4 高信号 API / 行为（尽量避免出现在同一条链里）
+
+- 跨进程组合拳：`OpenProcess` → `VirtualAllocEx` → `WriteProcessMemory` → `VirtualProtectEx` → `CreateRemoteThread`
+  （当前 BOF `inject.o` 仍在走这套）；
+- `SetWindowsHookEx`、`QueueUserAPC`、`NtSetInformationThread(hide from debugger)`、`MiniDumpWriteDump`、
+  `AdjustTokenPrivileges`/`DuplicateTokenEx` 组合；
+- 进程内 `VirtualAlloc(RWX)` / 私有 RX 执行页 / 无背书线程起点；
+- 高频句柄扫描（`CreateToolhelp32Snapshot` 循环）、短时间大量网络连接、注册表/服务/计划任务写入。
+
+### 8.5 兼容性与验证要求
+
+- 未公开 API 随 Windows 版本变化：一律 `dynapi`（哈希解析）+ 版本探测 + 文档化回退；每个新 API 记录
+  `min build` 与验证过的 build 范围；Win10 21H2 / Win11 各版本 + Server 至少要测一套。
+- 每个替换都要进 **F1 遥测矩阵**：同一行为用旧 API vs 新 API 在目标 EDR 下的告警差异，才决定是否替换。
+- 不要为了"冷门"引入不稳定：稳定性/兼容性回归优先于减少一条 strings 特征。
+
+### 8.6 对方案的落点
+
+- **WS-F1** 里增加"API 选择对照"：同一操作用 Win32/`Nt*`/冷门调用各测一次，记录告警差异；
+- **WS-C（dynapi）** 负责"能以哈希/动态方式拿到任意 Nt*/Ldr*/Tp* 指针"，不预设白名单；
+- **WS-F2/F5** 先做调用栈与模块背书，再评估具体 API 替换——这是"行为层"的主收益
+  （把 `OpenProcess` 这类当前仅栈伪造的调用也统一纳入）。
