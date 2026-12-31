@@ -14,6 +14,7 @@ use std::future::Future;
 use std::process::Stdio;
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
@@ -50,6 +51,9 @@ pub const MCP_UNSUPPORTED_TRANSPORT: &str = "MCP_UNSUPPORTED_TRANSPORT";
 
 /// 错误串里正文的最大保留字符数；服务端回包可能很长，截断防止塞满界面。
 const MAX_ERROR_BODY_CHARS: usize = 512;
+
+/// MCP 单条响应/单行消息的字节上限：防止异常服务端返回超大正文耗尽进程内存。
+const MAX_MCP_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 
 /// tools/list 分页上限；防止服务端返回永远不空的 nextCursor 把刷新拖死。
 const MAX_TOOL_PAGES: usize = 10;
@@ -311,16 +315,34 @@ impl StdioConnection {
 
     async fn read_line(&mut self) -> Result<String, String> {
         loop {
-            let mut line = String::new();
-            let read = self
-                .reader
-                .read_line(&mut line)
-                .await
-                .map_err(|err| format!("MCP 子进程读取失败: {err}"))?;
-            if read == 0 {
-                return Err("MCP 子进程已关闭 stdout（进程退出或崩溃）".to_owned());
+            let mut line: Vec<u8> = Vec::new();
+            loop {
+                let available = self
+                    .reader
+                    .fill_buf()
+                    .await
+                    .map_err(|err| format!("MCP 子进程读取失败: {err}"))?;
+                if available.is_empty() {
+                    if line.is_empty() {
+                        return Err("MCP 子进程已关闭 stdout（进程退出或崩溃）".to_owned());
+                    }
+                    break;
+                }
+                let (take, saw_newline) = match available.iter().position(|byte| *byte == b'\n') {
+                    Some(position) => (position + 1, true),
+                    None => (available.len(), false),
+                };
+                if line.len() + take > MAX_MCP_MESSAGE_BYTES {
+                    return Err(format!("MCP 子进程输出单行超过 {MAX_MCP_MESSAGE_BYTES} 字节上限"));
+                }
+                line.extend_from_slice(&available[..take]);
+                self.reader.consume(take);
+                if saw_newline {
+                    break;
+                }
             }
-            let trimmed = line.trim();
+            let text = String::from_utf8_lossy(&line);
+            let trimmed = text.trim();
             if !trimmed.is_empty() {
                 return Ok(trimmed.to_owned());
             }
@@ -435,7 +457,17 @@ impl HttpConnection {
             .and_then(|value| value.to_str().ok())
             .unwrap_or("")
             .to_owned();
-        let body = response.text().await.map_err(|err| format!("MCP HTTP 响应读取失败: {err}"))?;
+        // 按块读取并限制总字节数，避免异常 MCP 服务端返回超大正文耗尽内存。
+        let mut body_bytes: Vec<u8> = Vec::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|err| format!("MCP HTTP 响应读取失败: {err}"))?;
+            if body_bytes.len() + chunk.len() > MAX_MCP_MESSAGE_BYTES {
+                return Err(format!("MCP HTTP 响应超过 {MAX_MCP_MESSAGE_BYTES} 字节上限"));
+            }
+            body_bytes.extend_from_slice(&chunk);
+        }
+        let body = String::from_utf8_lossy(&body_bytes).into_owned();
         if !status.is_success() {
             return Err(format!(
                 "MCP_HTTP_STATUS: {status} {}",

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tracing::info;
 
@@ -60,13 +61,33 @@ pub async fn run_shell(args: &Value) -> Result<ToolOutcome, ToolError> {
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    let output = match tokio::time::timeout(Duration::from_secs(timeout_sec), child.output()).await
-    {
-        Ok(Ok(output)) => output,
+    let mut child = child
+        .spawn()
+        .map_err(|error| ToolError::new("IO_ERROR", format!("启动命令失败：{error}")))?;
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| ToolError::new("IO_ERROR", "无法取得子进程 stdout 管道"))?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| ToolError::new("IO_ERROR", "无法取得子进程 stderr 管道"))?;
+    // 两个流并发读取并持续排空：只保留前 MAX_OUTPUT_BYTES 字节，超出部分丢弃，
+    // 避免 `child.output()` 把整段输出缓存在内存里被大输出命令打爆。
+    let stdout_task = tokio::spawn(read_bounded(stdout_pipe, MAX_OUTPUT_BYTES));
+    let stderr_task = tokio::spawn(read_bounded(stderr_pipe, MAX_OUTPUT_BYTES));
+
+    let status = match tokio::time::timeout(Duration::from_secs(timeout_sec), child.wait()).await {
+        Ok(Ok(status)) => status,
         Ok(Err(error)) => {
-            return Err(ToolError::new("IO_ERROR", format!("启动命令失败：{error}")));
+            stdout_task.abort();
+            stderr_task.abort();
+            return Err(ToolError::new("IO_ERROR", format!("等待命令结束失败：{error}")));
         }
         Err(_) => {
+            let _ = child.kill().await;
+            stdout_task.abort();
+            stderr_task.abort();
             info!(command = %command_preview, command_hash = %command_hash, cwd = %cwd.display(), timeout_sec, "本机命令超时");
             return Err(ToolError::new(
                 "TIMEOUT",
@@ -74,13 +95,17 @@ pub async fn run_shell(args: &Value) -> Result<ToolOutcome, ToolError> {
             ));
         }
     };
+    let (stdout_bytes, stdout_overflow) = stdout_task.await.unwrap_or_default();
+    let (stderr_bytes, stderr_overflow) = stderr_task.await.unwrap_or_default();
 
-    let (stdout, stdout_truncated) =
-        truncate_output(&String::from_utf8_lossy(&output.stdout), MAX_OUTPUT_BYTES);
-    let (stderr, stderr_truncated) =
-        truncate_output(&String::from_utf8_lossy(&output.stderr), MAX_OUTPUT_BYTES);
-    let exit_code = output.status.code().unwrap_or(-1);
+    let (stdout, stdout_text_truncated) =
+        truncate_output(&String::from_utf8_lossy(&stdout_bytes), MAX_OUTPUT_BYTES);
+    let (stderr, stderr_text_truncated) =
+        truncate_output(&String::from_utf8_lossy(&stderr_bytes), MAX_OUTPUT_BYTES);
+    let exit_code = status.code().unwrap_or(-1);
     let duration_ms = started.elapsed().as_millis() as u64;
+    let stdout_truncated = stdout_text_truncated || stdout_overflow;
+    let stderr_truncated = stderr_text_truncated || stderr_overflow;
 
     info!(
         command = %command_preview,
@@ -100,6 +125,31 @@ pub async fn run_shell(args: &Value) -> Result<ToolOutcome, ToolError> {
         "stderr": stderr,
         "truncated": stdout_truncated || stderr_truncated,
     })))
+}
+
+/// 有上限地读取一条子进程输出管道：最多保留 `max_bytes` 字节，其余内容继续读走丢弃。
+async fn read_bounded<R: AsyncRead + Unpin>(mut reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
+    let mut captured = Vec::new();
+    let mut truncated = false;
+    let mut buffer = [0u8; 8192];
+    loop {
+        match reader.read(&mut buffer).await {
+            Ok(0) => break,
+            Ok(read) => {
+                if captured.len() < max_bytes {
+                    let take = (max_bytes - captured.len()).min(read);
+                    captured.extend_from_slice(&buffer[..take]);
+                    if take < read {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    (captured, truncated)
 }
 
 /// 按平台构造命令解释器。
