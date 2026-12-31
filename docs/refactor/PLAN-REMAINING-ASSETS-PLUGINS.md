@@ -261,3 +261,69 @@ TLV tags（缺失字段 = agent 默认值，作为首版兼容）：
 2. 再上 P0：全量栈伪造、Shelter 类睡眠（先 `hypnus` 或 Shelter 单点验证）。
 3. 再上 P1：fresh ntdll、module-backed、注入后端、ETW-TI 感知 profile。
 4. P2（插件宿主/瘦身）按 §1–§4 独立推进。
+
+## 10. 动态 API 解析与静态特征最小化（补充，2026-12-31）
+
+### 10.1 为什么需要（现状缺口）
+
+- 我们已把敏感内存/线程调用部分转成 indirect syscall（`nativecall`），并把 `Nt*`、Beacon API、
+  环境变量名、CLI 参数等改成了编译期哈希；但 `windows-sys` 的**静态导入表**仍会把
+  `OpenProcess`、`CreateRemoteThread`、`WriteProcessMemory`、`VirtualAllocEx`、`CreateProcessW`、
+  `GetProcAddress`、`LoadLibraryA`、`GetModuleHandleA`、`VirtualAlloc`、`VirtualProtect` 等
+  写进 PE 的导入目录（IAT / 导入名表）。静态扫描器、YARA、`strings` 都能直接命中。
+- 目前 `nativecall` 的兜底路径、BOF 导入解析（`GetProcAddress`/`GetModuleHandleA` 调用）、
+  `dispatch/*` 的 Win32 调用仍有大量静态导入。
+- 动态解析（DInvoke_rs / DInvoke 风格）的目标：**导入表里不出现敏感 API 名**，运行时从 PEB/导出表
+  按哈希解析函数指针，再配合 indirect syscall 调用。
+
+### 10.2 设计（in-tree 实现，不引入外部 crate）
+
+新增 `agent/specter/src/dynapi.rs`：
+
+1. **PEB walk**：`gs:[0x60]` → `PEB.Ldr` → `InMemoryOrderModuleList` 遍历已加载模块，按模块名哈希
+   匹配 `kernel32.dll` / `ntdll.dll`（不保存明文字符串，或只在 const 里做哈希）。
+2. **导出解析**：解析 PE 导出目录（AddressOfNames / AddressOfNameOrdinals / AddressOfFunctions），
+   对导出名做 FNV-1a 64 比较（`const` 折叠，和 `strhash.rs` 同一套），返回函数指针。
+3. **缓存**：`OnceLock<HashMap<u64, u64>>` 按哈希缓存，避免重复扫描；不要缓存失败结果。
+4. **调用方式**：
+   - NT 函数走现有 `syscall::` 间接 syscall（SSN + 跳 ntdll `syscall` 指令，**不使用**这里解析的地址）；
+   - 其他 Win32 函数走已解析的函数指针；
+   - 需要加载额外 DLL 时，用解析到的 `LoadLibraryA`/`GetProcAddress` 指针，而不是静态导入。
+5. **替换清单（按实际使用排序）**：
+   - 进程/线程：`OpenProcess`、`CreateRemoteThread`、`CreateProcessW`、`TerminateProcess`
+   - 内存：`VirtualAllocEx`、`WriteProcessMemory`、`VirtualProtectEx`、`VirtualAlloc`、`VirtualProtect`、`VirtualFree`
+   - 解析/加载：`GetModuleHandleA/W`、`LoadLibraryA/W`、`GetProcAddress`
+   - 枚举：`CreateToolhelp32Snapshot`、`Process32FirstW/NextW`、`Module32FirstW/NextW`、`Thread32First/Next`
+   - 其他：`GlobalAlloc`/`GlobalLock`、`HeapAlloc`/`HeapFree`（按使用情况）
+6. **兜底**：`#[cfg(debug_assertions)]`/测试构建允许走 Win32 静态导入以便调试；release 走动态解析。
+7. **不引入 DInvoke_rs 外部依赖**：参考其思路（dynamic invoke + API hashing），在本地实现，控制体积与
+   供应链风险（项目 GPL-3.0，若将来引入需确认许可证）。
+
+### 10.3 其他静态特征最小化（剩余项）
+
+| 类 | 现状 | 动作 |
+|---|---|---|
+| 导入表 API 名 | 仍有大量 windows-sys 静态导入 | 10.2 动态解析后逐一移除；用 PE 导入表解析脚本验收 |
+| `com_stub.ini`、stub 内 PDB 名 | agent 常量 + com-stub DLL 内部 | 重编 com-stub（改名 INI、strip PDB）并同步 master 资产 |
+| 固定持久化名 `WinSync*` | `persist.rs` 常量 | P1 持久化 spec + 随机化 |
+| 默认 UA / 默认回连地址 | `config.rs` 写死 | 改为配置必填或中性值，构建期注入 |
+| 错误/提示文本、debug 用法帮助 | release 仍有部分 `Command*` 文案 | 归并为通用文案；帮助文本仅 debug 构建 |
+| `SPECTER_*` 环境变量 / CLI 参数 | 已哈希匹配 | 已清理（release 扫描应为 0）；新增帮助文本时注意 |
+| `agent\specter\src\...` panic 路径 | `--remap-path-prefix` 已把 `specter` 去掉 | 可选：再 remap 成更短的通用前缀 |
+| `Nt*` / Beacon / Sl 名字 | 已哈希（编译期 const） | 保持 |
+| 内嵌 `.o` / com-stub DLL | 阶段 A 已外置 com-stub；BOF 仍内嵌 | P2 BOF 资产外置 |
+| PE 资源/版本信息/图标 | windows-sys/rustc 默认元数据 | 检查 ProductName/CompanyName/OriginalFilename 等，去品牌或置空 |
+| PDB/调试信息 | release `strip = true`、`lto = fat`、`codegen-units = 1` | 保持；核查 exe 内 `.pdb` 字符串为 0 |
+| Rust 编译器哈希路径 `/rustc/<hash>/...` | 标准库 panic 路径自带 | 属通用特征，不必强行处理 |
+
+### 10.4 优先级与验收
+
+- **P1**：`dynapi.rs` + `nativecall` 兜底路径改动态解析；先替换内存/进程/线程高危导入。
+- **P1**：`verify-bof-hardening.ps1` 增加 PE 导入表解析检查（不依赖 `strings` 误报）：
+  敏感导入名清单（`OpenProcess`,`CreateRemoteThread`,`WriteProcessMemory`,`VirtualAllocEx`,
+  `VirtualProtectEx`,`CreateProcessW`,`GetProcAddress`,`LoadLibraryA`,`GetModuleHandleA` 等）
+  在 release 导入表中为 0 或仅剩允许项。
+- **P2**：其余运行时字符串/默认配置/资源元数据收口（与 P6 合并）。
+- 验收：`strings` + PE 导入表 + YARA（`scripts/yara`）三层扫描为 0；功能与 E2E 回归通过。
+- 限制：API 哈希只能去掉明文（名字空间公开仍可被离线枚举还原哈希），**不是加密**；动态解析会留下
+  “遍历 PEB/导出表”的行为痕迹，需要与调用栈伪造一起评估。不要把它当成万能隐身。
