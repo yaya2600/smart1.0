@@ -28,6 +28,13 @@ pub(crate) unsafe extern "C" fn beacon_data_parse(
     // SAFETY: caller guarantees `parser` is valid and writable.
     let p = unsafe { &mut *parser };
     p.original = buffer;
+    // size 不足 4 字节时没有可读的长度前缀：保持空游标，避免 buffer.add(4) 越界指针算术。
+    if size < 4 {
+        p.buffer = buffer;
+        p.length = 0;
+        p.size = 0;
+        return;
+    }
     p.buffer = unsafe { buffer.add(4) };
     p.length = size - 4;
     p.size = size - 4;

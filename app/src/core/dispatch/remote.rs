@@ -567,9 +567,11 @@ async fn ssh_open_request(
         }
     };
 
-    // 同一主机只留一条 SSH 会话：重复点连接 / 右键终端时复用已就绪且存活的会话，
+    // 同一主机 + 同一登录账号只留一条 SSH 会话：重复点连接 / 右键终端时复用已就绪且存活的会话，
     // 避免每次打开都新建一条重复连接和重复标签；残留的失败/失活会话先收尾再重建。
-    let lock_key = format!("ssh:{}:{}", host.trim().to_ascii_lowercase(), port);
+    // 不同账号共享同一 host:port 时绝不互相复用，也不关闭对方的存活会话。
+    let normalized_user = username.trim().to_ascii_lowercase();
+    let lock_key = format!("ssh:{}:{}:{}", host.trim().to_ascii_lowercase(), port, normalized_user);
     let _open_guard = core.rdp_open_guard(&lock_key).await;
     let same_target: Vec<_> = core
         .remote
@@ -586,8 +588,11 @@ async fn ssh_open_request(
     for info in same_target {
         let alive =
             matches!(info.state, SessionState::Ready) && core.remote_pty.is_alive(info.id.get());
-        if alive && reusable.is_none() {
-            reusable = Some(info);
+        if alive {
+            // 存活会话只在用户名一致时复用；其他账号的存活会话保持原样不关闭。
+            if reusable.is_none() && core.remote_pty.matches_user(info.id.get(), &username) {
+                reusable = Some(info);
+            }
         } else {
             stale.push(info);
         }

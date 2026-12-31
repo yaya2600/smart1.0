@@ -178,6 +178,7 @@ struct PtySession {
     attach_gen: watch::Sender<u64>, // 订阅代次：重新挂接时递增以取消旧推送任务
     write_half: ChannelWriteHalf<client::Msg>, // 通道写半边：写 stdin、改窗口、发 EOF/CLOSE 都走它
     handle: Handle<FingerprintHandler>, // 整条 SSH 连接：必须活到会话关闭，drop 即断 TCP
+    username: String,  // 建立该会话时认证的远端登录用户名：供同主机多账号复用判定
 }
 
 impl PtySession {
@@ -313,6 +314,7 @@ impl SshPtyManager {
             attach_gen,
             write_half,
             handle,
+            username: username.to_owned(),
         });
         // 建新会话时顺手清掉过期死会话，否则断开的会话会一直占着连接句柄和 1 MiB 缓冲。
         let mut sessions = self.lock_sessions();
@@ -437,6 +439,14 @@ impl SshPtyManager {
     /// 读循环是否还活着；会话不存在（从未 open 或已 close）一律 false。
     pub fn is_alive(&self, session_id: u64) -> bool {
         self.lock_sessions().get(&session_id).map(|session| session.is_alive()).unwrap_or(false)
+    }
+
+    /// 判断已登记会话的登录用户名是否与给定用户名一致（SSH 用户名按 ASCII 大小写不敏感比对）。
+    pub fn matches_user(&self, session_id: u64, username: &str) -> bool {
+        let sessions = self.lock_sessions();
+        sessions
+            .get(&session_id)
+            .is_some_and(|session| session.username.eq_ignore_ascii_case(username.trim()))
     }
 
     /// 取一条会话的 Arc；锁在本函数返回前就释放。
