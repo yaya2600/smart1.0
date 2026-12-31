@@ -202,16 +202,26 @@ pub async fn remote_sftp_rename(
 
 /// 构造下载原子落盘用的同目录临时文件路径，避免跨盘 rename 失败。
 fn download_part_path(target: &Path) -> PathBuf {
+    sibling_temp_path(target, "part")
+}
+
+/// 构造覆盖落盘期间旧目标文件的同目录备份路径，rename 失败时可回滚。
+fn download_backup_path(target: &Path) -> PathBuf {
+    sibling_temp_path(target, "bak")
+}
+
+/// 在目标文件同目录生成带进程与序号标记的隐藏临时文件名。
+fn sibling_temp_path(target: &Path, kind: &str) -> PathBuf {
     let file_name = target
         .file_name()
         .and_then(|name| name.to_str())
         .filter(|name| !name.is_empty())
         .unwrap_or("download");
     let seq = DOWNLOAD_PART_SEQ.fetch_add(1, Ordering::Relaxed);
-    let part_name = format!(".{file_name}.smartlink-part-{}-{seq}", std::process::id());
+    let temp_name = format!(".{file_name}.smartlink-{kind}-{}-{seq}", std::process::id());
     match target.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(part_name),
-        _ => PathBuf::from(part_name),
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(temp_name),
+        _ => PathBuf::from(temp_name),
     }
 }
 
@@ -220,31 +230,34 @@ fn download_part_path(target: &Path) -> PathBuf {
 /// 按 256 KiB 分块读取本地文件并写入远端；返回实际写入的字节数。
 #[tauri::command]
 pub async fn remote_sftp_upload_file(
+    app: tauri::AppHandle,
     state: State<'_, Arc<Core>>,
     session_id: u64,
     local_path: String,
     remote_path: String,
 ) -> Result<u64, String> {
-    let local_trimmed = local_path.trim();
     let remote_trimmed = remote_path.trim();
-    if local_trimmed.is_empty() || remote_trimmed.is_empty() {
+    if local_path.trim().is_empty() || remote_trimmed.is_empty() {
         return Err("INVALID_ARGS: 本地路径与远端路径不能为空".to_owned());
     }
-    let metadata = tokio::fs::metadata(local_trimmed)
+    let local_resolved =
+        crate::local_fs::resolve_allowed_local_file(app, local_path.clone(), true).await?;
+    let local_trimmed = local_resolved.to_string_lossy().to_string();
+    let metadata = tokio::fs::metadata(&local_resolved)
         .await
         .map_err(|error| format!("IO_ERROR: 无法访问本地文件 {local_trimmed}: {error}"))?;
     if !metadata.is_file() {
         return Err(format!("INVALID_ARGS: {local_trimmed} 不是普通文件，无法上传"));
     }
 
-    let mut file = tokio::fs::File::open(local_trimmed)
+    let mut file = tokio::fs::File::open(&local_resolved)
         .await
         .map_err(|error| format!("IO_ERROR: 打开本地文件失败: {error}"))?;
 
     info!(
         target: REMOTE_LOG_TARGET,
         session_id,
-        local_path = local_trimmed,
+        local_path = %local_trimmed,
         remote_path = remote_trimmed,
         size = metadata.len(),
         "SFTP 开始上传本地文件"
@@ -299,17 +312,19 @@ pub async fn remote_sftp_upload_file(
 /// 途中失败自动清理临时文件，不残留半截脏文件。返回实际下载的字节数。
 #[tauri::command]
 pub async fn remote_sftp_download_file(
+    app: tauri::AppHandle,
     state: State<'_, Arc<Core>>,
     session_id: u64,
     remote_path: String,
     local_path: String,
 ) -> Result<u64, String> {
     let remote_trimmed = remote_path.trim();
-    let local_trimmed = local_path.trim();
-    if remote_trimmed.is_empty() || local_trimmed.is_empty() {
+    if remote_trimmed.is_empty() || local_path.trim().is_empty() {
         return Err("INVALID_ARGS: 远端路径与本地路径不能为空".to_owned());
     }
-    let target = PathBuf::from(local_trimmed);
+    let target =
+        crate::local_fs::resolve_allowed_local_file(app, local_path.clone(), false).await?;
+    let local_trimmed = target.to_string_lossy().to_string();
     let part = download_part_path(&target);
 
     info!(
@@ -357,20 +372,30 @@ pub async fn remote_sftp_download_file(
         return Err(error);
     }
 
-    // Windows 下 `tokio::fs::rename` 覆盖已存在文件可能报权限/已存在错误，先清理同名旧文件再落盘。
-    if tokio::fs::try_exists(&target).await.unwrap_or(false) {
-        let _ = tokio::fs::remove_file(&target).await;
+    // Windows 下 `tokio::fs::rename` 不能可靠覆盖已存在文件：先把旧目标改名为同目录备份，
+    // 新文件 rename 成功后再删备份；任何一步失败都回滚旧文件，避免删除旧文件后新文件落盘失败导致双丢。
+    let backup = download_backup_path(&target);
+    let had_existing = tokio::fs::try_exists(&target).await.unwrap_or(false);
+    if had_existing && let Err(error) = tokio::fs::rename(&target, &backup).await {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(format!("IO_ERROR: 备份已有目标文件失败: {error}"));
     }
     if let Err(error) = tokio::fs::rename(&part, &target).await {
         let _ = tokio::fs::remove_file(&part).await;
+        if had_existing {
+            let _ = tokio::fs::rename(&backup, &target).await;
+        }
         return Err(format!("IO_ERROR: 落盘替换目标文件失败: {error}"));
+    }
+    if had_existing {
+        let _ = tokio::fs::remove_file(&backup).await;
     }
 
     info!(
         target: REMOTE_LOG_TARGET,
         session_id,
         remote_path = remote_trimmed,
-        local_path = local_trimmed,
+        local_path = %local_trimmed,
         bytes = offset,
         "SFTP 下载远端文件完成"
     );

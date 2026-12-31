@@ -41,25 +41,30 @@ fn allowed_roots_path(app: &AppHandle) -> Option<PathBuf> {
 
 /// 读取用户手工配置的白名单根目录；未配置（文件不存在或为空列表）时返回 `None`，
 /// 表示单机单用户桌面工具放行本机任意可访问路径，不再阻断切换到其它盘符。
-fn configured_allowed_roots(app: &AppHandle) -> Option<Vec<PathBuf>> {
-    let path = allowed_roots_path(app)?;
+///
+/// 一旦白名单文件存在但读取/解析失败，或配置了路径却没有任何可用目录，一律返回 `Err`
+/// （Fail-Closed），避免配置损坏时静默退化成全盘放行。
+fn configured_allowed_roots(app: &AppHandle) -> Result<Option<Vec<PathBuf>>, String> {
+    let Some(path) = allowed_roots_path(app) else {
+        return Ok(None);
+    };
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
-            tracing::warn!("读取 {} 失败，跳过白名单限制：{error}", path.display());
-            return None;
+            tracing::warn!("读取 {} 失败，拒绝访问本机文件", path.display());
+            return Err(format!("读取白名单配置 {} 失败，已拒绝访问：{error}", path.display()));
         }
     };
     let parsed = match serde_json::from_str::<AllowedRootsFile>(&text) {
         Ok(file) => file,
         Err(error) => {
-            tracing::warn!("{} 解析失败，跳过白名单限制：{error}", path.display());
-            return None;
+            tracing::warn!("{} 解析失败，拒绝访问本机文件", path.display());
+            return Err(format!("白名单配置 {} 解析失败，已拒绝访问：{error}", path.display()));
         }
     };
     if parsed.roots.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut roots = Vec::with_capacity(parsed.roots.len());
     for candidate in parsed.roots {
@@ -69,12 +74,18 @@ fn configured_allowed_roots(app: &AppHandle) -> Option<Vec<PathBuf>> {
             roots.push(resolved);
         }
     }
-    (!roots.is_empty()).then_some(roots)
+    if roots.is_empty() {
+        return Err(format!(
+            "白名单配置 {} 不包含任何可用的目录，已拒绝访问本机文件",
+            path.display()
+        ));
+    }
+    Ok(Some(roots))
 }
 
 /// 校验目标路径是否落在可选的用户白名单根内；未配置白名单文件时放行本机路径。
 fn ensure_allowed(app: &AppHandle, target: &Path) -> Result<(), String> {
-    let Some(roots) = configured_allowed_roots(app) else {
+    let Some(roots) = configured_allowed_roots(app)? else {
         return Ok(());
     };
     if roots.iter().any(|root| target.starts_with(root)) {
@@ -258,6 +269,54 @@ pub(crate) async fn read_allowed_file_bytes(
         }
         std::fs::read(&candidate)
             .map_err(|error| format!("读取文件失败 {}：{error}", display_path(&candidate)))
+    })
+    .await
+}
+
+/// 供进程内 SFTP 上传/下载复用白名单校验并返回规范化后的本地路径。
+///
+/// `must_exist = true`（上传）时要求源文件已存在且为普通文件；
+/// `must_exist = false`（下载落盘）时目标文件可以尚不存在，改为规范化其父目录后再校验。
+pub(crate) async fn resolve_allowed_local_file(
+    app: AppHandle,
+    path: String,
+    must_exist: bool,
+) -> Result<PathBuf, String> {
+    run_blocking_fs(move || {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err("本地文件路径不能为空".to_owned());
+        }
+        let raw = PathBuf::from(normalize_drive_root(trimmed));
+        if must_exist {
+            let candidate = std::fs::canonicalize(&raw)
+                .map_err(|error| format!("无法访问本地文件 {}：{error}", display_path(&raw)))?;
+            ensure_allowed(&app, &candidate)?;
+            let metadata = std::fs::metadata(&candidate)
+                .map_err(|error| format!("无法读取文件 {}：{error}", display_path(&candidate)))?;
+            if !metadata.is_file() {
+                return Err(format!("{} 不是普通文件", display_path(&candidate)));
+            }
+            return Ok(candidate);
+        }
+        if raw.exists() {
+            let candidate = std::fs::canonicalize(&raw)
+                .map_err(|error| format!("无法访问本地文件 {}：{error}", display_path(&raw)))?;
+            ensure_allowed(&app, &candidate)?;
+            return Ok(candidate);
+        }
+        let file_name = raw
+            .file_name()
+            .ok_or_else(|| format!("本地文件路径缺少文件名：{}", display_path(&raw)))?;
+        let parent = match raw.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        let canonical_parent = std::fs::canonicalize(parent)
+            .map_err(|error| format!("无法访问本地目录 {}：{error}", display_path(parent)))?;
+        let candidate = canonical_parent.join(file_name);
+        ensure_allowed(&app, &candidate)?;
+        Ok(candidate)
     })
     .await
 }
