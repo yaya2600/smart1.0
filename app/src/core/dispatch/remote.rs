@@ -589,9 +589,15 @@ async fn ssh_open_request(
         let alive =
             matches!(info.state, SessionState::Ready) && core.remote_pty.is_alive(info.id.get());
         if alive {
-            // 存活会话只在用户名一致时复用；其他账号的存活会话保持原样不关闭。
-            if reusable.is_none() && core.remote_pty.matches_user(info.id.get(), &username) {
+            // 存活会话按用户名隔离：同账号只保留第一条可复用，其余重复存活会话收尾关闭；
+            // 其他账号的存活会话保持原样既不复用也不关闭。
+            if !core.remote_pty.matches_user(info.id.get(), &username) {
+                continue;
+            }
+            if reusable.is_none() {
                 reusable = Some(info);
+            } else {
+                stale.push(info);
             }
         } else {
             stale.push(info);

@@ -46,6 +46,15 @@ pub(super) const SCREEN_UDP_ENTRY_IDLE_TIMEOUT_US: u64 = 60_000_000;
 /// 每 3 秒发 1 字节探针触发对端 KCP ACK，保证即使未开启键鼠控制也能实时显示 UDP 延迟。
 const SCREEN_UDP_RTT_PROBE_INTERVAL_US: u64 = 3_000_000;
 
+/// RTT 回写节流间隔（微秒，1 秒）：KCP srtt 每次 ACK 都可能变化，避免高频排队写注册表。
+const SCREEN_UDP_RTT_SYNC_INTERVAL_US: u64 = 1_000_000;
+
+/// RTT 同步队列容量（条）：单写者顺序落库，保证后到的观测值不会被旧任务覆盖。
+const SCREEN_UDP_RTT_SYNC_QUEUE_CAPACITY: usize = 64;
+
+/// 同步到 AgentRegistry 的 RTT 观测项：`(agent_id, Option<(毫秒, 来源)>)`。
+type RttSyncUpdate = (u32, Option<(u32, &'static str)>);
+
 /// 定期输出完整 ChannelStats 快照的间隔（微秒）。
 ///
 /// M1 验收脚本靠这些快照计算真实 FEC/NACK/丢帧率；仅在 DEBUG 日志里查看
@@ -234,6 +243,18 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
             }
             None => (None, None),
         };
+        // KCP RTT 回写走单写者队列：顺序固定且不阻塞 UDP 主循环。
+        let rtt_sync = data_plane.as_ref().map(|plane| {
+            let (sender, mut receiver) =
+                mpsc::channel::<RttSyncUpdate>(SCREEN_UDP_RTT_SYNC_QUEUE_CAPACITY);
+            let registry = plane.registry.clone();
+            let worker = tokio::spawn(async move {
+                while let Some((agent_id, observed)) = receiver.recv().await {
+                    registry.set_rtt_ms(agent_id, observed).await;
+                }
+            });
+            (sender, worker)
+        });
 
         match socket.local_addr() {
             Ok(local) => info!(%local, "screen udp server listening"),
@@ -347,16 +368,18 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
                     );
                 }
                 let rtt_ms = entry.kcp.as_ref().map(KcpSession::srtt_ms).filter(|&ms| ms > 0);
-                // KCP RTT 变化时同步到 AgentRegistry，屏幕流关闭后总览仍可显示最近一次链路延迟。
-                if let Some(plane) = data_plane.as_ref()
-                    && entry.last_registered_rtt != rtt_ms
+                // KCP RTT 变化时节流投递到单写者队列，屏幕流关闭后总览仍可显示最近一次链路延迟。
+                let sync_due = entry.last_rtt_sync_us == 0
+                    || rtt_ms.is_none()
+                    || now_us.saturating_sub(entry.last_rtt_sync_us)
+                        >= SCREEN_UDP_RTT_SYNC_INTERVAL_US;
+                if entry.last_registered_rtt != rtt_ms
+                    && sync_due
+                    && let Some((rtt_tx, _)) = rtt_sync.as_ref()
+                    && rtt_tx.try_send((agent_id, rtt_ms.map(|ms| (ms, "kcp")))).is_ok()
                 {
                     entry.last_registered_rtt = rtt_ms;
-                    let registry = plane.registry.clone();
-                    let observed = rtt_ms.map(|ms| (ms, "kcp"));
-                    tokio::spawn(async move {
-                        registry.set_rtt_ms(agent_id, observed).await;
-                    });
+                    entry.last_rtt_sync_us = now_us;
                 }
                 hub.set_udp_metrics(
                     agent_id,
@@ -503,6 +526,10 @@ impl<S: ScreenSessionKeySource> ScreenUdpServer<S> {
         {
             warn!("kcp dispatch worker did not drain before shutdown timeout; aborting");
             worker.abort();
+        }
+        if let Some((rtt_tx, rtt_worker)) = rtt_sync {
+            drop(rtt_tx);
+            let _ = tokio::time::timeout(KCP_DISPATCH_SHUTDOWN_DRAIN, rtt_worker).await;
         }
         match exit_error {
             Some(error) => Err(error),

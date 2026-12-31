@@ -20,6 +20,14 @@ use super::{Database, TeamserverError};
 /// Default backup interval: 1 hour.
 pub const DEFAULT_BACKUP_INTERVAL_SECS: u64 = 3600;
 
+/// 默认保留的最近备份份数：24 份按小时备份约覆盖一天，避免备份目录无限增长。
+const DEFAULT_BACKUP_RETENTION_FILES: usize = 24;
+
+/// 备份文件前缀与扩展名：清理旧备份时只认这两者，不碰备份目录里的其他文件。
+const BACKUP_FILE_PREFIX: &str = "red-cell-";
+/// 备份文件扩展名。
+const BACKUP_FILE_SUFFIX: &str = ".db";
+
 /// Format description used to build snapshot filenames.
 ///
 /// Output: `YYYYMMDD-HHMMSS`
@@ -63,6 +71,16 @@ impl DatabaseBackupScheduler {
     /// * `backup_dir` — directory where snapshot files are written.
     /// * `interval`   — time between consecutive snapshots.
     pub fn spawn(database: Database, backup_dir: PathBuf, interval: Duration) -> Self {
+        // `tokio::time::interval` 对 0 周期会 panic：配置异常时回落默认间隔并告警。
+        let interval = if interval.is_zero() {
+            warn!(
+                default_secs = DEFAULT_BACKUP_INTERVAL_SECS,
+                "数据库备份间隔为 0，已回落到默认间隔"
+            );
+            Duration::from_secs(DEFAULT_BACKUP_INTERVAL_SECS)
+        } else {
+            interval
+        };
         let handle = tokio::spawn(run_backup_scheduler(database, backup_dir, interval));
         Self { handle }
     }
@@ -91,7 +109,10 @@ async fn run_backup_scheduler(database: Database, backup_dir: PathBuf, interval:
             Ok(dest) => {
                 info!(path = %dest.display(), "starting database hot backup");
                 match database.backup(&dest).await {
-                    Ok(()) => info!(path = %dest.display(), "database hot backup completed"),
+                    Ok(()) => {
+                        info!(path = %dest.display(), "database hot backup completed");
+                        prune_old_backups(&backup_dir, DEFAULT_BACKUP_RETENTION_FILES).await;
+                    }
                     Err(err) => {
                         error!(%err, path = %dest.display(), "database hot backup failed");
                     }
@@ -104,11 +125,58 @@ async fn run_backup_scheduler(database: Database, backup_dir: PathBuf, interval:
     }
 }
 
+/// 只保留最近 `keep` 份自动备份：按文件名（时间戳）升序删除更早的备份。
+///
+/// 名字格式固定为 `red-cell-YYYYMMDD-HHMMSS.db`，词法排序即时间顺序；
+/// 目录读取或删除失败只告警，不打断备份调度器。
+async fn prune_old_backups(backup_dir: &Path, keep: usize) {
+    let mut entries = match tokio::fs::read_dir(backup_dir).await {
+        Ok(entries) => entries,
+        Err(err) => {
+            warn!(dir = %backup_dir.display(), %err, "读取数据库备份目录失败，跳过旧备份清理");
+            return;
+        }
+    };
+    let mut names = Vec::new();
+    loop {
+        let entry = match entries.next_entry().await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => break,
+            Err(err) => {
+                warn!(dir = %backup_dir.display(), %err, "遍历数据库备份目录中断，跳过本轮清理");
+                return;
+            }
+        };
+        let metadata = match entry.metadata().await {
+            Ok(metadata) if metadata.is_file() => metadata,
+            _ => continue,
+        };
+        let _ = metadata;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with(BACKUP_FILE_PREFIX) && name.ends_with(BACKUP_FILE_SUFFIX) {
+            names.push(name);
+        }
+    }
+    names.sort_unstable();
+    if names.len() <= keep {
+        return;
+    }
+    let remove_count = names.len().saturating_sub(keep);
+    for name in names.into_iter().take(remove_count) {
+        let path = backup_dir.join(&name);
+        if let Err(err) = tokio::fs::remove_file(&path).await {
+            warn!(path = %path.display(), %err, "清理旧数据库备份失败");
+        }
+    }
+}
+
 /// Build a snapshot path of the form `<backup_dir>/red-cell-YYYYMMDD-HHMMSS.db`.
 pub fn snapshot_path(backup_dir: &Path) -> Result<PathBuf, time::error::Format> {
     let now = OffsetDateTime::now_utc();
     let ts = now.format(BACKUP_TS_FORMAT)?;
-    Ok(backup_dir.join(format!("red-cell-{ts}.db")))
+    Ok(backup_dir.join(format!("{BACKUP_FILE_PREFIX}{ts}{BACKUP_FILE_SUFFIX}")))
 }
 
 #[cfg(test)]
@@ -270,5 +338,26 @@ mod tests {
             .await
             .expect("probe row must exist in backup");
         assert_eq!(note, "marker");
+    }
+
+    /// 旧备份按时间戳清理，只保留最近 keep 份，不碰目录内其他文件。
+    #[tokio::test]
+    async fn prune_keeps_newest_backups() {
+        use super::prune_old_backups;
+        use tempfile::TempDir;
+        let tmp = TempDir::new().expect("temp dir");
+        for name in [
+            "red-cell-20260101-000000.db",
+            "red-cell-20260102-000000.db",
+            "red-cell-20260103-000000.db",
+            "other.db",
+        ] {
+            std::fs::write(tmp.path().join(name), b"x").expect("write backup");
+        }
+        prune_old_backups(tmp.path(), 2).await;
+        assert!(!tmp.path().join("red-cell-20260101-000000.db").exists(), "最旧备份应被清理");
+        assert!(tmp.path().join("red-cell-20260102-000000.db").exists());
+        assert!(tmp.path().join("red-cell-20260103-000000.db").exists());
+        assert!(tmp.path().join("other.db").exists(), "目录内非备份文件不得删除");
     }
 }
