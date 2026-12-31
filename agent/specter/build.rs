@@ -7,7 +7,6 @@ fn main() {
     // 这份列表必须与 teamserver/src/payload_builder/rust_agent/env.rs 里的
     // RUST_AGENT_BAKE_ENV_SUFFIXES 保持同步；漏掉的变量改了也不会触发重编译。
     for suffix in [
-        "AMSI_ETW",
         "CALLBACK_URL",
         "DOH_DOMAIN",
         "DOH_PROVIDER",

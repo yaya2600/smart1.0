@@ -5,22 +5,6 @@ use std::ffi::{OsStr, OsString};
 use crate::error::SpecterError;
 use crate::strhash::fnv1a64 as hash_name;
 
-/// AMSI / ETW 绕过模式。
-///
-/// 与 teamserver 载荷构建接口的 `amsi_etw` 取值一一对应。`Patch` 在注册成功后
-/// 改写宿主进程的内存补丁；`Hwbp` 不改代码页，改为在每次 `execute-assembly`
-/// 的工作线程上安装 Dr0 / Dr1 硬件断点。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AmsiEtwMode {
-    /// 不启用绕过（`none`）：完全不碰宿主进程的 AMSI / ETW。
-    #[default]
-    None,
-    /// 进程内内存补丁（`patch`）：改写 `AmsiScanBuffer` / `NtTraceEvent` 的入口机器码。
-    Patch,
-    /// 硬件断点（`hwbp`）：Archon 的 Dr0 + VEH 方案，只在 .NET 程序集执行线程上生效。
-    Hwbp,
-}
-
 /// Configuration for the Specter agent.
 #[derive(Debug, Clone)]
 pub struct SpecterConfig {
@@ -73,11 +57,6 @@ pub struct SpecterConfig {
     /// plaintext magic, size, or agent ID on the wire.
     /// When `None`, the agent uses the legacy Demon binary protocol.
     pub listener_pub_key: Option<String>,
-    /// AMSI / ETW 绕过模式。
-    ///
-    /// 由 teamserver 以编译期环境变量 `SPECTER_AMSI_ETW` 烘焙；也可在运行时用
-    /// `--amsi-etw` 或 `SPECTER_AMSI_ETW` 覆盖。默认 `none`，即不碰宿主进程。
-    pub amsi_etw_mode: AmsiEtwMode,
     /// 屏幕 UDP 中转端主机名覆盖值。
     ///
     /// 优先级低于 2590 启动载荷自带的主机名，高于回调 URL 的主机名。
@@ -141,7 +120,6 @@ impl SpecterConfig {
             "  --sleep-jitter N         Sleep jitter percentage (0-100)\n",
             "  --kill-date UNIX_TS      Exit after this Unix timestamp\n",
             "  --working-hours MASK     Working-hours bitmask advertised in init\n",
-            "  --amsi-etw MODE          AMSI/ETW bypass: patch, hwbp or none (default none)\n",
             "  --screen-udp-host HOST   Screen UDP relay host (default: callback host)\n",
             "  --screen-udp-port N      Screen UDP relay port (0 = unset, default 2601)\n",
             "  -h, --help               Show this help text\n\n",
@@ -149,7 +127,6 @@ impl SpecterConfig {
             "  SPECTER_CALLBACK_URL, SPECTER_LISTENER_PUB_KEY, SPECTER_USER_AGENT,\n",
             "  SPECTER_SLEEP_DELAY_MS, SPECTER_SLEEP_JITTER, SPECTER_KILL_DATE,\n",
             "  SPECTER_WORKING_HOURS, SPECTER_PINNED_CERT_PEM,\n",
-            "  SPECTER_AMSI_ETW,\n",
             "  SPECTER_SCREEN_UDP_HOST, SPECTER_SCREEN_UDP_PORT\n",
         )
     }
@@ -176,7 +153,6 @@ impl SpecterConfig {
         const H_WORKING_HOURS: u64 = hash_name(b"SPECTER_WORKING_HOURS");
         const H_PINNED_CERT_PEM: u64 = hash_name(b"SPECTER_PINNED_CERT_PEM");
         const H_LISTENER_PUB_KEY: u64 = hash_name(b"SPECTER_LISTENER_PUB_KEY");
-        const H_AMSI_ETW: u64 = hash_name(b"SPECTER_AMSI_ETW");
         const H_SCREEN_UDP_HOST: u64 = hash_name(b"SPECTER_SCREEN_UDP_HOST");
         const H_SCREEN_UDP_PORT: u64 = hash_name(b"SPECTER_SCREEN_UDP_PORT");
 
@@ -210,10 +186,6 @@ impl SpecterConfig {
                 }
                 H_LISTENER_PUB_KEY => {
                     self.listener_pub_key = Some(parse_os_string(value, key_str)?);
-                }
-                H_AMSI_ETW => {
-                    let mode = parse_os_string(value, key_str)?;
-                    self.amsi_etw_mode = parse_amsi_etw_mode(&mode, key_str)?;
                 }
                 H_SCREEN_UDP_HOST => {
                     self.screen_udp_host = Some(parse_os_string(value, key_str)?);
@@ -266,7 +238,6 @@ impl SpecterConfig {
             const H_FLAG_KILL_DATE: u64 = hash_name(b"--kill-date");
             const H_FLAG_WORKING_HOURS: u64 = hash_name(b"--working-hours");
             const H_FLAG_LISTENER_PUB_KEY: u64 = hash_name(b"--listener-pub-key");
-            const H_FLAG_AMSI_ETW: u64 = hash_name(b"--amsi-etw");
             const H_FLAG_SCREEN_UDP_HOST: u64 = hash_name(b"--screen-udp-host");
             const H_FLAG_SCREEN_UDP_PORT: u64 = hash_name(b"--screen-udp-port");
 
@@ -287,9 +258,6 @@ impl SpecterConfig {
                 }
                 H_FLAG_LISTENER_PUB_KEY => {
                     self.listener_pub_key = Some(value);
-                }
-                H_FLAG_AMSI_ETW => {
-                    self.amsi_etw_mode = parse_amsi_etw_mode(&value, flag)?;
                 }
                 H_FLAG_SCREEN_UDP_HOST => {
                     self.screen_udp_host = Some(value);
@@ -338,7 +306,6 @@ impl Default for SpecterConfig {
             spawn64: None,
             spawn32: None,
             listener_pub_key: option_env!("SPECTER_LISTENER_PUB_KEY").map(str::to_string),
-            amsi_etw_mode: parse_compile_env_amsi_etw(),
             screen_udp_host: option_env!("SPECTER_SCREEN_UDP_HOST").map(str::to_string),
             // 端口超出 u16 范围时当作未指定，避免静默截断到错误端口。
             screen_udp_port: parse_compile_env_u32(H_ENV_SCREEN_UDP_PORT)
@@ -371,35 +338,6 @@ fn parse_compile_env_i64() -> Option<i64> {
 fn parse_compile_env_i32() -> Option<i32> {
     option_env!("SPECTER_WORKING_HOURS")
         .and_then(|v| if v.is_empty() { None } else { v.parse::<i32>().ok() })
-}
-
-/// 把编译期烘焙的 `SPECTER_AMSI_ETW` 转成绕过模式。
-///
-/// 缺省是 `none`：内联补丁与 HWBP 都是高信号行为，且 HWBP 的旧调用点已随
-/// .NET 程序集功能一起移除；需要时由构建配置显式开启。
-/// 取值非法时退回 `none`，而不是让 agent 启动失败。
-fn parse_compile_env_amsi_etw() -> AmsiEtwMode {
-    match option_env!("SPECTER_AMSI_ETW") {
-        Some("patch") | Some("Memory") => AmsiEtwMode::Patch,
-        Some("none") => AmsiEtwMode::None,
-        Some("hwbp") | Some("Hardware breakpoints") => AmsiEtwMode::Hwbp,
-        _ => AmsiEtwMode::None,
-    }
-}
-
-/// 解析 `patch` / `hwbp` / `none`，并兼容 Havoc 旧值。
-///
-/// `Memory` 是旧 GUI 的“内存补丁”，`Hardware breakpoints` 是旧 GUI 的
-/// “硬件断点”，两者与 ARC-01 的规范取值等价。
-fn parse_amsi_etw_mode(s: &str, key: &str) -> Result<AmsiEtwMode, SpecterError> {
-    match s {
-        "none" | "" => Ok(AmsiEtwMode::None),
-        "patch" | "Memory" => Ok(AmsiEtwMode::Patch),
-        "hwbp" | "Hardware breakpoints" => Ok(AmsiEtwMode::Hwbp),
-        _ => Err(SpecterError::Argument(format!(
-            "invalid value for {key}: {s:?} (expected \"patch\", \"hwbp\" or \"none\")"
-        ))),
-    }
 }
 
 fn parse_os_string(value: OsString, key: &str) -> Result<String, SpecterError> {
@@ -569,8 +507,6 @@ mod tests {
         let usage = SpecterConfig::usage();
         assert!(usage.contains("--callback-url"));
         assert!(usage.contains("SPECTER_CALLBACK_URL"));
-        // hwbp 是 Specter 专有模式，帮助文本必须列出来，否则用户以为只能 patch/none。
-        assert!(usage.contains("hwbp"));
     }
 
     #[test]
@@ -598,74 +534,22 @@ mod tests {
         assert_eq!(config.user_agent, "custom-ua");
     }
 
-    // ── AMSI / ETW 绕过模式 ─────────────────────────────────────────────
-
     #[test]
-    fn amsi_etw_defaults_to_none() {
-        // 高信号绕过默认关闭，由构建配置显式开启。
-        assert_eq!(SpecterConfig::default().amsi_etw_mode, AmsiEtwMode::None);
-    }
-
-    #[test]
-    fn from_sources_applies_amsi_etw_from_env() {
-        let config = SpecterConfig::from_sources(
-            ["specter"],
-            [("SPECTER_CALLBACK_URL", "https://teamserver.local/"), ("SPECTER_AMSI_ETW", "patch")],
-        )
-        .expect("config");
-        assert_eq!(config.amsi_etw_mode, AmsiEtwMode::Patch);
-    }
-
-    #[test]
-    fn from_sources_applies_hwbp_from_env() {
-        // 硬件断点模式同样从构建期环境变量读取，供 execute-assembly 使用。
-        let config = SpecterConfig::from_sources(
-            ["specter"],
-            [("SPECTER_CALLBACK_URL", "https://teamserver.local/"), ("SPECTER_AMSI_ETW", "hwbp")],
-        )
-        .expect("config");
-        assert_eq!(config.amsi_etw_mode, AmsiEtwMode::Hwbp);
-    }
-
-    #[test]
-    fn from_sources_applies_amsi_etw_from_cli() {
-        // CLI 优先级高于环境变量。
-        let config = SpecterConfig::from_sources(
-            ["specter", "--amsi-etw", "none"],
-            [("SPECTER_CALLBACK_URL", "https://teamserver.local/"), ("SPECTER_AMSI_ETW", "patch")],
-        )
-        .expect("config");
-        assert_eq!(config.amsi_etw_mode, AmsiEtwMode::None);
-    }
-
-    #[test]
-    fn from_sources_accepts_legacy_amsi_etw_values() {
-        // 旧 Havoc GUI 的 “Memory” 等价于 patch。
-        let config = SpecterConfig::from_sources(
-            ["specter", "--amsi-etw", "Memory"],
-            std::iter::empty::<(&str, &str)>(),
-        )
-        .expect("config");
-        assert_eq!(config.amsi_etw_mode, AmsiEtwMode::Patch);
-    }
-
-    #[test]
-    fn from_sources_rejects_unknown_amsi_etw_mode() {
+    fn removed_amsi_etw_flag_is_rejected_and_not_advertised() {
         let error = SpecterConfig::from_sources(
-            ["specter", "--amsi-etw", "bogus"],
+            ["specter", "--amsi-etw", "none"],
             std::iter::empty::<(&str, &str)>(),
         )
-        .expect_err("unknown mode should fail");
+        .expect_err("removed flag must be rejected");
         assert!(matches!(
             error,
-            SpecterError::Argument(ref message) if message.contains("bogus")
+            SpecterError::Argument(ref message) if message.contains("--amsi-etw")
         ));
-    }
-
-    #[test]
-    fn usage_mentions_amsi_etw() {
-        let usage = SpecterConfig::usage();
-        assert!(usage.contains("--amsi-etw"));
-        assert!(usage.contains("SPECTER_AMSI_ETW"));
+        #[cfg(debug_assertions)]
+        {
+            let usage = SpecterConfig::usage();
+            assert!(!usage.contains("--amsi-etw"));
+            assert!(!usage.contains("SPECTER_AMSI_ETW"));
+        }
     }
 }
