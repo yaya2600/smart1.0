@@ -325,6 +325,10 @@ pub(crate) unsafe extern "C" fn beacon_inject_process(
     if payload.is_null() || p_len <= 0 {
         return;
     }
+    // 偏移必须落在已分配 payload 范围内，避免负数转 usize 或越界 byte_add 触发指针 UB。
+    if p_offset < 0 || (p_offset as usize) >= (p_len as usize) {
+        return;
+    }
 
     let mut close_on_exit = false;
     let handle = if h_proc != 0 {

@@ -74,29 +74,30 @@ pub async fn run_shell(args: &Value) -> Result<ToolOutcome, ToolError> {
         .ok_or_else(|| ToolError::new("IO_ERROR", "无法取得子进程 stderr 管道"))?;
     // 两个流并发读取并持续排空：只保留前 MAX_OUTPUT_BYTES 字节，超出部分丢弃，
     // 避免 `child.output()` 把整段输出缓存在内存里被大输出命令打爆。
-    let stdout_task = tokio::spawn(read_bounded(stdout_pipe, MAX_OUTPUT_BYTES));
-    let stderr_task = tokio::spawn(read_bounded(stderr_pipe, MAX_OUTPUT_BYTES));
-
-    let status = match tokio::time::timeout(Duration::from_secs(timeout_sec), child.wait()).await {
-        Ok(Ok(status)) => status,
-        Ok(Err(error)) => {
-            stdout_task.abort();
-            stderr_task.abort();
-            return Err(ToolError::new("IO_ERROR", format!("等待命令结束失败：{error}")));
-        }
-        Err(_) => {
-            let _ = child.kill().await;
-            stdout_task.abort();
-            stderr_task.abort();
-            info!(command = %command_preview, command_hash = %command_hash, cwd = %cwd.display(), timeout_sec, "本机命令超时");
-            return Err(ToolError::new(
-                "TIMEOUT",
-                format!("命令超过 {timeout_sec} 秒未结束，已终止"),
-            ));
-        }
+    // 超时必须同时覆盖子进程退出与管道 EOF：后台子进程可能继承 stdout/stderr，
+    // 若只包住 `child.wait()`，随后等待管道读取会无限挂起。
+    let collect = async {
+        let (status, stdout, stderr) = tokio::join!(
+            child.wait(),
+            read_bounded(stdout_pipe, MAX_OUTPUT_BYTES),
+            read_bounded(stderr_pipe, MAX_OUTPUT_BYTES),
+        );
+        (status, stdout, stderr)
     };
-    let (stdout_bytes, stdout_overflow) = stdout_task.await.unwrap_or_default();
-    let (stderr_bytes, stderr_overflow) = stderr_task.await.unwrap_or_default();
+    let (status, (stdout_bytes, stdout_overflow), (stderr_bytes, stderr_overflow)) =
+        match tokio::time::timeout(Duration::from_secs(timeout_sec), collect).await {
+            Ok(values) => values,
+            Err(_) => {
+                // collect 被超时分支释放后 child 随 kill_on_drop 回收，不再等待管道 EOF。
+                info!(command = %command_preview, command_hash = %command_hash, cwd = %cwd.display(), timeout_sec, "本机命令超时");
+                return Err(ToolError::new(
+                    "TIMEOUT",
+                    format!("命令超过 {timeout_sec} 秒未结束，已终止"),
+                ));
+            }
+        };
+    let status =
+        status.map_err(|error| ToolError::new("IO_ERROR", format!("等待命令结束失败：{error}")))?;
 
     let (stdout, stdout_text_truncated) =
         truncate_output(&String::from_utf8_lossy(&stdout_bytes), MAX_OUTPUT_BYTES);
