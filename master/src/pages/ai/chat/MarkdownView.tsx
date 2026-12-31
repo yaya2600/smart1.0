@@ -22,6 +22,7 @@ import remarkGfm from "remark-gfm";
 import { Check, Copy, CornerDownLeft } from "lucide-react";
 import { appendAiChatInput } from "../../../lib/aiChatStore";
 import { writeClipboardText } from "../../../lib/clipboard";
+import { safeMarkdownImageSrc, safeMarkdownLinkHref } from "./markdownUrls";
 import { Button } from "../../../components/ui/button";
 import { COLLAPSED_MAX_HEIGHT, shouldCollapse } from "./collapse";
 import { focusAiComposer } from "./composerFocus";
@@ -157,17 +158,24 @@ const COMPONENTS: Components = {
     <code className="rounded bg-surface-3 px-[5px] py-px font-mono text-[12px] text-text">{children}</code>
   ),
   p: ({ children }) => <p className="mt-2 whitespace-pre-wrap break-words first:mt-0">{children}</p>,
-  a: ({ href, children }) => (
+  a: ({ href, children }) => {
+    const safeHref = safeMarkdownLinkHref(href);
+    if (!safeHref) {
+      // 协议不在白名单（如 file:/ms-msdt:/javascript:）：降级为纯文本，不生成可点击链接。
+      return <span className="text-text-2">{children}</span>;
+    }
     // 外部链接一律新窗口打开，WebView 内不接管站外页面。
-    <a
-      href={href}
-      target="_blank"
-      rel="noreferrer noopener"
-      className="text-primary underline underline-offset-2 hover:text-accent-strong"
-    >
-      {children}
-    </a>
-  ),
+    return (
+      <a
+        href={safeHref}
+        target="_blank"
+        rel="noreferrer noopener"
+        className="text-primary underline underline-offset-2 hover:text-accent-strong"
+      >
+        {children}
+      </a>
+    );
+  },
   ul: ({ children }) => <ul className="mt-2 list-disc space-y-1 pl-5 marker:text-text-3">{children}</ul>,
   ol: ({ children }) => <ol className="mt-2 list-decimal space-y-1 pl-5 marker:text-text-3">{children}</ol>,
   li: ({ children }) => <li className="break-words pl-0.5">{children}</li>,
@@ -195,13 +203,11 @@ const COMPONENTS: Components = {
     <th className="border-b border-line px-2 py-1 text-left font-semibold text-text">{children}</th>
   ),
   td: ({ children }) => <td className="border-t border-line px-2 py-1 align-top text-text-2">{children}</td>,
-  img: ({ src, alt }) => (
-    <img
-      src={typeof src === "string" ? src : undefined}
-      alt={alt ?? ""}
-      className="mt-2 max-w-full rounded-sm"
-    />
-  ),
+  img: ({ src, alt }) => {
+    const safeSrc = typeof src === "string" ? safeMarkdownImageSrc(src) : undefined;
+    if (!safeSrc) return null;
+    return <img src={safeSrc} alt={alt ?? ""} className="mt-2 max-w-full rounded-sm" />;
+  },
 };
 
 /** 助手正文。文本不变时整体跳过重渲染，流式期间只有新 token 的轮次会重解析。 */
