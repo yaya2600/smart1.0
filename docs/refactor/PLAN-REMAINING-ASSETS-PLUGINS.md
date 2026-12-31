@@ -219,3 +219,45 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - **WS-C（dynapi）** 负责"能以哈希/动态方式拿到任意 Nt*/Ldr*/Tp* 指针"，不预设白名单；
 - **WS-F2/F5** 先做调用栈与模块背书，再评估具体 API 替换——这是"行为层"的主收益
   （把 `OpenProcess` 这类当前仅栈伪造的调用也统一纳入）。
+
+## 9. 推荐组合（2026-12-31 GitHub 二轮调研后的最佳实践）
+
+### 9.1 判断标准
+
+- **可测量** > 理论隐蔽；先用本地遥测记录器看到"我们的行为长什么样"，再决定改什么。
+- **行为降噪** > 冷门 API；栈伪造/模块背书/加密睡眠/减少跨进程操作 才是主收益。
+- **Rust 原生可集成**（项目是 Rust agent）；优先能作为 crate 依赖或直接参考实现的项目。
+- **可维护/可回滚**：自研在树外只选少量成熟依赖；每个都有兼容性与许可证检查。
+
+### 9.2 最佳组合（直接对应工作流）
+
+| 层 | 首选（调研结论） | 备选/参考 | 落地到 |
+|---|---|---|---|
+| **遥测基线（先做）** | **RedEdr**（524★，2026-08；抓 ETW/ETW-TI/内核回调/ntdll hook/调用栈，本地 UI/JSON）、**EDR-Telemetry**（2,008★，2026-12；EDR 遥测矩阵，CC BY-NC 4.0）、**rustinel**（570★，2026-12；Rust 开源 EDR，Sigma/YARA） | Moneta、pe-sieve、Hunt-Sleeping-Beacons、Atomic Red Team、MITRE T1055 | **WS-F1** |
+| **调用栈伪造** | **joaoviictorti/uwd**（225★，2026-01，Rust，SilentMoonwalk 风格动态栈伪造 crate，MIT/Apache） | Kudaes/Unwinder（390★，2025-02，宏式 `call_function!`/`indirect_syscall!`）、WithSecureLabs/CallStackSpoofer（真实栈模板）、**CET-Enum-CallStack-Spoofer**（74★，2026-07，CET 合规新方向，先做 spike） | **WS-F2** |
+| **系统调用** | 现有 `syscall/` + 继续扩面（哈希 SSN 解析/间接 syscall 已做） | CallGhost（10★，2026-06，Rust 直接 syscall 框架）、rust_syscalls（238★）、RustVEHSyscalls（167★）、HellHall | WS-C/F2 |
+| **睡眠遮蔽** | **Kudaes/Shelter**（392★，2025-06；无 timer/APC/HWBP、去执行权限、整 PE 加密）或 **hypnus**（294★，2025-12，Rust crate，线程池定时器/等待/APC + 动态栈伪造 + CFG） | Ekko/Foliage/Cronos（旧） | **WS-F3** |
+| **加载器 / module-backed** | **NovaLdr**（267★，2024-06，Rust module stomping 思路）、**SweetDreams**（236★，2023）、**KaplaStrike**（285★，2026-03，module overloading + `.pdata` + `NtContinue`） | 自研 `NtCreateSection`/`NtMapViewOfSection` + `RtlAddFunctionTable` | **WS-F5** |
+| **动态 API 解析** | 自研 `dynapi.rs`（PEB/导出表哈希，见 §10/附录 §8） | DInvoke_rs（369★）、Doge-Gabh（330★，2024）、CallGhost | WS-C |
+| **注入** | 仅作候选，先测量：PoolParty（1,297★）、RefinedPool（8★，2026-02）、LibTPLoadLib（89★，2025-11） | 现阶段 BOF `inject.o` 保持 | WS-F6 |
+| **C2 架构参考** | Sliver（12,631★，2026-12-30）、Mythic（5,016★，2026-12-30）、AdaptixC2（4,085★） | — | WS-D/E 的架构与插件化参考 |
+
+### 9.3 调研结论（"最好的方式"）
+
+1. **先测后改**：把 RedEdr + EDR-Telemetry 作为 WS-F1 的必选工具，输出"动作→遥测→告警"矩阵；
+   没有它，任何"更冷门 API"都无法证明收益。
+2. **栈 + 系统调用是第一优先**：采用 uwd（或 Unwinder）做全量 indirect syscall 调用栈伪造；
+   CET 合规版本（CET-Enum-CallStack-Spoofer）作为 Windows 11 CET 环境下的 spike，默认不动。
+3. **睡眠升级到 Shelter 级**（或先用 hypnus 过渡），替换现有 hardened Cronos；先单点验证再替换。
+4. **module-backed 执行**（NovaLdr / SweetDreams / KaplaStrike 思路）优先于"换冷门 API"，因为它直接去掉
+   "私有 RX 页"这一强特征。
+5. **动态 API 解析自研在树内**（体积/可控性/许可证），只参考 DInvoke_rs / Doge-Gabh / CallGhost 的做法；
+   先替换高危导入（WS-C2），并用 PE 导入表门禁验收。
+6. **冷门/未公开 API 是最后一层**：只在"高信号 API 必须用到且无低层替代"时使用，必须进 F1 矩阵与版本兼容矩阵（见 §8）。
+7. 注入后端（PoolParty/RefinedPool/LibTPLoadLib）**只在测量显示现状被点名时**再引入；不要默认上。
+
+### 9.4 对波次的调整
+
+- W1 之前加 **W0（半天）**：接 RedEdr + EDR-Telemetry，跑一遍当前 Specter，产出基线矩阵；
+- W7 的 F2/F3 依据 9.2 的"首选"实施，并把 uwd/Unwinder 的引入方式（crate 依赖 vs 树内）作为第一个决策点；
+- 其余波次（W1–W6）不变。
