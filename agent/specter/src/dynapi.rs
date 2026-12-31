@@ -95,6 +95,8 @@ impl Module {
 type GetModuleHandleAFn = unsafe extern "system" fn(*const u8) -> *mut c_void;
 type GetModuleHandleWFn = unsafe extern "system" fn(*const u16) -> *mut c_void;
 type LoadLibraryAFn = unsafe extern "system" fn(*const u8) -> *mut c_void;
+type LoadLibraryWFn = unsafe extern "system" fn(*const u16) -> *mut c_void;
+type FreeLibraryFn = unsafe extern "system" fn(*mut c_void) -> i32;
 type GetProcAddressFn = unsafe extern "system" fn(
     *mut c_void,
     *const u8,
@@ -364,6 +366,26 @@ pub fn load_library_a(name: *const u8) -> *mut c_void {
     };
     // SAFETY: 调用方传入以 NUL 结尾的模块名。
     unsafe { function(name) }
+}
+
+/// 动态解析并调用 `LoadLibraryW`；无法解析时返回空句柄。
+pub fn load_library_w(name: *const u16) -> *mut c_void {
+    const HASH: u64 = hash_name(b"LoadLibraryW");
+    let Some(function) = kernel32_function::<LoadLibraryWFn>(HASH) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: 调用方传入以 NUL 结尾的 UTF-16 模块路径。
+    unsafe { function(name) }
+}
+
+/// 动态解析并调用 `FreeLibrary`；无法解析或失败时返回 0。
+pub fn free_library(module: *mut c_void) -> i32 {
+    const HASH: u64 = hash_name(b"FreeLibrary");
+    let Some(function) = kernel32_function::<FreeLibraryFn>(HASH) else {
+        return 0;
+    };
+    // SAFETY: module 必须是当前进程已加载的模块句柄。
+    unsafe { function(module) }
 }
 
 /// 动态解析并调用 `GetProcAddress`；无法解析时返回 `None`。

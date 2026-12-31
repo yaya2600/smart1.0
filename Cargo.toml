@@ -16,6 +16,8 @@ members = [
     "agent/specter",
     "agent/phantom",
     "agent/specter/com-stub",
+    "agent/specter/plugin-api",
+    "agent/specter/plugins/kerberos-plugin",
 ]
 resolver = "3"
 
@@ -38,6 +40,8 @@ default-members = [
     "edge",
     "agent/specter",
     "agent/specter/com-stub",
+    "agent/specter/plugin-api",
+    "agent/specter/plugins/kerberos-plugin",
 ]
 
 [workspace.package]

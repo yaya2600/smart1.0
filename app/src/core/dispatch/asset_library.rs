@@ -1,4 +1,4 @@
-//! master 侧的 BOF 资产库：把 7 个 `.o` 映射到逻辑槽位与命令。
+//! master 侧资产库：把 7 个 BOF `.o` 与插件 DLL 映射到逻辑槽位与命令。
 //!
 //! `.o` 由 `agent/specter/bofs/build-bof.ps1` 生成并保留在该目录；master
 //! 编译时把它们嵌进 SmartLink 本体，agent 运行时按 `CommandAsset` 拉取。
@@ -6,12 +6,12 @@
 
 use red_cell_common::demon::DemonCommand;
 
-/// 一条可下发的 BOF 资产。
+/// 一条可下发的资产（COFF BOF 或插件 DLL）。
 #[derive(Debug, Clone, Copy)]
-pub(super) struct BofAsset {
+pub(super) struct AssetBlob {
     /// 逻辑槽位名（agent 按它查找）。
     pub(super) name: &'static str,
-    /// COFF 目标文件字节。
+    /// 资产字节。
     pub(super) bytes: &'static [u8],
 }
 
@@ -31,22 +31,29 @@ const INPUT_BYTES: &[u8] = include_bytes!("../../../../agent/specter/bofs/input/
 /// `clipboard` 槽位：剪贴板（HTTP 队列路径）。
 const CLIPBOARD_BYTES: &[u8] =
     include_bytes!("../../../../agent/specter/bofs/clipboard/clipboard.o");
+/// `kerberos` 槽位：Kerberos 插件 DLL（由 `specter-kerberos-plugin` 构建）。
+const KERBEROS_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/kerberos.dll");
 
-/// 根据命令号返回该命令需要的资产；无需 BOF 的命令返回 `None`。
-pub(super) fn for_command(command_id: u32) -> Option<BofAsset> {
+/// 根据命令号返回该命令需要的资产；无需资产的命令返回 `None`。
+pub(super) fn for_command(command_id: u32) -> Option<AssetBlob> {
     let asset = match DemonCommand::try_from(command_id).ok()? {
-        DemonCommand::CommandFs => BofAsset { name: "fs", bytes: FS_BYTES },
+        DemonCommand::CommandFs => AssetBlob { name: "fs", bytes: FS_BYTES },
         DemonCommand::CommandProc | DemonCommand::CommandProcList => {
-            BofAsset { name: "proc", bytes: PROC_BYTES }
+            AssetBlob { name: "proc", bytes: PROC_BYTES }
         }
         DemonCommand::CommandInjectShellcode
         | DemonCommand::CommandInjectDll
         | DemonCommand::CommandSpawnDll
-        | DemonCommand::CommandProcPpidSpoof => BofAsset { name: "inject", bytes: INJECT_BYTES },
-        DemonCommand::CommandHarvest => BofAsset { name: "harvest", bytes: HARVEST_BYTES },
-        DemonCommand::CommandScreenshot => BofAsset { name: "screenshot", bytes: SCREENSHOT_BYTES },
-        DemonCommand::CommandInput => BofAsset { name: "input", bytes: INPUT_BYTES },
-        DemonCommand::CommandClipboard => BofAsset { name: "clipboard", bytes: CLIPBOARD_BYTES },
+        | DemonCommand::CommandProcPpidSpoof => AssetBlob { name: "inject", bytes: INJECT_BYTES },
+        DemonCommand::CommandHarvest => AssetBlob { name: "harvest", bytes: HARVEST_BYTES },
+        DemonCommand::CommandScreenshot => {
+            AssetBlob { name: "screenshot", bytes: SCREENSHOT_BYTES }
+        }
+        DemonCommand::CommandInput => AssetBlob { name: "input", bytes: INPUT_BYTES },
+        DemonCommand::CommandClipboard => AssetBlob { name: "clipboard", bytes: CLIPBOARD_BYTES },
+        DemonCommand::CommandKerberos => {
+            AssetBlob { name: "kerberos", bytes: KERBEROS_PLUGIN_BYTES }
+        }
         _ => return None,
     };
     Some(asset)
@@ -57,7 +64,7 @@ mod tests {
     use super::*;
     use red_cell_common::asset::{MAX_ASSET_BYTES, encode_put, sha256_id};
 
-    fn assert_x64_coff(asset: BofAsset) {
+    fn assert_x64_coff(asset: AssetBlob) {
         assert!(
             asset.bytes.len() > 20 && asset.bytes.len() <= MAX_ASSET_BYTES,
             "asset {} has invalid size",
@@ -111,5 +118,22 @@ mod tests {
         assert!(for_command(u32::from(DemonCommand::CommandPersist)).is_none());
         assert!(for_command(u32::from(DemonCommand::CommandAsset)).is_none());
         assert!(for_command(u32::MAX).is_none());
+    }
+
+    #[test]
+    fn kerberos_command_maps_to_plugin_dll() {
+        let asset =
+            for_command(u32::from(DemonCommand::CommandKerberos)).expect("kerberos plugin asset");
+        assert_eq!(asset.name, "kerberos");
+        assert_eq!(&asset.bytes[..2], b"MZ");
+        assert!(asset.bytes.windows(21).any(|window| window == b"specter_plugin_handle"));
+        assert!(asset.bytes.len() <= MAX_ASSET_BYTES);
+        let payload = encode_put(asset.name, asset.bytes).expect("plugin encodes");
+        let id_len_offset = 1 + 1 + 2 + asset.name.len();
+        assert_eq!(
+            &payload[id_len_offset..id_len_offset + 32],
+            &sha256_id(asset.bytes),
+            "plugin id must be sha256 of bytes"
+        );
     }
 }

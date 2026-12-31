@@ -20,10 +20,13 @@ pub mod ecdh;
 pub mod error;
 pub mod file_log;
 pub mod job;
+#[cfg(any(test, not(windows)))]
 pub mod kerberos;
 pub mod metadata;
 pub mod nativecall;
 pub mod platform;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod plugin;
 pub mod protocol;
 pub mod screen;
 pub mod singleton;

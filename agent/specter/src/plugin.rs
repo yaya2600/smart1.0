@@ -1,0 +1,396 @@
+//! Specter plugin host: load, validate, dispatch, and unload native plugins.
+//!
+//! Plugins are delivered through `CommandAsset` (SHA-256 checked by the asset
+//! store). This pilot uses the Windows loader on a temporary copy, then removes
+//! the file when possible; the versioned C ABI keeps Rust types out of the DLL
+//! boundary. Reflective loading can replace the file-backed loader later.
+
+#![allow(unsafe_code)]
+// Unit tests route Kerberos through the in-tree implementation, so the host
+// module's entrypoints are intentionally unused in the test target only.
+#![allow(dead_code)]
+
+use std::alloc::{Layout, alloc, dealloc};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
+use std::os::windows::ffi::OsStrExt;
+use std::path::PathBuf;
+use std::ptr;
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+
+use red_cell_common::demon::DemonCommand;
+use specter_plugin_api::{
+    EXPORT_HANDLE, EXPORT_INIT, EXPORT_MANIFEST, EXPORT_SHUTDOWN, HostApi, PLUGIN_ABI_VERSION,
+    PLUGIN_ARCH_X64, PLUGIN_STATUS_OK, PluginHandleFn, PluginInitFn, PluginManifestFn,
+    PluginShutdownFn,
+};
+use tracing::{debug, error, info, warn};
+
+use crate::dispatch::{DispatchResult, Response, error_output_response};
+use crate::dynapi;
+
+/// Plugin name for the Kerberos pilot; must match the master asset slot.
+const KERBEROS_PLUGIN: &str = "kerberos";
+/// Upper bound on manifest command ids, to reject corrupt metadata.
+const MAX_MANIFEST_COMMANDS: usize = 256;
+/// Upper bound on manifest name length.
+const MAX_MANIFEST_NAME: usize = 64;
+
+thread_local! {
+    /// Commands registered by the plugin currently running `specter_plugin_init`.
+    static REGISTERED_COMMANDS: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
+    /// Chunks emitted by the plugin during the current `handle` call.
+    static EMITTED_CHUNKS: RefCell<Vec<(u32, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Host-provided allocator for plugin output buffers.
+unsafe extern "C" fn host_alloc(size: usize) -> *mut u8 {
+    let size = size.max(1);
+    let Ok(layout) = Layout::from_size_align(size, 1) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: layout is valid and has non-zero size.
+    unsafe { alloc(layout) }
+}
+
+/// Host-provided deallocator for plugin output buffers.
+unsafe extern "C" fn host_free(pointer: *mut u8, size: usize) {
+    if pointer.is_null() {
+        return;
+    }
+    let size = size.max(1);
+    if let Ok(layout) = Layout::from_size_align(size, 1) {
+        // SAFETY: pointer/size came from host_alloc with the same layout.
+        unsafe { dealloc(pointer, layout) };
+    }
+}
+
+/// Relay plugin log lines into the agent's tracing subscriber.
+unsafe extern "C" fn host_log(level: u32, message: *const u8, len: usize) {
+    if message.is_null() && len != 0 {
+        return;
+    }
+    let bytes = if len == 0 {
+        &[][..]
+    } else {
+        // SAFETY: plugin guarantees message is readable for len bytes.
+        unsafe { std::slice::from_raw_parts(message, len) }
+    };
+    let text = String::from_utf8_lossy(bytes);
+    match level {
+        0 => debug!(target: "plugin", "{text}"),
+        1 => info!(target: "plugin", "{text}"),
+        2 => warn!(target: "plugin", "{text}"),
+        _ => error!(target: "plugin", "{text}"),
+    }
+}
+
+/// Cooperative sleep callback.
+unsafe extern "C" fn host_sleep(ms: u32) {
+    std::thread::sleep(Duration::from_millis(u64::from(ms)));
+}
+
+/// Record a command id registered during plugin initialization.
+unsafe extern "C" fn host_register_command(command_id: u32) -> i32 {
+    REGISTERED_COMMANDS.with(|commands| {
+        commands.borrow_mut().insert(command_id);
+    });
+    0
+}
+
+/// Queue a response chunk emitted during plugin handling.
+unsafe extern "C" fn host_emit_chunk(command_id: u32, data: *const u8, len: usize) -> i32 {
+    if data.is_null() && len != 0 {
+        return -1;
+    }
+    let bytes = if len == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: plugin guarantees data is readable for len bytes.
+        unsafe { std::slice::from_raw_parts(data, len) }.to_vec()
+    };
+    EMITTED_CHUNKS.with(|chunks| chunks.borrow_mut().push((command_id, bytes)));
+    0
+}
+
+/// Static HostApi table passed to every plugin.
+static HOST_API: HostApi = HostApi {
+    version: PLUGIN_ABI_VERSION,
+    size: std::mem::size_of::<HostApi>() as u32,
+    alloc: Some(host_alloc),
+    free: Some(host_free),
+    log: Some(host_log),
+    sleep_ms: Some(host_sleep),
+    register_command: Some(host_register_command),
+    emit_chunk: Some(host_emit_chunk),
+};
+
+/// A successfully loaded and initialized plugin.
+struct LoadedPlugin {
+    /// Windows module handle returned by `LoadLibraryW`.
+    module: *mut c_void,
+    /// Plugin command dispatcher.
+    handle: PluginHandleFn,
+    /// Optional shutdown export.
+    shutdown: Option<PluginShutdownFn>,
+    /// Commands advertised by the manifest and confirmed by `register_command`.
+    commands: HashSet<u32>,
+    /// Temporary DLL path that could not be deleted while loaded.
+    temp_path: Option<PathBuf>,
+}
+
+// SAFETY: access is serialized by the global plugin mutex; the raw module
+// handle is only passed back to the loader after the plugin is quiescent.
+unsafe impl Send for LoadedPlugin {}
+
+/// Loaded plugins keyed by their asset/plugin name.
+static PLUGINS: LazyLock<Mutex<HashMap<String, LoadedPlugin>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Resolve a typed export from a loaded module.
+unsafe fn resolve_export<T: Copy>(module: *mut c_void, name: &[u8]) -> Option<T> {
+    let raw = dynapi::get_proc_address(module, name.as_ptr())?;
+    debug_assert_eq!(std::mem::size_of::<T>(), std::mem::size_of_val(&raw));
+    // SAFETY: caller chooses the signature matching the exported symbol.
+    Some(unsafe { std::mem::transmute_copy(&raw) })
+}
+
+/// Best-effort cleanup after a failed load.
+fn cleanup_failed_load(module: *mut c_void, temp_path: &Option<PathBuf>) {
+    if !module.is_null() {
+        dynapi::free_library(module);
+    }
+    if let Some(path) = temp_path {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Load, validate, and initialize a plugin from the asset store.
+fn load_plugin(name: &str) -> Result<LoadedPlugin, String> {
+    let image = crate::dispatch::asset::object(name)?;
+    let temp_path = std::env::temp_dir().join(format!(
+        "sp_{}_{:016x}.dll",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    if let Err(error) = std::fs::write(&temp_path, image.as_ref()) {
+        return Err(format!("write plugin temp file failed: {error}"));
+    }
+    let wide: Vec<u16> = temp_path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let module = dynapi::load_library_w(wide.as_ptr());
+    if module.is_null() {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err("LoadLibraryW failed for plugin DLL".to_owned());
+    }
+    // Windows may allow deleting the file while the image is mapped; if not,
+    // retain the path and delete it after FreeLibrary during shutdown.
+    let temp_path = if std::fs::remove_file(&temp_path).is_ok() { None } else { Some(temp_path) };
+
+    // SAFETY: exports were resolved from the module just loaded above.
+    let manifest_function =
+        match unsafe { resolve_export::<PluginManifestFn>(module, EXPORT_MANIFEST) } {
+            Some(function) => function,
+            None => {
+                cleanup_failed_load(module, &temp_path);
+                return Err("plugin missing specter_plugin_manifest".to_owned());
+            }
+        };
+    // SAFETY: manifest_function has the documented plugin signature.
+    let manifest_pointer = unsafe { manifest_function() };
+    if manifest_pointer.is_null() {
+        cleanup_failed_load(module, &temp_path);
+        return Err("plugin manifest pointer is null".to_owned());
+    }
+    // SAFETY: plugin returns a valid manifest pointer for its lifetime.
+    let manifest = unsafe { &*manifest_pointer };
+    if manifest.abi_version != PLUGIN_ABI_VERSION || manifest.arch != PLUGIN_ARCH_X64 {
+        cleanup_failed_load(module, &temp_path);
+        return Err(format!(
+            "plugin ABI/arch mismatch: abi={} arch=0x{:x}",
+            manifest.abi_version, manifest.arch
+        ));
+    }
+    if manifest.name == 0
+        || manifest.name_len as usize > MAX_MANIFEST_NAME
+        || manifest.commands == 0
+        || manifest.command_count as usize > MAX_MANIFEST_COMMANDS
+    {
+        cleanup_failed_load(module, &temp_path);
+        return Err("plugin manifest name/commands invalid".to_owned());
+    }
+    // SAFETY: manifest name points to manifest.name_len valid bytes.
+    let manifest_name = unsafe {
+        std::slice::from_raw_parts(manifest.name as *const u8, manifest.name_len as usize)
+    };
+    if manifest_name != name.as_bytes() {
+        cleanup_failed_load(module, &temp_path);
+        return Err(format!(
+            "plugin manifest name mismatch: expected `{name}`, got `{}`",
+            String::from_utf8_lossy(manifest_name)
+        ));
+    }
+    // SAFETY: command list points to command_count u32 values.
+    let manifest_commands = unsafe {
+        std::slice::from_raw_parts(manifest.commands as *const u32, manifest.command_count as usize)
+    };
+    let manifest_set: HashSet<u32> = manifest_commands.iter().copied().collect();
+    if manifest_set.is_empty() {
+        cleanup_failed_load(module, &temp_path);
+        return Err("plugin manifest advertises no commands".to_owned());
+    }
+
+    // SAFETY: exports are from the loaded plugin module.
+    let init = match unsafe { resolve_export::<PluginInitFn>(module, EXPORT_INIT) } {
+        Some(function) => function,
+        None => {
+            cleanup_failed_load(module, &temp_path);
+            return Err("plugin missing specter_plugin_init".to_owned());
+        }
+    };
+    // SAFETY: handle is required for every plugin.
+    let handle = match unsafe { resolve_export::<PluginHandleFn>(module, EXPORT_HANDLE) } {
+        Some(function) => function,
+        None => {
+            cleanup_failed_load(module, &temp_path);
+            return Err("plugin missing specter_plugin_handle".to_owned());
+        }
+    };
+    // SAFETY: shutdown is optional.
+    let shutdown = unsafe { resolve_export::<PluginShutdownFn>(module, EXPORT_SHUTDOWN) };
+
+    REGISTERED_COMMANDS.with(|commands| commands.borrow_mut().clear());
+    // SAFETY: init receives the process-lifetime HostApi table.
+    let status = unsafe { init(&HOST_API) };
+    if status != PLUGIN_STATUS_OK {
+        cleanup_failed_load(module, &temp_path);
+        return Err(format!("plugin init failed with status {status}"));
+    }
+    let registered = REGISTERED_COMMANDS.with(|commands| {
+        let mut borrowed = commands.borrow_mut();
+        std::mem::take(&mut *borrowed)
+    });
+    if registered != manifest_set {
+        if let Some(shutdown) = shutdown {
+            // SAFETY: init succeeded, so shutdown may be called.
+            unsafe { shutdown() };
+        }
+        cleanup_failed_load(module, &temp_path);
+        return Err("registered commands do not match plugin manifest".to_owned());
+    }
+    Ok(LoadedPlugin { module, handle, shutdown, commands: manifest_set, temp_path })
+}
+
+/// Dispatch one command to a named plugin, loading it on first use.
+fn dispatch_named(name: &str, command_id: u32, payload: &[u8]) -> DispatchResult {
+    let mut plugins = PLUGINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !plugins.contains_key(name) {
+        match load_plugin(name) {
+            Ok(plugin) => {
+                info!(plugin = name, commands = plugin.commands.len(), "plugin loaded");
+                plugins.insert(name.to_owned(), plugin);
+            }
+            Err(message) => {
+                warn!(plugin = name, %message, "plugin load failed");
+                return error_output_response(&format!("plugin `{name}` load failed: {message}"));
+            }
+        }
+    }
+    let Some(plugin) = plugins.get(name) else {
+        return error_output_response(&format!("plugin `{name}` unavailable"));
+    };
+    if !plugin.commands.contains(&command_id) {
+        return error_output_response(&format!(
+            "plugin `{name}` does not support command {command_id}"
+        ));
+    }
+    EMITTED_CHUNKS.with(|chunks| chunks.borrow_mut().clear());
+    let mut out_data: *mut u8 = ptr::null_mut();
+    let mut out_len: usize = 0;
+    // SAFETY: handle uses the validated ABI signature and payload is readable.
+    let status = unsafe {
+        (plugin.handle)(command_id, payload.as_ptr(), payload.len(), &mut out_data, &mut out_len)
+    };
+    let output = if out_data.is_null() || out_len == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: plugin allocated out_len bytes through host_alloc.
+        let bytes = unsafe { std::slice::from_raw_parts(out_data, out_len) }.to_vec();
+        // SAFETY: free with the same length the plugin allocated.
+        unsafe { host_free(out_data, out_len) };
+        bytes
+    };
+    let emitted = EMITTED_CHUNKS.with(|chunks| {
+        let mut borrowed = chunks.borrow_mut();
+        std::mem::take(&mut *borrowed)
+    });
+    if status != PLUGIN_STATUS_OK {
+        let message = if output.is_empty() {
+            format!("plugin returned status {status}")
+        } else {
+            String::from_utf8_lossy(&output).into_owned()
+        };
+        return error_output_response(&format!("plugin `{name}`: {message}"));
+    }
+    let Ok(command) = DemonCommand::try_from(command_id) else {
+        return error_output_response(&format!("plugin `{name}` used unknown command id"));
+    };
+    let mut responses = Vec::new();
+    if !output.is_empty() {
+        responses.push(Response::new(command, output));
+    }
+    for (chunk_command_id, data) in emitted {
+        if chunk_command_id != command_id {
+            continue;
+        }
+        responses.push(Response::new(command, data));
+    }
+    match responses.len() {
+        0 => error_output_response(&format!("plugin `{name}` returned no response data")),
+        1 => DispatchResult::Respond(responses.remove(0)),
+        _ => DispatchResult::MultiRespond(responses),
+    }
+}
+
+/// Route `CommandKerberos` through the Kerberos plugin.
+pub(crate) fn handle_kerberos(payload: &[u8]) -> DispatchResult {
+    dispatch_named(KERBEROS_PLUGIN, DemonCommand::CommandKerberos as u32, payload)
+}
+
+/// Shut down and unload all plugins. Called on agent exit.
+pub(crate) fn shutdown_all() {
+    let mut plugins = PLUGINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (name, plugin) in plugins.drain() {
+        if let Some(shutdown) = plugin.shutdown {
+            // SAFETY: plugin was initialized successfully and is still loaded.
+            let status = unsafe { shutdown() };
+            if status != PLUGIN_STATUS_OK {
+                warn!(plugin = %name, status, "plugin shutdown returned non-zero");
+            }
+        }
+        dynapi::free_library(plugin.module);
+        if let Some(path) = plugin.temp_path {
+            let _ = std::fs::remove_file(path);
+        }
+        info!(plugin = %name, "plugin unloaded");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kerberos_plugin_loads_dispatches_and_shuts_down() {
+        let payload = 0u32.to_le_bytes();
+        let result = handle_kerberos(&payload);
+        let DispatchResult::Respond(response) = result else {
+            panic!("plugin should return one response, got {result:?}");
+        };
+        assert_eq!(response.command_id, DemonCommand::CommandKerberos as u32);
+        assert!(response.payload.len() >= 8, "plugin response too short");
+        assert_eq!(&response.payload[..4], &payload);
+        shutdown_all();
+    }
+}

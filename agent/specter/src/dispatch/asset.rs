@@ -107,13 +107,14 @@ fn builtin_test_asset(name: &str) -> Option<Arc<[u8]>> {
         "input" => include_bytes!("../../bofs/input/input.o"),
         "proc" => include_bytes!("../../bofs/proc/proc.o"),
         "screenshot" => include_bytes!("../../bofs/screenshot/screenshot.o"),
+        "kerberos" => include_bytes!("../../../../app/assets/plugins/kerberos.dll"),
         _ => return None,
     };
     Some(Arc::from(bytes))
 }
 
 /// 取一条资产；生产构建缺失时返回明确错误，不做任何原生回退。
-pub(super) fn object(name: &str) -> Result<Arc<[u8]>, String> {
+pub(crate) fn object(name: &str) -> Result<Arc<[u8]>, String> {
     let mut store = STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(bytes) = store.get(name) {
         return Ok(bytes);

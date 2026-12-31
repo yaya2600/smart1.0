@@ -28,6 +28,7 @@ unwrap_used = "deny"
 [dependencies]
 base64 = "0.23"
 red-cell-common = { path = "../../common", default-features = false }
+specter-plugin-api = { path = "plugin-api" }
 thiserror = "2.0"
 tokio = { version = "1", features = ["rt", "macros", "time", "net"] }
 # 屏幕 UDP 套接字调大内核收发缓冲（SO_SNDBUF / SO_RCVBUF = 4 MiB），防止高帧率突发分片丢包。

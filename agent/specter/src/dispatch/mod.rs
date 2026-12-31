@@ -29,7 +29,7 @@ pub(crate) use wire::{
 pub(crate) use wire::{write_ptr_be, write_utf16le_be};
 
 mod assembly;
-mod asset;
+pub(crate) mod asset;
 mod chunk_bof;
 pub(crate) mod clipboard;
 mod config;
@@ -37,7 +37,9 @@ mod filesystem;
 mod harvest;
 mod inject;
 pub(crate) mod input;
+#[cfg(any(test, not(windows)))]
 mod kerberos;
+mod kerberos_entry;
 mod network;
 mod persist;
 mod process;
@@ -372,7 +374,7 @@ pub struct Response {
 }
 
 impl Response {
-    fn new(cmd: DemonCommand, payload: Vec<u8>) -> Self {
+    pub(crate) fn new(cmd: DemonCommand, payload: Vec<u8>) -> Self {
         Self { command_id: cmd.into(), request_id: 0, payload }
     }
 }
@@ -398,7 +400,7 @@ fn text_output_response(text: &str) -> DispatchResult {
     DispatchResult::Respond(Response::new(DemonCommand::CommandOutput, payload))
 }
 
-fn error_output_response(text: &str) -> DispatchResult {
+pub(crate) fn error_output_response(text: &str) -> DispatchResult {
     let mut payload = Vec::new();
     write_u32_le(&mut payload, u32::from(DemonCallback::ErrorMessage));
     write_bytes_le(&mut payload, text.as_bytes());
@@ -494,7 +496,7 @@ pub fn dispatch_with_transport(
         DemonCommand::CommandProcPpidSpoof => {
             inject::handle_proc_ppid_spoof(&package.payload, config)
         }
-        DemonCommand::CommandKerberos => kerberos::handle_kerberos(&package.payload),
+        DemonCommand::CommandKerberos => kerberos_entry::handle_kerberos(&package.payload),
         DemonCommand::CommandConfig => config::handle_config(&package.payload, config),
         DemonCommand::CommandInlineExecute => assembly::handle_inline_execute(
             &package.payload,

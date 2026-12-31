@@ -298,6 +298,8 @@ impl SpecterAgent {
         match result {
             DispatchResult::Ignore => false,
             DispatchResult::Exit => {
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                crate::plugin::shutdown_all();
                 info!(
                     agent_id = format_args!("0x{:08X}", self.agent_id),
                     "CommandExit received — terminating"
@@ -328,6 +330,8 @@ impl SpecterAgent {
                     agent_id = format_args!("0x{:08X}", self.agent_id),
                     "ecdh: final response sent — terminating"
                 );
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                crate::plugin::shutdown_all();
                 true
             }
             DispatchResult::MultiRespond(resps) => {

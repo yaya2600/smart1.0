@@ -155,7 +155,7 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - [x] WS-A 持久化 spec（A1–A4，2026-12-31 完成，见下方实现记录）
 - [x] WS-B 资产通道 + 7 个 BOF 外置（B1–B4，2026-12-31 完成，见下方实现记录）
 - [x] WS-C 动态 API 解析 + 导入表最小化（C1–C3，2026-12-31 完成，见下方实现记录）
-- [ ] WS-D 插件宿主 + 试点（D1–D4）
+- [x] WS-D 插件宿主 + 试点（D1–D4，2026-12-31 完成，见下方实现记录）
 - [ ] WS-E 迁移与瘦身
 - [ ] WS-F1 基线测量；F2–F7 行为层升级
 - [ ] WS-G 卫生（G1–G5）
@@ -216,6 +216,32 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   出现任何新的禁用导入即 FAIL。release 2,129,408 字节；dynapi 4 个运行期测试通过
   （含真实 VirtualAlloc/Free 往返）；specter 651 passed / 1 既有 WTS 环境失败 / 5 ignored，
   clippy --lib 0 警告，静态门 PASS。
+
+### 7.4 WS-D 实现记录（2026-12-31）
+
+- **D1**：新增 workspace crate `agent/specter/plugin-api`（`specter-plugin-api`）：
+  `#[repr(C)] HostApi`（alloc/free/log/sleep_ms/register_command/emit_chunk）与
+  `PluginManifest`（abi_version/name/version/arch/commands），全部跨 DLL 只传 C 类型；
+  地址用 `usize` 表达，避免 Rust 裸指针破坏 `Send/Sync`。
+- **D2**：`agent/specter/src/plugin.rs` 从 `AssetStore` 取 DLL（`CommandAsset` 已校验
+  SHA-256），校验 manifest ABI=1、架构 x86-64、名字、命令集与 `register_command` 一致后
+  调用 `specter_plugin_init`。**偏差**：试点采用临时文件 + 动态解析的 `LoadLibraryW`，
+  不是纯反射映射；这是为了先稳定验证 ABI/生命周期，后续可用 `NtCreateSection/NtMapViewOfSection`
+  替换加载器而不改插件。
+- **D3**：插件命令表来自 manifest，`specter_plugin_handle` 返回 host 分配的缓冲区
+  （成功或错误文本），`HostApi` 回调同时支持 emit_chunk；`specter_plugin_shutdown` +
+  `FreeLibrary` 在 `CommandExit` / `RespondThenExit` 时执行。
+- **D4**：试点 **kerberos**：`agent/specter/plugins/kerberos-plugin` 编译为
+  `specter_kerberos_plugin.dll`（239,104 字节，静态 CRT），实现现有四个子命令
+  Luid/Klist/Purge/Ptt；生产 Windows 构建的 `CommandKerberos` 经 `plugin::handle_kerberos`
+  路由，agent 内原 kerberos 实现仅在单测和非 Windows 构建编译（`cfg(any(test, not(windows)))`）。
+  master `asset_library.rs` 把 `CommandKerberos` 映射到 `kerberos` DLL 槽位，
+  经 `ensure_specter_asset` 自动预下发。
+- **验证**：插件宿主测试真实加载 DLL、init/register_command、Luid、shutdown 通过；
+  plugin crate 4 测试、common 571、app 160、specter 652 passed / 1 既有 WTS 环境失败 /
+  5 ignored；release 2,132,480 字节，未嵌入插件（`kerberos.dll` 字符串 0），静态门 PASS。
+  **限制/后续**：临时 DLL 在加载期间可能留在 `%TEMP%`（退出时删）；反射加载、更多插件
+  （token/屏幕流）和 master 插件管理 UI 留待后续波次。
 
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 
