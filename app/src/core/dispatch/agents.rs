@@ -18,6 +18,7 @@ use red_cell_common::demon::{COMMAND_PROC_CREATE_ID, DemonCommand};
 use red_cell_common::operator::{AgentTaskInfo, FlatInfo};
 use serde::Serialize;
 use serde_json::Value;
+use smartlink_core::agents::AgentKind;
 use smartlink_core::ai::tools::runtime::{AgentKillMode, parse_agent_task_info};
 use smartlink_core::ai::types::ToolError;
 use smartlink_core::{
@@ -921,6 +922,17 @@ impl Core {
             .await
             .ok_or_else(|| ToolError::not_found(format!("agent `{agent_id}` 不存在")))?;
 
+        // 持久化名称 spec 只对 Specter 生效；Phantom/Archon 的同号命令不使用这套 TLV。
+        let is_specter = self.agents.agent_kind(parsed_agent_id).await == Some(AgentKind::Specter);
+        let payload = if is_specter {
+            super::persist_names::append_persist_names_if_needed(
+                parsed_agent_id,
+                command_id,
+                payload,
+            )
+        } else {
+            payload
+        };
         // COM 劫持安装：追加 master 端的 stub DLL（agent 内不再携带该资产）。
         let payload = Self::append_com_stub_if_needed(command_id, payload)?;
 

@@ -6,13 +6,15 @@
 //! 下次登录或下次触发 COM 对象时复活。本模块按「全部尝试、逐项报告」执行：
 //! 单项失败不阻断后续，最终汇总成一段中文输出回给操作员。
 //!
-//! 载荷格式（全部小端，共 8 字节，可截断）：
-//! `[flags: u32][delay_seconds: u32]`
+//! 载荷格式（全部小端）：
+//! `[flags: u32][delay_seconds: u32][spec_len: u32][PSP1 TLV spec]`
 //! - `flags` 位定义见 [`FLAG_REMOVE_PERSISTENCE`] / [`FLAG_DELETE_SELF`] /
 //!   [`FLAG_EXIT_AFTER`]；载荷不足 4 字节时使用默认值 [`DEFAULT_UNINSTALL_FLAGS`]。
 //! - `delay_seconds` 是删除自身文件前的等待秒数；超过
 //!   [`MAX_DELETE_DELAY_SECONDS`] 会被钳制，载荷不足 8 字节时使用
 //!   [`DEFAULT_DELETE_DELAY_SECONDS`]。
+//! - `spec` 是 master 下发的名称集合（版本 1 TLV），必填；缺失或版本错误时
+//!   直接返回错误，绝不回退默认名称去清理错误的目标。
 //!
 //! 自删除原理：Windows 允许重命名正在运行的 exe，但不允许直接删除。
 //! 因此这里派生一个无窗口的一次性 `cmd.exe`，等本进程退出后再执行
@@ -25,10 +27,14 @@ use red_cell_common::demon::PhantomPersistOp;
 use tracing::{info, warn};
 
 use super::persist::{
-    ScheduledTaskScope, SpecterPersistMethod, persist_com_hijack, persist_powershell_profile,
-    persist_registry_run_key, persist_scheduled_task, persist_service, persist_startup_folder,
+    PersistNames, ScheduledTaskScope, SpecterPersistMethod, install_persist_names,
+    parse_persist_names, persist_com_hijack, persist_powershell_profile, persist_registry_run_key,
+    persist_scheduled_task, persist_service, persist_startup_folder,
 };
-use super::{DispatchResult, parse_u32_le};
+use super::{DispatchResult, parse_bytes_le, parse_u32_le};
+
+/// 3010 固定头长度：`[flags u32][delay_seconds u32]`。
+const UNINSTALL_HEADER_BYTES: usize = 8;
 
 /// 位 0：清理七种持久化落地点。
 pub(super) const FLAG_REMOVE_PERSISTENCE: u32 = 1 << 0;
@@ -91,6 +97,19 @@ pub(super) fn parse_uninstall_options(payload: &[u8]) -> UninstallOptions {
     UninstallOptions { flags, delay_seconds }
 }
 
+/// 解析 3010 载荷尾部名称 spec：`[len u32 LE][PSP1 TLV]`。
+///
+/// 没有尾部 spec 时返回 `Ok(None)`；调用方按 A4 契约拒绝执行，而不是回退默认名称。
+pub(super) fn parse_uninstall_names(payload: &[u8]) -> Result<Option<PersistNames>, &'static str> {
+    let mut offset = UNINSTALL_HEADER_BYTES;
+    let Ok(blob) = parse_bytes_le(payload, &mut offset) else {
+        return Ok(None);
+    };
+    parse_persist_names(&blob)
+        .map(Some)
+        .ok_or("invalid persistence name spec in CommandUninstall payload")
+}
+
 /// 处理 `CommandUninstall`（3010）。
 ///
 /// 执行顺序固定为「清持久化 → 删自身 → 退出」：
@@ -98,6 +117,17 @@ pub(super) fn parse_uninstall_options(payload: &[u8]) -> UninstallOptions {
 /// 退出放在最后，保证汇总结果已经进入回包。
 pub(super) fn handle_uninstall(payload: &[u8]) -> DispatchResult {
     let options = parse_uninstall_options(payload);
+    // 卸载与安装必须使用同一套名称；没有 spec 的旧载荷回退默认名称。
+    let names = match parse_uninstall_names(payload) {
+        Ok(Some(names)) => names,
+        Ok(None) => {
+            return super::error_output_response(
+                "CommandUninstall missing persistence name spec (expected from master)",
+            );
+        }
+        Err(message) => return super::error_output_response(message),
+    };
+    let _names_guard = install_persist_names(names);
     info!(
         flags = options.flags,
         delay_seconds = options.delay_seconds,

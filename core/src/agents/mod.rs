@@ -10,6 +10,7 @@ mod seq;
 mod state;
 
 pub use jobs::{Job, JobContext, PersistenceChange, QueuedJob, infer_persistence_change};
+pub use query::AgentKind;
 pub use state::TransferLease;
 pub use state::{TRANSFER_LEASE_MAX_AGE, TransferLeaseTable};
 

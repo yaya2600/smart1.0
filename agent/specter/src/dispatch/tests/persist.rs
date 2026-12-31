@@ -3,14 +3,19 @@ use std::collections::HashMap;
 use red_cell_common::demon::{DemonCommand, DemonPackage, PhantomPersistOp};
 
 use super::super::persist::{
-    COM_STUB_DLL_FILE_NAME, COM_STUB_INI_FILE_NAME, SPECTER_COM_SCRIPTLET_FILE_NAME,
-    SPECTER_PERSIST_MARKER, SPECTER_RUN_VALUE_NAME, SPECTER_STARTUP_FILE_NAME, TestPersistGuard,
+    DEFAULT_PS_MARKER, DEFAULT_RUN_VALUE_NAME, DEFAULT_SCT_NAME, DEFAULT_STARTUP_FILE_NAME,
+    DEFAULT_STUB_DLL_NAME, DEFAULT_STUB_INI_NAME, PERSIST_TAG_COM_CLSID, PERSIST_TAG_DATA_DIR,
+    PERSIST_TAG_PS_MARKER, PERSIST_TAG_RUN_VALUE, PERSIST_TAG_SCT_NAME,
+    PERSIST_TAG_SERVICE_DISPLAY, PERSIST_TAG_SERVICE_NAME, PERSIST_TAG_STARTUP_FILE,
+    PERSIST_TAG_STUB_DLL_NAME, PERSIST_TAG_STUB_INI_NAME, PERSIST_TAG_TASK_SYSTEM,
+    PERSIST_TAG_TASK_USER, TestPersistGuard, install_persist_names, parse_persist_names,
     write_text_file,
 };
+use super::super::uninstall::FLAG_REMOVE_PERSISTENCE;
 use super::super::{DispatchResult, dispatch};
 use super::{
     TEST_COM_STUB_DLL, decode_command_output_text, decode_error_text, make_test_persist_dir,
-    persist_payload,
+    persist_payload, persist_payload_with_spec, persist_spec_bytes,
 };
 use crate::config::SpecterConfig;
 use crate::download::DownloadTracker;
@@ -46,7 +51,7 @@ fn command_persist_registry_install_routes_to_command_output() {
     assert!(text.contains("registry run key persistence installed"), "unexpected text: {text}");
 
     let persisted =
-        std::fs::read_to_string(persist_dir.join("registry").join(SPECTER_RUN_VALUE_NAME))
+        std::fs::read_to_string(persist_dir.join("registry").join(DEFAULT_RUN_VALUE_NAME))
             .expect("read persisted registry stub");
     assert_eq!(persisted, "cmd.exe /c whoami");
     let _ = std::fs::remove_dir_all(&persist_dir);
@@ -56,7 +61,7 @@ fn command_persist_registry_install_routes_to_command_output() {
 fn command_persist_startup_remove_deletes_script_and_reports_success() {
     let persist_dir = make_test_persist_dir("specter_persist_startup");
     let _guard = TestPersistGuard::install(&persist_dir);
-    let startup_path = persist_dir.join("startup").join(SPECTER_STARTUP_FILE_NAME);
+    let startup_path = persist_dir.join("startup").join(DEFAULT_STARTUP_FILE_NAME);
     write_text_file(&startup_path, "@echo off\r\ncalc.exe\r\n").expect("seed startup script");
 
     let mut config = SpecterConfig::default();
@@ -129,7 +134,7 @@ fn command_persist_powershell_profile_install_is_idempotent() {
     let profile_path = persist_dir.join("powershell").join("Microsoft.PowerShell_profile.ps1");
     let profile = std::fs::read_to_string(&profile_path).expect("read powershell profile");
     assert_eq!(
-        profile.matches(SPECTER_PERSIST_MARKER).count(),
+        profile.matches(DEFAULT_PS_MARKER).count(),
         2,
         "profile should contain exactly one BEGIN/END marker pair"
     );
@@ -184,7 +189,7 @@ fn command_persist_powershell_profile_install_updates_changed_command() {
     let profile_path = persist_dir.join("powershell").join("Microsoft.PowerShell_profile.ps1");
     let profile = std::fs::read_to_string(&profile_path).expect("read powershell profile");
     assert_eq!(
-        profile.matches(SPECTER_PERSIST_MARKER).count(),
+        profile.matches(DEFAULT_PS_MARKER).count(),
         2,
         "profile should contain exactly one BEGIN/END marker pair after update"
     );
@@ -337,13 +342,13 @@ fn command_persist_service_install_and_remove_stub() {
     let record = std::fs::read_to_string(&stub_path).expect("read service stub");
     assert!(record.starts_with("install"), "stub missing install verb: {record}");
     assert!(record.contains("SmartLink.exe"), "stub missing command: {record}");
-    // 服务名必须真插值：曾经写成双大括号，落盘是字面量 {SPECTER_SERVICE_NAME}。
+    // 服务名必须真插值：曾经写成双大括号，落盘是字面量 {DEFAULT_SERVICE_NAME}。
     assert!(
         record.lines().any(|line| line.trim() == "WinSync"),
         "stub missing service name: {record}"
     );
     assert!(
-        !record.contains("{SPECTER_SERVICE_NAME}"),
+        !record.contains("{DEFAULT_SERVICE_NAME}"),
         "stub leaked literal placeholder: {record}"
     );
 
@@ -376,8 +381,8 @@ fn command_persist_com_hijack_install_writes_stub_dll() {
     let persist_dir = make_test_persist_dir("specter_persist_com");
     let _guard = TestPersistGuard::install(&persist_dir);
     let com_dir = persist_dir.join("com");
-    let dll_path = com_dir.join(COM_STUB_DLL_FILE_NAME);
-    let ini_path = com_dir.join(COM_STUB_INI_FILE_NAME);
+    let dll_path = com_dir.join(DEFAULT_STUB_DLL_NAME);
+    let ini_path = com_dir.join(DEFAULT_STUB_INI_NAME);
     let payload_path = r"C:\Windows\System32\notepad.exe";
 
     let mut config = SpecterConfig::default();
@@ -414,7 +419,7 @@ fn command_persist_com_hijack_install_writes_stub_dll() {
         std::fs::read_to_string(persist_dir.join("com_hijack.stub")).expect("read com hijack stub");
     assert!(stub.contains("InprocServer32="), "stub missing InprocServer32: {stub}");
     assert!(stub.contains("ThreadingModel=Both"), "stub missing threading model: {stub}");
-    assert!(stub.contains(COM_STUB_DLL_FILE_NAME), "stub record should point at dll: {stub}");
+    assert!(stub.contains(DEFAULT_STUB_DLL_NAME), "stub record should point at dll: {stub}");
     assert!(!stub.contains("ScriptletURL"), "stub record still has legacy URL: {stub}");
     let _ = std::fs::remove_dir_all(&persist_dir);
 }
@@ -451,9 +456,9 @@ fn command_persist_com_hijack_remove_deletes_all_files() {
     let persist_dir = make_test_persist_dir("specter_persist_com_remove");
     let _guard = TestPersistGuard::install(&persist_dir);
     let com_dir = persist_dir.join("com");
-    let dll_path = com_dir.join(COM_STUB_DLL_FILE_NAME);
-    let ini_path = com_dir.join(COM_STUB_INI_FILE_NAME);
-    let scriptlet_path = com_dir.join(SPECTER_COM_SCRIPTLET_FILE_NAME);
+    let dll_path = com_dir.join(DEFAULT_STUB_DLL_NAME);
+    let ini_path = com_dir.join(DEFAULT_STUB_INI_NAME);
+    let scriptlet_path = com_dir.join(DEFAULT_SCT_NAME);
     write_text_file(&dll_path, "stub").expect("seed dll");
     write_text_file(&ini_path, "stub").expect("seed ini");
     write_text_file(&scriptlet_path, "<scriptlet/>").expect("seed legacy scriptlet");
@@ -508,5 +513,164 @@ fn command_persist_com_hijack_remove_is_idempotent() {
     };
     let text = decode_command_output_text(&resp.payload);
     assert!(text.contains("not found"), "unexpected text: {text}");
+    let _ = std::fs::remove_dir_all(&persist_dir);
+}
+
+/// 把任意命令交给真实 dispatch 路由（测试内复用）。
+fn dispatch_command(command: DemonCommand, payload: Vec<u8>) -> DispatchResult {
+    let mut config = SpecterConfig::default();
+    let package = DemonPackage::new(command, 404, payload);
+    dispatch(
+        &package,
+        &mut config,
+        &mut TokenVault::new(),
+        &mut DownloadTracker::new(),
+        &mut HashMap::new(),
+        &mut JobStore::new(),
+        &mut Vec::new(),
+        &crate::coffeeldr::new_bof_output_queue(),
+    )
+}
+
+#[test]
+fn command_persist_without_name_spec_is_rejected() {
+    let persist_dir = make_test_persist_dir("specter_persist_missing_spec");
+    let _guard = TestPersistGuard::install(&persist_dir);
+    let command = "cmd.exe /c whoami";
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&1u32.to_le_bytes());
+    payload.extend_from_slice(&u32::from(PhantomPersistOp::Install).to_le_bytes());
+    payload.extend_from_slice(&(command.len() as u32).to_le_bytes());
+    payload.extend_from_slice(command.as_bytes());
+
+    let result = dispatch_command(DemonCommand::CommandPersist, payload);
+    let DispatchResult::Respond(resp) = result else {
+        panic!("expected Respond, got {result:?}");
+    };
+    assert_eq!(resp.command_id, u32::from(DemonCommand::BeaconOutput));
+    let text = decode_error_text(&resp.payload);
+    assert!(text.contains("missing persistence name spec"), "unexpected error: {text}");
+    assert!(
+        !persist_dir.join("registry").join(DEFAULT_RUN_VALUE_NAME).exists(),
+        "missing spec must not fall back to writing a default-name persistence entry"
+    );
+    let _ = std::fs::remove_dir_all(&persist_dir);
+}
+
+#[test]
+fn command_persist_install_and_uninstall_use_master_supplied_names() {
+    let persist_dir = make_test_persist_dir("specter_persist_custom_names");
+    let spec = persist_spec_bytes(&[
+        (PERSIST_TAG_RUN_VALUE, "CustomRun"),
+        (PERSIST_TAG_STARTUP_FILE, "CustomStartup.cmd"),
+        (PERSIST_TAG_PS_MARKER, "# custom:managed"),
+        (PERSIST_TAG_TASK_USER, "CustomTaskUser"),
+        (PERSIST_TAG_TASK_SYSTEM, "CustomTaskSystem"),
+        (PERSIST_TAG_SERVICE_NAME, "CustomService"),
+        (PERSIST_TAG_SERVICE_DISPLAY, "Custom Sync Service"),
+        (PERSIST_TAG_DATA_DIR, "CustomData"),
+        (PERSIST_TAG_SCT_NAME, "CustomOld.sct"),
+        (PERSIST_TAG_STUB_DLL_NAME, "customstub.dll"),
+        (PERSIST_TAG_STUB_INI_NAME, "customstub.ini"),
+        (PERSIST_TAG_COM_CLSID, "{11111111-2222-3333-4444-555555555555}"),
+    ]);
+    // 测试替身按安装时的名称生成落盘路径，因此先安装名称上下文，再进入测试路径守卫。
+    let parsed = parse_persist_names(&spec).expect("parse custom names");
+    let _outer_names = install_persist_names(parsed);
+    let _guard = TestPersistGuard::install(&persist_dir);
+    let command = r"C:\ProgramData\CustomPayload.exe";
+
+    for method in 1..=7u32 {
+        let payload =
+            persist_payload_with_spec(method, u32::from(PhantomPersistOp::Install), command, &spec);
+        let result = dispatch_command(DemonCommand::CommandPersist, payload);
+        let DispatchResult::Respond(resp) = result else {
+            panic!("expected Respond for method {method}, got {result:?}");
+        };
+        assert_eq!(resp.command_id, u32::from(DemonCommand::CommandOutput));
+        if method == 4 {
+            let task = std::fs::read_to_string(persist_dir.join("schtasks.stub"))
+                .expect("read current-user task stub");
+            assert!(
+                task.contains("CustomTaskUser"),
+                "task stub missing custom user task name: {task}"
+            );
+        }
+        if method == 5 {
+            let task = std::fs::read_to_string(persist_dir.join("schtasks.stub"))
+                .expect("read SYSTEM task stub");
+            assert!(
+                task.contains("CustomTaskSystem"),
+                "task stub missing custom SYSTEM task name: {task}"
+            );
+        }
+    }
+
+    assert_eq!(
+        std::fs::read_to_string(persist_dir.join("registry").join("CustomRun"))
+            .expect("read custom registry stub"),
+        command
+    );
+    assert!(persist_dir.join("startup").join("CustomStartup.cmd").exists());
+    let profile = std::fs::read_to_string(
+        persist_dir.join("powershell").join("Microsoft.PowerShell_profile.ps1"),
+    )
+    .expect("read profile");
+    assert!(
+        profile.contains("# BEGIN # custom:managed"),
+        "profile missing custom marker: {profile}"
+    );
+    let service =
+        std::fs::read_to_string(persist_dir.join("service.stub")).expect("read service stub");
+    assert!(service.contains("CustomService"), "service stub missing custom name: {service}");
+    let com_dll =
+        std::fs::read(persist_dir.join("com").join("customstub.dll")).expect("read custom COM dll");
+    assert_eq!(com_dll, TEST_COM_STUB_DLL);
+    assert!(persist_dir.join("com").join("customstub.ini").exists());
+    let com_record =
+        std::fs::read_to_string(persist_dir.join("com_hijack.stub")).expect("read COM record");
+    assert!(
+        com_record.contains("{11111111-2222-3333-4444-555555555555}"),
+        "COM record missing custom CLSID: {com_record}"
+    );
+    // 历史残留文件：卸载必须按 spec 里的 sct_name 清理。
+    write_text_file(&persist_dir.join("com").join("CustomOld.sct"), "legacy")
+        .expect("seed custom sct");
+    // 默认名字的残留不属于本次卸载目标，不能被误删。
+    let default_marker = persist_dir.join("registry").join(DEFAULT_RUN_VALUE_NAME);
+    write_text_file(&default_marker, "keep").expect("seed default marker");
+
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&FLAG_REMOVE_PERSISTENCE.to_le_bytes());
+    payload.extend_from_slice(&3u32.to_le_bytes());
+    payload.extend_from_slice(&(spec.len() as u32).to_le_bytes());
+    payload.extend_from_slice(&spec);
+    let result = dispatch_command(DemonCommand::CommandUninstall, payload);
+    let DispatchResult::Respond(resp) = result else {
+        panic!("expected Respond, got {result:?}");
+    };
+    assert_eq!(resp.command_id, u32::from(DemonCommand::CommandOutput));
+    let text = decode_command_output_text(&resp.payload);
+    assert!(text.contains("registry run key persistence removed"), "text: {text}");
+
+    for path in [
+        persist_dir.join("registry").join("CustomRun"),
+        persist_dir.join("startup").join("CustomStartup.cmd"),
+        persist_dir.join("com").join("customstub.dll"),
+        persist_dir.join("com").join("customstub.ini"),
+        persist_dir.join("com").join("CustomOld.sct"),
+        persist_dir.join("service.stub"),
+        persist_dir.join("schtasks.stub"),
+        persist_dir.join("com_hijack.stub"),
+    ] {
+        assert!(!path.exists(), "custom persistence path should be removed: {}", path.display());
+    }
+    let profile = std::fs::read_to_string(
+        persist_dir.join("powershell").join("Microsoft.PowerShell_profile.ps1"),
+    )
+    .expect("read profile after uninstall");
+    assert!(!profile.contains("# custom:managed"), "custom profile marker should be removed");
+    assert!(default_marker.exists(), "unrelated default-name persistence must be preserved");
+
     let _ = std::fs::remove_dir_all(&persist_dir);
 }

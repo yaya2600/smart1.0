@@ -8,9 +8,9 @@ use std::collections::HashMap;
 use red_cell_common::demon::{DemonCommand, DemonPackage, PhantomPersistOp};
 
 use super::super::persist::{
-    COM_STUB_DLL_FILE_NAME, COM_STUB_INI_FILE_NAME, SPECTER_COM_SCRIPTLET_FILE_NAME,
-    SPECTER_PERSIST_MARKER, SPECTER_RUN_VALUE_NAME, SPECTER_STARTUP_FILE_NAME, ScheduledTaskScope,
-    TestPersistGuard, persist_com_hijack, persist_powershell_profile, persist_registry_run_key,
+    DEFAULT_PS_MARKER, DEFAULT_RUN_VALUE_NAME, DEFAULT_SCT_NAME, DEFAULT_STARTUP_FILE_NAME,
+    DEFAULT_STUB_DLL_NAME, DEFAULT_STUB_INI_NAME, ScheduledTaskScope, TestPersistGuard,
+    persist_com_hijack, persist_powershell_profile, persist_registry_run_key,
     persist_scheduled_task, persist_service, persist_startup_folder,
 };
 use super::super::uninstall::{
@@ -18,7 +18,9 @@ use super::super::uninstall::{
     FLAG_REMOVE_PERSISTENCE, UninstallOptions, build_self_delete_command, parse_uninstall_options,
 };
 use super::super::{DispatchResult, Response, dispatch};
-use super::{decode_command_output_text, decode_error_text, make_test_persist_dir};
+use super::{
+    decode_command_output_text, decode_error_text, default_persist_spec, make_test_persist_dir,
+};
 use crate::config::SpecterConfig;
 use crate::download::DownloadTracker;
 use crate::job::JobStore;
@@ -40,11 +42,20 @@ fn dispatch_uninstall(payload: Vec<u8>) -> DispatchResult {
     )
 }
 
-/// 构造 `[flags][delay]` 小端载荷。
-fn uninstall_payload(flags: u32, delay_seconds: u32) -> Vec<u8> {
+/// 构造 `[flags][delay]` 小端固定头（不含名称 spec）。
+fn uninstall_header(flags: u32, delay_seconds: u32) -> Vec<u8> {
     let mut payload = Vec::with_capacity(8);
     payload.extend_from_slice(&flags.to_le_bytes());
     payload.extend_from_slice(&delay_seconds.to_le_bytes());
+    payload
+}
+
+/// 构造带缺省名称 spec 的 3010 载荷：`[flags][delay][len][spec]`。
+fn uninstall_payload(flags: u32, delay_seconds: u32) -> Vec<u8> {
+    let mut payload = uninstall_header(flags, delay_seconds);
+    let spec = default_persist_spec();
+    payload.extend_from_slice(&(spec.len() as u32).to_le_bytes());
+    payload.extend_from_slice(&spec);
     payload
 }
 
@@ -89,6 +100,56 @@ fn parse_options_keeps_default_delay_when_second_field_missing() {
     let options = parse_uninstall_options(&1u32.to_le_bytes());
     assert_eq!(options.flags, 1);
     assert_eq!(options.delay_seconds, DEFAULT_DELETE_DELAY_SECONDS);
+}
+
+#[test]
+fn invalid_name_spec_aborts_uninstall_without_touching_default_persistence() {
+    let persist_dir = make_test_persist_dir("specter_uninstall_bad_spec");
+    let _guard = TestPersistGuard::install(&persist_dir);
+    persist_registry_run_key(
+        red_cell_common::demon::PhantomPersistOp::Install,
+        "cmd.exe /c whoami",
+    )
+    .expect("install registry persistence");
+
+    let mut payload = uninstall_header(FLAG_REMOVE_PERSISTENCE, 3);
+    let bad_spec = b"PSP1\x02";
+    payload.extend_from_slice(&(bad_spec.len() as u32).to_le_bytes());
+    payload.extend_from_slice(bad_spec);
+    let result = dispatch_uninstall(payload);
+    let response = expect_response(result);
+    assert_eq!(response.command_id, u32::from(DemonCommand::BeaconOutput));
+    let text = decode_error_text(&response.payload);
+    assert!(text.contains("invalid persistence name spec"), "text: {text}");
+    assert!(
+        persist_dir.join("registry").join(DEFAULT_RUN_VALUE_NAME).exists(),
+        "invalid spec must not fall back to deleting default-name persistence"
+    );
+
+    let _ = std::fs::remove_dir_all(&persist_dir);
+}
+
+#[test]
+fn missing_name_spec_aborts_uninstall() {
+    let persist_dir = make_test_persist_dir("specter_uninstall_missing_spec");
+    let _guard = TestPersistGuard::install(&persist_dir);
+    persist_registry_run_key(
+        red_cell_common::demon::PhantomPersistOp::Install,
+        "cmd.exe /c whoami",
+    )
+    .expect("install registry persistence");
+
+    let result = dispatch_uninstall(uninstall_header(FLAG_REMOVE_PERSISTENCE, 3));
+    let response = expect_response(result);
+    assert_eq!(response.command_id, u32::from(DemonCommand::BeaconOutput));
+    let text = decode_error_text(&response.payload);
+    assert!(text.contains("missing persistence name spec"), "text: {text}");
+    assert!(
+        persist_dir.join("registry").join(DEFAULT_RUN_VALUE_NAME).exists(),
+        "missing spec must not delete default-name persistence"
+    );
+
+    let _ = std::fs::remove_dir_all(&persist_dir);
 }
 
 // ── 自删除命令行 ─────────────────────────────────────────────────────────
@@ -151,34 +212,34 @@ fn uninstall_removes_all_mechanisms_and_exits_after_response() {
     assert!(text.contains("自删除：已安排 3 秒后删除"), "text: {text}");
 
     assert!(
-        !persist_dir.join("registry").join(SPECTER_RUN_VALUE_NAME).exists(),
+        !persist_dir.join("registry").join(DEFAULT_RUN_VALUE_NAME).exists(),
         "registry stub should be removed"
     );
     assert!(
-        !persist_dir.join("startup").join(SPECTER_STARTUP_FILE_NAME).exists(),
+        !persist_dir.join("startup").join(DEFAULT_STARTUP_FILE_NAME).exists(),
         "startup script should be removed"
     );
     let profile = std::fs::read_to_string(
         persist_dir.join("powershell").join("Microsoft.PowerShell_profile.ps1"),
     )
     .expect("read profile");
-    assert!(!profile.contains(SPECTER_PERSIST_MARKER), "profile marker should be removed");
+    assert!(!profile.contains(DEFAULT_PS_MARKER), "profile marker should be removed");
 
     // 新加的四种：任务、服务、COM 的落地点也必须清空。
     assert!(!persist_dir.join("schtasks.stub").exists(), "scheduled task stub should be removed");
     assert!(!persist_dir.join("service.stub").exists(), "service stub should be removed");
     assert!(!persist_dir.join("com_hijack.stub").exists(), "COM hijack stub should be removed");
     assert!(
-        !persist_dir.join("com").join(COM_STUB_DLL_FILE_NAME).exists(),
+        !persist_dir.join("com").join(DEFAULT_STUB_DLL_NAME).exists(),
         "COM stub dll should be removed"
     );
     assert!(
-        !persist_dir.join("com").join(COM_STUB_INI_FILE_NAME).exists(),
+        !persist_dir.join("com").join(DEFAULT_STUB_INI_NAME).exists(),
         "COM stub ini should be removed"
     );
     // 老机器上的 .sct 残留也必须在卸载时清掉。
     assert!(
-        !persist_dir.join("com").join(SPECTER_COM_SCRIPTLET_FILE_NAME).exists(),
+        !persist_dir.join("com").join(DEFAULT_SCT_NAME).exists(),
         "legacy COM scriptlet should be removed"
     );
 
@@ -214,7 +275,7 @@ fn uninstall_continues_after_one_mechanism_fails_and_cancels_exit() {
     )
     .expect("install registry persistence");
     // 把启动脚本路径建成目录：remove_file 必然失败，用来验证「单项失败不中断」。
-    std::fs::create_dir_all(persist_dir.join("startup").join(SPECTER_STARTUP_FILE_NAME))
+    std::fs::create_dir_all(persist_dir.join("startup").join(DEFAULT_STARTUP_FILE_NAME))
         .expect("create blocking directory");
 
     let result =
@@ -229,7 +290,7 @@ fn uninstall_continues_after_one_mechanism_fails_and_cancels_exit() {
 
     // 注册表这一项在失败项之前执行，必须已经删掉。
     assert!(
-        !persist_dir.join("registry").join(SPECTER_RUN_VALUE_NAME).exists(),
+        !persist_dir.join("registry").join(DEFAULT_RUN_VALUE_NAME).exists(),
         "registry removal must run before the failing startup step"
     );
 
@@ -250,7 +311,7 @@ fn uninstall_skips_persistence_when_flag_clear() {
     assert!(text.contains("持久化清理：已跳过"), "text: {text}");
     assert!(text.contains("自删除：已安排 0 秒后删除"), "text: {text}");
     assert!(
-        persist_dir.join("startup").join(SPECTER_STARTUP_FILE_NAME).exists(),
+        persist_dir.join("startup").join(DEFAULT_STARTUP_FILE_NAME).exists(),
         "persistence must stay untouched when the flag is clear"
     );
 
@@ -267,16 +328,11 @@ fn uninstall_with_zero_flags_reports_nothing_to_do_without_exiting() {
 }
 
 #[test]
-fn uninstall_accepts_truncated_payload_with_defaults() {
-    // 空载荷走默认值：清持久化 + 删自身 + 退出；用测试 guard 避免碰真实目录。
-    let persist_dir = make_test_persist_dir("specter_uninstall_truncated");
-    let _guard = TestPersistGuard::install(&persist_dir);
-
+fn uninstall_rejects_empty_payload_without_name_spec() {
+    // A4 之后名称 spec 必填：空载荷不能再回退默认名称去清持久化。
     let result = dispatch_uninstall(Vec::new());
-    assert!(
-        matches!(result, DispatchResult::RespondThenExit(_)),
-        "default flags must exit after reply, got {result:?}"
-    );
-
-    let _ = std::fs::remove_dir_all(&persist_dir);
+    let response = expect_response(result);
+    assert_eq!(response.command_id, u32::from(DemonCommand::BeaconOutput));
+    let text = decode_error_text(&response.payload);
+    assert!(text.contains("missing persistence name spec"), "text: {text}");
 }

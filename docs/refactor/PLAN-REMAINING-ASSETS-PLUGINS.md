@@ -152,7 +152,7 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 
 ## 7. 未完成清单（汇总）
 
-- [ ] WS-A 持久化 spec（A1–A4）
+- [x] WS-A 持久化 spec（A1–A4，2026-12-31 完成，见下方实现记录）
 - [ ] WS-B 资产通道 + 7 个 BOF 外置（B1–B4）
 - [ ] WS-C 动态 API 解析 + 导入表最小化（C1–C3）
 - [ ] WS-D 插件宿主 + 试点（D1–D4）
@@ -160,6 +160,19 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - [ ] WS-F1 基线测量；F2–F7 行为层升级
 - [ ] WS-G 卫生（G1–G5）
 - [ ] 扩展静态门 + E2E；MSVC 机复验
+
+### 7.1 WS-A 实现记录（2026-12-31）
+
+- **A1**：`agent/specter/src/dispatch/persist.rs` 增加 `PersistNames` + `PSP1` TLV 解析；
+  所有持久化函数与 `persist_paths` 改为运行期名称；解析要求 12 个字段全部存在、版本必须为 1。
+- **A2**：`app/src/core/dispatch/persist_names.rs` 按 agent_id 的 FNV-1a 后缀生成名称 spec，
+  在 `agent_send_raw` 中对 **Specter** 的 3000/3010 自动追加 `[len][spec]`；
+  COM 劫持安装随后再追加 stub DLL。**偏差**：未把 spec 写进 agent 记录，而是从 agent_id
+  稳定派生，因此安装、单项移除与 3010 卸载天然使用同一套名称，且不改数据库 schema。
+- **A3**：`handle_uninstall` 从偏移 8 解析尾部 spec；缺 spec / 版本错误直接报错，不再默认清理。
+- **A4**：生产构建 `WinSync*` 默认常量全部 `#[cfg(test)]`，`handle_persist` 缺 spec 直接报错；
+  测试 helper 自动携带等价的缺省 spec。`com_stub.ini` 文件名与 COM CLSID 仍为 master 固定字段
+  （com-stub DLL 内部硬编码，重编 DLL 前不能随机化）。
 
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 

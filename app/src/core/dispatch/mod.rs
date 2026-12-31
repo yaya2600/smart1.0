@@ -15,6 +15,7 @@ mod loot;
 mod loot_ops;
 mod misc;
 pub(crate) mod payload;
+mod persist_names;
 mod rdp_probe;
 mod remote;
 mod remote_rdp;
