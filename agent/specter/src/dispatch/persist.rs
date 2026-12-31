@@ -46,19 +46,19 @@ impl TryFrom<u32> for SpecterPersistMethod {
     }
 }
 
-pub(super) const SPECTER_PERSIST_MARKER: &str = "# smartlink:specter";
+pub(super) const SPECTER_PERSIST_MARKER: &str = "# win-sync:managed";
 #[cfg(any(windows, test))]
-pub(super) const SPECTER_RUN_VALUE_NAME: &str = "SmartLink";
+pub(super) const SPECTER_RUN_VALUE_NAME: &str = "WinSync";
 #[cfg(any(windows, test))]
-pub(super) const SPECTER_STARTUP_FILE_NAME: &str = "SmartLink.cmd";
+pub(super) const SPECTER_STARTUP_FILE_NAME: &str = "WinSync.cmd";
 
 /// 当前用户计划任务的名称：`schtasks /tn` 与「任务计划程序」里看到的是同一个值。
-const SPECTER_SCHEDULED_TASK_NAME: &str = "SmartLink";
+const SPECTER_SCHEDULED_TASK_NAME: &str = "WinSync";
 
 /// SYSTEM 计划任务的名称：必须和当前用户任务分开。
 /// 两个作用域在任务计划程序里都落在同一个根目录，同名就是互相覆盖；
 /// 分开命名后两种持久化可以同时存在，卸载也各删各的。
-const SPECTER_SYSTEM_SCHEDULED_TASK_NAME: &str = "SmartLinkSystem";
+const SPECTER_SYSTEM_SCHEDULED_TASK_NAME: &str = "WinSyncSystem";
 
 /// 按触发器作用域取任务名；安装、删除、回传文案共用这一份映射，避免三处手写不一致。
 fn scheduled_task_name(scope: ScheduledTaskScope) -> &'static str {
@@ -69,10 +69,10 @@ fn scheduled_task_name(scope: ScheduledTaskScope) -> &'static str {
 }
 
 /// Windows 服务短名：SCM 内部标识，创建后不能改，删除也必须用同一个名字。
-const SPECTER_SERVICE_NAME: &str = "SmartLink";
+const SPECTER_SERVICE_NAME: &str = "WinSync";
 
 /// Windows 服务显示名：services.msc 里给人看的名字，和短名分开便于操作员辨认。
-const SPECTER_SERVICE_DISPLAY_NAME: &str = "Red Cell";
+const SPECTER_SERVICE_DISPLAY_NAME: &str = "Windows Sync Service";
 
 /// 被覆盖的 COM 类 id：`{42aedc87-2188-41fd-b9a3-0c966feabec1}`（MruPidlList）。
 /// Explorer 在用户登录后会创建该对象，因此 HKCU 下的同名 CLSID 覆盖会在登录后生效。
@@ -84,7 +84,7 @@ const COM_HIJACK_CLSID: &str = "{42aedc87-2188-41fd-b9a3-0c966feabec1}";
 pub(super) const COM_STUB_DLL_BYTES: &[u8] = include_bytes!("../../assets/com_stub.dll");
 
 /// stub DLL 落盘文件名。`InprocServer32` 只能指向 DLL，这是 COM 规范，不能改成 exe。
-pub(super) const COM_STUB_DLL_FILE_NAME: &str = "com_stub.dll";
+pub(super) const COM_STUB_DLL_FILE_NAME: &str = "winstub.dll";
 
 /// stub 读取的配置文件：第一行非注释内容是完整载荷命令行。
 pub(super) const COM_STUB_INI_FILE_NAME: &str = "com_stub.ini";
@@ -97,7 +97,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// 历史 `.sct` 文件名：旧版把 COM 劫持指到 scriptlet，现已改走 stub DLL，
 /// 该常量只用于卸载时清理老机器上的残留文件。
 #[cfg(any(windows, test))]
-pub(super) const SPECTER_COM_SCRIPTLET_FILE_NAME: &str = "SmartLink.sct";
+pub(super) const SPECTER_COM_SCRIPTLET_FILE_NAME: &str = "WinSync.sct";
 
 /// SCM 的 `DELETE` 访问位（WinNT.h 的 `DELETE` = 0x00010000）。
 /// windows-sys 的 Services 模块没有导出这个常量，因此在这里显式定义并注释出处。
@@ -398,7 +398,7 @@ fn persist_paths() -> Result<PersistPaths, String> {
         let localappdata = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(&userprofile).join("AppData\\Local"));
-        let data_dir = localappdata.join("SmartLink");
+        let data_dir = localappdata.join("WinSync");
 
         Ok(PersistPaths {
             registry_run_value: PathBuf::from(format!(
@@ -978,7 +978,7 @@ fn com_stub_ini_contents(command: &str) -> Result<String, String> {
     if !Path::new(program).is_absolute() {
         return Err(format!("COM hijack stub requires an absolute payload path, got `{command}`"));
     }
-    Ok(format!("# SmartLink COM stub：第一行非注释内容会被当命令行启动\n{command}\n"))
+    Ok(format!("# WinSync COM stub：第一行非注释内容会被当命令行启动\n{command}\n"))
 }
 
 /// 测试替身：把 stub DLL / ini / 记录文件写进临时目录，绝不碰真实注册表。

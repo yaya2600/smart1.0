@@ -53,6 +53,7 @@
 > - ℹ️ 明确非目标：Phantom Linux `2590` 屏幕流与 KCP 实时通道（Linux 截图/命令已够用，不作为 Phase 4/5 验收项）
 > - ℹ️ 保留兼容：`ts_agents`/registry 的 `legacy_ctr`、`ctr_block_offset` 与 AES 密钥列仍保留用于旧数据库结构兼容，当前 ECDH/Native v3 路径不再使用其传输语义
 > - ✅ BOF 专项加固（2026-12-31）：Specter 的 Beacon/Sl API 解析改为编译期 FNV-1a 哈希查表（无明文字符串）；release tracing 降到 `release_max_level_off` 并删除 VEH 的 stderr 文本；7 个运行时内嵌 `.o` 由 `build.rs` XOR 流掩码打包、`bof_blob::unpack` 运行时还原；节映像与近地址页装配期 RW、执行前 RX（全程无 RWX）；VEH 进程级只注册一次并以 `ACTIVE` 窗口闸门限定；fs/proc/inject/screenshot/clipboard/harvest/input 在 Windows 下只走 BOF，失败直接返回可读错误，不再回落原生实现；新增 `docs/refactor/BOF-HARDENING.md` 与 `scripts/verify-bof-hardening.ps1`。
+> - ✅ OPSEC Phase 1–3（2026-12-31）：新增 `nativecall` 统一出口（间接 syscall 优先，失败回落 Win32），BOF 加载器与 shellcode 注入内存路径接入；`OpenProcess` 接入调用栈伪造；睡眠遮蔽新增 `SLEEP_TECHNIQUE_HARDENED=3`（堆加密 + PE 头页 NOACCESS）；AMSI/ETW 默认改为 none；互斥体/持久化/COM stub 文件名与 PowerShell 标记去品牌化。详见 `docs/refactor/OPSEX-PHASE1-3.md`。
 
 ---
 

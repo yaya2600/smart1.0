@@ -257,8 +257,8 @@ fn command_persist_scheduled_task_user_install_records_onlogon() {
     assert!(stub.contains("onlogon"), "stub missing onlogon: {stub}");
     assert!(stub.contains("SmartLink.exe"), "stub missing command: {stub}");
     // 当前用户任务用不带后缀的名字；SYSTEM 任务另有名字，两者互不覆盖。
-    assert!(stub.contains("\nSmartLink\n"), "stub missing user task name: {stub}");
-    assert!(!stub.contains("SmartLinkSystem"), "user task must not use system name: {stub}");
+    assert!(stub.contains("\nWinSync\n"), "stub missing user task name: {stub}");
+    assert!(!stub.contains("WinSyncSystem"), "user task must not use system name: {stub}");
     let _ = std::fs::remove_dir_all(&persist_dir);
 }
 
@@ -299,7 +299,7 @@ fn command_persist_scheduled_task_system_install_uses_system_account() {
     assert!(stub.contains("/ru"), "stub missing /ru: {stub}");
     assert!(stub.contains("SYSTEM"), "stub missing SYSTEM account: {stub}");
     // 同名会覆盖当前用户任务，SYSTEM 任务必须用带后缀的独立名字。
-    assert!(stub.contains("SmartLinkSystem"), "stub missing system task name: {stub}");
+    assert!(stub.contains("WinSyncSystem"), "stub missing system task name: {stub}");
     let _ = std::fs::remove_dir_all(&persist_dir);
 }
 
@@ -338,7 +338,7 @@ fn command_persist_service_install_and_remove_stub() {
     assert!(record.contains("SmartLink.exe"), "stub missing command: {record}");
     // 服务名必须真插值：曾经写成双大括号，落盘是字面量 {SPECTER_SERVICE_NAME}。
     assert!(
-        record.lines().any(|line| line.trim() == "SmartLink"),
+        record.lines().any(|line| line.trim() == "WinSync"),
         "stub missing service name: {record}"
     );
     assert!(

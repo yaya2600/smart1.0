@@ -4,7 +4,8 @@
 //! （`CreateMutexW`）实现。互斥量由内核持有，进程崩溃时自动释放，
 //! 不会留下需要人工清理的锁文件。
 //!
-//! 命名规则：`Local\SmartLink-Specter`。`Local\` 表示「当前登录会话」，
+//! 命名规则：`Local\{6F1D2C3A-9B4E-4F7A-8C1D-2E5B7A9F0C31}`（GUID 形式，不携带品牌词）。
+//! `Local\` 表示「当前登录会话」，
 //! 同一台机器上不同用户各跑一个实例互不影响；同一用户重复启动时，
 //! 第二个实例在建立网络连接之前就退出。
 
@@ -16,14 +17,15 @@ mod imp {
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
     use windows_sys::Win32::System::Threading::CreateMutexW;
 
-    /// 互斥量名称。改名前请确认不会与 Archon/Phantom 冲突。
+    /// 互斥量名称（GUID 形式，避免静态字符串指纹）。改名前请确认不会与
+    /// Archon/Phantom 冲突。
     #[cfg(not(test))]
-    const MUTEX_NAME: &str = "Local\\SmartLink-Specter";
+    const MUTEX_NAME: &str = "Local\\{6F1D2C3A-9B4E-4F7A-8C1D-2E5B7A9F0C31}";
 
     /// 单测专用互斥量名称：与产品实例隔离，避免本机正在运行的
     /// specter.exe 占住产品名导致单测误报 AlreadyRunning。
     #[cfg(test)]
-    const MUTEX_NAME: &str = "Local\\SmartLink-Specter-Test";
+    const MUTEX_NAME: &str = "Local\\{6F1D2C3A-9B4E-4F7A-8C1D-2E5B7A9F0C31}-test";
 
     /// 获取单例锁失败的原因。
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
