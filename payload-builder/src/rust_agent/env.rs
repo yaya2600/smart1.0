@@ -13,11 +13,13 @@ use super::super::{
 };
 use super::url::rust_agent_callback_url;
 
+/// Master-side neutral fallback when the Specter listener has no explicit UA.
+const SPECTER_DEFAULT_USER_AGENT: &str = "Mozilla/5.0";
+
 /// Suffixes after `PHANTOM_` / `SPECTER_` that are read via `option_env!` or
 /// `parse_compile_env` in `agent/phantom` and `agent/specter` `config.rs`
 /// (keep in sync with those crates when adding new bake-time env vars).
 pub(super) const RUST_AGENT_BAKE_ENV_SUFFIXES: &[&str] = &[
-    "AMSI_ETW",
     "CALLBACK_URL",
     "INIT_SECRET",
     "INIT_SECRET_VERSION",
@@ -85,6 +87,8 @@ pub(super) fn rust_agent_env_vars(
     let ListenerConfig::Http(http) = listener;
     if let Some(ua) = &http.user_agent {
         env_vars.push((format!("{env_prefix}_USER_AGENT"), ua.clone()));
+    } else if env_prefix == "SPECTER" {
+        env_vars.push((format!("{env_prefix}_USER_AGENT"), SPECTER_DEFAULT_USER_AGENT.to_owned()));
     }
     if let Some(pem) = pinned_cert_pem {
         env_vars.push((format!("{env_prefix}_PINNED_CERT_PEM"), pem));
@@ -103,17 +107,6 @@ pub(super) fn rust_agent_env_vars(
     }
     if let Some(jitter) = demon.jitter {
         env_vars.push((format!("{env_prefix}_SLEEP_JITTER"), jitter.to_string()));
-    }
-
-    // AMSI/ETW 绕过只对 Windows agent（Specter）有意义。Phantom 跑在 Linux 上，
-    // 没有 AMSI/ETW 可绕过，因此不注入，避免生成一条永远不会被读取的配置。
-    // Specter 固定 `hwbp`：界面已去掉模式选择，profile / 请求里的值一律不认；
-    // 运行期硬件断点装不上会自动降级到内存补丁。
-    if env_prefix == "SPECTER" {
-        env_vars.push((
-            format!("{env_prefix}_AMSI_ETW"),
-            super::super::agent_config::SPECTER_AMSI_ETW_MODE.to_owned(),
-        ));
     }
 
     let ListenerConfig::Http(http) = listener;
@@ -197,9 +190,9 @@ mod tests {
     }
 
     #[test]
-    fn rust_agent_bake_env_suffixes_includes_amsi_etw() {
-        // 新增烘焙变量必须同步进清理列表，否则旧 shell 里的值会泄漏进 rustc。
-        assert!(RUST_AGENT_BAKE_ENV_SUFFIXES.contains(&"AMSI_ETW"));
+    fn rust_agent_bake_env_suffixes_excludes_removed_amsi_etw() {
+        // Specter 已删除 AMSI/ETW 实现与配置，不应再烘焙或清理这个变量。
+        assert!(!RUST_AGENT_BAKE_ENV_SUFFIXES.contains(&"AMSI_ETW"));
     }
 
     // ── rust_agent_env_vars ────────────────────────────────────
@@ -243,6 +236,26 @@ mod tests {
             Some("https://agent.example.com:443/".to_owned())
         );
         assert_eq!(find(&env, "PHANTOM_USER_AGENT"), Some("Mozilla/5.0 test".to_owned()));
+        Ok(())
+    }
+
+    #[test]
+    fn specter_uses_neutral_user_agent_when_listener_has_none()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let listener = http_listener(None);
+        let demon = default_demon_config();
+        let env = rust_agent_env_vars(&listener, "SPECTER", &demon, None, None)?;
+        assert_eq!(find(&env, "SPECTER_USER_AGENT"), Some("Mozilla/5.0".to_owned()));
+        Ok(())
+    }
+
+    #[test]
+    fn phantom_still_omits_user_agent_when_listener_has_none()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let listener = http_listener(None);
+        let demon = default_demon_config();
+        let env = rust_agent_env_vars(&listener, "PHANTOM", &demon, None, None)?;
+        assert_eq!(find(&env, "PHANTOM_USER_AGENT"), None);
         Ok(())
     }
 
@@ -353,27 +366,15 @@ mod tests {
     }
 
     #[test]
-    fn rust_agent_env_vars_forces_hwbp_for_specter() -> Result<(), Box<dyn std::error::Error>> {
-        // profile / 请求里的 patch 不再生效，Specter 恒烘焙 hwbp。
+    fn rust_agent_env_vars_does_not_bake_removed_amsi_etw_for_specter()
+    -> Result<(), Box<dyn std::error::Error>> {
         let listener = http_listener(None);
         let mut demon = default_demon_config();
         demon.amsi_etw_patching = Some("patch".to_owned());
 
         let env = rust_agent_env_vars(&listener, "SPECTER", &demon, None, None)?;
 
-        assert_eq!(find(&env, "SPECTER_AMSI_ETW"), Some("hwbp".to_owned()));
-        Ok(())
-    }
-
-    #[test]
-    fn rust_agent_env_vars_bakes_hwbp_for_specter() -> Result<(), Box<dyn std::error::Error>> {
-        let listener = http_listener(None);
-        let mut demon = default_demon_config();
-        demon.amsi_etw_patching = Some("hwbp".to_owned());
-
-        let env = rust_agent_env_vars(&listener, "SPECTER", &demon, None, None)?;
-
-        assert_eq!(find(&env, "SPECTER_AMSI_ETW"), Some("hwbp".to_owned()));
+        assert_eq!(find(&env, "SPECTER_AMSI_ETW"), None);
         Ok(())
     }
 
@@ -387,18 +388,6 @@ mod tests {
         let env = rust_agent_env_vars(&listener, "PHANTOM", &demon, None, None)?;
 
         assert_eq!(find(&env, "PHANTOM_AMSI_ETW"), None);
-        Ok(())
-    }
-
-    #[test]
-    fn rust_agent_env_vars_defaults_to_hwbp_for_specter() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let listener = http_listener(None);
-        let demon = default_demon_config();
-
-        let env = rust_agent_env_vars(&listener, "SPECTER", &demon, None, None)?;
-
-        assert_eq!(find(&env, "SPECTER_AMSI_ETW"), Some("hwbp".to_owned()));
         Ok(())
     }
 }

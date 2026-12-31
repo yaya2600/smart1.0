@@ -45,7 +45,8 @@ $markers = @(
     'BeaconUseToken', 'BeaconRevertToken',
     'SlEmitChunk', 'SlJobStopRequested', 'SlTcpListen', 'SlTcpOpen',
     'SlTransportSend', 'SlTransportRecv',
-    'BOF_CRASH_VEH', 'BOF: '
+    'BOF_CRASH_VEH', 'BOF: ',
+    'Chrome/136', '127.0.0.1:40056'
 )
 foreach ($marker in $markers) {
     $hit = $ascii.Contains($marker) -or $utf16.Contains($marker)

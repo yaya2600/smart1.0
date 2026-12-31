@@ -158,7 +158,7 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - [x] WS-D 插件宿主 + 试点（D1–D4，2026-12-31 完成，见下方实现记录）
 - [ ] WS-E 迁移与瘦身（进行中：token 已插件化）
 - [ ] WS-F1 基线测量；F2–F7 行为层升级
-- [ ] WS-G 卫生（进行中：G1/G2/G4 已完成，G3 默认值、G5 持续 push 待收尾）
+- [x] WS-G 卫生（G1–G5，2027-01-01 完成）
 - [ ] 扩展静态门 + E2E；MSVC 机复验
 
 ### 7.1 WS-A 实现记录（2026-12-31）
@@ -274,7 +274,11 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   同步更新 agent 默认名、master `persist_names.rs` 的 `COM_STUB_INI_NAME`、资产说明与旧文档注记；
   新 DLL 已替换 `app/assets/com_stub.dll`。
 - **G4**：静态门已扩展 PE 导入表解析（WS-C）；持续在每次提交前运行。
-- **待办**：G3 默认 UA/回连地址去硬编码；G5 持续推送。
+- **G3**：Specter 的生产默认 `callback_url` / `user_agent` 改为空，`validate()` 要求二者非空；
+  master 的 `rust_agent_env_vars` 对 Specter 总是烘焙 `SPECTER_CALLBACK_URL`，未配置 UA 时下发
+  中性 `Mozilla/5.0`。测试构建保留 `https://127.0.0.1:40056/` 与 `specter-test-agent` 占位值；
+  release 静态门新增 `Chrome/136`、`127.0.0.1:40056` 标记，均为 0。
+- **G5**：每个工作流独立提交后推送 `origin/main`。
 
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 

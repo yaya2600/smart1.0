@@ -98,6 +98,9 @@ impl SpecterConfig {
         if self.callback_url.is_empty() {
             return Err(SpecterError::InvalidConfig("callback_url must not be empty"));
         }
+        if self.user_agent.is_empty() {
+            return Err(SpecterError::InvalidConfig("user_agent must not be empty"));
+        }
         if self.sleep_jitter > 100 {
             return Err(SpecterError::InvalidConfig("sleep_jitter must be 0–100"));
         }
@@ -273,22 +276,43 @@ impl SpecterConfig {
     }
 }
 
+/// 生产构建只接受 master 烘焙/显式配置的回连地址；测试构建提供本地回环值。
+fn default_callback_url() -> String {
+    if let Some(value) = option_env!("SPECTER_CALLBACK_URL") {
+        return value.to_owned();
+    }
+    #[cfg(test)]
+    {
+        String::from("https://127.0.0.1:40056/")
+    }
+    #[cfg(not(test))]
+    {
+        String::new()
+    }
+}
+
+/// 生产构建只接受 master 烘焙/显式配置的 UA；测试构建使用中性占位值。
+fn default_user_agent() -> String {
+    if let Some(value) = option_env!("SPECTER_USER_AGENT") {
+        return value.to_owned();
+    }
+    #[cfg(test)]
+    {
+        String::from("specter-test-agent")
+    }
+    #[cfg(not(test))]
+    {
+        String::new()
+    }
+}
+
 impl Default for SpecterConfig {
     fn default() -> Self {
         Self {
-            // Bake in the teamserver callback URL when built with
-            // SPECTER_CALLBACK_URL set.  Falls back to a loopback default
-            // that is only useful for local testing.
-            callback_url: option_env!("SPECTER_CALLBACK_URL")
-                .map(str::to_string)
-                .unwrap_or_else(|| String::from("https://127.0.0.1:40056/")),
+            callback_url: default_callback_url(),
             // Baked in at compile time — set SPECTER_PINNED_CERT_PEM when building the implant.
             pinned_cert_pem: option_env!("SPECTER_PINNED_CERT_PEM").map(str::to_string),
-            user_agent: option_env!("SPECTER_USER_AGENT").map(str::to_string).unwrap_or_else(|| {
-                String::from(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
-                )
-            }),
+            user_agent: default_user_agent(),
             sleep_delay_ms: parse_compile_env_u32(H_ENV_SLEEP_DELAY_MS).unwrap_or(5000),
             sleep_jitter: parse_compile_env_u32(H_ENV_SLEEP_JITTER).unwrap_or(20),
             kill_date: parse_compile_env_i64(),
@@ -376,6 +400,12 @@ mod tests {
     #[test]
     fn empty_callback_url_is_invalid() {
         let config = SpecterConfig { callback_url: String::new(), ..Default::default() };
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn empty_user_agent_is_invalid() {
+        let config = SpecterConfig { user_agent: String::new(), ..Default::default() };
         assert!(config.validate().is_err());
     }
 
@@ -516,11 +546,13 @@ mod tests {
     }
 
     #[test]
-    fn default_user_agent_is_current_chrome_on_windows_10() {
+    fn default_user_agent_is_not_a_browser_fingerprint() {
         let config = SpecterConfig::default();
-        assert!(config.user_agent.contains("Windows NT 10.0"), "UA must be Windows 10");
-        assert!(config.user_agent.contains("Chrome/136"), "UA must reference Chrome 136");
-        assert!(!config.user_agent.contains("NT 6.1"), "UA must not reference Windows 7");
+        if option_env!("SPECTER_USER_AGENT").is_none() {
+            assert_eq!(config.user_agent, "specter-test-agent");
+            assert!(!config.user_agent.contains("Chrome/"));
+            assert!(!config.user_agent.contains("Windows NT"));
+        }
     }
 
     #[test]
