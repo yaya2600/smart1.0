@@ -4,7 +4,9 @@
 import { useRef, type PointerEvent as ReactPointerEvent } from "react";
 import { Copy } from "lucide-react";
 import { Button } from "../../components/ui/button";
+import { useToast } from "../../components/ui/toast";
 import { IconClose } from "../../components/icons";
+import { writeClipboardText } from "../../lib/clipboard";
 import type { SessionRecord } from "../../lib/sessionTypes";
 import type { RemoteTarget } from "../../lib/remoteApi";
 import { formatLatency, formatPersistenceList } from "../../lib/sessionInstallFormat";
@@ -128,6 +130,14 @@ export function ActivityPanel({
 }: ActivityPanelProps) {
   // 拖拽状态放 ref：pointermove 频率高，不需要触发重渲染。
   const dragRef = useRef<DragOrigin | null>(null);
+  const toast = useToast();
+
+  /** 复制字段原文并给出成功/失败提示，避免剪贴板被拒时静默失败。 */
+  const handleCopyField = (text: string) => {
+    void writeClipboardText(text).then((ok) => {
+      toast(ok ? "已复制" : "复制失败：剪贴板不可用或权限被拒绝", ok ? "info" : "error");
+    });
+  };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     // 只响应左键；右键留给页面菜单。
@@ -235,7 +245,7 @@ export function ActivityPanel({
                     className="inline-flex size-5 shrink-0 items-center justify-center rounded text-text-3 hover:bg-surface-2 hover:text-text"
                     title="复制安装路径"
                     aria-label="复制安装路径"
-                    onClick={() => void navigator.clipboard?.writeText(field.copyText!)}
+                    onClick={() => handleCopyField(field.copyText ?? "")}
                   >
                     <Copy className="size-3" />
                   </button>

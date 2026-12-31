@@ -23,7 +23,7 @@ import type { LocalEntry, RemoteEntry } from "../types.ts";
 import { useFileTransfer } from "../useFileTransfer.ts";
 import { useLocalPane } from "../useLocalPane.ts";
 import { useRemotePane } from "../useRemotePane.ts";
-import { copyClipboardText } from "./clipboard.ts";
+import { writeClipboardText } from "../../../lib/clipboard.ts";
 import { createAgentRemoteView } from "./entryView.ts";
 import type {
   ActiveProgress,
@@ -74,7 +74,7 @@ export function useAgentFsAdapter({ agentId }: AgentFsAdapterOptions): UnifiedBr
   /** 复制查看弹窗里的只读文件内容并给出提示。 */
   const handleCopyContent = useCallback(
     async (text: string) => {
-      const ok = await copyClipboardText(text);
+      const ok = await writeClipboardText(text);
       toast(ok ? "已复制文件内容" : "复制内容失败", ok ? "info" : "error");
     },
     [toast],

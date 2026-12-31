@@ -21,7 +21,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, Copy, CornerDownLeft } from "lucide-react";
 import { appendAiChatInput } from "../../../lib/aiChatStore";
-import { writeClipboardText } from "./clipboard";
+import { writeClipboardText } from "../../../lib/clipboard";
 import { Button } from "../../../components/ui/button";
 import { COLLAPSED_MAX_HEIGHT, shouldCollapse } from "./collapse";
 import { focusAiComposer } from "./composerFocus";

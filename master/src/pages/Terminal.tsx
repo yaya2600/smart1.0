@@ -10,6 +10,7 @@ import { EmptyState } from "../components/ui/empty-state";
 import { useSessions } from "../lib/useSessions";
 import { useTerminal } from "../lib/useTerminal";
 import { useToast } from "../components/ui/toast";
+import { writeClipboardText } from "../lib/clipboard";
 import {
   buildTerminalAiContextDetail,
   collapseOutputPreview,
@@ -265,12 +266,8 @@ export function Terminal({ agentId, active = true }: TerminalProps) {
   const copyText = useCallback(
     async (text: string, successLabel: string) => {
       if (!text) return;
-      try {
-        await navigator.clipboard.writeText(text);
-        toast(successLabel, "info");
-      } catch {
-        toast("复制失败：浏览器拒绝访问剪贴板", "error");
-      }
+      const ok = await writeClipboardText(text);
+      toast(ok ? successLabel : "复制失败：剪贴板不可用或权限被拒绝", ok ? "info" : "error");
     },
     [toast],
   );

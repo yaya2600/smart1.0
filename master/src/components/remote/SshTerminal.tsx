@@ -11,6 +11,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { useToast } from "../ui/toast";
 import { CMD } from "../../lib/commands";
+import { readClipboardText, writeClipboardText } from "../../lib/clipboard";
 import { remoteApi, type RemoteSessionState } from "../../lib/remoteApi";
 import { THEME_CHANGE_EVENT } from "../../lib/theme";
 import { REMOTE_THUMB_REFRESH_MS, encodeTerminalThumbnail, saveRemoteThumbnail } from "../../lib/remoteThumbnails";
@@ -34,36 +35,6 @@ import { canMeasureTerminalHost, TerminalSizeTracker } from "./sshTerminalSize";
 const SCROLLBACK_LINES = 5000;
 /** 取不到 --mono 时的兜底字体：只是为了 xterm 的 canvas 字体解析不失败，不引入新色板。 */
 const FALLBACK_FONT_FAMILY = "monospace";
-
-/** 读取系统剪贴板文本：优先走原生 Tauri 命令避免 WebView 权限弹窗，失败再回落浏览器 API。 */
-async function readClipboardText(): Promise<string> {
-  try {
-    const text = await invoke<string | null>(CMD.systemClipboardReadText);
-    return typeof text === "string" ? text : "";
-  } catch {
-    try {
-      return await navigator.clipboard.readText();
-    } catch {
-      return "";
-    }
-  }
-}
-
-/** 写入系统剪贴板文本：优先走原生 Tauri 命令，失败再回落浏览器 API。 */
-async function writeClipboardText(text: string): Promise<boolean> {
-  if (!text) return false;
-  try {
-    await invoke<void>(CMD.systemClipboardWriteText, { text });
-    return true;
-  } catch {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-}
 
 /**
  * 从容器上读设计 token 组装 xterm 主题。

@@ -12,7 +12,7 @@ import { Copy, Pencil, Quote, RotateCcw } from "lucide-react";
 import { Button } from "../../../components/ui/button";
 import { useToast } from "../../../components/ui/toast";
 import { appendAiChatInput, regenerateAiTurn, setAiChatInput } from "../../../lib/aiChatStore";
-import { writeClipboardText } from "./clipboard";
+import { writeClipboardText } from "../../../lib/clipboard";
 import { focusAiComposer } from "./composerFocus.ts";
 
 /** 引用内容的上限；超出后截断，避免一条动作把草稿塞爆。 */

@@ -42,7 +42,7 @@ import {
 import type { LocalEntry } from "../types.ts";
 import { TransferHistory } from "../TransferHistory.tsx";
 import { BrowserTable } from "./BrowserTable.tsx";
-import { copyClipboardText } from "./clipboard.ts";
+import { writeClipboardText } from "../../../lib/clipboard.ts";
 import { LOCAL_ENTRY_VIEW } from "./entryView.ts";
 import { nextSortState, sortAndFilter } from "./sortEntries.ts";
 import type {
@@ -167,7 +167,7 @@ export function UnifiedFileBrowser<TEntry extends BrowserEntry>({
   // ── 辅助操作 ─────────────────────────────────────────────────────────────────
   const handleCopyPath = useCallback(
     async (value: string) => {
-      const ok = await copyClipboardText(value);
+      const ok = await writeClipboardText(value);
       toast(ok ? `已复制路径：${value}` : "复制路径失败", ok ? "info" : "error");
     },
     [toast],

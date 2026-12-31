@@ -32,6 +32,7 @@ import {
   type ListenerCreateInput,
 } from "../../lib/listenerActions";
 import { listenerExportTlsCert } from "../../lib/commands";
+import { writeClipboardText } from "../../lib/clipboard";
 import { isListenerRunning } from "../../lib/listenerFormat";
 import type { ApiListenerSummary } from "../../lib/listenerTypes";
 import { useClientPager } from "../../lib/useClientPager";
@@ -168,12 +169,11 @@ export function Listeners({ embedded = false }: { embedded?: boolean }) {
 
   /** 一键复制证书 SHA-256 指纹到剪贴板。 */
   const handleCopyFingerprint = async (listener: ApiListenerSummary, fingerprint: string) => {
-    try {
-      await navigator.clipboard.writeText(fingerprint);
-      toast(`已复制 ${listener.name} 证书 SHA-256 指纹`, "info");
-    } catch (err) {
-      toast(`复制指纹失败：${listenerErrorMessage(err)}`, "error");
-    }
+    const ok = await writeClipboardText(fingerprint);
+    toast(
+      ok ? `已复制 ${listener.name} 证书 SHA-256 指纹` : "复制指纹失败：剪贴板不可用或权限被拒绝",
+      ok ? "info" : "error",
+    );
   };
 
   /** 一键导出 HTTPS 监听器的 PEM 证书到本地磁盘。 */
