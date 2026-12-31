@@ -15,11 +15,7 @@ mod imp {
     use windows_sys::Win32::Security::{
         GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
     };
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{PROCESSENTRY32W, TH32CS_SNAPPROCESS};
     use windows_sys::Win32::System::StationsAndDesktops::{
         CloseDesktop, DESKTOP_READOBJECTS, DESKTOP_SWITCHDESKTOP, OpenInputDesktop,
     };
@@ -102,7 +98,7 @@ mod imp {
         // are safe to call with the arguments provided; the PROCESSENTRY32W struct
         // is zeroed before use as required by the API contract.
         unsafe {
-            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            let snapshot = crate::dynapi::create_toolhelp32_snapshot(TH32CS_SNAPPROCESS, 0);
             if snapshot == INVALID_HANDLE_VALUE {
                 return 0;
             }
@@ -112,13 +108,13 @@ mod imp {
             entry.dwSize = mem::size_of::<PROCESSENTRY32W>() as u32;
 
             let mut ppid = 0u32;
-            if Process32FirstW(snapshot, &mut entry) != 0 {
+            if crate::dynapi::process32_first_w(snapshot, &mut entry) != 0 {
                 loop {
                     if entry.th32ProcessID == current_pid {
                         ppid = entry.th32ParentProcessID;
                         break;
                     }
-                    if Process32NextW(snapshot, &mut entry) == 0 {
+                    if crate::dynapi::process32_next_w(snapshot, &mut entry) == 0 {
                         break;
                     }
                 }
@@ -165,7 +161,7 @@ mod imp {
         // SAFETY: Passing null to GetModuleHandleW is documented to return the
         // base address of the calling process's main module. The returned handle
         // must not be passed to FreeLibrary.
-        let handle = unsafe { GetModuleHandleW(std::ptr::null()) };
+        let handle = crate::dynapi::get_module_handle_w(std::ptr::null());
         handle as u64
     }
 

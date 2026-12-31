@@ -12,8 +12,8 @@ use windows_sys::Win32::Security::{
     TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenImpersonation, TokenPrivileges, TokenUser,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, OpenProcess, OpenProcessToken,
-    OpenThreadToken, PROCESS_QUERY_INFORMATION, SetThreadToken,
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, OpenProcessToken, OpenThreadToken,
+    PROCESS_QUERY_INFORMATION, SetThreadToken,
 };
 
 #[path = "enumerate_windows.rs"]
@@ -32,7 +32,8 @@ pub fn steal_token(target_pid: u32, _target_handle: u32) -> Result<TokenEntry, u
 
     unsafe {
         // Open the target process.
-        let process_handle = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, target_pid);
+        let process_handle =
+            crate::dynapi::open_process(PROCESS_QUERY_INFORMATION, FALSE, target_pid);
         if process_handle.is_null() {
             return Err(GetLastError());
         }

@@ -532,19 +532,12 @@ pub fn coffee_execute(
         let key = format!("bare:{name}");
         resolve_win32_export_cached(key, || {
             for dll in ["ntdll.dll\0", "kernel32.dll\0"] {
-                let module = unsafe {
-                    windows_sys::Win32::System::LibraryLoader::GetModuleHandleA(dll.as_ptr())
-                };
+                let module = crate::dynapi::get_module_handle_a(dll.as_ptr());
                 if module.is_null() {
                     continue;
                 }
                 let func_cstr = format!("{name}\0");
-                let proc = unsafe {
-                    windows_sys::Win32::System::LibraryLoader::GetProcAddress(
-                        module,
-                        func_cstr.as_ptr(),
-                    )
-                };
+                let proc = crate::dynapi::get_proc_address(module, func_cstr.as_ptr());
                 if let Some(addr) = proc {
                     return Some(addr as usize as u64);
                 }
@@ -590,19 +583,12 @@ pub fn coffee_execute(
                 let key = format!("dll:{dll_name}!{func_name}");
                 let resolved = resolve_win32_export_cached(key, || {
                     let dll_cstr = format!("{dll_name}\0");
-                    let module = unsafe {
-                        windows_sys::Win32::System::LibraryLoader::LoadLibraryA(dll_cstr.as_ptr())
-                    };
+                    let module = crate::dynapi::load_library_a(dll_cstr.as_ptr());
                     if module.is_null() {
                         return None;
                     }
                     let func_cstr = format!("{func_name}\0");
-                    let proc = unsafe {
-                        windows_sys::Win32::System::LibraryLoader::GetProcAddress(
-                            module,
-                            func_cstr.as_ptr(),
-                        )
-                    };
+                    let proc = crate::dynapi::get_proc_address(module, func_cstr.as_ptr());
                     proc.map(|addr| addr as usize as u64)
                 });
                 if let Some(addr) = resolved {
@@ -631,21 +617,12 @@ pub fn coffee_execute(
                 let key = format!("search:{import_name}");
                 let resolved = resolve_win32_export_cached(key, || {
                     for dll in &["ntdll.dll\0", "kernel32.dll\0", "gdi32.dll\0", "user32.dll\0"] {
-                        let module = unsafe {
-                            windows_sys::Win32::System::LibraryLoader::GetModuleHandleA(
-                                dll.as_ptr(),
-                            )
-                        };
+                        let module = crate::dynapi::get_module_handle_a(dll.as_ptr());
                         if module.is_null() {
                             continue;
                         }
                         let func_cstr = format!("{import_name}\0");
-                        let proc = unsafe {
-                            windows_sys::Win32::System::LibraryLoader::GetProcAddress(
-                                module,
-                                func_cstr.as_ptr(),
-                            )
-                        };
+                        let proc = crate::dynapi::get_proc_address(module, func_cstr.as_ptr());
                         if let Some(addr) = proc {
                             return Some(addr as usize as u64);
                         }

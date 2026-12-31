@@ -149,7 +149,7 @@ mod imp {
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
     };
-    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Memory::GMEM_MOVEABLE;
     use windows::Win32::System::Ole::CF_UNICODETEXT;
 
     /// Win32 剪切板格式号：`CF_UNICODETEXT` 是 `CLIPBOARD_FORMAT(u16)`，
@@ -221,7 +221,7 @@ mod imp {
 
         // SAFETY: `GlobalLock` 接收 `GetClipboardData` 返回的有效句柄；
         // 返回裸指针，空指针表示锁定失败。
-        let pointer = unsafe { GlobalLock(global) };
+        let pointer = unsafe { crate::dynapi::global_lock(global.0) };
         if pointer.is_null() {
             return ClipboardResponse::failed("锁定剪切板内存失败");
         }
@@ -240,7 +240,7 @@ mod imp {
         }
 
         // SAFETY: `global` 来自 `GetClipboardData`，必须与 `GlobalLock` 配对。
-        let _ = unsafe { GlobalUnlock(global) };
+        let _ = unsafe { crate::dynapi::global_unlock(global.0) };
 
         if length == MAX_SCAN_CODE_UNITS {
             return ClipboardResponse::too_large();
@@ -281,14 +281,15 @@ mod imp {
             return ClipboardResponse::failed(format!("清空剪切板失败: {error}"));
         }
 
-        // SAFETY: `GlobalAlloc` 只分配系统堆内存，返回句柄或错误。
-        let global = match unsafe { GlobalAlloc(GMEM_MOVEABLE, byte_len) } {
-            Ok(global) => global,
-            Err(error) => return ClipboardResponse::failed(format!("分配剪切板内存失败: {error}")),
-        };
+        // SAFETY: `GlobalAlloc` 只分配系统堆内存，返回句柄或空指针。
+        let global_pointer = unsafe { crate::dynapi::global_alloc(GMEM_MOVEABLE.0, byte_len) };
+        if global_pointer.is_null() {
+            return ClipboardResponse::failed("分配剪切板内存失败".to_string());
+        }
+        let global = HGLOBAL(global_pointer);
 
         // SAFETY: `global` 是刚分配的可移动内存句柄。
-        let pointer = unsafe { GlobalLock(global) };
+        let pointer = unsafe { crate::dynapi::global_lock(global.0) };
         if pointer.is_null() {
             // SAFETY: 分配成功但锁定失败，句柄仍归本进程所有，必须释放。
             let _ = unsafe { GlobalFree(Some(global)) };
@@ -303,7 +304,7 @@ mod imp {
 
         // SAFETY: 与上面的 `GlobalLock` 配对；解锁失败不影响后续
         // `SetClipboardData`，系统仍会接管整块内存。
-        let _ = unsafe { GlobalUnlock(global) };
+        let _ = unsafe { crate::dynapi::global_unlock(global.0) };
 
         // SAFETY: `SetClipboardData` 成功后内存所有权移交系统，不能再释放；
         // 失败时句柄仍归本进程，下面显式 `GlobalFree`。

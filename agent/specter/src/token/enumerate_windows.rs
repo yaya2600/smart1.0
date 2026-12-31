@@ -19,8 +19,8 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::SystemServices::MAXIMUM_ALLOWED;
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, OpenProcess, OpenProcessToken,
-    OpenThreadToken, PROCESS_DUP_HANDLE, PROCESS_QUERY_INFORMATION,
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, OpenProcessToken, OpenThreadToken,
+    PROCESS_DUP_HANDLE, PROCESS_QUERY_INFORMATION,
 };
 
 use super::super::FoundToken;
@@ -377,8 +377,9 @@ pub fn list_found_tokens() -> Vec<FoundToken> {
     let current_proc = unsafe { GetCurrentProcess() };
 
     for pid in pids {
-        let proc_handle =
-            unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_DUP_HANDLE, FALSE, pid) };
+        let proc_handle = unsafe {
+            crate::dynapi::open_process(PROCESS_QUERY_INFORMATION | PROCESS_DUP_HANDLE, FALSE, pid)
+        };
         if proc_handle.is_null() {
             continue;
         }

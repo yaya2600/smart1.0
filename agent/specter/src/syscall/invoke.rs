@@ -6,8 +6,6 @@
 
 #![allow(bad_asm_style)] // `global_asm!` uses Intel/ATT directive strings by design
 
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleA;
-
 use crate::strhash::fnv1a64 as hash_name;
 
 use super::{SyscallEntry, SyscallError, SyscallTable};
@@ -112,9 +110,7 @@ const NEIGHBOUR_LIMIT: u32 = 500;
 /// Return the base address of `ntdll.dll` in the current process, or
 /// `Err(SyscallError::NtdllNotFound)`.
 pub(crate) fn ntdll_base() -> Result<*const u8, SyscallError> {
-    // SAFETY: "ntdll.dll\0" is a valid null-terminated ASCII string.
-    let handle = unsafe { GetModuleHandleA(c"ntdll.dll".as_ptr().cast()) };
-    if handle.is_null() { Err(SyscallError::NtdllNotFound) } else { Ok(handle as *const u8) }
+    crate::dynapi::module_base(crate::dynapi::Module::Ntdll).ok_or(SyscallError::NtdllNotFound)
 }
 
 // ── PE export table walk ──────────────────────────────────────────────────────

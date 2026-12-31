@@ -14,6 +14,8 @@ pub mod coffeeldr;
 pub mod config;
 pub mod dispatch;
 pub mod download;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod dynapi;
 pub mod ecdh;
 pub mod error;
 pub mod file_log;

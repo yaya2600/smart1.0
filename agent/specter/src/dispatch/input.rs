@@ -224,17 +224,16 @@ mod imp {
     fn try_send_sas() -> bool {
         // windows-sys 0.59 把 `FreeLibrary` 归在 Foundation 模块下，不在 LibraryLoader 里。
         use windows_sys::Win32::Foundation::FreeLibrary;
-        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
         type SendSasFn = unsafe extern "system" fn(i32);
 
         // SAFETY: `sas.dll` 与 `SendSAS` 均为合法以 NUL 结尾的静态 ASCII 字符串；
         // 成功加载后在函数返回前配对调用 `FreeLibrary` 释放句柄。
         unsafe {
-            let module = LoadLibraryA(c"sas.dll".as_ptr().cast());
+            let module = crate::dynapi::load_library_a(c"sas.dll".as_ptr().cast());
             if module.is_null() {
                 return false;
             }
-            let proc = GetProcAddress(module, c"SendSAS".as_ptr().cast());
+            let proc = crate::dynapi::get_proc_address(module, c"SendSAS".as_ptr().cast());
             let invoked = if let Some(raw_fn) = proc {
                 let send_sas: SendSasFn = std::mem::transmute(raw_fn);
                 // AsUser = FALSE (0)：请求服务态向当前活动会话注入 SAS。

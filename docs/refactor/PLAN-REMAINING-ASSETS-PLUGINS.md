@@ -154,7 +154,7 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 
 - [x] WS-A 持久化 spec（A1–A4，2026-12-31 完成，见下方实现记录）
 - [x] WS-B 资产通道 + 7 个 BOF 外置（B1–B4，2026-12-31 完成，见下方实现记录）
-- [ ] WS-C 动态 API 解析 + 导入表最小化（C1–C3）
+- [x] WS-C 动态 API 解析 + 导入表最小化（C1–C3，2026-12-31 完成，见下方实现记录）
 - [ ] WS-D 插件宿主 + 试点（D1–D4）
 - [ ] WS-E 迁移与瘦身
 - [ ] WS-F1 基线测量；F2–F7 行为层升级
@@ -193,6 +193,29 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   release 体积由 2,272,768 降到 2,125,824 字节，`verify-bof-hardening.ps1` PASS（7 个
   raw BOF 指纹均缺席）。质量门：specter 649 passed / 1 既有 WTS 环境失败 / 5 ignored，
   app 159 passed，common asset 单测 6 passed。
+
+### 7.3 WS-C 实现记录（2026-12-31）
+
+- **C1**：新增 `agent/specter/src/dynapi.rs`：`GS:[0x60]` → `PEB.Ldr` →
+  `InMemoryOrderModuleList`（模块名 UTF-16 哈希）→ PE 导出目录（函数名 FNV-1a 哈希）；
+  支持 `DLL.Function` 转发导出（深度上限 8），只缓存成功解析结果。
+  `Module` 仅暴露 Kernel32/KernelBase/Ntdll 三个编译期哈希，不在 release 中保留模块名字面量。
+- **C2**：以下调用改为 dynapi 解析出的函数指针：`nativecall` 全部 Win32 兜底
+  （VirtualAlloc/Protect/Free、AllocEx/ProtectEx、WriteProcessMemory、OpenProcess；
+  OpenProcess 栈伪造目标也改为动态地址）；`syscall::invoke::ntdll_base`；
+  BOF 加载器的 GetModuleHandleA/LoadLibraryA/GetProcAddress；`dispatch/input` 的 sas.dll；
+  `beacon_api` 的 CreateProcessW/OpenProcess/VirtualAllocEx/WriteProcessMemory/CreateRemoteThread；
+  `platform` 的 Toolhelp 与 GetModuleHandleW；剪贴板 GlobalAlloc/Lock/Unlock；
+  `sleep_obf/cronos` 的 VirtualProtect/CreateToolhelp32Snapshot/GetModuleHandleW；
+  token 模块的 OpenProcess。NT 函数本身仍走既有间接 syscall（SSN + ntdll syscall 指令）。
+- **C3**：`scripts/verify-bof-hardening.ps1` 增加 x64 PE 导入表解析。业务禁止导入
+  OpenProcess、CreateRemoteThread、WriteProcessMemory、VirtualAllocEx/ProtectEx、
+  LoadLibraryA/W、VirtualAlloc/Free、Process32FirstW/NextW、GlobalAlloc/GlobalLock/GlobalUnlock，
+  release 全部为 0；Rust std/分配器仍产生的 CreateProcessW、CreateToolhelp32Snapshot、
+  GetModuleHandleA/W、GetProcAddress、VirtualProtect、HeapAlloc/HeapFree 列为显式运行时白名单，
+  出现任何新的禁用导入即 FAIL。release 2,129,408 字节；dynapi 4 个运行期测试通过
+  （含真实 VirtualAlloc/Free 往返）；specter 651 passed / 1 既有 WTS 环境失败 / 5 ignored，
+  clippy --lib 0 警告，静态门 PASS。
 
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 
