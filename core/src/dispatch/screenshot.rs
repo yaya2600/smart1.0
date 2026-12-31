@@ -28,19 +28,34 @@ const AGENT_THUMB_KEY_PREFIX: &str = "remote.thumb.agent://";
 const THUMB_SCALE: f64 = DEFAULT_SCALE;
 
 /// 把截图字节压缩成轻量 JPEG data URL 覆写到 `ts_settings`；失败仅告警不阻断主流程。
+///
+/// 图片解码/缩放/JPEG 编码是 CPU 密集同步操作，放进 blocking 线程池，
+/// 避免多台 Agent 并发回传截图时阻塞 Tokio 异步工作线程。
 async fn save_agent_thumbnail(database: &Database, agent_id: u32, bytes: &[u8]) {
-    let format = ImageFormat::sniff(bytes);
-    let encoded = prepare(
-        bytes,
-        format,
-        EncodeOptions { scale: THUMB_SCALE, quality: DEFAULT_JPEG_QUALITY, region: None },
-    );
-    let Ok(frame) = encoded else {
-        warn!(agent_id = format_args!("0x{agent_id:08X}"), "Agent 缩略图压缩失败，跳过写入");
-        return;
+    let owned = bytes.to_vec();
+    let encoded = tokio::task::spawn_blocking(move || {
+        let format = ImageFormat::sniff(&owned);
+        let frame = prepare(
+            &owned,
+            format,
+            EncodeOptions { scale: THUMB_SCALE, quality: DEFAULT_JPEG_QUALITY, region: None },
+        )
+        .ok()?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.bytes);
+        Some(format!("data:image/jpeg;base64,{b64}"))
+    })
+    .await;
+    let data_url = match encoded {
+        Ok(Some(data_url)) => data_url,
+        Ok(None) => {
+            warn!(agent_id = format_args!("0x{agent_id:08X}"), "Agent 缩略图压缩失败，跳过写入");
+            return;
+        }
+        Err(error) => {
+            warn!(agent_id = format_args!("0x{agent_id:08X}"), %error, "Agent 缩略图压缩任务异常中止");
+            return;
+        }
     };
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.bytes);
-    let data_url = format!("data:image/jpeg;base64,{b64}");
     let key = format!("{AGENT_THUMB_KEY_PREFIX}{agent_id:08x}");
     if let Err(error) = database.settings().set(&key, &data_url).await {
         warn!(agent_id = format_args!("0x{agent_id:08X}"), %error, "Agent 缩略图写入设置表失败");
