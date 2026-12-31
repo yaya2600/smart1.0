@@ -85,12 +85,28 @@ fn is_reset_needed(size: u64, offset: u64) -> bool {
     offset > size
 }
 
+/// 把同步文件 I/O 投递到阻塞线程池执行，避免卡住 Tokio 异步工作线程。
+async fn run_blocking<T, F>(task: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|error| format!("日志任务异常中止：{error}"))?
+}
+
 /// 列出日志目录下的所有 `.log` 文件。
 ///
 /// 目录不存在时返回空数组而不是错误：首次启动、日志尚未落盘的场景
 /// 属于正常状态，前端应显示空态而不是红色报错。
 #[tauri::command]
 pub async fn logs_list() -> Result<Value, String> {
+    run_blocking(logs_list_blocking).await
+}
+
+/// `logs_list` 的同步实现，只在阻塞线程池中运行。
+fn logs_list_blocking() -> Result<Value, String> {
     let dir = log_directory();
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
@@ -155,6 +171,15 @@ pub async fn logs_tail(
     offset: u64,
     max_bytes: Option<u64>,
 ) -> Result<Value, String> {
+    run_blocking(move || logs_tail_blocking(file_name, offset, max_bytes)).await
+}
+
+/// `logs_tail` 的同步实现，只在阻塞线程池中运行。
+fn logs_tail_blocking(
+    file_name: String,
+    offset: u64,
+    max_bytes: Option<u64>,
+) -> Result<Value, String> {
     let name = sanitize_file_name(&file_name)?;
     let dir = log_directory();
     let path = dir.join(&name);
@@ -180,8 +205,6 @@ pub async fn logs_tail(
     let limit = max_bytes.unwrap_or(DEFAULT_TAIL_BYTES).clamp(MIN_TAIL_BYTES, MAX_TAIL_BYTES);
     let mut file = fs::File::open(&path)
         .map_err(|error| format!("打开日志文件失败（{}）：{error}", path.display()))?;
-    // 同步 IO 放在 async 命令里：单次最多 4 MiB，且只读本地文件，
-    // 阻塞时间远小于一轮 IPC 往返；不为此引入 spawn_blocking 与额外依赖。
     file.seek(SeekFrom::Start(offset))
         .map_err(|error| format!("定位日志文件失败（{}）：{error}", path.display()))?;
     let mut buffer: Vec<u8> = Vec::new();
