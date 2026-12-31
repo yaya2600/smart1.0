@@ -32,6 +32,10 @@ export function useRemoteSessions(): RemoteSessionsApi {
   const mountedRef = useRef(true);
   /** 防并发在途刷新：同一时刻只允许一个 remote_status 在飞。 */
   const inFlightRef = useRef(false);
+  /** 在途期间又收到刷新请求时排队，结束后补发一轮。 */
+  const queuedRef = useRef(false);
+  /** 快照版本号：事件推送会递增，迟到的旧 remote_status 结果不得覆盖新推送。 */
+  const snapshotSeqRef = useRef(0);
 
   const applySnapshot = useCallback((snapshot: RemoteSessionInfo[]) => {
     if (!mountedRef.current) return;
@@ -41,16 +45,28 @@ export function useRemoteSessions(): RemoteSessionsApi {
   }, []);
 
   const refresh = useCallback(async () => {
-    if (inFlightRef.current) return;
+    if (inFlightRef.current) {
+      queuedRef.current = true;
+      return;
+    }
     inFlightRef.current = true;
+    const requestSeq = snapshotSeqRef.current;
     try {
       const snapshot = await remoteApi.status();
+      // 请求期间已有更新的推送或新请求：丢弃这份旧快照，避免界面回退。
+      if (requestSeq !== snapshotSeqRef.current) return;
       applySnapshot(snapshot);
     } catch {
       // 首次读取失败也不阻塞界面；后续 remote:sessions 推送到达后会自动补齐。
       if (mountedRef.current) setSynced(true);
     } finally {
       inFlightRef.current = false;
+      if (mountedRef.current && queuedRef.current) {
+        queuedRef.current = false;
+        void refresh();
+      } else if (!mountedRef.current) {
+        queuedRef.current = false;
+      }
     }
   }, [applySnapshot]);
 
@@ -61,6 +77,7 @@ export function useRemoteSessions(): RemoteSessionsApi {
 
     void onRemoteSessions<RemoteSessionInfo[]>((snapshot) => {
       if (cancelled || !Array.isArray(snapshot)) return;
+      snapshotSeqRef.current += 1;
       applySnapshot(snapshot);
     })
       .then((fn) => {

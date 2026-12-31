@@ -116,7 +116,7 @@ pub async fn run(
         return Ok(ToolOutcome::text(payload));
     }
     if !vision {
-        return fallback_outcome(payload, captured.loot_id, &output.bytes);
+        return fallback_outcome(payload, captured.loot_id, &output.bytes).await;
     }
     Ok(ToolOutcome::with_image(payload, output.mime.to_owned(), &output.bytes))
 }
@@ -175,25 +175,35 @@ fn covered_json(covered: &[Rect]) -> Value {
 }
 
 /// 无视觉能力时的降级：JPEG 写入工作区，返回路径而不是图片块。
-fn fallback_outcome(
+///
+/// 文件写入放进 blocking 线程池，避免在 async 工具路径里同步写大图阻塞 Tokio worker。
+async fn fallback_outcome(
     mut payload: Value,
     loot_id: i64,
     bytes: &[u8],
 ) -> Result<ToolOutcome, ToolError> {
     let directory = workspace::workspace_root().join(FALLBACK_DIR);
-    std::fs::create_dir_all(&directory).map_err(|error| {
-        ToolError::api(
-            "SCREEN_FALLBACK_WRITE_FAILED",
-            format!("创建截图目录 {} 失败：{error}", directory.display()),
-        )
-    })?;
     let path = directory.join(format!("screen-{loot_id}-{}.jpg", timestamp_millis()));
-    std::fs::write(&path, bytes).map_err(|error| {
-        ToolError::api(
-            "SCREEN_FALLBACK_WRITE_FAILED",
-            format!("写入截图 {} 失败：{error}", path.display()),
-        )
-    })?;
+    let write_path = path.clone();
+    let owned = bytes.to_vec();
+    tokio::task::spawn_blocking(move || -> Result<(), ToolError> {
+        std::fs::create_dir_all(&directory).map_err(|error| {
+            ToolError::api(
+                "SCREEN_FALLBACK_WRITE_FAILED",
+                format!("创建截图目录 {} 失败：{error}", directory.display()),
+            )
+        })?;
+        std::fs::write(&write_path, owned).map_err(|error| {
+            ToolError::api(
+                "SCREEN_FALLBACK_WRITE_FAILED",
+                format!("写入截图 {} 失败：{error}", write_path.display()),
+            )
+        })
+    })
+    .await
+    .map_err(|error| {
+        ToolError::api("SCREEN_FALLBACK_WRITE_FAILED", format!("截图落盘任务异常中止：{error}"))
+    })??;
     if let Some(object) = payload.as_object_mut() {
         object.insert("path".to_owned(), json!(path.display().to_string()));
         object.insert("transport".to_owned(), json!("file"));
@@ -308,10 +318,10 @@ mod tests {
     }
 
     /// 无视觉能力时截图必须落盘，并返回路径而不是图片块。
-    #[test]
-    fn fallback_writes_file_and_returns_path() {
+    #[tokio::test]
+    async fn fallback_writes_file_and_returns_path() {
         let payload = json!({ "agent": "abc123", "loot_id": "L1" });
-        let outcome = fallback_outcome(payload, 1, &[0xFF, 0xD8, 0xFF]).expect("应成功落盘");
+        let outcome = fallback_outcome(payload, 1, &[0xFF, 0xD8, 0xFF]).await.expect("应成功落盘");
         assert_eq!(outcome.content.len(), 1, "降级路径不应返回图片块");
 
         let path = outcome.structured["path"].as_str().expect("payload 必须带 path");

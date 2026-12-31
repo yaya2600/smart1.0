@@ -34,9 +34,14 @@ export function usePayloads(): UsePayloadsResult {
   const mountedRef = useRef(true);
   // 防止轮询与手动刷新叠在一起发出重复请求
   const inFlightRef = useRef(false);
+  // 在途期间收到的事件/手动刷新先排队，结束后补发一轮，避免旧列表被吞掉更新
+  const queuedRef = useRef(false);
 
   const fetchOnce = useCallback(async () => {
-    if (inFlightRef.current) return;
+    if (inFlightRef.current) {
+      queuedRef.current = true;
+      return;
+    }
     inFlightRef.current = true;
     setRefreshing(true);
     try {
@@ -52,6 +57,12 @@ export function usePayloads(): UsePayloadsResult {
       if (mountedRef.current) {
         setLoading(false);
         setRefreshing(false);
+        if (queuedRef.current) {
+          queuedRef.current = false;
+          void fetchOnce();
+        }
+      } else {
+        queuedRef.current = false;
       }
     }
   }, []);

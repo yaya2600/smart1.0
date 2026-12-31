@@ -1,6 +1,6 @@
 // 首页批量操作的状态机：批量结束会话、批量卸载 agent 两条流程。
 // 收敛到独立 hook 后，页面只负责渲染弹窗与工具条，不再携带分步进度逻辑。
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { SessionRecord } from "../../lib/sessionTypes";
 import {
   batchDeleteAgents,
@@ -89,15 +89,19 @@ export function useBatchRuns({
   const [batchUninstallOpen, setBatchUninstallOpen] = useState(false);
   const [batchUninstallRunning, setBatchUninstallRunning] = useState(false);
   const [batchUninstallProgress, setBatchUninstallProgress] = useState<BatchProgress | null>(null);
+  // 同步 ref 防重入：状态更新是异步的，快速双击确认按钮时仅靠 state 判断会重复下发。
+  const batchRunningRef = useRef(false);
+  const batchUninstallRunningRef = useRef(false);
 
   /** 批量结束：逐条调用单会话接口，最多 4 路并发。 */
   // 结束会话是幂等操作，允许对同一批重复执行；
   // 空选中直接返回，不产生一次无意义的进度动画。
   const runBatch = async (mode: BatchDeleteMode) => {
-    if (batchRunning) return;
+    if (batchRunningRef.current) return;
     const ids = pickedRows.map((row) => row.id);
     if (ids.length === 0) return;
 
+    batchRunningRef.current = true;
     setBatchRunning(true);
     setBatchProgress({ done: ZERO_DONE, total: ids.length });
     try {
@@ -116,6 +120,7 @@ export function useBatchRuns({
       // 逐条请求已在 batchDeleteAgents 内捕获；这里兜底整体异常（如 Tauri 通道不可用）
       showToast("批量处理失败：" + summarizeError(String(error)), "error");
     } finally {
+      batchRunningRef.current = false;
       setBatchRunning(false);
       setBatchProgress(null);
     }
@@ -130,7 +135,7 @@ export function useBatchRuns({
   // 这里再剔除一次，保证实际请求数与提示一致。
   // 全部不可卸载时直接返回，不打开进度条。
   const runBatchUninstall = async (mode: UninstallMode) => {
-    if (batchUninstallRunning) return;
+    if (batchUninstallRunningRef.current) return;
     const targets: UninstallTarget[] = pickedRows.map((row) => ({
       id: row.id,
       agent: row.agent,
@@ -142,6 +147,7 @@ export function useBatchRuns({
     if (ready.length === 0) return;
     const skipped = targets.length - ready.length;
 
+    batchUninstallRunningRef.current = true;
     setBatchUninstallRunning(true);
     setBatchUninstallProgress({ done: ZERO_DONE, total: ready.length });
     try {
@@ -162,6 +168,7 @@ export function useBatchRuns({
       // 逐条请求已在 batchUninstallAgents 内捕获；这里兜底整体异常
       showToast("批量卸载失败：" + summarizeError(String(error)), "error");
     } finally {
+      batchUninstallRunningRef.current = false;
       setBatchUninstallRunning(false);
       setBatchUninstallProgress(null);
     }
