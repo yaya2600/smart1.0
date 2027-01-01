@@ -156,8 +156,8 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - [x] WS-B 资产通道 + 7 个 BOF 外置（B1–B4，2026-12-31 完成，见下方实现记录）
 - [x] WS-C 动态 API 解析 + 导入表最小化（C1–C3，2026-12-31 完成，见下方实现记录）
 - [x] WS-D 插件宿主 + 试点（D1–D4，2026-12-31 完成，见下方实现记录）
-- [ ] WS-E 迁移与瘦身（进行中：token 已插件化）
-- [ ] WS-F1 基线测量；F2–F7 行为层升级
+- [ ] WS-E 迁移与瘦身（进行中：kerberos/token/net 已插件化，assembly/memfile 已收缩；屏幕流待后续）
+- [ ] WS-F1 基线测量；F2–F7 行为层升级（进行中：F1 静态基线+矩阵框架、F4 KnownDlls 干净 SSN、F5 .pdata、F3 Event 睡眠；真实 EDR/F2/F6/F7 待后续）
 - [x] WS-G 卫生（G1–G5，2027-01-01 完成）
 - [ ] 扩展静态门 + E2E；MSVC 机复验
 
