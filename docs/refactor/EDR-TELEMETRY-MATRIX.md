@@ -20,11 +20,11 @@ SHA-256/体积，以及运行时设计预期。每次 release 构建后重跑即
 | 动作 | 主要遥测源 | 当前缓解 | EDR 告警 |
 |---|---|---|---|
 | 初始回连 / HTTP 心跳 | WFP / 代理日志 / TLS JA3 | ECDH + AEAD、master 烘焙 UA | UNVERIFIED |
-| 内存分配/保护切换（BOF 加载） | ETW-TI、内核内存回调 | 无 RWX、相邻模块页、indirect syscall | UNVERIFIED |
-| 间接 syscall 调用栈 | ETW-TI stack walk、CET | live ntdll gadget；仅 `OpenProcess` 单点栈伪造 | UNVERIFIED |
-| 睡眠遮蔽 | 内存扫描 / timer queue 遥测 | Cronos 堆/rdata XOR + 头页 NOACCESS（多线程降级） | UNVERIFIED |
+| 内存分配/保护切换（BOF 加载） | ETW-TI、内核内存回调 | 分页文件段映射视图（`MEM_MAPPED`）；节映像+近地址 arena 同视图；按节 RX/RO/RW，无 RWX 驻留 | UNVERIFIED |
+| 间接 syscall 调用栈 | ETW-TI stack walk、CET | 全部 syscall wrapper 走 uwd 合成栈；LoadLibrary/OpenProcess/注入原语/CreateProcessW 亦走 uwd；高频解析/枚举调用未改 | UNVERIFIED |
+| 睡眠遮蔽 | 内存扫描 / timer queue 遥测 | Cronos 堆/rdata XOR + 头页 NOACCESS；Event 技术去 timer queue、头页清零+NOACCESS、60s 窗口；整镜像加密未做 | UNVERIFIED |
 | KnownDlls 只读映射 | 镜像加载/区段回调 | 只读映射，仅用于 SSN/诊断 | UNVERIFIED |
-| 插件加载（kerberos/token/net） | 镜像加载、临时文件写入 | master 资产 SHA-256 校验；临时文件加载后删除 | UNVERIFIED |
+| 插件加载（kerberos/token/net） | 镜像加载、临时文件写入 | master 资产 SHA-256 校验；临时文件加载后删除；LoadLibraryW 走 uwd 合成栈 | UNVERIFIED |
 | 持久化安装 | 注册表/任务/服务/文件回调 | master PSP1 名称随机化 | UNVERIFIED |
 | 跨进程注入（BOF `inject.o`） | 进程/线程/句柄/写入回调 | BOF 独占，当前仍经典 API 链 | UNVERIFIED |
 

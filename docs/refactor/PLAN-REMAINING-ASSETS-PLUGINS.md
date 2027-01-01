@@ -157,7 +157,7 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - [x] WS-C 动态 API 解析 + 导入表最小化（C1–C3，2026-12-31 完成，见下方实现记录）
 - [x] WS-D 插件宿主 + 试点（D1–D4，2026-12-31 完成，见下方实现记录）
 - [ ] WS-E 迁移与瘦身（进行中：kerberos/token/net 已插件化，assembly/memfile 已收缩；屏幕流待后续）
-- [ ] WS-F1 基线测量；F2–F7 行为层升级（进行中：F1 静态基线+矩阵框架、F4 KnownDlls 干净 SSN、F5 .pdata + BOF 段映射视图、F3 Event 睡眠、F2 uwd 合成栈覆盖全部 syscall wrappers + OpenProcess 且删除自研 spoof；真实 EDR/F3 完整版/F6/F7 待后续）
+- [ ] WS-F1 基线测量；F2–F7 行为层升级（进行中：F1 静态基线+矩阵框架、F4 KnownDlls 干净 SSN、F5 .pdata + BOF 段映射视图、F3 Event 睡眠、F2 uwd 合成栈覆盖全部 syscall wrappers + OpenProcess + 8 个高风险 Win32 包装且删除自研 spoof；真实 EDR/F3 完整版/F6/F7 待后续）
 - [x] WS-G 卫生（G1–G5，2027-01-01 完成）
 - [ ] 扩展静态门 + E2E；MSVC 机复验
 
@@ -453,6 +453,26 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   注入仍是 `VirtualAllocEx` + RWX/RX 私页（F6 范围，待 EDR 遥测证明被点名后再改）；
   本节的段映射只覆盖 BOF 本地装载器。F1 靶场需对照“段映射 vs 原私有分配”的告警差异与
   创建时 RWX 上限请求的命中情况。
+
+### 7.17 WS-F2 扩展：高风险 Win32 的合成栈覆盖（2027-01-01）
+
+- `dynapi` 的 8 个高风险 Win32 包装改为先用 `uwd::spoof!` 合成栈调用，失败才回落直接调用：
+  `LoadLibraryA`、`LoadLibraryW`、`OpenProcess`、`VirtualAllocEx`、`VirtualProtectEx`、
+  `WriteProcessMemory`、`CreateRemoteThread`、`CreateProcessW`。这些包装覆盖生产路径：
+  BOF 导入解析的 `LoadLibraryA`、插件宿主的 `LoadLibraryW`、`beacon_api` 的注入/启动兼容 API，
+  以及 `nativecall` 的 Win32 回退分支。
+- 验证：`dynapi::tests` 7/7（新增 3 个：`LoadLibraryA/W` 返回同一模块句柄；自进程
+  `VirtualAllocEx → WriteProcessMemory → VirtualProtectEx → CreateRemoteThread` 执行 6 字节
+  shellcode 并以退出码 42 验证；`CreateProcessW` 启动 `cmd.exe /c exit 0` 并等待退出）；
+  `plugin::tests` 3/3（真实 token/net/kerberos DLL 经 spoofed `LoadLibraryW` 加载）；
+  `coffeeldr::tests` 52/52（真实 BOF 导入解析经 spoofed `LoadLibraryA`）；全量 specter
+  **649 passed / 1 既有 WTS 环境失败 / 5 ignored**；`clippy --lib` 0；
+  release 2,139,136 字节；静态门 PASS（249 个具名导入，敏感导入 0）。
+- 未覆盖：`dispatch/inject.rs` 的原生注入实现位于 `cfg(all(windows, test))`，生产 Windows
+  走 BOF `inject.o`，本轮未改；远程注入后端仍是 `inject.o` 的 CreateRemoteThread 链
+  （F6，待 EDR 遥测证明被点名）。`dynapi::get_proc_address`/`GetModuleHandle*`/Toolhelp
+  等高频调用未改为 uwd，避免逐调用解析开销；`Sleep`/Cronos 用的 `VirtualProtect` 也未改，
+  因为其可能运行在堆已加密的 timer 回调里，uwd 解析会分配内存。
 
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 
