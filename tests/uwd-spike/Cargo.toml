@@ -1,0 +1,14 @@
+[package]
+name = "uwd-spike"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "deny"
+
+[dependencies]
+uwd = "=0.3.5"
+dinvk = "=0.4.2"

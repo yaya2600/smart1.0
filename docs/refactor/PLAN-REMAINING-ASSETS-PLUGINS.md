@@ -507,6 +507,20 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 4. F6 注入后端以 `poolparty-oxide` 为参考实现，不在无遥测证据时直接切换 `inject.o`。
 5. F1 真实 EDR 矩阵优先引入 `rustinel` + `RedEdr` + `EDR-Telemetry` 做本地事件采集与规则回放。
 
+### 9.6 NASM 与 uwd 隔离 spike（2027-01-01）
+
+- 已下载便携 NASM 2.16.03 到 `C:\Users\yaya2\tools\nasm\nasm-2.16.03`（不进仓库），解除
+  `uwd` 0.3.5 GNU 构建的 NASM 约束。
+- 新增独立隔离包 `tests/uwd-spike`（`[workspace]` 独立，不进主 workspace）：
+  - `uwd::syscall!("NtAllocateVirtualMemory" / "NtFreeVirtualMemory")` 往返；
+  - `uwd::spoof!(Sleep)` Win32 调用；
+  - 50 次重复 syscall 压力测试。
+  连续 3 轮全通过（每轮 3 tests passed），证明成熟库在 GNU 工具链下**稳定可行**。
+- 尝试将 `uwd` 直接接入 Specter 生产 `syscall` 包装器时，因手写适配层错误未编译通过；
+  已撤回主 crate 的 `uwd` 依赖/适配代码，保留隔离 spike 作为后续正式接入的验证基线。
+  下一步接入必须由独立提交完成：先将 `uwd_syscall` 适配层做对并跑满全量 specter 测试，
+  再替换 `syscall/wrappers.rs` 的高频 NT 内存调用；不在未通过全量测试前启用。
+
 ## 10. 工期与里程碑估算（单人、顺序推进）
 
 | 波次 | 内容 | 估算 | 完成标志 |
