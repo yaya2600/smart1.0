@@ -373,6 +373,18 @@ fn memfile_size_mismatch_returns_failure() {
 }
 
 #[test]
+fn memfile_rejects_declared_size_above_limit() {
+    let mut store: MemFileStore = HashMap::new();
+    let over_limit = crate::dispatch::MAX_MEM_FILE_SIZE + 1;
+    let payload = memfile_payload(99, over_limit, &[1, 2, 3]);
+    let DispatchResult::Respond(resp) = handle_memfile(&payload, 1, &mut store) else {
+        panic!("expected Respond nack for oversized declaration");
+    };
+    assert_eq!(u32::from_le_bytes(resp.payload[4..8].try_into().expect("u32")), 0);
+    assert!(!store.contains_key(&99), "oversized memfile must not be staged");
+}
+
+#[test]
 fn memfile_truncates_overflow() {
     let mut store: MemFileStore = HashMap::new();
     // Declare total_size = 4 but send 6 bytes.

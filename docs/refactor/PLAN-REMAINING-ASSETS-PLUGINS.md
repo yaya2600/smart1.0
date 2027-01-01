@@ -329,6 +329,10 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   （单文件 16 MiB、累计 32 MiB）。
 - 验证：specter 649 passed / 1 既有 WTS 环境失败 / 5 ignored，clippy 0，
   release 从 2,105,856 降到 2,101,760 字节，静态门 PASS，OPSEC 基线重新采集。
+- **边界说明**：`core::UPLOAD_MEMFILE_CHUNK_BYTES` 当前为 8 MiB；为避免把正常
+  `CommandFs/Upload` 拆成超限声明，agent 的 `MAX_MEM_FILE_SIZE` 为 16 MiB、
+  累计 32 MiB，能容纳单块 8 MiB 的分块序列；新增
+  `memfile_rejects_declared_size_above_limit` 锁定超限拒绝行为。
 
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 
