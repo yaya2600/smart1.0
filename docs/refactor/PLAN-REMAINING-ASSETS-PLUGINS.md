@@ -345,6 +345,17 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - 验证：specter 650 passed / 1 既有 WTS 环境失败 / 5 ignored，clippy 0，
   release 从 2,101,760 降到 **2,092,544 字节**，静态门 PASS，OPSEC 基线重采。
 
+### 7.10 WS-F5 .pdata unwind 表注册（2027-01-01）
+
+- `coffeeldr_plan.rs` 为 `CachedSection` 保留节名前缀（`name_chars`/`name_len`）；
+  `coffeeldr.rs` 在执行 BOF 前把 `.pdata` 中的 `IMAGE_RUNTIME_FUNCTION_ENTRY`
+  （已由 `IMAGE_REL_AMD64_ADDR32NB` 重定位为相对 `__ImageBase` 的 RVA）通过
+  `RtlAddFunctionTable(image_base)` 注册到系统 unwind 目录，执行结束立即
+  `RtlDeleteFunctionTable`。这让栈回溯/异常处理能穿过 BOF，而不是将其视为
+  “无 unwind 信息的私有代码页”；不改变现有内存布局与 RX 保护策略。
+- 验证：coffeeldr 51 tests passed、specter 650 passed / 1 既有 WTS 环境失败 /
+  5 ignored、clippy 0、release 2,092,544 字节、静态门 PASS。
+
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 
 ### 8.1 先校正认识

@@ -36,6 +36,10 @@ pub(crate) const SECTION_PAGE_SIZE: usize = 4096;
 /// 单个节的缓存布局。
 #[derive(Clone, Copy)]
 pub(crate) struct CachedSection {
+    /// 节名去掉前导 `.` 与 `$` 后缀后的字符，最多 8 字节（如 `pdata` / `xdata`）。
+    pub(crate) name_chars: [u8; 8],
+    /// `name_chars` 的有效长度。
+    pub(crate) name_len: usize,
     /// 节在目标文件中的原始数据长度，单位字节。
     pub(crate) size_of_raw_data: u32,
     /// 节原始数据在目标文件中的起始偏移，单位字节。
@@ -230,7 +234,8 @@ fn parse(object_data: &[u8], function_name: &str) -> Option<CoffPlan> {
     let sec_table_offset = COFF_HEADER_SIZE + size_of_optional_header;
 
     // ── 节表 ────────────────────────────────────────────────────────────
-    struct RawSection {
+    struct RawSection<'a> {
+        name: &'a [u8],
         size_of_raw_data: u32,
         virtual_size: u32,
         pointer_to_raw_data: u32,
@@ -239,13 +244,14 @@ fn parse(object_data: &[u8], function_name: &str) -> Option<CoffPlan> {
         characteristics: u32,
     }
 
-    let mut raw_sections = Vec::with_capacity(num_sections);
+    let mut raw_sections: Vec<RawSection<'_>> = Vec::with_capacity(num_sections);
     for i in 0..num_sections {
         let off = sec_table_offset.checked_add(i.checked_mul(SECTION_HEADER_SIZE)?)?;
         if off.checked_add(SECTION_HEADER_SIZE)? > object_data.len() {
             return None;
         }
         raw_sections.push(RawSection {
+            name: &object_data[off..off + 8],
             virtual_size: read_u32_le(object_data, off + 8),
             size_of_raw_data: read_u32_le(object_data, off + 16),
             pointer_to_raw_data: read_u32_le(object_data, off + 20),
@@ -257,6 +263,17 @@ fn parse(object_data: &[u8], function_name: &str) -> Option<CoffPlan> {
 
     let mut sections = Vec::with_capacity(num_sections);
     for raw in &raw_sections {
+        let mut name_chars = [0u8; 8];
+        let mut name_len = 0usize;
+        for &byte in raw.name {
+            if byte == 0 || byte == b'$' {
+                break;
+            }
+            if name_len < 8 {
+                name_chars[name_len] = byte;
+                name_len += 1;
+            }
+        }
         let size = std::cmp::max(raw.size_of_raw_data, raw.virtual_size) as usize;
         let aligned_size = if size == 0 {
             0
@@ -264,6 +281,8 @@ fn parse(object_data: &[u8], function_name: &str) -> Option<CoffPlan> {
             size.checked_add(SECTION_PAGE_SIZE - 1)? & !(SECTION_PAGE_SIZE - 1)
         };
         sections.push(CachedSection {
+            name_chars,
+            name_len,
             size_of_raw_data: raw.size_of_raw_data,
             pointer_to_raw_data: raw.pointer_to_raw_data,
             aligned_size,

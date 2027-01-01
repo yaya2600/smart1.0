@@ -822,6 +822,64 @@ pub fn coffee_execute(
         );
     }
 
+    // ── Register COFF .pdata unwind table (WS-F5) ───────────────────────
+    // Windows 异常/栈展开依赖 RUNTIME_FUNCTION 表。BOF 的 .pdata 已由
+    // ADDR32NB 重定位为相对 __ImageBase 的 RVA；注册到系统 unwind 目录后，
+    // 栈回溯可穿过 BOF 而不是停在无 unwind 信息的私有代码页。
+    let mut unwind_table: Vec<
+        windows_sys::Win32::System::Diagnostics::Debug::IMAGE_RUNTIME_FUNCTION_ENTRY,
+    > = Vec::new();
+    for (i, sec) in plan.sections.iter().enumerate() {
+        if section_bases[i].is_null() || sec.size_of_raw_data == 0 {
+            continue;
+        }
+        if sec.name_len != 5 || &sec.name_chars[..5] != b".pdata" {
+            continue;
+        }
+        let count = (sec.size_of_raw_data as usize) / 12;
+        let base = section_bases[i];
+        for entry_idx in 0..count {
+            let entry_off = entry_idx * 12;
+            // SAFETY: size_of_raw_data 已经过边界检查，12 字节 RUNTIME_FUNCTION 完整在此节内。
+            let (begin, end, unwind_info_address) = unsafe {
+                let p = base.add(entry_off);
+                (
+                    u32::from_le_bytes([*p, *p.add(1), *p.add(2), *p.add(3)]),
+                    u32::from_le_bytes([*p.add(4), *p.add(5), *p.add(6), *p.add(7)]),
+                    u32::from_le_bytes([*p.add(8), *p.add(9), *p.add(10), *p.add(11)]),
+                )
+            };
+            if begin == 0 || end <= begin {
+                continue;
+            }
+            unwind_table
+                .push(windows_sys::Win32::System::Diagnostics::Debug::IMAGE_RUNTIME_FUNCTION_ENTRY {
+                BeginAddress: begin,
+                EndAddress: end,
+                Anonymous:
+                    windows_sys::Win32::System::Diagnostics::Debug::IMAGE_RUNTIME_FUNCTION_ENTRY_0 {
+                        UnwindInfoAddress: unwind_info_address,
+                    },
+            });
+        }
+    }
+    // SAFETY: unwind_table stays alive on this stack until RtlDeleteFunctionTable below;
+    // each entry's RVAs were relocated by ADDR32NB against image_base.
+    let registered = if unwind_table.is_empty() {
+        false
+    } else {
+        unsafe {
+            windows_sys::Win32::System::Diagnostics::Debug::RtlAddFunctionTable(
+                unwind_table.as_ptr(),
+                unwind_table.len() as u32,
+                image_base,
+            )
+        }
+    };
+    if registered {
+        tracing::debug!(entries = unwind_table.len(), "BOF: registered .pdata unwind table");
+    }
+
     tracing::info!(
         entry_found = entry_point.is_some(),
         "BOF: memory protections set, ready to execute"
@@ -853,6 +911,15 @@ pub fn coffee_execute(
 
         // 关闭本次执行窗口：窗口外的访问违例交回系统处理。
         crash_veh::end();
+
+        if registered {
+            // SAFETY: unwind_table is still alive and was registered above.
+            unsafe {
+                windows_sys::Win32::System::Diagnostics::Debug::RtlDeleteFunctionTable(
+                    unwind_table.as_ptr(),
+                );
+            }
+        }
 
         // If the VEH recorded a hardware exception, report it with the actual
         // exception code and faulting address — far more useful than the
