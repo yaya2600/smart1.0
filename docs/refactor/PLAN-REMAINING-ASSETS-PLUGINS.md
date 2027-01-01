@@ -313,6 +313,14 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   `fresh_syscall_gadget()` 作诊断/基线工具，实际 `SyscallTable::resolve` 继续从 live ntdll
   解析 `syscall` 地址；干净 SSN 仍从 KnownDlls 读取。已回滚并验证通过。
 
+- **F1 第 1 步（已落地）**：新增 `scripts/collect-opsec-baseline.ps1`（PE 导入表 +
+  字符串指纹 + SHA-256/体积 + 运行时设计预期的 JSON 基线）与
+  `docs/refactor/EDR-TELEMETRY-MATRIX.md`（动作→遥测→告警表；所有 EDR 告警均为
+  `UNVERIFIED`，待隔离 Windows VM + Sysmon/EDR 实测）。在 release 2,105,856 字节上
+  采集结果：249 个命名导入、14 个禁止导入命中 0、8 个 std/运行时白名单命中、
+  12 个敏感字符串标记全部 0；脚本退出码 0。真正的 EDR/Sysmon/ETW-TI 告警矩阵
+  仍待外部靶场实测，不得将静态基线当作无告警证明。
+
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 
 ### 8.1 先校正认识
