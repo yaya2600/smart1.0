@@ -1,0 +1,27 @@
+[package]
+name = "specter-clipboard-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Realtime clipboard operations as a Specter plugin DLL (KCP channel 2610)"
+
+[lib]
+name = "specter_clipboard_plugin"
+crate-type = ["cdylib"]
+
+[lints.rust]
+unsafe_code = "deny"
+
+[dependencies]
+red-cell-common = { path = "../../../../common", default-features = false }
+specter-plugin-api = { path = "../../plugin-api" }
+tracing = { version = "0.1", features = ["release_max_level_off"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+] }

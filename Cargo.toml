@@ -20,6 +20,7 @@ members = [
     "agent/specter/plugins/kerberos-plugin",
     "agent/specter/plugins/token-plugin",
     "agent/specter/plugins/net-plugin",
+    "agent/specter/plugins/clipboard-plugin",
 ]
 resolver = "3"
 
@@ -46,6 +47,7 @@ default-members = [
     "agent/specter/plugins/kerberos-plugin",
     "agent/specter/plugins/token-plugin",
     "agent/specter/plugins/net-plugin",
+    "agent/specter/plugins/clipboard-plugin",
 ]
 
 [workspace.package]

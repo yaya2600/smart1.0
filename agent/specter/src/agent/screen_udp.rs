@@ -675,8 +675,33 @@ fn handle_kcp_downlink_message(message: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             None
         }
         super::kcp_channels::KCP_CHAN_CLIPBOARD => {
-            let reply = crate::dispatch::clipboard::apply_raw_clipboard_request(body)?;
-            Some((super::kcp_channels::KCP_CHAN_CLIPBOARD, request_id, reply))
+            // WS-E：实时剪贴板完全由插件处理；插件未加载（资产缺失/加载失败）时
+            // 丢弃本条请求并记日志，agent 内已不再保留原生剪贴板实现。
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            {
+                match crate::plugin::handle_realtime(
+                    crate::plugin::CLIPBOARD_RT_PLUGIN,
+                    channel,
+                    body,
+                ) {
+                    crate::plugin::RealtimeOutcome::Handled(Some(reply)) => {
+                        Some((channel, request_id, reply))
+                    }
+                    crate::plugin::RealtimeOutcome::Handled(None) => None,
+                    crate::plugin::RealtimeOutcome::Unavailable => {
+                        debug!(
+                            channel,
+                            "KCP clipboard plugin unavailable; dropping realtime request"
+                        );
+                        None
+                    }
+                }
+            }
+            #[cfg(not(all(windows, target_arch = "x86_64")))]
+            {
+                let _ = (body, request_id);
+                None
+            }
         }
         super::kcp_channels::KCP_CHAN_RTT_PROBE => {
             // 仅触发 KCP 层 ACK 采样 RTT，无需额外业务处理。
@@ -879,5 +904,33 @@ mod tests {
         assert_eq!(request_id, 0);
         assert!(body.is_empty());
         assert!(handle_kcp_downlink_message(&message).is_none(), "控制唤醒无需回执");
+    }
+
+    /// KCP 2610 下行必须由实时剪贴板插件处理：回执保留 request_id 且能解码。
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn clipboard_downlink_is_answered_by_realtime_plugin() {
+        use red_cell_common::clipboard::{
+            ClipboardRequest, ClipboardStatus, decode_response, encode_request,
+        };
+
+        let payload = encode_request(&ClipboardRequest::get()).expect("clipboard Get encodes");
+        let word = super::super::kcp_channels::KCP_CHAN_CLIPBOARD
+            | super::super::kcp_channels::KCP_CHANNEL_V2_FLAG;
+        let mut message = word.to_le_bytes().to_vec();
+        message.extend_from_slice(&0x1234u32.to_le_bytes());
+        message.extend_from_slice(&payload);
+
+        let (channel, request_id, reply) =
+            handle_kcp_downlink_message(&message).expect("clipboard plugin must reply");
+        assert_eq!(channel, super::super::kcp_channels::KCP_CHAN_CLIPBOARD);
+        assert_eq!(request_id, 0x1234);
+        let response = decode_response(&reply).expect("clipboard reply must decode");
+        assert_eq!(
+            response.status,
+            ClipboardStatus::Ok,
+            "clipboard Get failed inside plugin: {}",
+            response.text
+        );
     }
 }

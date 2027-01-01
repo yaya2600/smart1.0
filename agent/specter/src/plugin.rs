@@ -22,9 +22,9 @@ use std::time::Duration;
 
 use red_cell_common::demon::DemonCommand;
 use specter_plugin_api::{
-    EXPORT_HANDLE, EXPORT_INIT, EXPORT_MANIFEST, EXPORT_SHUTDOWN, HostApi, PLUGIN_ABI_VERSION,
-    PLUGIN_ARCH_X64, PLUGIN_STATUS_OK, PluginHandleFn, PluginInitFn, PluginManifestFn,
-    PluginShutdownFn,
+    EXPORT_HANDLE, EXPORT_INIT, EXPORT_MANIFEST, EXPORT_REALTIME, EXPORT_SHUTDOWN, HostApi,
+    PLUGIN_ABI_VERSION, PLUGIN_ARCH_X64, PLUGIN_STATUS_OK, PLUGIN_STATUS_UNSUPPORTED,
+    PluginHandleFn, PluginInitFn, PluginManifestFn, PluginRealtimeFn, PluginShutdownFn,
 };
 use tracing::{debug, error, info, warn};
 
@@ -37,6 +37,8 @@ const KERBEROS_PLUGIN: &str = "kerberos";
 const TOKEN_PLUGIN: &str = "token";
 /// Plugin name for the network-enumeration pilot.
 const NET_PLUGIN: &str = "net";
+/// Plugin name for the realtime clipboard (KCP channel 2610) plugin.
+pub(crate) const CLIPBOARD_RT_PLUGIN: &str = "clip-rt";
 /// Upper bound on manifest command ids, to reject corrupt metadata.
 const MAX_MANIFEST_COMMANDS: usize = 256;
 /// Upper bound on manifest name length.
@@ -139,6 +141,8 @@ struct LoadedPlugin {
     handle: PluginHandleFn,
     /// Optional shutdown export.
     shutdown: Option<PluginShutdownFn>,
+    /// Optional realtime-channel export (`specter_plugin_realtime`).
+    realtime: Option<PluginRealtimeFn>,
     /// Commands advertised by the manifest and confirmed by `register_command`.
     commands: HashSet<u32>,
     /// Temporary DLL path that could not be deleted while loaded.
@@ -263,6 +267,8 @@ fn load_plugin(name: &str) -> Result<LoadedPlugin, String> {
     };
     // SAFETY: shutdown is optional.
     let shutdown = unsafe { resolve_export::<PluginShutdownFn>(module, EXPORT_SHUTDOWN) };
+    // SAFETY: realtime is optional; only plugins that need KCP channels export it.
+    let realtime = unsafe { resolve_export::<PluginRealtimeFn>(module, EXPORT_REALTIME) };
 
     REGISTERED_COMMANDS.with(|commands| commands.borrow_mut().clear());
     // SAFETY: init receives the process-lifetime HostApi table.
@@ -283,7 +289,7 @@ fn load_plugin(name: &str) -> Result<LoadedPlugin, String> {
         cleanup_failed_load(module, &temp_path);
         return Err("registered commands do not match plugin manifest".to_owned());
     }
-    Ok(LoadedPlugin { module, handle, shutdown, commands: manifest_set, temp_path })
+    Ok(LoadedPlugin { module, handle, shutdown, realtime, commands: manifest_set, temp_path })
 }
 
 /// Dispatch one command to a named plugin, loading it on first use.
@@ -372,6 +378,57 @@ pub(crate) fn handle_net(payload: &[u8]) -> DispatchResult {
     dispatch_named(NET_PLUGIN, DemonCommand::CommandNet as u32, payload)
 }
 
+/// 实时通道消息的处理结果。
+pub(crate) enum RealtimeOutcome {
+    /// 插件未加载、未导出实时入口或不支持该通道；调用方应回落原生实现。
+    Unavailable,
+    /// 插件已处理；`Some(reply)` 为同通道回执字节，`None` 表示无需回执。
+    Handled(Option<Vec<u8>>),
+}
+
+/// 把一条 KCP 实时下行消息交给命名插件处理（按需加载插件）。
+pub(crate) fn handle_realtime(name: &str, channel: u32, payload: &[u8]) -> RealtimeOutcome {
+    let mut plugins = PLUGINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !plugins.contains_key(name) {
+        match load_plugin(name) {
+            Ok(plugin) => {
+                info!(plugin = name, "realtime plugin loaded");
+                plugins.insert(name.to_owned(), plugin);
+            }
+            Err(message) => {
+                debug!(plugin = name, %message, "realtime plugin unavailable");
+                return RealtimeOutcome::Unavailable;
+            }
+        }
+    }
+    let Some(plugin) = plugins.get(name) else {
+        return RealtimeOutcome::Unavailable;
+    };
+    let Some(handler) = plugin.realtime else {
+        return RealtimeOutcome::Unavailable;
+    };
+    let mut out_data: *mut u8 = ptr::null_mut();
+    let mut out_len: usize = 0;
+    // SAFETY: handler 是插件导出的 ABI 函数，payload 在调用期间保持有效。
+    let status =
+        unsafe { handler(channel, payload.as_ptr(), payload.len(), &mut out_data, &mut out_len) };
+    if status == PLUGIN_STATUS_UNSUPPORTED {
+        return RealtimeOutcome::Unavailable;
+    }
+    if status != PLUGIN_STATUS_OK {
+        warn!(plugin = name, channel, status, "realtime plugin call failed");
+        return RealtimeOutcome::Unavailable;
+    }
+    if out_data.is_null() || out_len == 0 {
+        return RealtimeOutcome::Handled(None);
+    }
+    // SAFETY: 插件用 host_alloc 分配了 out_len 字节。
+    let reply = unsafe { std::slice::from_raw_parts(out_data, out_len) }.to_vec();
+    // SAFETY: 与 host_alloc 的长度一致。
+    unsafe { host_free(out_data, out_len) };
+    RealtimeOutcome::Handled(Some(reply))
+}
+
 /// Shut down and unload all plugins. Called on agent exit.
 pub(crate) fn shutdown_all() {
     let mut plugins = PLUGINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -431,6 +488,39 @@ mod tests {
         assert_eq!(response.command_id, DemonCommand::CommandNet as u32);
         assert!(response.payload.len() >= 4, "net plugin response too short");
         assert_eq!(&response.payload[..4], &domain_subcommand);
+        shutdown_all();
+    }
+
+    /// 实时剪贴板插件：加载真实 DLL，按 KCP 2610 调用可选实时入口并解码回执。
+    #[test]
+    fn clipboard_plugin_answers_realtime_channel() {
+        use red_cell_common::clipboard::{
+            ClipboardRequest, ClipboardStatus, decode_response, encode_request,
+        };
+
+        let payload =
+            encode_request(&ClipboardRequest::get()).expect("clipboard Get request must encode");
+        let outcome = handle_realtime(CLIPBOARD_RT_PLUGIN, 2610, &payload);
+        let RealtimeOutcome::Handled(Some(reply)) = outcome else {
+            panic!("clipboard plugin should answer realtime channel 2610");
+        };
+        let response = decode_response(&reply).expect("clipboard response must decode");
+        assert_eq!(
+            response.status,
+            ClipboardStatus::Ok,
+            "clipboard Get failed inside plugin: {}",
+            response.text
+        );
+        // 插件不负责的通道必须返回 Unavailable，让宿主走原生回落。
+        assert!(matches!(
+            handle_realtime(CLIPBOARD_RT_PLUGIN, 9999, &payload),
+            RealtimeOutcome::Unavailable
+        ));
+        // 非法载荷不能崩宿主，按 Unavailable 回落。
+        assert!(matches!(
+            handle_realtime(CLIPBOARD_RT_PLUGIN, 2610, &[0x00]),
+            RealtimeOutcome::Unavailable
+        ));
         shutdown_all();
     }
 }

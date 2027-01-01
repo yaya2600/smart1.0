@@ -37,6 +37,10 @@ const KERBEROS_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/ker
 const TOKEN_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/token.dll");
 /// `net` 槽位：网络枚举插件 DLL（由 `specter-net-plugin` 构建）。
 const NET_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/net.dll");
+/// `clip-rt` 槽位：KCP 实时剪贴板插件（由 `specter-clipboard-plugin` 构建）。
+///
+/// 屏幕流（2590）启动前预下发：实时 2610 通道不再等 HTTP 轮询，插件需要先到 agent。
+const CLIP_RT_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/clip-rt.dll");
 
 /// 根据命令号返回该命令需要的资产；无需资产的命令返回 `None`。
 pub(super) fn for_command(command_id: u32) -> Option<AssetBlob> {
@@ -60,6 +64,9 @@ pub(super) fn for_command(command_id: u32) -> Option<AssetBlob> {
         }
         DemonCommand::CommandToken => AssetBlob { name: "token", bytes: TOKEN_PLUGIN_BYTES },
         DemonCommand::CommandNet => AssetBlob { name: "net", bytes: NET_PLUGIN_BYTES },
+        DemonCommand::CommandScreenStream => {
+            AssetBlob { name: "clip-rt", bytes: CLIP_RT_PLUGIN_BYTES }
+        }
         _ => return None,
     };
     Some(asset)
@@ -158,6 +165,17 @@ mod tests {
         assert_eq!(asset.name, "net");
         assert_eq!(&asset.bytes[..2], b"MZ");
         assert!(asset.bytes.windows(21).any(|window| window == b"specter_plugin_handle"));
+        assert!(asset.bytes.len() <= MAX_ASSET_BYTES);
+    }
+
+    /// 屏幕流启动（2590）前预下发实时剪贴板插件，供后续 KCP 2610 通道使用。
+    #[test]
+    fn screen_stream_command_maps_to_realtime_clipboard_plugin() {
+        let asset = for_command(u32::from(DemonCommand::CommandScreenStream))
+            .expect("screen stream plugin asset");
+        assert_eq!(asset.name, "clip-rt");
+        assert_eq!(&asset.bytes[..2], b"MZ");
+        assert!(asset.bytes.windows(23).any(|window| window == b"specter_plugin_realtime"));
         assert!(asset.bytes.len() <= MAX_ASSET_BYTES);
     }
 }

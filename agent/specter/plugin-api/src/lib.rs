@@ -87,6 +87,18 @@ pub type PluginHandleFn = unsafe extern "C" fn(
 pub type PluginShutdownFn = unsafe extern "C" fn() -> u32;
 /// `specter_plugin_manifest` signature.
 pub type PluginManifestFn = unsafe extern "C" fn() -> *const PluginManifest;
+/// `specter_plugin_realtime` signature（可选导出）：处理一条 KCP 实时下行通道消息。
+///
+/// `channel` 为 KCP 通道号；成功时用宿主 `alloc` 分配回执并通过 `out_data/out_len`
+/// 交回（空回执表示该通道无需回执）。返回 [`PLUGIN_STATUS_OK`] 表示已处理；
+/// [`PLUGIN_STATUS_UNSUPPORTED`] 表示插件不负责该通道，宿主可回落原生实现。
+pub type PluginRealtimeFn = unsafe extern "C" fn(
+    channel: u32,
+    data: *const u8,
+    len: usize,
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+) -> u32;
 
 /// Exported symbol names (NUL-terminated for `GetProcAddress`).
 pub const EXPORT_INIT: &[u8] = b"specter_plugin_init\0";
@@ -96,3 +108,5 @@ pub const EXPORT_HANDLE: &[u8] = b"specter_plugin_handle\0";
 pub const EXPORT_SHUTDOWN: &[u8] = b"specter_plugin_shutdown\0";
 /// Exported symbol name for the manifest.
 pub const EXPORT_MANIFEST: &[u8] = b"specter_plugin_manifest\0";
+/// Exported symbol name for the optional realtime-channel handler.
+pub const EXPORT_REALTIME: &[u8] = b"specter_plugin_realtime\0";

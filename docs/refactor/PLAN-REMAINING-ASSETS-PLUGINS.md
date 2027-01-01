@@ -156,7 +156,7 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - [x] WS-B 资产通道 + 7 个 BOF 外置（B1–B4，2026-12-31 完成，见下方实现记录）
 - [x] WS-C 动态 API 解析 + 导入表最小化（C1–C3，2026-12-31 完成，见下方实现记录）
 - [x] WS-D 插件宿主 + 试点（D1–D4，2026-12-31 完成，见下方实现记录）
-- [ ] WS-E 迁移与瘦身（进行中：kerberos/token/net 已插件化，assembly/memfile 已收缩；屏幕流待后续）
+- [ ] WS-E 迁移与瘦身（进行中：kerberos/token/net 已插件化；KCP 2610 实时剪贴板迁入 clip-rt 插件并删除 agent 原生实现；assembly/memfile 已收缩；KCP 2600 输入、持久化、屏幕流待后续）
 - [ ] WS-F1 基线测量；F2–F7 行为层升级（进行中：F1 静态基线+矩阵框架、F4 KnownDlls 干净 SSN、F5 .pdata + BOF 段映射视图、F3 Event 睡眠、F2 uwd 合成栈覆盖全部 syscall wrappers + OpenProcess + 8 个高风险 Win32 包装且删除自研 spoof；真实 EDR/F3 完整版/F6/F7 待后续）
 - [x] WS-G 卫生（G1–G5，2027-01-01 完成）
 - [ ] 扩展静态门 + E2E；MSVC 机复验
@@ -473,6 +473,39 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   （F6，待 EDR 遥测证明被点名）。`dynapi::get_proc_address`/`GetModuleHandle*`/Toolhelp
   等高频调用未改为 uwd，避免逐调用解析开销；`Sleep`/Cronos 用的 `VirtualProtect` 也未改，
   因为其可能运行在堆已加密的 timer 回调里，uwd 解析会分配内存。
+
+### 7.18 WS-E KCP 实时剪贴板插件化（2027-01-01）
+
+- 新插件 `agent/specter/plugins/clipboard-plugin`（`specter-clipboard-plugin`，manifest
+  名 `clip-rt`）：通过可选导出 `specter_plugin_realtime` 承接 KCP 通道 2610（2610 请求
+  解码 → 原生 Win32 剪贴板 Get/Set → 2610 回执编码）；同时实现 `specter_plugin_handle`
+  的 2610 原生路径，便于后续把 HTTP `CommandClipboard` 也切到插件。
+- 插件 ABI 增补 `PluginRealtimeFn` / `EXPORT_REALTIME`（**可选导出**，ABI 版本仍为 1，
+  既有 token/net/kerberos 插件不受影响）。宿主新增 `plugin::handle_realtime` 与
+  `RealtimeOutcome::{Unavailable, Handled(Option<Vec<u8>>)}`：按需加载插件、用
+  host alloc/free 取回回执；`Unavailable` 表示插件未加载/不支持/调用失败。
+- `agent/specter/src/agent/screen_udp.rs` 的 2610 分支只调用插件，删除原生兜底；
+  `dispatch/clipboard.rs` 删除 `apply_raw_clipboard_request` 与 Windows 原生 `imp`
+  （398 → 168 行），只保留 HTTP `CommandClipboard` 的 BOF 路径与非 Windows 桩。
+- master `asset_library` 把 `CommandScreenStream(2590)` 映射到 `clip-rt` 资产：
+  `ensure_specter_asset` 在 2590 入队前先经 HTTP 队列下发插件，agent 处理 2590 前已缓存
+  该资产，首次 2610 实时消息到达时宿主懒加载即可成功。插件 DLL 用静态 CRT 构建：
+  `RUSTFLAGS='-C target-feature=+crt-static' cargo build -p specter-clipboard-plugin
+  --release --target x86_64-pc-windows-gnu`，产物放在 `app/assets/plugins/clip-rt.dll`。
+- 验证：`specter-clipboard-plugin` 3 passed / 1 ignored（超限请求拒绝、manifest；
+  ignored 为手工真实写剪贴板往返）；`plugin::tests` 4/4（真实 DLL 加载 + KCP 2610
+  Get → 回执解码；未知通道/非法载荷返回 Unavailable；既有 token/net/kerberos 加载仍过）；
+  `screen_udp::tests::clipboard_downlink_is_answered_by_realtime_plugin` 通过（完整
+  KCP v2 帧 → 插件 → `decode_response` Ok，request_id 保留）；`smartlink-app --lib`
+  163 passed（新增 2590 → clip-rt 资产映射测试）；全量 specter **650 passed / 1 既有
+  WTS 环境失败 / 4 ignored**；`clippy --lib` 0；release **2,136,576 字节**（比 §7.17
+  少 3,072）；静态门 PASS。
+- 边界/风险：实时 2610 现在依赖插件已下发并加载成功；插件缺失时请求被丢弃并记 debug
+  （无原生兜底）。正常顺序是 master 先推资产再启动屏幕流；若 CommandAsset 下发/校验
+  失败，实时剪贴板会无回执（HTTP `CommandClipboard` 仍可用 clipboard.o BOF，不受影响）。
+  输入通道 2600 未迁移（依赖 `set_active_monitor_rect` 的显示器状态，插件目前拿不到；
+  后续可给实时插件 ABI 加控制消息或让插件自行查询）。本轮以单测覆盖消息路由与真实插件
+  调用，未做真实 KCP/网络 E2E；F1 遥测仍需验证 clip-rt 的临时文件加载行为。
 
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 

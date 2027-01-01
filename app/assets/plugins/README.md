@@ -66,3 +66,22 @@ Copy-Item target\x86_64-pc-windows-gnu\release\specter_net_plugin.dll `
 
 插件侧 WTS 用户名测试因短用户名/UPN 差异标记为 ignored；agent 宿主侧原有环境测试
 仍按原样保留。
+
+## clip-rt.dll
+
+- 源码：`agent/specter/plugins/clipboard-plugin/`（KCP 2610 实时剪贴板插件）
+- 导出：`specter_plugin_init` / `specter_plugin_handle` /
+  `specter_plugin_manifest` / `specter_plugin_shutdown`，以及可选的
+  `specter_plugin_realtime`（实时通道回调，ABI 版本仍为 1）
+- 触发：master 在屏幕流启动命令（2590 `CommandScreenStream`）入队前经
+  `CommandAsset` 预下发 `clip-rt`；agent 收到 KCP 2610 下行时懒加载插件并调用实时入口
+- agent 内已删除原生实时剪贴板实现；插件缺失时该实时请求被丢弃（HTTP
+  `CommandClipboard` 仍走 BOF `clipboard.o`，不受影响）
+- 重建（GNU 工具链示例，必须静态 CRT）：
+
+```powershell
+$env:RUSTFLAGS='-C target-feature=+crt-static'
+cargo build -p specter-clipboard-plugin --release --target x86_64-pc-windows-gnu
+Copy-Item target\x86_64-pc-windows-gnu\release\specter_clipboard_plugin.dll `
+  app\assets\plugins\clip-rt.dll -Force
+```
