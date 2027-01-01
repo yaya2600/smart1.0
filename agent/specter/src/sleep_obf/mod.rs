@@ -105,6 +105,13 @@ pub const SLEEP_TECHNIQUE_HARDENED: u32 = 3;
 /// runtimes and avoids the timer-queue telemetry associated with Cronos.
 pub const SLEEP_TECHNIQUE_EVENT: u32 = 4;
 
+/// Maximum single obfuscated sleep window in milliseconds (WS-F7 OPSEC).
+///
+/// Long sleeps (e.g. working-hours waits) are split into bounded windows so
+/// PE-header/heap encryption is periodically restored and the agent remains
+/// responsive to shutdown/kill-date checks between windows.
+const MAX_SLEEP_WINDOW_MS: u64 = 60_000;
+
 /// Perform an optionally obfuscated sleep.
 ///
 /// When `technique` is [`SLEEP_TECHNIQUE_CRONOS`] on Windows, timer-queue
@@ -121,7 +128,17 @@ pub async fn obfuscated_sleep(duration_ms: u64, technique: u32) {
     if duration_ms == 0 {
         return;
     }
+    // F7: cap each obfuscated window; long waits become a sequence of short
+    // windows rather than one multi-hour encrypted/NOACCESS state.
+    let mut remaining = duration_ms;
+    while remaining > 0 {
+        let slice = remaining.min(MAX_SLEEP_WINDOW_MS);
+        sleep_window(slice, technique).await;
+        remaining = remaining.saturating_sub(slice);
+    }
+}
 
+async fn sleep_window(duration_ms: u64, technique: u32) {
     #[cfg(windows)]
     if technique == SLEEP_TECHNIQUE_EVENT {
         use tracing::warn;

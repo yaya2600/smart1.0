@@ -368,6 +368,14 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   1 既有 WTS 环境失败 / 5 ignored、clippy 0、release 2,100,224 字节、静态门 PASS。
   真实 EDR 下相对 Cronos 的告警差异仍标 `UNVERIFIED`，待 F1 靶场采集。
 
+### 7.12 WS-F7 睡眠窗口上限（2027-01-01）
+
+- `obfuscated_sleep` 将超过 `MAX_SLEEP_WINDOW_MS = 60_000` 的睡眠拆为有界窗口，
+  避免工作小时等待等长睡眠把 PE 头/堆长时间保持在加密或 NOACCESS 状态；
+  不改变默认睡眠技术，窗口间恢复也为后续 kill-date/退出检查留出机会。
+- 验证：sleep_obf 13 tests passed、specter 652 passed / 1 既有 WTS 环境失败 /
+  5 ignored、clippy 0、release 2,100,736 字节、静态门 PASS。
+
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 
 ### 8.1 先校正认识
