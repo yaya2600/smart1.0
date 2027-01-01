@@ -307,6 +307,12 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   （回调恢复期需要可写窗口），已回滚。Shelter 类 ROP 睡眠需要独立的无 timer
   设计，不应在现有 Cronos 上做局部保护位调整。
 
+- **F4 第 3 步尝试与限制**：尝试把 `indirect_addr` 也取自 KnownDlls 干净副本时
+  `nativecall` 往返触发 `STATUS_ACCESS_VIOLATION`；原因是 KnownDlls 视图与 live ntdll
+  基址不同，干净副本的 `syscall` 绝对地址不能作为 live 间接跳转目标。保留
+  `fresh_syscall_gadget()` 作诊断/基线工具，实际 `SyscallTable::resolve` 继续从 live ntdll
+  解析 `syscall` 地址；干净 SSN 仍从 KnownDlls 读取。已回滚并验证通过。
+
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 
 ### 8.1 先校正认识

@@ -113,6 +113,74 @@ pub fn fresh_ssn(function_hash: u64) -> Option<u16> {
     stub_ssn(unsafe { image.base.add(rva as usize) })
 }
 
+/// Resolve an indirect `syscall` (0F 05) gadget address from the clean
+/// KnownDlls ntdll image, preferring `NtAddBootEntry` as a low-interest stub.
+#[must_use]
+pub fn fresh_syscall_gadget() -> Option<u64> {
+    const H_NT_ADD_BOOT_ENTRY: u64 = hash_name(b"NtAddBootEntry");
+    let image = fresh()?;
+    // SAFETY: image.base is a valid mapped KnownDlls section for this process lifetime.
+    unsafe {
+        if let Some(addr) = syscall_instruction(image.base, H_NT_ADD_BOOT_ENTRY) {
+            return Some(addr);
+        }
+        // Fallback: any clean Nt* stub carries a `syscall` instruction.
+        let e_lfanew = *(image.base.add(0x3C) as *const u32) as usize;
+        let nt = image.base.add(e_lfanew);
+        let export_rva = *(nt.add(0x88) as *const u32) as usize;
+        if export_rva == 0 {
+            return None;
+        }
+        let exp_dir = image.base.add(export_rva);
+        let n_names = *(exp_dir.add(24) as *const u32) as usize;
+        let names = *(exp_dir.add(32) as *const u32) as usize;
+        let funcs = *(exp_dir.add(28) as *const u32) as usize;
+        let ords = *(exp_dir.add(36) as *const u32) as usize;
+        let names_table = image.base.add(names) as *const u32;
+        let ords_table = image.base.add(ords) as *const u16;
+        let funcs_table = image.base.add(funcs) as *const u32;
+        for index in 0..n_names.min(0x10000) {
+            let name_rva = *(names_table.add(index)) as usize;
+            let name_ptr = image.base.add(name_rva);
+            let mut len = 0usize;
+            while len < 128 && *name_ptr.add(len) != 0 {
+                len += 1;
+            }
+            if len >= 2 && std::slice::from_raw_parts(name_ptr, 2) == b"Nt" {
+                let ordinal = *(ords_table.add(index)) as usize;
+                let rva = *(funcs_table.add(ordinal)) as usize;
+                if let Some(addr) = find_syscall_in_clean(image.base.add(rva)) {
+                    return Some(addr);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Find `0F 05` inside a clean NT stub.
+unsafe fn find_syscall_in_clean(pointer: *const u8) -> Option<u64> {
+    unsafe {
+        for offset in 0..STUB_SCAN_RANGE {
+            let current = pointer.add(offset);
+            if *current == 0xC3 {
+                break;
+            }
+            if std::ptr::read_unaligned(current as *const u16) == 0x050F {
+                return Some(current as u64);
+            }
+        }
+    }
+    None
+}
+
+/// Find `0F 05` in a specific KnownDlls export by name hash.
+unsafe fn syscall_instruction(base: *const u8, function_hash: u64) -> Option<u64> {
+    let rva = export_rva(base, function_hash)?;
+    // SAFETY: rva is from the clean mapped KnownDlls image.
+    unsafe { find_syscall_in_clean(base.add(rva as usize)) }
+}
+
 /// Result of comparing one NT export against the clean KnownDlls copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookState {
@@ -293,5 +361,10 @@ mod tests {
         const H_CLOSE: u64 = hash_name(b"NtClose");
         assert!(fresh_ssn(H_ALLOCATE).is_some());
         assert!(fresh_ssn(H_CLOSE).is_some());
+    }
+
+    #[test]
+    fn clean_syscall_gadget_is_resolvable() {
+        assert!(fresh_syscall_gadget().is_some());
     }
 }

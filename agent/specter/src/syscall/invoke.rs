@@ -331,8 +331,9 @@ impl SyscallTable {
             });
         }
 
-        // Resolve the indirect syscall address from NtAddBootEntry
-        // (an "unused" NT function — Demon uses it as a reference stub).
+        // Resolve the indirect syscall address from NtAddBootEntry in the live
+        // ntdll mapping. A KnownDlls view is mapped at a different base address,
+        // so its `syscall` address cannot be used as the live jump target.
         let indirect_addr = unsafe { find_indirect_syscall_addr(base) };
 
         let mut table = SyscallTable::default();
