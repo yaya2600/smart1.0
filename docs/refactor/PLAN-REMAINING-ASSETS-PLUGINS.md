@@ -376,6 +376,17 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - 验证：sleep_obf 13 tests passed、specter 652 passed / 1 既有 WTS 环境失败 /
   5 ignored、clippy 0、release 2,100,736 字节、静态门 PASS。
 
+### 7.13 WS-F2 第二轮尝试与明确结论（2027-01-01）
+
+- 设计了专用 `syscall_spoof_entry_4/5/6` 汇编入口：保留 `rsp` 与 Win64 栈参数、
+  显式传入 `SyscallEntry*` 到 `r11`、把返回地址替换为 kernel32 的 `jmp [rbx]` gadget，
+  并通过 `syscall_spoof_fixup` 返回。单测单独运行 5/5 通过，但全量测试下
+  `spoofed_syscall_alloc_protect_free_roundtrip` 仍出现 `STATUS_ACCESS_VIOLATION`
+  （`-1073741819`），说明 gadget 返回帧与当前 Windows 构建/运行时环境不兼容。
+- 结论：**不接入生产路径**，已删除实验文件并恢复 652 passed / 1 既有 WTS 环境失败 /
+  5 ignored 基线。F2 后续应直接采用成熟的 uwd / Unwinder（见 §9.2）并做独立 EDR 实测，
+  不再在现有 `spoof_trampoline` 上自行扩展。
+
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 
 ### 8.1 先校正认识
