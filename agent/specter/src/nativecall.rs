@@ -41,6 +41,126 @@ mod imp {
     /// 当前进程伪句柄。
     const CURRENT_PROCESS: isize = -1;
 
+    /// `SECTION_ALL_ACCESS`（STANDARD_RIGHTS_REQUIRED | 所有 SECTION_* 访问位）。
+    const SECTION_ALL_ACCESS: usize = 0x000F_001F;
+    /// 分页文件后备的已提交段（无文件句柄）。
+    const SEC_COMMIT: usize = 0x0800_0000;
+    /// `ViewUnmap`：视图在 `NtUnmapViewOfSection` 时解除。
+    const VIEW_UNMAP: usize = 2;
+
+    /// 分页文件后备的段映射视图（`MEM_MAPPED`）。
+    ///
+    /// BOF 装载器用它在同一块内存里放节映像与近地址 arena。与 `VirtualAlloc`
+    /// 的 `MEM_PRIVATE` 相比，`VirtualQuery` 看到的类型是 `MEM_MAPPED`，不会
+    /// 呈现为 “private RX”。字段由 `Drop` 负责解除映射并关闭段句柄。
+    pub struct SectionView {
+        /// 映射视图基址。
+        base: *mut c_void,
+        /// `NtCreateSection` 返回的段句柄。
+        section: isize,
+        /// 内核实际映射的视图长度，单位字节。
+        len: usize,
+    }
+
+    impl SectionView {
+        /// 申请并映射 `size` 字节、返回时为 `PAGE_READWRITE` 的段视图；
+        /// `hint` 为 0 时由内核选址。
+        ///
+        /// Windows 把“映射时的保护位”当作该视图后续可切换的上限，因此内部先以
+        /// RWX 映射（此刻视图是刚创建的空白页），立刻整体降为 RW；调用方之后
+        /// 仍可按节把它降到 RX/RO。返回后不存在可写可执行页。
+        pub fn alloc(size: usize, hint: *const c_void) -> Option<Self> {
+            if size == 0 {
+                return None;
+            }
+            let mut section: usize = 0;
+            let mut maximum_size = size as u64;
+            // 段页保护与视图初始保护都取 RWX，作为后续按节切换 RX/RO 的上限；
+            // 映射完成后立即整体降为 RW（见下），所以 alloc 返回后在途页不含 RWX。
+            // SAFETY: uwd 的 syscall! 宏内部已是 unsafe；参数均为本函数持有的局部变量。
+            let created = uwd::syscall!(
+                "NtCreateSection",
+                uwd::AsPointer::as_ptr_mut(&mut section),
+                SECTION_ALL_ACCESS,
+                0usize, // ObjectAttributes
+                uwd::AsPointer::as_ptr_mut(&mut maximum_size),
+                windows_sys::Win32::System::Memory::PAGE_EXECUTE_READWRITE as usize,
+                SEC_COMMIT,
+                0usize // FileHandle = NULL：分页文件后备
+            );
+            let created_status = match created {
+                Ok(value) => value as i32,
+                Err(_) => -1,
+            };
+            if created_status < 0 || section == 0 {
+                return None;
+            }
+
+            let mut base = hint as usize;
+            let mut view_size = size;
+            // SAFETY: 同上；section 是刚创建成功的有效句柄。
+            let mapped = uwd::syscall!(
+                "NtMapViewOfSection",
+                section,
+                CURRENT_PROCESS as usize,
+                uwd::AsPointer::as_ptr_mut(&mut base),
+                0usize, // ZeroBits
+                0usize, // CommitSize
+                0usize, // SectionOffset
+                uwd::AsPointer::as_ptr_mut(&mut view_size),
+                VIEW_UNMAP,
+                0usize, // AllocationType
+                windows_sys::Win32::System::Memory::PAGE_EXECUTE_READWRITE as usize
+            );
+            let mapped_status = match mapped {
+                Ok(value) => value as i32,
+                Err(_) => -1,
+            };
+            if mapped_status < 0 || base == 0 {
+                // SAFETY: 段句柄有效且尚未映射视图，直接关闭避免泄漏。
+                let _ = uwd::syscall!("NtClose", section);
+                return None;
+            }
+            // 视图的可执行上限由映射时的保护位决定：先以 RWX 映射（此时视图为空），
+            // 随即整体降为 RW；装载器写完数据、执行前再按节切到 RX。
+            let mut demote_base = base;
+            let mut demote_size = view_size;
+            let mut old_protect = 0u32;
+            let demoted = uwd::syscall!(
+                "NtProtectVirtualMemory",
+                CURRENT_PROCESS as usize,
+                uwd::AsPointer::as_ptr_mut(&mut demote_base),
+                uwd::AsPointer::as_ptr_mut(&mut demote_size),
+                PAGE_READWRITE as usize,
+                uwd::AsPointer::as_ptr_mut(&mut old_protect)
+            );
+            if demoted.map(|value| value as i32).unwrap_or(-1) < 0 {
+                let _ = uwd::syscall!("NtUnmapViewOfSection", CURRENT_PROCESS, base);
+                let _ = uwd::syscall!("NtClose", section);
+                return None;
+            }
+            Some(Self { base: base as *mut c_void, section: section as isize, len: view_size })
+        }
+
+        /// 映射视图基址。
+        pub fn base(&self) -> *mut c_void {
+            self.base
+        }
+
+        /// 内核实际映射的视图长度，单位字节。
+        pub fn view_len(&self) -> usize {
+            self.len
+        }
+    }
+
+    impl Drop for SectionView {
+        fn drop(&mut self) {
+            // SAFETY: base/section 来自成功的 map/create，Drop 只会执行一次。
+            let _ = uwd::syscall!("NtUnmapViewOfSection", CURRENT_PROCESS, self.base as usize);
+            let _ = uwd::syscall!("NtClose", self.section as usize);
+        }
+    }
+
     /// 申请 RW 内存；优先间接 syscall，失败回落 `VirtualAlloc(NULL, ..)`。
     pub fn virtual_alloc(size: usize, protect: u32) -> *mut c_void {
         let mut base: *mut c_void = std::ptr::null_mut();
@@ -235,8 +355,8 @@ mod imp {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use imp::{
-    PROTECT_READWRITE, open_process, virtual_alloc, virtual_alloc_ex, virtual_alloc_hint,
-    virtual_free, virtual_protect, virtual_protect_ex, write_process_memory,
+    PROTECT_READWRITE, SectionView, open_process, virtual_alloc, virtual_alloc_ex,
+    virtual_alloc_hint, virtual_free, virtual_protect, virtual_protect_ex, write_process_memory,
 };
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -310,5 +430,48 @@ mod tests {
         assert!(!handle.is_null(), "合成栈 OpenProcess 返回空句柄");
         // SAFETY: handle 由 OpenProcess 返回且归本进程所有。
         unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
+    }
+
+    /// 段映射视图必须是 MEM_MAPPED、可写可改保护，并在 Drop 后解除映射。
+    #[test]
+    fn section_view_is_mapped_and_released() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_FREE, MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualProtect, VirtualQuery,
+        };
+
+        let view =
+            SectionView::alloc(8192, std::ptr::null()).expect("pagefile-backed section view alloc");
+        let base = view.base();
+        assert!(!base.is_null());
+        assert!(view.view_len() >= 8192);
+        // SAFETY: 视图按 RW 映射，8192 字节均在视图内。
+        unsafe { std::ptr::write_bytes(base as *mut u8, 0x5A, 8192) };
+        // SAFETY: baseline 指针有效。
+        assert_eq!(unsafe { *(base as *const u8) }, 0x5A);
+
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: info 是合法的输出缓冲。
+        let queried = unsafe {
+            VirtualQuery(base, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>())
+        };
+        assert_eq!(queried, std::mem::size_of::<MEMORY_BASIC_INFORMATION>());
+        assert_eq!(info.Type, MEM_MAPPED, "BOF section view must be MEM_MAPPED");
+
+        let mut old = 0u32;
+        // SAFETY: 修改该视图第一页为 RX，验证映射视图支持保护位切换。
+        let ok = unsafe {
+            VirtualProtect(base, 4096, 0x20 /* PAGE_EXECUTE_READ */, &mut old)
+        };
+        let last_error = std::io::Error::last_os_error();
+        assert_ne!(ok, 0, "VirtualProtect on section view failed: {last_error}");
+
+        // SAFETY: 释放视图后原地址应回到 MEM_FREE。
+        drop(view);
+        let mut after: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        let queried = unsafe {
+            VirtualQuery(base, &mut after, std::mem::size_of::<MEMORY_BASIC_INFORMATION>())
+        };
+        assert_ne!(queried, 0);
+        assert_eq!(after.State, MEM_FREE, "section view must be unmapped on Drop");
     }
 }

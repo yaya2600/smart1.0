@@ -931,3 +931,31 @@ fn rportfwd_object_repeated_execution_is_stable() {
         );
     }
 }
+
+/// 段映射可用时，BOF 装载器的映像内存必须优先使用 MEM_MAPPED 视图
+/// 而不是私有可执行内存；释放后原地址回到 MEM_FREE。
+#[cfg(windows)]
+#[test]
+#[allow(unsafe_code)]
+fn bof_image_memory_prefers_mapped_section() {
+    use windows_sys::Win32::System::Memory::{
+        MEM_FREE, MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery,
+    };
+
+    let memory = super::BofImageMemory::alloc(8192).expect("BOF image memory");
+    assert!(
+        matches!(memory, super::BofImageMemory::Mapped(_)),
+        "BOF loader must prefer section-backed memory when available"
+    );
+    let base = memory.base() as *const core::ffi::c_void;
+    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let queried =
+        unsafe { VirtualQuery(base, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
+    assert_eq!(queried, std::mem::size_of::<MEMORY_BASIC_INFORMATION>());
+    assert_eq!(info.Type, MEM_MAPPED, "BOF image memory must be MEM_MAPPED");
+    drop(memory);
+    let mut after: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let _ =
+        unsafe { VirtualQuery(base, &mut after, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
+    assert_eq!(after.State, MEM_FREE, "BOF image memory must be unmapped on Drop");
+}
