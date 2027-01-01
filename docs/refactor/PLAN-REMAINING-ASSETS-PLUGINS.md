@@ -156,7 +156,7 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - [x] WS-B 资产通道 + 7 个 BOF 外置（B1–B4，2026-12-31 完成，见下方实现记录）
 - [x] WS-C 动态 API 解析 + 导入表最小化（C1–C3，2026-12-31 完成，见下方实现记录）
 - [x] WS-D 插件宿主 + 试点（D1–D4，2026-12-31 完成，见下方实现记录）
-- [ ] WS-E 迁移与瘦身（进行中：kerberos/token/net 已插件化；KCP 2610 实时剪贴板迁入 clip-rt 插件并删除 agent 原生实现；assembly/memfile 已收缩；KCP 2600 输入、持久化、屏幕流待后续）
+- [ ] WS-E 迁移与瘦身（进行中：kerberos/token/net 已插件化；KCP 2610 剪贴板与 2600 键鼠输入分别迁入 clip-rt / input-rt 插件并删除 agent 原生实现；assembly/memfile 已收缩；持久化、屏幕流待后续）
 - [ ] WS-F1 基线测量；F2–F7 行为层升级（进行中：F1 静态基线+矩阵框架、F4 KnownDlls 干净 SSN、F5 .pdata + BOF 段映射视图、F3 Event 睡眠、F2 uwd 合成栈覆盖全部 syscall wrappers + OpenProcess + 8 个高风险 Win32 包装且删除自研 spoof；真实 EDR/F3 完整版/F6/F7 待后续）
 - [x] WS-G 卫生（G1–G5，2027-01-01 完成）
 - [ ] 扩展静态门 + E2E；MSVC 机复验
@@ -503,9 +503,39 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - 边界/风险：实时 2610 现在依赖插件已下发并加载成功；插件缺失时请求被丢弃并记 debug
   （无原生兜底）。正常顺序是 master 先推资产再启动屏幕流；若 CommandAsset 下发/校验
   失败，实时剪贴板会无回执（HTTP `CommandClipboard` 仍可用 clipboard.o BOF，不受影响）。
-  输入通道 2600 未迁移（依赖 `set_active_monitor_rect` 的显示器状态，插件目前拿不到；
-  后续可给实时插件 ABI 加控制消息或让插件自行查询）。本轮以单测覆盖消息路由与真实插件
-  调用，未做真实 KCP/网络 E2E；F1 遥测仍需验证 clip-rt 的临时文件加载行为。
+  输入通道 2600 的迁移见 §7.19（采用宿主上下文头传递显示器矩形）。本轮以单测覆盖消息
+  路由与真实插件调用，未做真实 KCP/网络 E2E；F1 遥测仍需验证 clip-rt 的临时文件加载行为。
+
+### 7.19 WS-E KCP 2600 实时键鼠输入插件化（2027-01-01）
+
+- 新插件 `agent/specter/plugins/input-plugin`（`specter-input-plugin`，manifest 名
+  `input-rt`）：`specter_plugin_realtime` 承接通道 2600。宿主在 2600 批次前加 17 字节
+  上下文头 `[has_rect u8][left/top/right/bottom i32 LE]`；插件解码后按当前采集显示器矩形把
+  画布归一化坐标换算到虚拟桌面坐标，再分片调用 `SendInput`；`Ctrl+Alt+Del` 仍通过
+  `sas.dll!SendSAS`；成功不回包（输入批以 8～16 ms 合批下发）。`specter_plugin_handle`
+  也实现无上下文的 `CommandInput` 原生路径，HTTP 路径仍走 BOF `input.o`。
+- Agent：`dispatch/input.rs` 删除 Windows 原生 `imp`（SendInput 实现与 6 个单测）与
+  `apply_raw_input_batch`，只保留 `set_active_monitor_rect`/`active_monitor_rect` 状态与
+  `realtime_envelope` 组装（约 590 → 215 行）；`screen_udp` 的 2600 分支改为调用
+  `plugin::handle_realtime(INPUT_RT_PLUGIN, channel, &envelope)`，插件缺失时记录 debug 并
+  丢弃（无原生兜底）；新增 `plugin::INPUT_RT_PLUGIN = "input-rt"`。
+- Master：`asset_library` 新增 `preload_assets(command_id)`（主资产 + 附加预加载插件）；
+  2590 `CommandScreenStream` 预下发 `clip-rt` + `input-rt` 两个资产。`ensure_specter_asset`
+  改为循环 `preload_assets`，逐个按 `(agent_id, pid, name)` 的 SHA-256 去重后入队，确保
+  两个插件都在 2590 之前进入 HTTP 队列。`input-rt.dll`（236,032 字节，静态 CRT）放入
+  `app/assets/plugins/`。
+- 验证：`specter-input-plugin` 8/8 通过（manifest、短/坏包络拒绝、文本按下/抬起与代理对、
+  多屏坐标映射、Ctrl+Alt+Del 识别、侧键 mouseData、混合批次展开）；`plugin::tests` 5/5
+  （新增真实 input-rt DLL 加载 + KCP 2600 上下文包络消费零位移鼠标批次并返回
+  `Handled(None)`；错通道与裸包络返回 Unavailable；既有 clip-rt/token/net/kerberos 仍过）；
+  `smartlink-app --lib` **164 passed**（`preload_assets(2590) == ["clip-rt", "input-rt"]`）；
+  全量 specter **645 passed / 1 既有 WTS 环境失败 / 4 ignored**（删除的 6 个 SendInput
+  逻辑单测已迁到插件 crate 并扩充为 8 个）；`clippy --lib` 0（agent 与 input 插件）；
+  release **2,134,528 字节**（比 §7.18 少 2,048）；静态门 PASS。
+- 边界/风险：2600 实时路径依赖 input-rt 资产成功下发并加载成功；缺失时该批输入被丢弃并记
+  debug（没有原生 SendInput 兜底）。自动化只验证插件对零位移批次的真实消费，未向桌面注入
+  有副作用的键盘/点击；多屏坐标换算由插件的纯函数单测覆盖。HTTP `CommandInput` 仍走 BOF
+  `input.o`，不受影响。F1 遥测仍需验证 input-rt 的临时文件加载行为。
 
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 

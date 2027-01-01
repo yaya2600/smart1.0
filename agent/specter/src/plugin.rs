@@ -39,6 +39,8 @@ const TOKEN_PLUGIN: &str = "token";
 const NET_PLUGIN: &str = "net";
 /// Plugin name for the realtime clipboard (KCP channel 2610) plugin.
 pub(crate) const CLIPBOARD_RT_PLUGIN: &str = "clip-rt";
+/// Plugin name for the realtime keyboard/mouse input (KCP channel 2600) plugin.
+pub(crate) const INPUT_RT_PLUGIN: &str = "input-rt";
 /// Upper bound on manifest command ids, to reject corrupt metadata.
 const MAX_MANIFEST_COMMANDS: usize = 256;
 /// Upper bound on manifest name length.
@@ -519,6 +521,31 @@ mod tests {
         // 非法载荷不能崩宿主，按 Unavailable 回落。
         assert!(matches!(
             handle_realtime(CLIPBOARD_RT_PLUGIN, 2610, &[0x00]),
+            RealtimeOutcome::Unavailable
+        ));
+        shutdown_all();
+    }
+
+    /// 实时输入插件：真实 DLL 经 KCP 2600 上下文头消费零位移鼠标批次（无回执）。
+    #[test]
+    fn input_plugin_consumes_realtime_channel() {
+        use red_cell_common::input::{InputBatch, InputEvent, encode};
+
+        let batch = InputBatch::new(7, vec![InputEvent::MouseMoveRelative { dx: 0, dy: 0 }]);
+        let payload = encode(&batch).expect("input batch must encode");
+        let envelope = crate::dispatch::input::realtime_envelope(&payload);
+        match handle_realtime(INPUT_RT_PLUGIN, 2600, &envelope) {
+            RealtimeOutcome::Handled(None) => {}
+            _ => panic!("input plugin must consume realtime channel 2600 without reply"),
+        }
+        // 非 2600 通道交给宿主按 Unavailable 处理。
+        assert!(matches!(
+            handle_realtime(INPUT_RT_PLUGIN, 2610, &envelope),
+            RealtimeOutcome::Unavailable
+        ));
+        // 缺上下文头的裸批次必须被拒绝。
+        assert!(matches!(
+            handle_realtime(INPUT_RT_PLUGIN, 2600, &payload),
             RealtimeOutcome::Unavailable
         ));
         shutdown_all();

@@ -21,6 +21,7 @@ members = [
     "agent/specter/plugins/token-plugin",
     "agent/specter/plugins/net-plugin",
     "agent/specter/plugins/clipboard-plugin",
+    "agent/specter/plugins/input-plugin",
 ]
 resolver = "3"
 
@@ -48,6 +49,7 @@ default-members = [
     "agent/specter/plugins/token-plugin",
     "agent/specter/plugins/net-plugin",
     "agent/specter/plugins/clipboard-plugin",
+    "agent/specter/plugins/input-plugin",
 ]
 
 [workspace.package]

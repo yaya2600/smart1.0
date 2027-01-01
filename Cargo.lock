@@ -6442,6 +6442,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "specter-input-plugin"
+version = "0.1.0"
+dependencies = [
+ "red-cell-common",
+ "specter-plugin-api",
+ "tracing",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "specter-kerberos-plugin"
 version = "0.1.0"
 dependencies = [

@@ -671,7 +671,25 @@ fn handle_kcp_downlink_message(message: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 
     match channel {
         super::kcp_channels::KCP_CHAN_SCREEN_INPUT => {
-            crate::dispatch::input::apply_raw_input_batch(body);
+            // WS-E：实时键鼠输入由 input-rt 插件处理；agent 只传递当前采集显示器矩形。
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            {
+                let envelope = crate::dispatch::input::realtime_envelope(body);
+                if matches!(
+                    crate::plugin::handle_realtime(
+                        crate::plugin::INPUT_RT_PLUGIN,
+                        channel,
+                        &envelope,
+                    ),
+                    crate::plugin::RealtimeOutcome::Unavailable
+                ) {
+                    debug!(channel, "KCP input plugin unavailable; dropping realtime batch");
+                }
+            }
+            #[cfg(not(all(windows, target_arch = "x86_64")))]
+            {
+                let _ = body;
+            }
             None
         }
         super::kcp_channels::KCP_CHAN_CLIPBOARD => {

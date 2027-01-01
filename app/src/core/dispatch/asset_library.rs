@@ -41,6 +41,10 @@ const NET_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/net.dll"
 ///
 /// 屏幕流（2590）启动前预下发：实时 2610 通道不再等 HTTP 轮询，插件需要先到 agent。
 const CLIP_RT_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/clip-rt.dll");
+/// `input-rt` 槽位：KCP 实时键鼠输入插件（由 `specter-input-plugin` 构建）。
+///
+/// 与 clip-rt 一样在屏幕流启动（2590）前预下发。
+const INPUT_RT_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/input-rt.dll");
 
 /// 根据命令号返回该命令需要的资产；无需资产的命令返回 `None`。
 pub(super) fn for_command(command_id: u32) -> Option<AssetBlob> {
@@ -70,6 +74,20 @@ pub(super) fn for_command(command_id: u32) -> Option<AssetBlob> {
         _ => return None,
     };
     Some(asset)
+}
+
+/// 该命令在下发前需要推送到 agent 的全部资产：主资产 + 附加预加载插件。
+///
+/// 屏幕流启动（2590）除 clip-rt 外还需 `input-rt`（KCP 2600 实时键鼠入口）。
+pub(super) fn preload_assets(command_id: u32) -> Vec<AssetBlob> {
+    let mut assets = Vec::new();
+    if let Some(primary) = for_command(command_id) {
+        assets.push(primary);
+    }
+    if command_id == u32::from(DemonCommand::CommandScreenStream) {
+        assets.push(AssetBlob { name: "input-rt", bytes: INPUT_RT_PLUGIN_BYTES });
+    }
+    assets
 }
 
 #[cfg(test)]
@@ -177,5 +195,19 @@ mod tests {
         assert_eq!(&asset.bytes[..2], b"MZ");
         assert!(asset.bytes.windows(23).any(|window| window == b"specter_plugin_realtime"));
         assert!(asset.bytes.len() <= MAX_ASSET_BYTES);
+    }
+
+    /// 屏幕流启动前还必须预下发 input-rt（KCP 2600 实时输入插件）。
+    #[test]
+    fn screen_stream_preloads_realtime_input_plugin() {
+        let assets = preload_assets(u32::from(DemonCommand::CommandScreenStream));
+        let names: Vec<&str> = assets.iter().map(|asset| asset.name).collect();
+        assert_eq!(names, vec!["clip-rt", "input-rt"]);
+        let input = assets[1];
+        assert_eq!(&input.bytes[..2], b"MZ");
+        assert!(input.bytes.windows(23).any(|window| window == b"specter_plugin_realtime"));
+        assert!(input.bytes.len() <= MAX_ASSET_BYTES);
+        // 其它命令没有额外预加载。
+        assert!(preload_assets(u32::from(DemonCommand::CommandPersist)).is_empty());
     }
 }

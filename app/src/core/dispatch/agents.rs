@@ -923,30 +923,33 @@ impl Core {
         process_pid: u32,
         command_id: u32,
     ) -> Result<(), ToolError> {
-        let Some(asset) = super::asset_library::for_command(command_id) else {
+        let assets = super::asset_library::preload_assets(command_id);
+        if assets.is_empty() {
             return Ok(());
-        };
-        let id = sha256_id(asset.bytes);
-        let key = (agent_id, process_pid, asset.name);
-        {
-            let sent = SENT_ASSETS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if sent.get(&key) == Some(&id) {
-                return Ok(());
-            }
         }
-        let payload = encode_put(asset.name, asset.bytes).map_err(|error| {
-            ToolError::api(AGENT_TASK_FAILED, format!("BOF 资产编码失败：{error}"))
-        })?;
-        enqueue_raw_command_via_http(
-            self,
-            agent_id,
-            u32::from(DemonCommand::CommandAsset),
-            &format!("asset {}", asset.name),
-            payload,
-        )
-        .await?;
-        let mut sent = SENT_ASSETS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        sent.insert(key, id);
+        for asset in assets {
+            let id = sha256_id(asset.bytes);
+            let key = (agent_id, process_pid, asset.name);
+            {
+                let sent = SENT_ASSETS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if sent.get(&key) == Some(&id) {
+                    continue;
+                }
+            }
+            let payload = encode_put(asset.name, asset.bytes).map_err(|error| {
+                ToolError::api(AGENT_TASK_FAILED, format!("BOF 资产编码失败：{error}"))
+            })?;
+            enqueue_raw_command_via_http(
+                self,
+                agent_id,
+                u32::from(DemonCommand::CommandAsset),
+                &format!("asset {}", asset.name),
+                payload,
+            )
+            .await?;
+            let mut sent = SENT_ASSETS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            sent.insert(key, id);
+        }
         Ok(())
     }
 

@@ -85,3 +85,23 @@ cargo build -p specter-clipboard-plugin --release --target x86_64-pc-windows-gnu
 Copy-Item target\x86_64-pc-windows-gnu\release\specter_clipboard_plugin.dll `
   app\assets\plugins\clip-rt.dll -Force
 ```
+
+## input-rt.dll
+
+- 源码：`agent/specter/plugins/input-plugin/`（KCP 2600 实时键鼠输入插件）
+- 导出：同上，`specter_plugin_realtime` 只受理通道 2600
+- 输入包络：宿主在 2600 批次前加 17 字节
+  `[has_rect u8][left/top/right/bottom i32 LE]`（当前采集显示器矩形），插件据此把画布
+  归一化坐标换算到虚拟桌面后调用 `SendInput`
+- 触发：与 `clip-rt` 一样由 master 在 2590 `CommandScreenStream` 前经 `CommandAsset`
+  预下发；agent 收到 KCP 2600 下行时懒加载插件
+- 与 `clip-rt` 的差异：依赖 `windows` crate（静态 CRT），DLL 约 236 KB；agent 内已删除
+  Windows 原生 `SendInput` 实现
+- 重建：
+
+```powershell
+$env:RUSTFLAGS='-C target-feature=+crt-static'
+cargo build -p specter-input-plugin --release --target x86_64-pc-windows-gnu
+Copy-Item target\x86_64-pc-windows-gnu\release\specter_input_plugin.dll `
+  app\assets\plugins\input-rt.dll -Force
+```
