@@ -334,6 +334,17 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   累计 32 MiB，能容纳单块 8 MiB 的分块序列；新增
   `memfile_rejects_declared_size_above_limit` 锁定超限拒绝行为。
 
+### 7.9 WS-E 遗留 assembly 路径排除（2027-01-01）
+
+- 生产 Windows 构建的 `CommandInlineExecute` / `CommandPsImport` 不再进入
+  `dispatch/assembly.rs`：`assembly` 模块仅在 `cfg(any(test, not(windows)))`
+  编译，release 返回明确 `unsupported command`；`PsScriptStore` 在 release 收缩为
+  `()`，不再持有脚本状态，`MemFile::into_data` 也只编译到测试/非 Windows 路径。
+- 依据：前端与 AI 工具未发现 `CommandInlineExecute`/`CommandPsImport` 运行时入口，
+  Specter 的 BOF 已改为 `CommandAsset` 按名获取 + 7 个 handler 直接调用。
+- 验证：specter 650 passed / 1 既有 WTS 环境失败 / 5 ignored，clippy 0，
+  release 从 2,101,760 降到 **2,092,544 字节**，静态门 PASS，OPSEC 基线重采。
+
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 
 ### 8.1 先校正认识

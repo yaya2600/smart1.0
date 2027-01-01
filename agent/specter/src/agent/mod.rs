@@ -130,7 +130,10 @@ impl SpecterAgent {
             mem_files: HashMap::new(),
             job_store: JobStore::new(),
             bof_output_queue: coffeeldr::new_bof_output_queue(),
+            #[cfg(not(all(windows, not(test))))]
             ps_scripts: PsScriptStore::new(),
+            #[cfg(all(windows, not(test)))]
+            ps_scripts: (),
             #[cfg(windows)]
             screen_stream: None,
             #[cfg(windows)]

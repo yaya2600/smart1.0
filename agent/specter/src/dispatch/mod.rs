@@ -28,6 +28,7 @@ pub(crate) use wire::{
 #[cfg(test)]
 pub(crate) use wire::{write_ptr_be, write_utf16le_be};
 
+#[cfg(any(test, not(windows)))]
 mod assembly;
 pub(crate) mod asset;
 mod chunk_bof;
@@ -66,9 +67,12 @@ use crate::download::DownloadTracker;
 use crate::job::JobStore;
 use crate::token::TokenVault;
 
-/// In-memory PowerShell script store.  The teamserver sends script bytes via
-/// `CommandPsImport`; the agent accumulates them for later execution.
+/// Legacy store type kept for the test-only `CommandPsImport` handler.
+#[cfg(any(test, not(windows)))]
 pub type PsScriptStore = Vec<u8>;
+/// Release builds carry no PowerShell script staging state.
+#[cfg(all(windows, not(test)))]
+pub type PsScriptStore = ();
 
 // ─── In-memory file staging ─────────────────────────────────────────────────
 
@@ -129,7 +133,8 @@ impl MemFile {
         self.len() == self.expected_size
     }
 
-    /// 把暂存内容整体取出为自有字节缓冲。
+    /// 把暂存内容整体取出为自有字节缓冲（仅非 Windows/测试遗留路径使用）。
+    #[cfg(any(test, not(windows)))]
     fn into_data(self) -> Vec<u8> {
         self.data
     }
@@ -302,17 +307,28 @@ pub fn dispatch_with_transport(
         }
         DemonCommand::CommandKerberos => kerberos_entry::handle_kerberos(&package.payload),
         DemonCommand::CommandConfig => config::handle_config(&package.payload, config),
-        DemonCommand::CommandInlineExecute => assembly::handle_inline_execute(
-            &package.payload,
-            package.request_id,
-            config,
-            mem_files,
-            job_store,
-            bof_output_queue,
-            transport.clone(),
-        ),
-        DemonCommand::CommandPsImport => {
-            assembly::handle_ps_import(&package.payload, ps_scripts, mem_files)
+        DemonCommand::CommandInlineExecute | DemonCommand::CommandPsImport => {
+            #[cfg(any(test, not(windows)))]
+            {
+                if cmd == DemonCommand::CommandInlineExecute {
+                    assembly::handle_inline_execute(
+                        &package.payload,
+                        package.request_id,
+                        config,
+                        mem_files,
+                        job_store,
+                        bof_output_queue,
+                        transport.clone(),
+                    )
+                } else {
+                    assembly::handle_ps_import(&package.payload, ps_scripts, mem_files)
+                }
+            }
+            #[cfg(all(windows, not(test)))]
+            {
+                let _ = (config, mem_files, job_store, ps_scripts, bof_output_queue, &transport);
+                unimplemented_command_response(cmd)
+            }
         }
         DemonCommand::CommandHarvest => {
             harvest::handle_harvest(&package.payload, package.request_id)
