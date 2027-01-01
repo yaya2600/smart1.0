@@ -488,6 +488,25 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - W7 的 F2/F3 依据 9.2 的"首选"实施，并把 uwd/Unwinder 的引入方式（crate 依赖 vs 树内）作为第一个决策点；
 - 其余波次（W1–W6）不变。
 
+### 9.5 GitHub 三轮调研与工具链硬约束（2027-01-01）
+
+| 项目 | 版本/许可/活跃 | 能力 | 导入可行性（本机 GNU + 无 NASM/无 MASM） |
+|---|---|---|---|
+| `joaoviictorti/uwd` | 0.3.5，MIT/Apache-2.0，2026-01 | `spoof!`/`syscall!`，Synthetic/Desync；仅 x64，支持 GNU 与 MSVC | **GNU 构建需 NASM**（`nasm-rs`）；本机无 NASM，若引入需先装 NASM 或裁剪/替换其 asm；依赖 `dinvk` |
+| `joaoviictorti/hypnus` | 0.2.0，MIT/Apache-2.0，2025-12 | TpSetTimer/TpSetWait/APC 睡眠 + 栈伪造 + CFG 注册，基于 `uwd` | 同样受 `uwd` 的 NASM 约束；可作为有 timer/APC 遥测时的过渡方案，不是 Shelter 级 |
+| `Kudaes/Shelter` | 0.1.2，Apache-2.0，2025-06 | AES-128 全 PE 加密、ROP 睡眠、去执行权限、无 timer/APC/HWBP | `src/stub.asm` 是 **MASM 语法**（`STRUCT`/`PROC`/`.code`），且依赖 `dinvoke_rs`/`unwinder`；GNU 构建需移植该 asm 为 GAS/NASM |
+| `Kudaes/Unwinder` | 0.1.1，MIT，2025-02 | SilentMoonWalk `call_function!`/`indirect_syscall!` + 栈替换 | `build.rs` 用 `cc` 编译 `gateway.asm`（MASM），同样需 MSVC/masm 或移植 |
+| `MrTiz/CET-Enum-CallStack-Spoofer` | 74★，GPL-3.0，2026-07 | CET 合规线程池枚举回调栈伪造，全帧属于签名模块 | 仅 PoC；GPL-3.0 与本项目 GPL-3.0-only 兼容但需彻底审计与适配； unsuitable 直接依赖 |
+| `lcalzada-xor/poolparty-oxide` | 4★，Apache-2.0，2026-10 | 纯 Rust PoolParty IOCP/NtSetIoCompletion 注入，无外部 Win32 crate | 依赖 `zada-xor`（未上 crates.io），可直接读源码移植；**只在 F1 实测证明 `inject.o` 被点名后引入** |
+| `Karib0u/rustinel` | 571★，Apache-2.0，2026-12 | Rust 开源 EDR（Sigma/YARA/IOC，跨三平台） | 适合 F1 靶场遥测回放，非 agent 依赖 |
+
+**决策更新**：
+1. 不再自研 WS-F2 trampoline（两轮实验均在全量测试下失败，见 §7.13）。
+2. F2 首选 **uwd**，但引入前必须先解决 GNU/NASM 约束：在 MSVC 环境编译验证，或安装 NASM 后验证 `uwd` 0.3.5 的 GNU 路径；若两者都不可行，则把 `uwd::spoof`/`syscall` 的 asm 逻辑移植到现有 `global_asm!`（工作量显著，应单独立项）。
+3. F3 首选 **Shelter** 的 ROP 全 PE 加密设计；本机无 MASM，直接依赖不可行，需先移植 `stub.asm` 或在 MSVC 工具链验证。当前已落地的 `SLEEP_TECHNIQUE_EVENT`（§7.11）与 60s 有界窗口（§7.12）作为过渡，默认 HARDENED 不变。
+4. F6 注入后端以 `poolparty-oxide` 为参考实现，不在无遥测证据时直接切换 `inject.o`。
+5. F1 真实 EDR 矩阵优先引入 `rustinel` + `RedEdr` + `EDR-Telemetry` 做本地事件采集与规则回放。
+
 ## 10. 工期与里程碑估算（单人、顺序推进）
 
 | 波次 | 内容 | 估算 | 完成标志 |
