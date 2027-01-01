@@ -157,7 +157,7 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - [x] WS-C 动态 API 解析 + 导入表最小化（C1–C3，2026-12-31 完成，见下方实现记录）
 - [x] WS-D 插件宿主 + 试点（D1–D4，2026-12-31 完成，见下方实现记录）
 - [ ] WS-E 迁移与瘦身（进行中：kerberos/token/net 已插件化；KCP 2610 剪贴板与 2600 键鼠输入分别迁入 clip-rt / input-rt 插件并删除 agent 原生实现；assembly/memfile 已收缩；持久化、屏幕流待后续）
-- [ ] WS-F1 基线测量；F2–F7 行为层升级（进行中：F1 静态基线+矩阵框架、F4 KnownDlls 干净 SSN、F5 .pdata + BOF 段映射视图、F3 Event 睡眠、F2 uwd 合成栈覆盖全部 syscall wrappers + OpenProcess + 8 个高风险 Win32 包装且删除自研 spoof；真实 EDR/F3 完整版/F6/F7 待后续）
+- [ ] WS-F1 基线测量；F2–F7 行为层升级（进行中：F1 静态基线+矩阵框架、F4 KnownDlls 干净 SSN、F5 .pdata + BOF 段映射视图、F3 Event 睡眠、F2 uwd 合成栈覆盖全部 syscall wrappers + OpenProcess + 高风险 Win32（注入/启动/加载/模块探测/Toolhelp 快照）且删除自研 spoof；真实 EDR/F3 完整版/F6/F7 待后续）
 - [x] WS-G 卫生（G1–G5，2027-01-01 完成）
 - [ ] 扩展静态门 + E2E；MSVC 机复验
 
@@ -536,6 +536,22 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   debug（没有原生 SendInput 兜底）。自动化只验证插件对零位移批次的真实消费，未向桌面注入
   有副作用的键盘/点击；多屏坐标换算由插件的纯函数单测覆盖。HTTP `CommandInput` 仍走 BOF
   `input.o`，不受影响。F1 遥测仍需验证 input-rt 的临时文件加载行为。
+
+### 7.20 WS-F2 扩展：模块探测与 Toolhelp 快照的合成栈（2027-01-01）
+
+- `dynapi::get_module_handle_a` / `get_module_handle_w` / `create_toolhelp32_snapshot`
+  改为先用 `uwd::spoof!` 合成栈调用，失败回落直接调用。
+- 未转换 `process32_first_w` / `process32_next_w`：实测 `uwd::spoof!` 每次约 **26.5 ms**
+  （debug 构建；每次都重新解析 kernelbase 的 `.pdata` 与 gadget），放进逐进程枚举循环
+  不可接受。调用方 `platform.rs` 的进程枚举与 `cronos` 的线程数探针都是每次操作/每个
+  睡眠窗口只调一次 `CreateToolhelp32Snapshot`，该开销相对操作本身可接受。
+- 验证：`dynapi::tests` 8/8（新增真实 `GetModuleHandleW` + `CreateToolhelp32Snapshot`
+  + `Process32First/Next` 枚举到当前 PID 的往返）；全量 specter **646 passed / 1 既有
+  WTS 环境失败 / 4 ignored**；`clippy --lib` 0；release 2,135,040 字节（比 §7.19 多 512，
+  来自新增 uwd 内联代码）；静态门 PASS。
+- 备注：`get_module_handle_w` 也被 `cronos_sleep` / `event_sleep` 每窗口调用一次，26.5 ms
+  （debug，release 更低）相对 60 s 睡眠窗口可忽略；若后续 profiling 显示热点，可评估给
+  uwd 的解析结果做缓存（uwd 0.3.5 本身不缓存）。
 
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 

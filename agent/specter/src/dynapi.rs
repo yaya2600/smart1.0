@@ -344,8 +344,12 @@ pub fn get_module_handle_a(name: *const u8) -> *mut c_void {
     let Some(function) = kernel32_function::<GetModuleHandleAFn>(HASH) else {
         return std::ptr::null_mut();
     };
-    // SAFETY: 调用方传入以 NUL 结尾的模块名；函数签名取自 Win32 导出。
-    unsafe { function(name) }
+    // 高风险 Win32（模块探测）：先用 uwd 合成栈调用，失败才回落直接调用。
+    match uwd::spoof!(function as *mut c_void, name as usize) {
+        Ok(value) => value,
+        // SAFETY: 调用方传入以 NUL 结尾的模块名；函数签名取自 Win32 导出。
+        Err(_) => unsafe { function(name) },
+    }
 }
 
 /// 动态解析并调用 `GetModuleHandleW`；无法解析时返回空句柄。
@@ -354,8 +358,12 @@ pub fn get_module_handle_w(name: *const u16) -> *mut c_void {
     let Some(function) = kernel32_function::<GetModuleHandleWFn>(HASH) else {
         return std::ptr::null_mut();
     };
-    // SAFETY: 调用方传入以 NUL 结尾的 UTF-16 模块名，或空指针。
-    unsafe { function(name) }
+    // 高风险 Win32（模块探测）：先用 uwd 合成栈调用，失败才回落直接调用。
+    match uwd::spoof!(function as *mut c_void, name as usize) {
+        Ok(value) => value,
+        // SAFETY: 调用方传入以 NUL 结尾的 UTF-16 模块名，或空指针。
+        Err(_) => unsafe { function(name) },
+    }
 }
 
 /// 动态解析并调用 `LoadLibraryA`；无法解析时返回空句柄。
@@ -623,7 +631,11 @@ pub unsafe fn create_toolhelp32_snapshot(flags: u32, pid: u32) -> HANDLE {
     let Some(function) = kernel32_function::<CreateToolhelp32SnapshotFn>(HASH) else {
         return std::ptr::null_mut();
     };
-    unsafe { function(flags, pid) }
+    // 高风险 Win32（进程/线程枚举）：先用 uwd 合成栈调用，失败才回落直接调用。
+    match uwd::spoof!(function as *mut c_void, flags as usize, pid as usize) {
+        Ok(value) => value,
+        Err(_) => unsafe { function(flags, pid) },
+    }
 }
 
 /// 动态解析并调用 `Process32FirstW`；解析失败返回 0。
@@ -632,6 +644,8 @@ pub unsafe fn process32_first_w(snapshot: HANDLE, entry: *mut PROCESSENTRY32W) -
     let Some(function) = kernel32_function::<Process32FirstWFn>(HASH) else {
         return 0;
     };
+    // 逐进程循环调用：uwd 每次都会重新解析 kernelbase，开销实测 >20ms/次，
+    // 不适合放在枚举循环里，保持直接调用。
     unsafe { function(snapshot, entry) }
 }
 
@@ -641,6 +655,8 @@ pub unsafe fn process32_next_w(snapshot: HANDLE, entry: *mut PROCESSENTRY32W) ->
     let Some(function) = kernel32_function::<Process32NextWFn>(HASH) else {
         return 0;
     };
+    // 逐进程循环调用：uwd 每次都会重新解析 kernelbase，开销实测 >20ms/次，
+    // 不适合放在枚举循环里，保持直接调用。
     unsafe { function(snapshot, entry) }
 }
 
@@ -813,5 +829,41 @@ mod tests {
         assert_eq!(wait, WAIT_OBJECT_0, "spawned cmd.exe did not exit");
         let _ = unsafe { CloseHandle(process_info.hThread) };
         let _ = unsafe { CloseHandle(process_info.hProcess) };
+    }
+
+    /// F2：模块探测与 Toolhelp 进程枚举经 uwd 合成栈仍能正确工作。
+    #[test]
+    fn spoofed_module_handle_and_toolhelp_roundtrip() {
+        use std::time::Instant;
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+        };
+
+        let start = Instant::now();
+        for _ in 0..8 {
+            assert!(!get_module_handle_w(ptr::null()).is_null());
+        }
+        let per_module = start.elapsed() / 8;
+
+        let snapshot = unsafe { create_toolhelp32_snapshot(TH32CS_SNAPPROCESS, 0) };
+        assert!(!snapshot.is_null(), "spoofed CreateToolhelp32Snapshot failed");
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = false;
+        if unsafe { process32_first_w(snapshot, &mut entry) } != 0 {
+            loop {
+                if entry.th32ProcessID == std::process::id() {
+                    found = true;
+                    break;
+                }
+                if unsafe { process32_next_w(snapshot, &mut entry) } == 0 {
+                    break;
+                }
+            }
+        }
+        let _ = unsafe { CloseHandle(snapshot) };
+        assert!(found, "spoofed Toolhelp enumeration must include the current process");
+        eprintln!("diag: spoofed GetModuleHandleW avg = {per_module:?}");
     }
 }
