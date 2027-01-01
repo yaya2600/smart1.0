@@ -5,8 +5,6 @@ use std::io::Read as _;
 #[cfg(not(windows))]
 use std::time::UNIX_EPOCH;
 
-use super::MEMFILE_DISK_STAGING_THRESHOLD;
-
 /// 声明 total_size 的兜底天花板（16 GiB），见 dispatch::MAX_MEM_FILE_SIZE。
 ///
 /// 真正的内存保护线是 dispatch 侧的流式阈值；本常量只用于拒绝异常声明，
@@ -480,16 +478,9 @@ pub(super) fn handle_fs_upload(
         ));
     }
 
-    let staged_on_disk = mem_file.is_on_disk();
     let staged_size = mem_file.expected_size();
-    info!(
-        path = %path_str,
-        size = staged_size,
-        on_disk = staged_on_disk,
-        "FsUpload: writing file"
-    );
+    info!(path = %path_str, size = staged_size, "FsUpload: writing file");
 
-    // 磁盘后端走 rename 原子落位；内存后端保持整体写盘的老行为。
     if let Err(e) = mem_file.finish_to_path(std::path::Path::new(&path_str)) {
         warn!(path = %path_str, error = %e, "FsUpload: write failed");
         return error_output_response(&format!("Upload failed for {path_str}: {e}"));
@@ -782,13 +773,9 @@ pub(super) fn handle_memfile(
         }
     };
 
-    // 新建内存态条目之前检查累计上限，防止大量小 MemFile 并发/遗弃时撑爆内存。
-    if !mem_files.contains_key(&mem_file_id) && total_size <= MEMFILE_DISK_STAGING_THRESHOLD {
-        let in_memory_total: usize = mem_files
-            .values()
-            .filter(|file| !file.is_on_disk())
-            .map(super::MemFile::expected_size)
-            .sum();
+    // 新建条目之前检查累计上限，防止大量 MemFile 并发/遗弃时撑爆内存。
+    if !mem_files.contains_key(&mem_file_id) {
+        let in_memory_total: usize = mem_files.values().map(super::MemFile::expected_size).sum();
         if in_memory_total.saturating_add(total_size) > super::MAX_MEMFILE_MEMORY_TOTAL {
             warn!(
                 mem_file_id,
@@ -801,9 +788,6 @@ pub(super) fn handle_memfile(
         }
     }
 
-    // 后端在首个分块到达时按声明大小选定：小文件进内存，大文件落临时文件。
-    // 建不出临时文件时 MemFile::new 返回 None，这里退化成 0 长度内存条目，
-    // 紧随其后的 append 会因为长度不匹配而回 nack，不会写坏任何数据。
     let entry = mem_files.entry(mem_file_id).or_insert_with(|| {
         MemFile::new(total_size).unwrap_or_else(|| MemFile::from_memory(total_size, Vec::new()))
     });
@@ -820,19 +804,13 @@ pub(super) fn handle_memfile(
         return memfile_ack(mem_file_id, request_id, false);
     }
 
-    if let Err(e) = entry.append(&chunk) {
-        // 写盘失败（磁盘满等）：丢掉条目并回 nack，避免留下半截临时文件。
-        warn!(mem_file_id, error = %e, "MemFile: 写暂存文件失败，丢弃条目");
-        mem_files.remove(&mem_file_id);
-        return memfile_ack(mem_file_id, request_id, false);
-    }
+    entry.append(&chunk);
 
     info!(
         mem_file_id,
         chunk_len = chunk.len(),
         accumulated = entry.len(),
         total = total_size,
-        on_disk = entry.is_on_disk(),
         "MemFile: chunk received"
     );
 

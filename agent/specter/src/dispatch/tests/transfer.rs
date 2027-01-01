@@ -329,7 +329,7 @@ fn memfile_single_chunk_complete() {
 
     let entry = store.remove(&1).expect("memfile should exist");
     assert!(entry.is_complete());
-    assert_eq!(entry.into_data().expect("read back"), data);
+    assert_eq!(entry.into_data(), data);
 }
 
 #[test]
@@ -349,7 +349,7 @@ fn memfile_multi_chunk_accumulates() {
     assert!(matches!(result2, DispatchResult::Respond(_)));
     assert!(store.get(&5).expect("entry 5 exists").is_complete());
     assert_eq!(
-        store.remove(&5).expect("entry 5 removed").into_data().expect("read back"),
+        store.remove(&5).expect("entry 5 removed").into_data(),
         &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
 }
@@ -380,7 +380,7 @@ fn memfile_truncates_overflow() {
     let _ = handle_memfile(&payload, 1, &mut store);
     let entry = store.remove(&8).expect("entry 8 removed");
     assert!(entry.is_complete());
-    assert_eq!(entry.into_data().expect("read back"), &[1, 2, 3, 4]);
+    assert_eq!(entry.into_data(), &[1, 2, 3, 4]);
 }
 
 #[test]
@@ -543,142 +543,4 @@ fn memfile_at_exact_size_limit_is_accepted() {
     );
     assert!(matches!(result, DispatchResult::Respond(_)));
     assert!(mem_files.contains_key(&7), "memfile at streaming threshold must be accepted");
-}
-
-// ── Streaming upload (disk staging) tests ───────────────────────────────
-
-/// 大文件上传应选择磁盘后端：条目存在、状态在盘上、内容一致。
-#[test]
-fn memfile_above_threshold_uses_disk_backing() {
-    use crate::dispatch::MEMFILE_DISK_STAGING_THRESHOLD;
-
-    let mut store: MemFileStore = HashMap::new();
-    // 声明大小刚好超过流式阈值，但只发一小块——磁盘后端必须按需写盘。
-    let total: u64 = MEMFILE_DISK_STAGING_THRESHOLD as u64 + 4096;
-    let chunk = vec![0x5Au8; 1024];
-    let payload = memfile_payload(11, total, &chunk);
-    let result = handle_memfile(&payload, 1, &mut store);
-    assert!(matches!(result, DispatchResult::Respond(_)));
-
-    let entry = store.get(&11).expect("large memfile should be staged");
-    assert!(entry.is_on_disk(), "above-threshold memfile must stage on disk");
-    assert!(!entry.is_complete());
-    assert_eq!(entry.len(), chunk.len());
-}
-
-/// 超过 8 MiB 的文件走 upload 全程后，目标文件内容必须逐字节一致，
-/// 且暂存临时文件已被清掉。
-#[test]
-fn large_upload_streams_to_disk_and_round_trips() {
-    use crate::dispatch::MEMFILE_DISK_STAGING_THRESHOLD;
-
-    let dir = std::env::temp_dir();
-    let dest = dir.join(format!("specter_test_big_{}", rand::random::<u32>()));
-    let dest_str = dest.display().to_string();
-
-    let mut store: MemFileStore = HashMap::new();
-    let total: usize = MEMFILE_DISK_STAGING_THRESHOLD + 3 * 1024 * 1024;
-    // 分 3 块发：8 MiB + 2 MiB + 1 MiB。
-    let chunks: Vec<Vec<u8>> = vec![
-        vec![0xA5u8; MEMFILE_DISK_STAGING_THRESHOLD],
-        vec![0x5Au8; 2 * 1024 * 1024],
-        vec![0x0Fu8; 1024 * 1024],
-    ];
-    for c in &chunks {
-        let payload = memfile_payload(12, total as u64, c);
-        let result = handle_memfile(&payload, 1, &mut store);
-        assert!(matches!(result, DispatchResult::Respond(_)));
-    }
-    assert!(store.get(&12).expect("staged").is_complete());
-
-    let mut rest = le_utf16le_payload(&dest_str);
-    rest.extend_from_slice(&12u32.to_le_bytes());
-    let result = handle_fs_upload(3, &rest, &mut store);
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond, got {result:?}");
-    };
-    assert_eq!(resp.command_id, u32::from(DemonCommand::CommandFs));
-
-    // 目标文件大小与内容校验。
-    let written = std::fs::read(&dest).expect("read back large file");
-    assert_eq!(written.len(), total);
-    let mut expect = Vec::with_capacity(total);
-    for c in &chunks {
-        expect.extend_from_slice(c);
-    }
-    assert_eq!(written, expect, "streamed file content must match byte for byte");
-
-    // 回包里的 file_size 与声明大小一致。
-    let file_size = u32::from_le_bytes(resp.payload[4..8].try_into().expect("u32"));
-    assert_eq!(file_size as usize, total);
-
-    // 条目被消费；finish_to_path 走 rename 后临时文件已不在原路径。
-    assert!(!store.contains_key(&12));
-
-    let _ = std::fs::remove_file(dest);
-}
-
-/// 小文件仍走内存后端：BOF/.NET/PsImport 的语义不能变。
-#[test]
-fn memfile_below_threshold_stays_in_memory() {
-    let mut store: MemFileStore = HashMap::new();
-    let data = vec![0x11u8; 4096];
-    let payload = memfile_payload(13, data.len() as u64, &data);
-    let result = handle_memfile(&payload, 1, &mut store);
-    assert!(matches!(result, DispatchResult::Respond(_)));
-    let entry = store.get(&13).expect("small memfile should be staged");
-    assert!(!entry.is_on_disk(), "below-threshold memfile must stay in RAM");
-    assert!(entry.is_complete());
-}
-
-/// 磁盘后端写入失败时应回 nack 并丢弃条目，不留半截暂存文件。
-///
-/// 用只读句柄替换已打开的暂存文件句柄来稳定触发 `write_all` 失败，不依赖
-/// Windows 文件锁/共享删除语义，也不做全局临时目录快照，避免并发或残留
-/// 文件导致的偶发失败；同时只断言该条目自己创建的临时文件路径。
-#[test]
-fn memfile_disk_append_failure_drops_entry() {
-    use crate::dispatch::{MEMFILE_DISK_STAGING_THRESHOLD, MemFile, MemFileBacking};
-
-    let total: usize = MEMFILE_DISK_STAGING_THRESHOLD + 1024;
-    let mut mf = MemFile::new(total).expect("disk-backed memfile");
-    assert!(mf.is_on_disk());
-
-    let temp_path = match mf.backing.as_ref() {
-        Some(MemFileBacking::Disk { temp_path: Some(path), .. }) => path.clone(),
-        other => panic!("expected disk backing with temp path, got {other:?}"),
-    };
-    assert!(temp_path.is_file(), "disk-backed memfile must create its staging file");
-
-    // 正常追加成功。
-    assert!(mf.append(&[1u8; 16]).is_ok());
-    assert_eq!(mf.len(), 16);
-    assert!(!mf.is_complete());
-
-    // 换成只读句柄后，后续 write_all 在任何平台都必然失败。
-    let readonly = std::fs::OpenOptions::new()
-        .read(true)
-        .open(&temp_path)
-        .expect("open staging file read-only");
-    match mf.backing.as_mut() {
-        Some(MemFileBacking::Disk { file, .. }) => *file = readonly,
-        other => panic!("expected disk backing, got {other:?}"),
-    }
-
-    let mut store: MemFileStore = HashMap::new();
-    store.insert(17, mf);
-    let payload = memfile_payload(17, total as u64, &[2u8; 8]);
-    let result = handle_memfile(&payload, 1, &mut store);
-    let DispatchResult::Respond(resp) = result else {
-        panic!("expected Respond nack");
-    };
-    assert_eq!(resp.command_id, u32::from(DemonCommand::CommandMemFile));
-    assert_eq!(u32::from_le_bytes(resp.payload[0..4].try_into().expect("u32")), 17);
-    assert_eq!(
-        u32::from_le_bytes(resp.payload[4..8].try_into().expect("u32")),
-        0,
-        "append failure must nack the chunk"
-    );
-    assert!(!store.contains_key(&17), "failed entry must be dropped from the store");
-    assert!(!temp_path.exists(), "dropping a failed entry must remove its temp file");
 }

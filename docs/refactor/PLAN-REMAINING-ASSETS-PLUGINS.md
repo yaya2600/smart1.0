@@ -321,6 +321,15 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   12 个敏感字符串标记全部 0；脚本退出码 0。真正的 EDR/Sysmon/ETW-TI 告警矩阵
   仍待外部靶场实测，不得将静态基线当作无告警证明。
 
+### 7.8 WS-E MemFile 瘦身（2027-01-01）
+
+- 由于 `CommandAsset` 已承接 BOF/插件下发、`CommandMemFile` 只服务小的
+  `CommandFs/Upload` 暂存，删除 `MemFile` 的磁盘后端（临时文件、rename 复制、
+  `is_on_disk`、8 MiB 阈值）与对应 4 个磁盘暂存单测；纯内存暂存上限保持安全边界
+  （单文件 16 MiB、累计 32 MiB）。
+- 验证：specter 649 passed / 1 既有 WTS 环境失败 / 5 ignored，clippy 0，
+  release 从 2,105,856 降到 2,101,760 字节，静态门 PASS，OPSEC 基线重新采集。
+
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 
 ### 8.1 先校正认识

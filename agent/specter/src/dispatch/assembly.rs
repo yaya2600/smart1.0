@@ -90,7 +90,7 @@ pub(super) fn handle_inline_execute(
     // 用 remove 而不是 get：into_data 会消耗条目（磁盘后端还要删临时文件），
     // 取出即视为交付，与 PsImport / AssemblyInlineExecute 的处理保持一致。
     let bof_data = match mem_files.remove(&bof_file_id) {
-        Some(mf) if mf.is_complete() => mf.into_data().unwrap_or_default(),
+        Some(mf) if mf.is_complete() => mf.into_data(),
         Some(_) => {
             warn!(bof_file_id, "InlineExecute: BOF memfile not complete");
             mem_files.remove(&params_file_id);
@@ -106,7 +106,7 @@ pub(super) fn handle_inline_execute(
     //
     // 同样用 remove；为空的参数载荷是合法情况，取不到只意味着没有参数。
     let arg_data = match mem_files.remove(&params_file_id) {
-        Some(mf) if mf.is_complete() => mf.into_data().unwrap_or_default(),
+        Some(mf) if mf.is_complete() => mf.into_data(),
         Some(_) => {
             warn!(params_file_id, "InlineExecute: params memfile not complete");
             return inline_execute_error(coffeeldr::BOF_COULD_NOT_RUN);
@@ -248,7 +248,7 @@ pub(super) fn handle_ps_import(
     // Try to parse a memfile ID first; fall back to raw bytes
     let script_data = if let Ok(mem_file_id) = parse_u32_le(payload, &mut offset) {
         match mem_files.remove(&mem_file_id) {
-            Some(mf) if mf.is_complete() => mf.into_data().unwrap_or_default(),
+            Some(mf) if mf.is_complete() => mf.into_data(),
             Some(_) => {
                 warn!(mem_file_id, "PsImport: memfile not complete");
                 return ps_import_response("PowerShell import failed: incomplete transfer");
