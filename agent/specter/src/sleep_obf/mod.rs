@@ -57,6 +57,10 @@ use std::time::Duration;
 #[allow(unsafe_code)]
 mod cronos;
 
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod event_sleep;
+
 /// Technique identifier: plain sleep, no obfuscation.
 pub const SLEEP_TECHNIQUE_NONE: u32 = 0;
 
@@ -93,6 +97,14 @@ pub const SLEEP_TECHNIQUE_HEAP_ENC: u32 = 2;
 /// after zeroing for the duration of the sleep window.
 pub const SLEEP_TECHNIQUE_HARDENED: u32 = 3;
 
+/// Technique identifier: event-based PE-header obfuscation (no timer queue).
+///
+/// Uses a single kernel event wait instead of Windows timer-queue callbacks,
+/// with a short RW -> NOACCESS -> restore window on the PE header page. Does
+/// not touch `.rdata` or heap allocations, so it is safe in multi-threaded
+/// runtimes and avoids the timer-queue telemetry associated with Cronos.
+pub const SLEEP_TECHNIQUE_EVENT: u32 = 4;
+
 /// Perform an optionally obfuscated sleep.
 ///
 /// When `technique` is [`SLEEP_TECHNIQUE_CRONOS`] on Windows, timer-queue
@@ -108,6 +120,18 @@ pub const SLEEP_TECHNIQUE_HARDENED: u32 = 3;
 pub async fn obfuscated_sleep(duration_ms: u64, technique: u32) {
     if duration_ms == 0 {
         return;
+    }
+
+    #[cfg(windows)]
+    if technique == SLEEP_TECHNIQUE_EVENT {
+        use tracing::warn;
+        match tokio::task::spawn_blocking(move || event_sleep::event_sleep(duration_ms)).await {
+            Ok(Ok(())) => return,
+            Ok(Err(e)) => {
+                warn!("event sleep obfuscation failed ({e}); falling back to plain sleep")
+            }
+            Err(_) => warn!("event sleep task panicked; falling back to plain sleep"),
+        }
     }
 
     #[cfg(windows)]

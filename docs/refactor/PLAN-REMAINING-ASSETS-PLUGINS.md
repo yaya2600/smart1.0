@@ -356,6 +356,18 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - 验证：coffeeldr 51 tests passed、specter 650 passed / 1 既有 WTS 环境失败 /
   5 ignored、clippy 0、release 2,092,544 字节、静态门 PASS。
 
+### 7.11 WS-F3 过渡技术：Event PE-header 睡眠（2027-01-01）
+
+- 新增 `SLEEP_TECHNIQUE_EVENT = 4` 与 `sleep_obf/event_sleep.rs`：用单个
+  `CreateEventW` + `WaitForSingleObject` 替代 Cronos 的 timer-queue 回调，
+  对 PE 头页做短窗口 `PAGE_READWRITE → 清零 → PAGE_NOACCESS → 恢复`；
+  不触碰 `.rdata` 或堆分配，多线程 Tokio 运行时下安全，`HeaderGuard` 保证异常路径
+  仍恢复 PE 头。默认 `SLEEP_TECHNIQUE_HARDENED` 未改变，命令切换接口
+  （`DemonConfigKey::ImplantSleepTechnique`）已支持该 ID。
+- 验证：event_sleep 2 tests（含真实 PE MZ 恢复）、specter 652 passed /
+  1 既有 WTS 环境失败 / 5 ignored、clippy 0、release 2,100,224 字节、静态门 PASS。
+  真实 EDR 下相对 Cronos 的告警差异仍标 `UNVERIFIED`，待 F1 靶场采集。
+
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 
 ### 8.1 先校正认识
