@@ -45,6 +45,10 @@ rand = "0.9"
 time = { version = "0.3", features = ["local-offset"] }
 anyhow = "1"
 zeroize = { version = "1", features = ["derive"] }
+# WS-F2 调用栈伪造：高频 NT 内存 syscall 走 uwd 的合成栈（`uwd::syscall!`），
+# 解析失败时回退现有 `sys_invoke_*`。GNU 构建需要 NASM（其 asm 在 build.rs 里汇编），
+# MSVC 构建用 VS 自带 MASM；版本精确锁定，升级前必须重跑全量 specter 测试。
+uwd = "=0.3.5"
 
 [target.'cfg(windows)'.dependencies]
 # Win32 API bindings for Windows-native metadata collection, token ops, etc.

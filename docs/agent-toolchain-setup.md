@@ -19,7 +19,7 @@ sudo ./install.sh --teamserver   # installs nasm + MinGW (needed for Archon)
 | Demon   | C / ASM  | Windows x64   | nasm, MinGW-w64 cross-compiler (installed by `--teamserver`) |
 | Archon  | C / ASM  | Windows x64   | nasm, MinGW-w64 cross-compiler (same as Demon) |
 | Phantom | Rust     | Linux (glibc) | Rust + `x86_64-unknown-linux-gnu` target（非 Linux 主机另需 zig） |
-| Specter | Rust     | Windows x64   | Rust + `x86_64-pc-windows-gnu` target + MinGW-w64 linker |
+| Specter | Rust     | Windows x64   | Rust + `x86_64-pc-windows-gnu` target + MinGW-w64 linker + NASM（uwd 的 GNU 汇编构建） |
 
 ---
 
@@ -107,6 +107,8 @@ for the Demon/Archon toolchain.
 - **Rust** (stable toolchain)
 - Rust target: `x86_64-pc-windows-gnu`
 - **MinGW-w64 linker** — `x86_64-w64-mingw32-gcc` (installed by `--teamserver`)
+- **NASM** ≥ 2.15 — required since `uwd` 0.3.5 (WS-F2) assembles its GNU asm stubs via
+  `nasm-rs` at build time; it must be on `PATH` when building Specter.
 
 ### Install
 

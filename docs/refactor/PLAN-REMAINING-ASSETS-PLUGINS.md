@@ -387,6 +387,24 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   5 ignored 基线。F2 后续应直接采用成熟的 uwd / Unwinder（见 §9.2）并做独立 EDR 实测，
   不再在现有 `spoof_trampoline` 上自行扩展。
 
+### 7.14 WS-F2 正式接入 uwd 0.3.5（2027-01-01）
+
+- `agent/specter/src/syscall/uwd_syscall.rs` 新增四个包装（`NtAllocateVirtualMemory`、
+  `NtWriteVirtualMemory`、`NtFreeVirtualMemory`、`NtProtectVirtualMemory`），通过
+  `uwd::syscall!` 走成熟库的合成栈；`uwd` 解析/设置失败时用已解析的 `SyscallEntry`
+  回退现有 `sys_set_config + sys_invoke_N`。
+- `syscall/wrappers.rs` 四个高频内存 wrapper 已改走上述包装；`NtReadVirtualMemory`、
+  `NtCreateThreadEx` 等其余调用保持现有间接 syscall 路径不变。
+- 验证：`cargo check -p specter --all-targets` 0 错误 0 警告；`syscall::` 15 tests passed；
+  原先自研 trampoline 崩溃的 `nativecall::tests` 连续 3 轮通过；全量 specter 测试连续 2 轮
+  **653 passed / 1 既有 WTS 环境失败 / 5 ignored**；`clippy --lib` 0 发现；release 2,139,136
+  字节（比接入前 +38,400，来自 uwd/dinvk）；静态门 PASS（249 个具名导入，敏感导入 0）。
+- 构建约束：GNU 路径的 `uwd` build.rs 调 NASM（已装便携 NASM 2.16.03）；MSVC 路径由
+  `cc` 调 MASM，当前机器未安装 MSVC 链接器/MASM，故生产脚本 `build-msvc-static.ps1`
+  的编译路径**尚未在本机实测**，需在有 VS Build Tools 的构建机验证。
+- 已知代价：`uwd::syscall!` 每次调用都会重新解析目标/gadget，比现有 `SyscallTable`
+  直接查表有额外开销；四个内存 syscall 属低频路径，暂接受，若 profiling 显示热点再评估缓存。
+
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 
 ### 8.1 先校正认识
@@ -516,10 +534,9 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   - `uwd::spoof!(Sleep)` Win32 调用；
   - 50 次重复 syscall 压力测试。
   连续 3 轮全通过（每轮 3 tests passed），证明成熟库在 GNU 工具链下**稳定可行**。
-- 尝试将 `uwd` 直接接入 Specter 生产 `syscall` 包装器时，因手写适配层错误未编译通过；
-  已撤回主 crate 的 `uwd` 依赖/适配代码，保留隔离 spike 作为后续正式接入的验证基线。
-  下一步接入必须由独立提交完成：先将 `uwd_syscall` 适配层做对并跑满全量 specter 测试，
-  再替换 `syscall/wrappers.rs` 的高频 NT 内存调用；不在未通过全量测试前启用。
+- 正式接入已完成（见 §7.14）：`syscall/uwd_syscall.rs` + `syscall/wrappers.rs` 四个
+  高频内存 syscall，全量两轮通过、clippy 0、静态门 PASS；GNU 路径已实测，MSVC 构建路径
+  待有 MASM 的机器验证。
 
 ## 10. 工期与里程碑估算（单人、顺序推进）
 

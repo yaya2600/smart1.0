@@ -8,7 +8,7 @@ mod windows_impl {
     use std::ffi::c_void;
 
     use super::super::invoke::{
-        get_entry, sys_invoke_4, sys_invoke_5, sys_invoke_6, sys_invoke_11, sys_set_config,
+        get_entry, sys_invoke_4, sys_invoke_5, sys_invoke_11, sys_set_config,
     };
     use super::super::{STATUS_NOT_SUPPORTED, SyscallEntry, table};
 
@@ -41,17 +41,15 @@ mod windows_impl {
             Some(e) => e,
             None => return STATUS_NOT_SUPPORTED,
         };
-        unsafe {
-            sys_set_config(entry as *const SyscallEntry);
-            sys_invoke_6(
-                process as usize,
-                base_address as usize,
-                zero_bits,
-                region_size as usize,
-                alloc_type as usize,
-                protect as usize,
-            )
-        }
+        super::super::uwd_syscall::nt_allocate_virtual_memory(
+            entry,
+            process,
+            base_address,
+            zero_bits,
+            region_size,
+            alloc_type,
+            protect,
+        )
     }
 
     /// `NtWriteVirtualMemory` via indirect syscall.
@@ -70,16 +68,14 @@ mod windows_impl {
             Some(e) => e,
             None => return STATUS_NOT_SUPPORTED,
         };
-        unsafe {
-            sys_set_config(entry as *const SyscallEntry);
-            sys_invoke_5(
-                process as usize,
-                base_address as usize,
-                buffer as usize,
-                bytes_to_write,
-                bytes_written as usize,
-            )
-        }
+        super::super::uwd_syscall::nt_write_virtual_memory(
+            entry,
+            process,
+            base_address,
+            buffer,
+            bytes_to_write,
+            bytes_written,
+        )
     }
 
     /// `NtReadVirtualMemory` via indirect syscall.
@@ -125,15 +121,13 @@ mod windows_impl {
             Some(e) => e,
             None => return STATUS_NOT_SUPPORTED,
         };
-        unsafe {
-            sys_set_config(entry as *const SyscallEntry);
-            sys_invoke_4(
-                process as usize,
-                base_address as usize,
-                region_size as usize,
-                free_type as usize,
-            )
-        }
+        super::super::uwd_syscall::nt_free_virtual_memory(
+            entry,
+            process,
+            base_address,
+            region_size,
+            free_type,
+        )
     }
 
     /// `NtProtectVirtualMemory` via indirect syscall.
@@ -152,16 +146,14 @@ mod windows_impl {
             Some(e) => e,
             None => return STATUS_NOT_SUPPORTED,
         };
-        unsafe {
-            sys_set_config(entry as *const SyscallEntry);
-            sys_invoke_5(
-                process as usize,
-                base_address as usize,
-                region_size as usize,
-                new_protect as usize,
-                old_protect as usize,
-            )
-        }
+        super::super::uwd_syscall::nt_protect_virtual_memory(
+            entry,
+            process,
+            base_address,
+            region_size,
+            new_protect,
+            old_protect,
+        )
     }
 
     /// `NtCreateThreadEx` via indirect syscall.

@@ -40,6 +40,8 @@ use thiserror::Error;
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[allow(unsafe_code)]
 pub mod invoke;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod uwd_syscall;
 pub mod wrappers;
 
 // ── Error type ────────────────────────────────────────────────────────────────
