@@ -7,10 +7,8 @@
 mod windows_impl {
     use std::ffi::c_void;
 
-    use super::super::invoke::{
-        get_entry, sys_invoke_4, sys_invoke_5, sys_invoke_11, sys_set_config,
-    };
-    use super::super::{STATUS_NOT_SUPPORTED, SyscallEntry, table};
+    use super::super::invoke::get_entry;
+    use super::super::{STATUS_NOT_SUPPORTED, table};
 
     /// `NtAllocateVirtualMemory` via indirect syscall.
     ///
@@ -94,16 +92,14 @@ mod windows_impl {
             Some(e) => e,
             None => return STATUS_NOT_SUPPORTED,
         };
-        unsafe {
-            sys_set_config(entry as *const SyscallEntry);
-            sys_invoke_5(
-                process as usize,
-                base_address as usize,
-                buffer as usize,
-                bytes_to_read,
-                bytes_read as usize,
-            )
-        }
+        super::super::uwd_syscall::nt_read_virtual_memory(
+            entry,
+            process,
+            base_address,
+            buffer,
+            bytes_to_read,
+            bytes_read,
+        )
     }
 
     /// `NtFreeVirtualMemory` via indirect syscall.
@@ -179,22 +175,20 @@ mod windows_impl {
             Some(e) => e,
             None => return STATUS_NOT_SUPPORTED,
         };
-        unsafe {
-            sys_set_config(entry as *const SyscallEntry);
-            sys_invoke_11(
-                thread_handle as usize,
-                desired_access as usize,
-                object_attributes as usize,
-                process as usize,
-                start_routine as usize,
-                argument as usize,
-                create_flags as usize,
-                zero_bits,
-                stack_size,
-                maximum_stack_size,
-                attribute_list as usize,
-            )
-        }
+        super::super::uwd_syscall::nt_create_thread_ex(
+            entry,
+            thread_handle,
+            desired_access,
+            object_attributes,
+            process,
+            start_routine,
+            argument,
+            create_flags,
+            zero_bits,
+            stack_size,
+            maximum_stack_size,
+            attribute_list,
+        )
     }
 
     /// `NtOpenProcess` via indirect syscall.
@@ -212,15 +206,13 @@ mod windows_impl {
             Some(e) => e,
             None => return STATUS_NOT_SUPPORTED,
         };
-        unsafe {
-            sys_set_config(entry as *const SyscallEntry);
-            sys_invoke_4(
-                process_handle as usize,
-                desired_access as usize,
-                object_attributes as usize,
-                client_id as usize,
-            )
-        }
+        super::super::uwd_syscall::nt_open_process(
+            entry,
+            process_handle,
+            desired_access,
+            object_attributes,
+            client_id,
+        )
     }
 
     /// `NtTerminateProcess` via indirect syscall.
@@ -233,11 +225,7 @@ mod windows_impl {
             Some(e) => e,
             None => return STATUS_NOT_SUPPORTED,
         };
-        unsafe {
-            sys_set_config(entry as *const SyscallEntry);
-            // 4-arg variant: 2 used + 2 shadow (unused but required by ABI).
-            sys_invoke_4(process as usize, exit_status as usize, 0, 0)
-        }
+        super::super::uwd_syscall::nt_terminate_process(entry, process, exit_status)
     }
 
     /// `NtClose` via indirect syscall.
@@ -250,10 +238,7 @@ mod windows_impl {
             Some(e) => e,
             None => return STATUS_NOT_SUPPORTED,
         };
-        unsafe {
-            sys_set_config(entry as *const SyscallEntry);
-            sys_invoke_4(handle as usize, 0, 0, 0)
-        }
+        super::super::uwd_syscall::nt_close(entry, handle)
     }
 
     /// `NtWaitForSingleObject` via indirect syscall.
@@ -266,10 +251,7 @@ mod windows_impl {
             Some(e) => e,
             None => return STATUS_NOT_SUPPORTED,
         };
-        unsafe {
-            sys_set_config(entry as *const SyscallEntry);
-            sys_invoke_4(handle as usize, alertable as usize, timeout as usize, 0)
-        }
+        super::super::uwd_syscall::nt_wait_for_single_object(entry, handle, alertable, timeout)
     }
 }
 

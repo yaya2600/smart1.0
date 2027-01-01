@@ -157,7 +157,7 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - [x] WS-C 动态 API 解析 + 导入表最小化（C1–C3，2026-12-31 完成，见下方实现记录）
 - [x] WS-D 插件宿主 + 试点（D1–D4，2026-12-31 完成，见下方实现记录）
 - [ ] WS-E 迁移与瘦身（进行中：kerberos/token/net 已插件化，assembly/memfile 已收缩；屏幕流待后续）
-- [ ] WS-F1 基线测量；F2–F7 行为层升级（进行中：F1 静态基线+矩阵框架、F4 KnownDlls 干净 SSN、F5 .pdata、F3 Event 睡眠；真实 EDR/F2/F6/F7 待后续）
+- [ ] WS-F1 基线测量；F2–F7 行为层升级（进行中：F1 静态基线+矩阵框架、F4 KnownDlls 干净 SSN、F5 .pdata、F3 Event 睡眠、F2 uwd 合成栈覆盖全部 syscall wrappers + OpenProcess 且删除自研 spoof；真实 EDR/F3 完整版/F6/F7 待后续）
 - [x] WS-G 卫生（G1–G5，2027-01-01 完成）
 - [ ] 扩展静态门 + E2E；MSVC 机复验
 
@@ -393,8 +393,7 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   `NtWriteVirtualMemory`、`NtFreeVirtualMemory`、`NtProtectVirtualMemory`），通过
   `uwd::syscall!` 走成熟库的合成栈；`uwd` 解析/设置失败时用已解析的 `SyscallEntry`
   回退现有 `sys_set_config + sys_invoke_N`。
-- `syscall/wrappers.rs` 四个高频内存 wrapper 已改走上述包装；`NtReadVirtualMemory`、
-  `NtCreateThreadEx` 等其余调用保持现有间接 syscall 路径不变。
+- `syscall/wrappers.rs` 四个高频内存 wrapper 已改走上述包装（其余 wrappers 的覆盖见 §7.15）。
 - 验证：`cargo check -p specter --all-targets` 0 错误 0 警告；`syscall::` 15 tests passed；
   原先自研 trampoline 崩溃的 `nativecall::tests` 连续 3 轮通过；全量 specter 测试连续 2 轮
   **653 passed / 1 既有 WTS 环境失败 / 5 ignored**；`clippy --lib` 0 发现；release 2,139,136
@@ -404,6 +403,30 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   的编译路径**尚未在本机实测**，需在有 VS Build Tools 的构建机验证。
 - 已知代价：`uwd::syscall!` 每次调用都会重新解析目标/gadget，比现有 `SyscallTable`
   直接查表有额外开销；四个内存 syscall 属低频路径，暂接受，若 profiling 显示热点再评估缓存。
+
+### 7.15 WS-F2 收尾：全部 wrappers + OpenProcess 改用 uwd，删除自研 spoof（2027-01-01）
+
+- `syscall/uwd_syscall.rs` 补齐剩余 6 个 wrapper（`NtReadVirtualMemory`、`NtCreateThreadEx`、
+  `NtOpenProcess`、`NtTerminateProcess`、`NtClose`、`NtWaitForSingleObject`），全部经
+  `uwd::syscall!` 合成栈，失败时回退原 `sys_set_config + sys_invoke_N`。至此
+  `syscall/wrappers.rs` 的 10 个间接 syscall 全部走 uwd。
+- `nativecall::open_process` 改用 `uwd::spoof!` 合成栈（不再依赖自研 `spoof_call_4`），
+  随后删除整个 `agent/specter/src/spoof.rs`（含自研 `spoof_trampoline` 汇编与
+  `SpoofEngine`）及 `lib.rs` 的 `pub mod spoof`，从代码库彻底移除两轮失败的自研路径；
+  `nativecall::init` 不再预热 gadget。
+- 新增真实调用测试：11 参 `NtCreateThreadEx` 启动线程（`AtomicBool` 验证 worker 执行）、
+  `NtWaitForSingleObject` 等待、`NtClose` 关闭；`spoofed_open_process_current_pid_returns_handle`
+  用当前 PID 验证 uwd 合成栈的 `OpenProcess` 返回有效句柄并 `CloseHandle`。
+  修正了原有 uwd 内存往返测试在未初始化表时会“提前成功返回”的空通过，现先显式
+  `syscall::init()` 并断言表存在。
+- 验证：`cargo check -p specter --all-targets` 0 错误 0 警告、`clippy --lib` 0；
+  全量 specter 测试连续 2 轮 **644 passed / 1 既有 WTS 环境失败 / 5 ignored**
+  （比 §7.14 少 11 个用例＝删除 `spoof.rs` 的 11 个自研 trampoline 单测，新增 2 个 uwd 用例）；
+  `syscall::uwd_syscall` 2/2、`nativecall::tests` 2/2、`fresh_ntdll::tests` 4/4 通过；
+  release 2,139,136 字节（体积不变）；静态门 PASS。
+- 风险备注：`NtCreateThreadEx` 等 6 个 wrapper 在当前 Specter 生产路径暂无调用方，测试已覆盖
+  其真实 syscall 返回值；后续若在其他模块启用，仍需在 F1 靶场复测。`uwd::spoof!` 每次
+  `OpenProcess` 都重新解析 kernelbase/解析 unwind 表，若 profiling 显示热点需评估缓存。
 
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 

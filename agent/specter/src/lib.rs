@@ -33,7 +33,6 @@ pub mod protocol;
 pub mod screen;
 pub mod singleton;
 pub mod sleep_obf;
-pub mod spoof;
 pub mod strhash;
 pub mod syscall;
 pub mod token;

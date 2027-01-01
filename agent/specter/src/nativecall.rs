@@ -10,11 +10,10 @@
 
 use std::ffi::c_void;
 
-/// 初始化间接 syscall 表与调用栈伪造引擎。幂等；失败只降级不阻断。
+/// 初始化间接 syscall 表。幂等；失败只降级不阻断。
 pub fn init() -> bool {
     #[cfg(all(windows, target_arch = "x86_64"))]
     {
-        imp::init_spoof_gadget();
         match crate::syscall::init() {
             Ok(()) => true,
             Err(error) => {
@@ -33,41 +32,11 @@ pub fn init() -> bool {
 #[allow(unsafe_code, clippy::not_unsafe_ptr_arg_deref)]
 mod imp {
     use super::*;
-    use std::sync::OnceLock;
 
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
     };
-
-    /// `kernel32.dll` 内 `jmp [rbx]` gadget 的地址；初始化成功后才有值。
-    static SPOOF_GADGET: OnceLock<u64> = OnceLock::new();
-
-    /// 解析 kernel32 的基址与映像大小，建立调用栈伪造用的 gadget 缓存。
-    pub(super) fn init_spoof_gadget() {
-        let Some(base) = crate::dynapi::module_base(crate::dynapi::Module::Kernel32) else {
-            return;
-        };
-        // SAFETY: kernel32 是进程常驻模块；仅读取已映射的 PE 头。
-        unsafe {
-            if *(base as *const u16) != 0x5A4D {
-                return;
-            }
-            let e_lfanew = *(base.add(0x3C) as *const u32) as usize;
-            let nt = base.add(e_lfanew);
-            if *(nt as *const u32) != 0x0000_4550 {
-                return;
-            }
-            // PE32+ OptionalHeader.SizeOfImage = e_lfanew + 4 + 20 + 56。
-            let size_of_image = *(nt.add(0x50) as *const u32) as usize;
-            if size_of_image == 0 {
-                return;
-            }
-            if let Ok(engine) = crate::spoof::SpoofEngine::new(base, size_of_image) {
-                let _ = SPOOF_GADGET.set(engine.gadget_addr());
-            }
-        }
-    }
 
     /// 当前进程伪句柄。
     const CURRENT_PROCESS: isize = -1;
@@ -246,21 +215,17 @@ mod imp {
     /// `PAGE_READWRITE` 常量转发给非 Windows 调用方时保持一致语义。
     pub const PROTECT_READWRITE: u32 = PAGE_READWRITE;
 
-    /// 带调用栈伪造的 `OpenProcess`：返回真实句柄，失败时回落直接调用。
+    /// `OpenProcess`（uwd 合成栈）：返回真实句柄，失败时回落直接调用。
     pub fn open_process(pid: u32, access: u32) -> HANDLE {
-        if let Some(&gadget) = SPOOF_GADGET.get() {
-            const OPEN_PROCESS: u64 = crate::strhash::fnv1a64(b"OpenProcess");
-            if let Some(target) =
-                crate::dynapi::export(crate::dynapi::Module::Kernel32, OPEN_PROCESS)
+        const OPEN_PROCESS: u64 = crate::strhash::fnv1a64(b"OpenProcess");
+        if let Some(target) = crate::dynapi::export(crate::dynapi::Module::Kernel32, OPEN_PROCESS) {
+            // SAFETY: target 是 OpenProcess 的 Win32 函数指针；uwd 的合成栈
+            // 负责构造合法调用帧并按 Win64 ABI 传参，参数与 Win32 契约一致。
+            let handle = uwd::spoof!(target as *mut c_void, access as usize, 0usize, pid as usize);
+            if let Ok(handle) = handle
+                && !handle.is_null()
             {
-                // SAFETY: target 是 OpenProcess 的 extern "system" 函数指针；
-                // 第 4 个参数被调用方忽略。gadget 来自已映射的 kernel32。
-                let handle = unsafe {
-                    crate::spoof::spoof_call_4(gadget, target, access as usize, 0, pid as usize, 0)
-                } as HANDLE;
-                if !handle.is_null() {
-                    return handle;
-                }
+                return handle as HANDLE;
             }
         }
         // SAFETY: 与 OpenProcess 的 Win32 契约一致。
@@ -322,6 +287,8 @@ pub use stub::{
 
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 mod tests {
+    #![allow(unsafe_code)]
+
     use super::*;
 
     /// 初始化 syscall 表后，alloc → protect → free 必须全程走通。
@@ -333,5 +300,15 @@ mod tests {
         let old = virtual_protect(ptr, 4096, 0x20 /* PAGE_EXECUTE_READ */);
         assert!(old.is_some(), "virtual_protect failed");
         virtual_free(ptr);
+    }
+
+    /// 带合成栈的 `OpenProcess` 必须返回可用的当前进程句柄。
+    #[test]
+    fn spoofed_open_process_current_pid_returns_handle() {
+        let pid = std::process::id();
+        let handle = open_process(pid, 0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */);
+        assert!(!handle.is_null(), "合成栈 OpenProcess 返回空句柄");
+        // SAFETY: handle 由 OpenProcess 返回且归本进程所有。
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
     }
 }
