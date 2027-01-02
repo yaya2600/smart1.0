@@ -1,0 +1,145 @@
+{
+    "schema":  "specter-f1-elevated-observation/1",
+    "started_at":  "2027-01-02T14:12:36.6032340+08:00",
+    "ended_at":  "2027-01-02T14:14:30.7263597+08:00",
+    "is_admin":  true,
+    "host":  {
+                 "computer":  "MINIPC",
+                 "user":  "yaya2",
+                 "os":  "Microsoft Windows NT 10.0.26300.0"
+             },
+    "sysmon":  {
+                   "installed":  true,
+                   "fresh_install":  false,
+                   "version":  "15.31.0.0",
+                   "custom_config_applied":  true,
+                   "service_status":  "Running"
+               },
+    "defender_status":  {
+                            "available":  true,
+                            "antivirus_enabled":  true,
+                            "realtime_protection":  true,
+                            "behavior_monitor":  true,
+                            "signature_version":  "1.469.79.0",
+                            "signature_updated":  "2027-01-02T03:39:12.0000000+08:00"
+                        },
+    "security_products":  [
+                              {
+                                  "display_name":  "Windows Defender",
+                                  "product_state":  397568
+                              }
+                          ],
+    "test":  {
+                 "command":  "cargo +stable-x86_64-pc-windows-gnu test -p specter --lib -- --test-threads=1",
+                 "exit_code":  101,
+                 "log_file":  "D:\\HK\\smart1.0\\docs\\refactor\\f1-artifacts-2027-01-02\\f1-specter-tests.txt",
+                 "tail":  [
+                              "",
+                              "thread \u0027dispatch::network::tests::platform_logged_on_users_contains_current_user\u0027 (9484) panicked at agent\\x\\src\\dispatch\\network\\mod.rs:126:13:",
+                              "current user \"yaya2\" not found in logged-on users: [\"yaya2600@hotmail.com\"]",
+                              "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+                              "",
+                              "",
+                              "failures:",
+                              "    dispatch::network::tests::platform_logged_on_users_contains_current_user",
+                              "",
+                              "test result: FAILED. 648 passed; 1 failed; 4 ignored; 0 measured; 0 filtered out; finished in 109.54s",
+                              "",
+                              "error: test failed, to rerun pass `-p specter --lib`"
+                          ]
+             },
+    "defender_before":  {
+                            "available":  true,
+                            "count":  1083,
+                            "newest":  "2027-01-02T14:08:40.7959564+08:00",
+                            "oldest":  "2026-12-13T02:08:14.7274737+08:00"
+                        },
+    "defender_after":  {
+                           "available":  true,
+                           "count":  1083,
+                           "newest":  "2027-01-02T14:08:40.7959564+08:00",
+                           "oldest":  "2026-12-13T02:08:14.7274737+08:00"
+                       },
+    "defender_new_events":  {
+                                "total":  0,
+                                "by_id":  [
+
+                                          ],
+                                "alerts":  [
+
+                                           ]
+                            },
+    "sysmon_events_since_test_start":  {
+                                           "available":  true,
+                                           "total":  155,
+                                           "by_id":  [
+                                                         {
+                                                             "id":  3,
+                                                             "count":  46
+                                                         },
+                                                         {
+                                                             "id":  1,
+                                                             "count":  37
+                                                         },
+                                                         {
+                                                             "id":  9,
+                                                             "count":  35
+                                                         },
+                                                         {
+                                                             "id":  5,
+                                                             "count":  34
+                                                         },
+                                                         {
+                                                             "id":  8,
+                                                             "count":  3
+                                                         }
+                                                     ],
+                                           "samples":  [
+                                                           {
+                                                               "time":  "2027-01-02T14:14:28.8910565+08:00",
+                                                               "id":  5,
+                                                               "sample":  "Process terminated: | RuleName: - | UtcTime: 2027-01-02 06:14:28.890"
+                                                           },
+                                                           {
+                                                               "time":  "2027-01-02T14:14:28.8889059+08:00",
+                                                               "id":  5,
+                                                               "sample":  "Process terminated: | RuleName: - | UtcTime: 2027-01-02 06:14:28.877"
+                                                           },
+                                                           {
+                                                               "time":  "2027-01-02T14:14:28.8567838+08:00",
+                                                               "id":  1,
+                                                               "sample":  "Process Create: | RuleName: - | UtcTime: 2027-01-02 06:14:28.852"
+                                                           },
+                                                           {
+                                                               "time":  "2027-01-02T14:14:28.8244188+08:00",
+                                                               "id":  1,
+                                                               "sample":  "Process Create: | RuleName: - | UtcTime: 2027-01-02 06:14:28.819"
+                                                           },
+                                                           {
+                                                               "time":  "2027-01-02T14:14:18.3880789+08:00",
+                                                               "id":  3,
+                                                               "sample":  "Network connection detected: | RuleName: - | UtcTime: 2027-01-02 06:14:16.866"
+                                                           },
+                                                           {
+                                                               "time":  "2027-01-02T14:14:17.3859853+08:00",
+                                                               "id":  3,
+                                                               "sample":  "Network connection detected: | RuleName: - | UtcTime: 2027-01-02 06:14:15.518"
+                                                           },
+                                                           {
+                                                               "time":  "2027-01-02T14:12:48.9281812+08:00",
+                                                               "id":  8,
+                                                               "sample":  "CreateRemoteThread detected: | RuleName: - | UtcTime: 2027-01-02 06:12:48.928"
+                                                           },
+                                                           {
+                                                               "time":  "2027-01-02T14:12:48.5777160+08:00",
+                                                               "id":  8,
+                                                               "sample":  "CreateRemoteThread detected: | RuleName: - | UtcTime: 2027-01-02 06:12:48.577"
+                                                           }
+                                                       ]
+                                       },
+    "notes":  [
+                  "这是 Windows Defender + Sysmon 的本机基线，不等于商业 EDR 告警矩阵。",
+                  "ETW-TI / 商业 EDR 仍需在隔离测试机上用目标产品采集。",
+                  "Defender 日志无 1116/1117 告警不等于行为不可见；需结合 Sysmon 事件与真实 EDR 判读。"
+              ]
+}

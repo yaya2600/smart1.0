@@ -1,0 +1,50 @@
+﻿**********************
+Windows PowerShell 脚本开始
+开始时间: 20270102141234
+用户名: MINIPC\yaya2
+RunAs 用户: MINIPC\yaya2
+配置名称: 
+计算机: MINIPC (Microsoft Windows NT 10.0.26300.0)
+主机应用程序: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File D:\HK\smart1.0\scripts\f1-elevated-collect.ps1
+进程 ID: 13992
+PSVersion: 5.1.26100.10248
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.26100.10248
+BuildVersion: 10.0.26100.10248
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+[2027-01-02T14:12:34.9229237+08:00] Sysmon64 已安装，沿用现有配置
+[2027-01-02T14:12:34.9388961+08:00] 应用 F1 Sysmon 采集配置（排除 ImageLoad/FileCreate/Registry 等海量事件）
+System.Management.Automation.RemoteException
+System Monitor v15.31 - System activity monitor
+By Mark Russinovich and Thomas Garnier
+Copyright (C) 2014-2026 Microsoft Corporation
+Sysinternals - www.sysinternals.com
+2027-01-02T06:12:34.978705Z  INFO updating configuration from 'C:\Users\yaya2\tools\sysmon\f1-sysmon-config.xml'
+Configuration file validated.
+Schema Version: 4.50
+2027-01-02T06:12:34.980191Z  INFO persisted config options for 'SysmonDrv' (options=0x1, check_revocation=1, dns_lookup=1)
+2027-01-02T06:12:34.980493Z  INFO persisted config metadata: file='C:\Users\yaya2\tools\sysmon\f1-sysmon-config.xml', hash='SHA256=D857C4E3C11E7C8B21A61CFD97F5BB9EA4BD7C17DEA844FA05B04355706053E1'
+Configuration updated successfully.
+[2027-01-02T14:12:35.0628698+08:00] 已清空 Sysmon 操作日志
+[2027-01-02T14:12:36.6032340+08:00] 运行 specter 全量测试（约 2 分钟）
+cargo.exe :     Finished `test` profile [unoptimized + debuginfo] target(s) in 1.69s
+所在位置 D:\HK\smart1.0\scripts\f1-elevated-collect.ps1:216 字符: 13
++             & cargo +stable-x86_64-pc-windows-gnu test -p specter --l ...
++             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Finished `t...get(s) in 1.69s:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+     Running unittests src\lib.rs (target\debug\build\specter/9e9f3d565fffa648\out\specter-9e9f3d565fffa648.exe)
+[2027-01-02T14:14:30.7263597+08:00] 测试完成，退出码 101
+[2027-01-02T14:14:31.3884665+08:00] Sysmon summary: total=155 groups=5 samples=8
+PS>TerminatingError(Get-WinEvent):“已停止该运行的命令，因为首选项变量“ErrorActionPreference”或通用参数设置为 Stop: 找不到任何与指定的选择条件匹配的事件。”
+[2027-01-02T14:14:31.7119733+08:00] Defender new: total=0 alerts=0
+[2027-01-02T14:14:31.7442988+08:00] 采集完成
+JSON output chars: 9221
+**********************
+Windows PowerShell 脚本结束
+结束时间: 20270102141431
+**********************

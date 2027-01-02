@@ -1,0 +1,1337 @@
+[
+    {
+        "time":  "2027-01-02T14:16:11.3619509+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:11.361\r\nProcessGuid: {05ff7ce0-94e1-6b38-3786-000000000c00}\r\nProcessId: 19404\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:16:10.8926710+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:09.647\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nUser: NT AUTHORITY\\SYSTEM\r\nProtocol: udp\r\nInitiated: false\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.255\r\nSourceHostname: -\r\nSourcePort: 138\r\nSourcePortName: netbios-dgm\r\nDestinationIsIpv6: false\r\nDestinationIp: 10.10.10.57\r\nDestinationHostname: WIN2025\r\nDestinationPort: 138\r\nDestinationPortName: netbios-dgm"
+    },
+    {
+        "time":  "2027-01-02T14:16:10.8926505+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:08.161\r\nProcessGuid: {05ff7ce0-4edc-6b38-3d76-000000000c00}\r\nProcessId: 9032\r\nImage: C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\159.0.4402.78\\msedgewebview2.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 62132\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 123.182.48.117\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:16:10.8926278+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:08.081\r\nProcessGuid: {05ff7ce0-4edc-6b38-3d76-000000000c00}\r\nProcessId: 9032\r\nImage: C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\159.0.4402.78\\msedgewebview2.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 54328\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 119.29.29.29\r\nDestinationHostname: pdns.dnspod.cn\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:16:10.8926044+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:08.081\r\nProcessGuid: {05ff7ce0-4edc-6b38-3d76-000000000c00}\r\nProcessId: 9032\r\nImage: C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\159.0.4402.78\\msedgewebview2.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51936\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 119.29.29.29\r\nDestinationHostname: pdns.dnspod.cn\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:16:10.8925802+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:08.081\r\nProcessGuid: {05ff7ce0-4edc-6b38-3d76-000000000c00}\r\nProcessId: 9032\r\nImage: C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\159.0.4402.78\\msedgewebview2.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 65486\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 119.29.29.29\r\nDestinationHostname: pdns.dnspod.cn\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:16:10.8925526+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:07.836\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nUser: NT AUTHORITY\\SYSTEM\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 137\r\nSourcePortName: netbios-ns\r\nDestinationIsIpv6: false\r\nDestinationIp: 106.8.130.181\r\nDestinationHostname: -\r\nDestinationPort: 137\r\nDestinationPortName: netbios-ns"
+    },
+    {
+        "time":  "2027-01-02T14:16:10.8925244+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:07.774\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58655\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 119.29.29.29\r\nDestinationHostname: pdns.dnspod.cn\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:16:08.3871948+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:07.193\r\nProcessGuid: {05ff7ce0-4edc-6b38-3d76-000000000c00}\r\nProcessId: 9032\r\nImage: C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\159.0.4402.78\\msedgewebview2.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 57525\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 106.8.130.181\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:16:08.3871736+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:07.188\r\nProcessGuid: {05ff7ce0-4edc-6b38-3d76-000000000c00}\r\nProcessId: 9032\r\nImage: C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\159.0.4402.78\\msedgewebview2.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 65219\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 106.8.130.181\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:16:08.3871506+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:07.149\r\nProcessGuid: {05ff7ce0-4edb-6b38-3976-000000000c00}\r\nProcessId: 13016\r\nImage: C:\\Program Files\\QuarkCloudDrive\\components\\clouddrive_desktop_widget_independent\\clouddrive_desktop_widget_independent.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51658\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 59.82.133.105\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:16:08.3871265+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:07.135\r\nProcessGuid: {05ff7ce0-4edc-6b38-3d76-000000000c00}\r\nProcessId: 9032\r\nImage: C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\159.0.4402.78\\msedgewebview2.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51883\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 119.29.29.29\r\nDestinationHostname: pdns.dnspod.cn\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:16:08.3871036+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:07.090\r\nProcessGuid: {05ff7ce0-4edc-6b38-3d76-000000000c00}\r\nProcessId: 9032\r\nImage: C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\159.0.4402.78\\msedgewebview2.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 63764\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 119.29.29.29\r\nDestinationHostname: pdns.dnspod.cn\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:16:08.3870703+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:07.089\r\nProcessGuid: {05ff7ce0-4edc-6b38-3d76-000000000c00}\r\nProcessId: 9032\r\nImage: C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\159.0.4402.78\\msedgewebview2.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 65520\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 119.29.29.29\r\nDestinationHostname: pdns.dnspod.cn\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:16:08.3870398+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:07.089\r\nProcessGuid: {05ff7ce0-4edc-6b38-3d76-000000000c00}\r\nProcessId: 9032\r\nImage: C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\159.0.4402.78\\msedgewebview2.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58809\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 119.29.29.29\r\nDestinationHostname: pdns.dnspod.cn\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:16:08.1364233+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:06.933\r\nProcessGuid: {05ff7ce0-4edb-6b38-3976-000000000c00}\r\nProcessId: 13016\r\nImage: C:\\Program Files\\QuarkCloudDrive\\components\\clouddrive_desktop_widget_independent\\clouddrive_desktop_widget_independent.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51656\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 59.82.133.105\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:16:08.1363979+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:06.933\r\nProcessGuid: {05ff7ce0-4edb-6b38-3976-000000000c00}\r\nProcessId: 13016\r\nImage: C:\\Program Files\\QuarkCloudDrive\\components\\clouddrive_desktop_widget_independent\\clouddrive_desktop_widget_independent.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51657\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 59.82.133.105\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:16:08.1363727+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:06.927\r\nProcessGuid: {05ff7ce0-4edb-6b38-3976-000000000c00}\r\nProcessId: 13016\r\nImage: C:\\Program Files\\QuarkCloudDrive\\components\\clouddrive_desktop_widget_independent\\clouddrive_desktop_widget_independent.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51655\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 59.82.133.105\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:16:08.1363425+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:06.848\r\nProcessGuid: {05ff7ce0-4edb-6b38-3976-000000000c00}\r\nProcessId: 13016\r\nImage: C:\\Program Files\\QuarkCloudDrive\\components\\clouddrive_desktop_widget_independent\\clouddrive_desktop_widget_independent.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51654\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 59.82.133.105\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:16:06.7839814+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:06.779\r\nProcessGuid: {05ff7ce0-9608-6b38-9586-000000000c00}\r\nProcessId: 6544\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:16:04.5658896+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:16:04.557\r\nProcessGuid: {05ff7ce0-9624-6b38-9986-000000000c00}\r\nProcessId: 12240\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nFileVersion: 159.0.4402.78\r\nDescription: Microsoft Edge\r\nProduct: Microsoft Edge\r\nCompany: Microsoft Corporation\r\nOriginalFileName: msedge.exe\r\nCommandLine: \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --type=renderer --extension-process --renderer-sub-type=extension --pdf-upsell-enabled --video-capture-use-gpu-memory-buffer --lang=zh-CN --device-scale-factor=1.75 --num-raster-threads=4 --enable-main-frame-before-activation --renderer-client-id=1091 --ssd-skip-read-main-dll --launch-time-ticks=582309655989 --metrics-shmem-handle=7532,i,7919060355157550971,9631955748636324807,1048576 --field-trial-handle=2148,i,792215429175562924,5740449862673097003,262144 --variations-seed-version --pseudonymization-salt-handle=2152,i,13111060059418527152,14002177991205137926,4 --trace-process-track-uuid=3190710008624528753 --mojo-platform-channel-handle=6132 /prefetch:9\r\nCurrentDirectory: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\159.0.4402.78\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: AppContainer\r\nHashes: SHA256=1A7FA2BBAD9290770F9DD025122066455EBB41BC960AE8951168D0DB9082DE33\r\nParentProcessGuid: {05ff7ce0-55eb-6b38-1d7a-000000000c00}\r\nParentProcessId: 12028\r\nParentImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nParentCommandLine: \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --no-startup-window /prefetch:5\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:16:00.8692427+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:59.151\r\nProcessGuid: {05ff7ce0-4ed0-6b38-2b76-000000000c00}\r\nProcessId: 15880\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: false\r\nSourceIsIpv6: false\r\nSourceIp: 127.0.0.1\r\nSourceHostname: kubernetes.docker.internal\r\nSourcePort: 51653\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 127.0.0.1\r\nDestinationHostname: kubernetes.docker.internal\r\nDestinationPort: 57214\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:16:00.8692210+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:59.151\r\nProcessGuid: {05ff7ce0-4ecc-6b38-2176-000000000c00}\r\nProcessId: 3796\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 127.0.0.1\r\nSourceHostname: kubernetes.docker.internal\r\nSourcePort: 51653\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 127.0.0.1\r\nDestinationHostname: kubernetes.docker.internal\r\nDestinationPort: 57214\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:16:00.8691932+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:59.099\r\nProcessGuid: {05ff7ce0-4ed0-6b38-2b76-000000000c00}\r\nProcessId: 15880\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51652\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 47.109.103.59\r\nDestinationHostname: -\r\nDestinationPort: 8788\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:15:44.8357270+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:42.066\r\nProcessGuid: {05ff7ce0-4ed0-6b38-2b76-000000000c00}\r\nProcessId: 15880\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51651\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 47.109.103.59\r\nDestinationHostname: -\r\nDestinationPort: 8788\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:15:42.8300400+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:41.331\r\nProcessGuid: {05ff7ce0-4ed0-6b38-2b76-000000000c00}\r\nProcessId: 15880\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51650\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 47.109.103.59\r\nDestinationHostname: -\r\nDestinationPort: 8788\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:15:42.0650621+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:42.057\r\nProcessGuid: {05ff7ce0-960d-6b38-9686-000000000c00}\r\nProcessId: 10756\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:42.0507223+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:42.045\r\nProcessGuid: {05ff7ce0-960d-6b38-9886-000000000c00}\r\nProcessId: 7108\r\nImage: C:\\Windows\\System32\\conhost.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:42.0469998+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:42.045\r\nProcessGuid: {05ff7ce0-960d-6b38-9786-000000000c00}\r\nProcessId: 14296\r\nImage: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:41.8283025+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:40.212\r\nProcessGuid: {05ff7ce0-4fb6-6b38-d776-000000000c00}\r\nProcessId: 16668\r\nImage: C:\\Users\\yaya2\\AppData\\Local\\Microsoft\\OneDrive\\26.228.1122.0005\\FileCoAuth.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51649\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 198.19.5.17\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:15:41.8282897+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:40.205\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58655\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 223.5.5.5\r\nDestinationHostname: public1.alidns.com\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:15:41.8282752+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:40.205\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51705\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 223.5.5.5\r\nDestinationHostname: public1.alidns.com\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:15:41.6517182+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:41.646\r\nProcessGuid: {05ff7ce0-960d-6b38-9886-000000000c00}\r\nProcessId: 7108\r\nImage: C:\\Windows\\System32\\conhost.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Console Window Host\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: CONHOST.EXE\r\nCommandLine: \\??\\C:\\WINDOWS\\system32\\conhost.exe 0xffffffff -ForceV1\r\nCurrentDirectory: C:\\WINDOWS\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=64A39BE6E0C45DB821A6670A2F842B26FFB07F95134E97E61E88DC0C988F03B3\r\nParentProcessGuid: {05ff7ce0-960d-6b38-9786-000000000c00}\r\nParentProcessId: 14296\r\nParentImage: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\r\nParentCommandLine: C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false); try { $e=Get-WinEvent -LogName \u0027Microsoft-Windows-Sysmon/Operational\u0027 -MaxEvents 1 -ErrorAction Stop; \u0027readable: \u0027 + $e[0].TimeCreated + \u0027 id=\u0027 + $e[0].Id } catch { \u0027not readable non-admin: \u0027 + $_.Exception.Message }; $p=\u0027D:\\HK\\smart1.0\\scripts\\f1-export-sysmon-details.ps1\u0027; $errors=$null; $tokens=$null; [System.Management.Automation.Language.Parser]::ParseFile($p,[ref]$tokens,[ref]$errors) | Out-Null; \u0027export_syntax_errors=\u0027 + $errors.Count\"\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:41.6425294+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:41.631\r\nProcessGuid: {05ff7ce0-960d-6b38-9786-000000000c00}\r\nProcessId: 14296\r\nImage: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\r\nFileVersion: 10.0.26100.10068 (WinBuild.160101.0800)\r\nDescription: Windows PowerShell 5.1\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: PowerShell.EXE\r\nCommandLine: C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false); try { $e=Get-WinEvent -LogName \u0027Microsoft-Windows-Sysmon/Operational\u0027 -MaxEvents 1 -ErrorAction Stop; \u0027readable: \u0027 + $e[0].TimeCreated + \u0027 id=\u0027 + $e[0].Id } catch { \u0027not readable non-admin: \u0027 + $_.Exception.Message }; $p=\u0027D:\\HK\\smart1.0\\scripts\\f1-export-sysmon-details.ps1\u0027; $errors=$null; $tokens=$null; [System.Management.Automation.Language.Parser]::ParseFile($p,[ref]$tokens,[ref]$errors) | Out-Null; \u0027export_syntax_errors=\u0027 + $errors.Count\"\r\nCurrentDirectory: D:\\HK\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=95CE2ACBC6CD9D7F4A22759D39A8D40FC2A53CEEECF068EF856849F0D2076961\r\nParentProcessGuid: {05ff7ce0-960d-6b38-9686-000000000c00}\r\nParentProcessId: 10756\r\nParentImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nParentCommandLine: \"D:\\DeepSeek Harness\\DeepSeek Harness.exe\" \"D:\\DeepSeek Harness\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-subprocess-local\\lib\\runner.js\" -- C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false); try { $e=Get-WinEvent -LogName \u0027Microsoft-Windows-Sysmon/Operational\u0027 -MaxEvents 1 -ErrorAction Stop; \u0027readable: \u0027 + $e[0].TimeCreated + \u0027 id=\u0027 + $e[0].Id } catch { \u0027not readable non-admin: \u0027 + $_.Exception.Message }; $p=\u0027D:\\HK\\smart1.0\\scripts\\f1-export-sysmon-details.ps1\u0027; $errors=$null; $tokens=$null; [System.Management.Automation.Language.Parser]::ParseFile($p,[ref]$tokens,[ref]$errors) | Out-Null; \u0027export_syntax_errors=\u0027 + $errors.Count\"\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:41.6261351+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:41.623\r\nProcessGuid: {05ff7ce0-960d-6b38-9686-000000000c00}\r\nProcessId: 10756\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:41.4215806+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:41.408\r\nProcessGuid: {05ff7ce0-960d-6b38-9686-000000000c00}\r\nProcessId: 10756\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nFileVersion: 0.4.0-rc.2\r\nDescription: DeepSeek Harness\r\nProduct: DeepSeek Harness\r\nCompany: Hangzhou DeepSeek Artificial Intelligence Co., Ltd.\r\nOriginalFileName: -\r\nCommandLine: \"D:\\DeepSeek Harness\\DeepSeek Harness.exe\" \"D:\\DeepSeek Harness\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-subprocess-local\\lib\\runner.js\" -- C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false); try { $e=Get-WinEvent -LogName \u0027Microsoft-Windows-Sysmon/Operational\u0027 -MaxEvents 1 -ErrorAction Stop; \u0027readable: \u0027 + $e[0].TimeCreated + \u0027 id=\u0027 + $e[0].Id } catch { \u0027not readable non-admin: \u0027 + $_.Exception.Message }; $p=\u0027D:\\HK\\smart1.0\\scripts\\f1-export-sysmon-details.ps1\u0027; $errors=$null; $tokens=$null; [System.Management.Automation.Language.Parser]::ParseFile($p,[ref]$tokens,[ref]$errors) | Out-Null; \u0027export_syntax_errors=\u0027 + $errors.Count\"\r\nCurrentDirectory: C:\\Users\\yaya2\\.dsh\\profiles\\desktop\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=FB6A8253A1C83107CB7EDCDF51922E9B3B31BA9205848D7FD3BE448979F10B0C\r\nParentProcessGuid: {05ff7ce0-4ed0-6b38-2b76-000000000c00}\r\nParentProcessId: 15880\r\nParentImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nParentCommandLine: \"D:\\DeepSeek Harness\\DeepSeek Harness.exe\" --expose-internals \"D:\\DeepSeek Harness\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\index.js\" \"D:\\DeepSeek Harness\\resources\\app.asar\\dsh\" C:\\Users\\yaya2\\.dsh\\profiles\\desktop \"D:\\DeepSeek Harness\\resources\\runtime\\primary-runtime\" \"D:\\DeepSeek Harness\\resources\\runtime\\primary-runtime\\dependencies\\pnpm\\bin\\pnpm.mjs\" \"D:\\DeepSeek Harness\\resources\\runtime\\bin\" --frame-receiver-path \"D:\\DeepSeek Harness\\resources\\app.asar.unpacked\\lib\\native\\win32-x64\\frame-forwarding.node\"\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:41.4200114+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:41.416\r\nProcessGuid: {05ff7ce0-4ed0-6b38-2b76-000000000c00}\r\nProcessId: 15880\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:36.7131506+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:36.708\r\nProcessGuid: {05ff7ce0-9608-6b38-9586-000000000c00}\r\nProcessId: 6544\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nFileVersion: 159.0.4402.78\r\nDescription: Microsoft Edge\r\nProduct: Microsoft Edge\r\nCompany: Microsoft Corporation\r\nOriginalFileName: msedge.exe\r\nCommandLine: \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --type=renderer --extension-process --renderer-sub-type=extension --pdf-upsell-enabled --video-capture-use-gpu-memory-buffer --lang=zh-CN --device-scale-factor=1.75 --num-raster-threads=4 --enable-main-frame-before-activation --renderer-client-id=1090 --ssd-skip-read-main-dll --launch-time-ticks=582281810270 --metrics-shmem-handle=2644,i,10294813454328131881,16263057582156994734,1048576 --field-trial-handle=2148,i,792215429175562924,5740449862673097003,262144 --variations-seed-version --pseudonymization-salt-handle=2152,i,13111060059418527152,14002177991205137926,4 --trace-process-track-uuid=3190710007687486904 --mojo-platform-channel-handle=6460 /prefetch:9\r\nCurrentDirectory: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\159.0.4402.78\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: AppContainer\r\nHashes: SHA256=1A7FA2BBAD9290770F9DD025122066455EBB41BC960AE8951168D0DB9082DE33\r\nParentProcessGuid: {05ff7ce0-55eb-6b38-1d7a-000000000c00}\r\nParentProcessId: 12028\r\nParentImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nParentCommandLine: \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --no-startup-window /prefetch:5\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:35.3647796+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:35.348\r\nProcessGuid: {05ff7ce0-9551-6b38-5b86-000000000c00}\r\nProcessId: 2888\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:15:34.8103436+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:34.806\r\nProcessGuid: {05ff7ce0-95e8-6b38-8e86-000000000c00}\r\nProcessId: 17868\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:30.7415096+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:30.741\r\nProcessGuid: {05ff7ce0-9602-6b38-9386-000000000c00}\r\nProcessId: 10880\r\nImage: C:\\Windows\\System32\\conhost.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:30.7388812+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:30.731\r\nProcessGuid: {05ff7ce0-9602-6b38-9286-000000000c00}\r\nProcessId: 15168\r\nImage: C:\\Windows\\System32\\wsl.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:30.7355855+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:30.731\r\nProcessGuid: {05ff7ce0-9602-6b38-9486-000000000c00}\r\nProcessId: 17024\r\nImage: C:\\Program Files\\WSL\\wsl.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:30.7033405+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:30.697\r\nProcessGuid: {05ff7ce0-9602-6b38-9486-000000000c00}\r\nProcessId: 17024\r\nImage: C:\\Program Files\\WSL\\wsl.exe\r\nFileVersion: 3.0.5.0\r\nDescription: Windows Subsystem for Linux\r\nProduct: Windows Subsystem for Linux\r\nCompany: Microsoft Corporation\r\nOriginalFileName: wsl.exe\r\nCommandLine: wsl.exe -l --running -q\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=02F01E4F4AD7BD7EF69DCC7B096C5D0DE149919BE98DF66ECA330A1B56700D95\r\nParentProcessGuid: {05ff7ce0-9602-6b38-9286-000000000c00}\r\nParentProcessId: 15168\r\nParentImage: C:\\Windows\\System32\\wsl.exe\r\nParentCommandLine: wsl.exe -l --running -q\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:30.6678544+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:30.662\r\nProcessGuid: {05ff7ce0-9602-6b38-9386-000000000c00}\r\nProcessId: 10880\r\nImage: C:\\Windows\\System32\\conhost.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Console Window Host\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: CONHOST.EXE\r\nCommandLine: \\??\\C:\\WINDOWS\\system32\\conhost.exe 0xffffffff -ForceV1\r\nCurrentDirectory: C:\\WINDOWS\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=64A39BE6E0C45DB821A6670A2F842B26FFB07F95134E97E61E88DC0C988F03B3\r\nParentProcessGuid: {05ff7ce0-9602-6b38-9286-000000000c00}\r\nParentProcessId: 15168\r\nParentImage: C:\\Windows\\System32\\wsl.exe\r\nParentCommandLine: wsl.exe -l --running -q\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:30.6530284+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:30.650\r\nProcessGuid: {05ff7ce0-9602-6b38-9286-000000000c00}\r\nProcessId: 15168\r\nImage: C:\\Windows\\System32\\wsl.exe\r\nFileVersion: 10.0.26100.9818 (WinBuild.160101.0800)\r\nDescription: Windows Subsystem for Linux\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: wsl.exe\r\nCommandLine: wsl.exe -l --running -q\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=51D92E6E565162F4A84F2C9B34CC320AE24F3D5A2C6141FAC4B8D122B05146FC\r\nParentProcessGuid: {05ff7ce0-4efb-6b38-7976-000000000c00}\r\nParentProcessId: 1436\r\nParentImage: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\magpie.exe\r\nParentCommandLine: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\magpie.exe gui providers\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:27.7938233+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:25.190\r\nProcessGuid: {05ff7ce0-4ed0-6b38-2b76-000000000c00}\r\nProcessId: 15880\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51648\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 47.109.103.59\r\nDestinationHostname: -\r\nDestinationPort: 8788\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:15:27.7937944+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:25.114\r\nProcessGuid: {05ff7ce0-4ed0-6b38-2b76-000000000c00}\r\nProcessId: 15880\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51647\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 47.109.103.59\r\nDestinationHostname: -\r\nDestinationPort: 8788\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:15:09.7512233+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:08.079\r\nProcessGuid: {05ff7ce0-4ed0-6b38-2b76-000000000c00}\r\nProcessId: 15880\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51646\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 116.205.40.114\r\nDestinationHostname: ecs-116-205-40-114.compute.hwclouds-dns.com\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:15:09.7511950+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:07.991\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 63129\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 223.5.5.5\r\nDestinationHostname: public1.alidns.com\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:15:09.7511677+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:07.991\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 57312\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 223.5.5.5\r\nDestinationHostname: public1.alidns.com\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:15:07.6049236+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:07.604\r\nProcessGuid: {05ff7ce0-95eb-6b38-9086-000000000c00}\r\nProcessId: 16508\r\nImage: C:\\Windows\\System32\\conhost.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:07.6016493+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:07.600\r\nProcessGuid: {05ff7ce0-95eb-6b38-8f86-000000000c00}\r\nProcessId: 17864\r\nImage: C:\\Windows\\System32\\wsl.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:07.5985166+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:07.598\r\nProcessGuid: {05ff7ce0-95eb-6b38-9186-000000000c00}\r\nProcessId: 10464\r\nImage: C:\\Program Files\\WSL\\wsl.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:07.5678860+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:07.562\r\nProcessGuid: {05ff7ce0-95eb-6b38-9186-000000000c00}\r\nProcessId: 10464\r\nImage: C:\\Program Files\\WSL\\wsl.exe\r\nFileVersion: 3.0.5.0\r\nDescription: Windows Subsystem for Linux\r\nProduct: Windows Subsystem for Linux\r\nCompany: Microsoft Corporation\r\nOriginalFileName: wsl.exe\r\nCommandLine: wsl.exe -l -q\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=02F01E4F4AD7BD7EF69DCC7B096C5D0DE149919BE98DF66ECA330A1B56700D95\r\nParentProcessGuid: {05ff7ce0-95eb-6b38-8f86-000000000c00}\r\nParentProcessId: 17864\r\nParentImage: C:\\Windows\\System32\\wsl.exe\r\nParentCommandLine: wsl.exe -l -q\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:07.5325411+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:07.527\r\nProcessGuid: {05ff7ce0-95eb-6b38-9086-000000000c00}\r\nProcessId: 16508\r\nImage: C:\\Windows\\System32\\conhost.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Console Window Host\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: CONHOST.EXE\r\nCommandLine: \\??\\C:\\WINDOWS\\system32\\conhost.exe 0xffffffff -ForceV1\r\nCurrentDirectory: C:\\WINDOWS\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=64A39BE6E0C45DB821A6670A2F842B26FFB07F95134E97E61E88DC0C988F03B3\r\nParentProcessGuid: {05ff7ce0-95eb-6b38-8f86-000000000c00}\r\nParentProcessId: 17864\r\nParentImage: C:\\Windows\\System32\\wsl.exe\r\nParentCommandLine: wsl.exe -l -q\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:07.5205609+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:07.517\r\nProcessGuid: {05ff7ce0-95eb-6b38-8f86-000000000c00}\r\nProcessId: 17864\r\nImage: C:\\Windows\\System32\\wsl.exe\r\nFileVersion: 10.0.26100.9818 (WinBuild.160101.0800)\r\nDescription: Windows Subsystem for Linux\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: wsl.exe\r\nCommandLine: wsl.exe -l -q\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=51D92E6E565162F4A84F2C9B34CC320AE24F3D5A2C6141FAC4B8D122B05146FC\r\nParentProcessGuid: {05ff7ce0-4efb-6b38-7976-000000000c00}\r\nParentProcessId: 1436\r\nParentImage: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\magpie.exe\r\nParentCommandLine: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\magpie.exe gui providers\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:06.7899280+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:06.789\r\nProcessGuid: {05ff7ce0-95cc-6b38-8a86-000000000c00}\r\nProcessId: 17356\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:15:04.5610442+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:15:04.555\r\nProcessGuid: {05ff7ce0-95e8-6b38-8e86-000000000c00}\r\nProcessId: 17868\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nFileVersion: 159.0.4402.78\r\nDescription: Microsoft Edge\r\nProduct: Microsoft Edge\r\nCompany: Microsoft Corporation\r\nOriginalFileName: msedge.exe\r\nCommandLine: \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --type=renderer --extension-process --renderer-sub-type=extension --pdf-upsell-enabled --video-capture-use-gpu-memory-buffer --lang=zh-CN --device-scale-factor=1.75 --num-raster-threads=4 --enable-main-frame-before-activation --renderer-client-id=1089 --ssd-skip-read-main-dll --launch-time-ticks=582249660744 --metrics-shmem-handle=9120,i,3450856255339167431,2022709783798908063,1048576 --field-trial-handle=2148,i,792215429175562924,5740449862673097003,262144 --variations-seed-version --pseudonymization-salt-handle=2152,i,13111060059418527152,14002177991205137926,4 --trace-process-track-uuid=3190710006750445055 --mojo-platform-channel-handle=6552 /prefetch:9\r\nCurrentDirectory: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\159.0.4402.78\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: AppContainer\r\nHashes: SHA256=1A7FA2BBAD9290770F9DD025122066455EBB41BC960AE8951168D0DB9082DE33\r\nParentProcessGuid: {05ff7ce0-55eb-6b38-1d7a-000000000c00}\r\nParentProcessId: 12028\r\nParentImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nParentCommandLine: \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --no-startup-window /prefetch:5\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:55.7123746+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:53.982\r\nProcessGuid: {05ff7ce0-4ed0-6b38-2b76-000000000c00}\r\nProcessId: 15880\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51645\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 47.109.103.59\r\nDestinationHostname: -\r\nDestinationPort: 8788\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:14:55.7123417+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:53.152\r\nProcessGuid: {05ff7ce0-4ed0-6b38-2b76-000000000c00}\r\nProcessId: 15880\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51644\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 47.109.103.59\r\nDestinationHostname: -\r\nDestinationPort: 8788\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:14:53.9784707+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:53.971\r\nProcessGuid: {05ff7ce0-95dd-6b38-8b86-000000000c00}\r\nProcessId: 11116\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:53.9509313+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:53.950\r\nProcessGuid: {05ff7ce0-95dd-6b38-8d86-000000000c00}\r\nProcessId: 9652\r\nImage: C:\\Windows\\System32\\conhost.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:53.9471862+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:53.946\r\nProcessGuid: {05ff7ce0-95dd-6b38-8c86-000000000c00}\r\nProcessId: 12672\r\nImage: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:53.7084257+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:52.255\r\nProcessGuid: {05ff7ce0-4ecc-6b38-2176-000000000c00}\r\nProcessId: 3796\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51643\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 116.205.40.114\r\nDestinationHostname: ecs-116-205-40-114.compute.hwclouds-dns.com\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:14:53.7084064+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:52.138\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 64683\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 223.5.5.5\r\nDestinationHostname: public1.alidns.com\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:14:53.7083861+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:52.137\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 63377\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 223.5.5.5\r\nDestinationHostname: public1.alidns.com\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:14:53.4573220+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:53.451\r\nProcessGuid: {05ff7ce0-95dd-6b38-8d86-000000000c00}\r\nProcessId: 9652\r\nImage: C:\\Windows\\System32\\conhost.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Console Window Host\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: CONHOST.EXE\r\nCommandLine: \\??\\C:\\WINDOWS\\system32\\conhost.exe 0xffffffff -ForceV1\r\nCurrentDirectory: C:\\WINDOWS\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=64A39BE6E0C45DB821A6670A2F842B26FFB07F95134E97E61E88DC0C988F03B3\r\nParentProcessGuid: {05ff7ce0-95dd-6b38-8c86-000000000c00}\r\nParentProcessId: 12672\r\nParentImage: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\r\nParentCommandLine: C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false); $json=\u0027D:\\HK\\smart1.0\\docs\\refactor\\f1-elevated-2027-01-02.json\u0027; $dir=\u0027D:\\HK\\smart1.0\\docs\\refactor\\f1-artifacts-2027-01-02\u0027; \u0027now=\u0027 + (Get-Date).ToString(\u0027o\u0027); \u0027json_time=\u0027 + (Get-Item $json).LastWriteTime.ToString(\u0027o\u0027) + \u0027 size=\u0027 + (Get-Item $json).Length; \u0027--- transcript tail ---\u0027; Get-Content (Join-Path $dir \u0027f1-elevated-transcript.txt\u0027) -Encoding UTF8 -Tail 18; \u0027--- json first 240 lines ---\u0027; Get-Content $json -Encoding UTF8 | Select-Object -First 240; \u0027--- sysmon service ---\u0027; Get-Service Sysmon64 -ErrorAction SilentlyContinue | Select-Object Name,Status; Get-Process powershell -ErrorAction SilentlyContinue | Select-Object Id,StartTime,CPU,@{n=\u0027WS_GB\u0027;e={[math]::Round($_.WorkingSet64/1GB,2)}} | Format-Table -AutoSize\"\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:53.4479006+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:53.433\r\nProcessGuid: {05ff7ce0-95dd-6b38-8c86-000000000c00}\r\nProcessId: 12672\r\nImage: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\r\nFileVersion: 10.0.26100.10068 (WinBuild.160101.0800)\r\nDescription: Windows PowerShell 5.1\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: PowerShell.EXE\r\nCommandLine: C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false); $json=\u0027D:\\HK\\smart1.0\\docs\\refactor\\f1-elevated-2027-01-02.json\u0027; $dir=\u0027D:\\HK\\smart1.0\\docs\\refactor\\f1-artifacts-2027-01-02\u0027; \u0027now=\u0027 + (Get-Date).ToString(\u0027o\u0027); \u0027json_time=\u0027 + (Get-Item $json).LastWriteTime.ToString(\u0027o\u0027) + \u0027 size=\u0027 + (Get-Item $json).Length; \u0027--- transcript tail ---\u0027; Get-Content (Join-Path $dir \u0027f1-elevated-transcript.txt\u0027) -Encoding UTF8 -Tail 18; \u0027--- json first 240 lines ---\u0027; Get-Content $json -Encoding UTF8 | Select-Object -First 240; \u0027--- sysmon service ---\u0027; Get-Service Sysmon64 -ErrorAction SilentlyContinue | Select-Object Name,Status; Get-Process powershell -ErrorAction SilentlyContinue | Select-Object Id,StartTime,CPU,@{n=\u0027WS_GB\u0027;e={[math]::Round($_.WorkingSet64/1GB,2)}} | Format-Table -AutoSize\"\r\nCurrentDirectory: D:\\HK\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=95CE2ACBC6CD9D7F4A22759D39A8D40FC2A53CEEECF068EF856849F0D2076961\r\nParentProcessGuid: {05ff7ce0-95dd-6b38-8b86-000000000c00}\r\nParentProcessId: 11116\r\nParentImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nParentCommandLine: \"D:\\DeepSeek Harness\\DeepSeek Harness.exe\" \"D:\\DeepSeek Harness\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-subprocess-local\\lib\\runner.js\" -- C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false); $json=\u0027D:\\HK\\smart1.0\\docs\\refactor\\f1-elevated-2027-01-02.json\u0027; $dir=\u0027D:\\HK\\smart1.0\\docs\\refactor\\f1-artifacts-2027-01-02\u0027; \u0027now=\u0027 + (Get-Date).ToString(\u0027o\u0027); \u0027json_time=\u0027 + (Get-Item $json).LastWriteTime.ToString(\u0027o\u0027) + \u0027 size=\u0027 + (Get-Item $json).Length; \u0027--- transcript tail ---\u0027; Get-Content (Join-Path $dir \u0027f1-elevated-transcript.txt\u0027) -Encoding UTF8 -Tail 18; \u0027--- json first 240 lines ---\u0027; Get-Content $json -Encoding UTF8 | Select-Object -First 240; \u0027--- sysmon service ---\u0027; Get-Service Sysmon64 -ErrorAction SilentlyContinue | Select-Object Name,Status; Get-Process powershell -ErrorAction SilentlyContinue | Select-Object Id,StartTime,CPU,@{n=\u0027WS_GB\u0027;e={[math]::Round($_.WorkingSet64/1GB,2)}} | Format-Table -AutoSize\"\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:53.4275338+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:53.423\r\nProcessGuid: {05ff7ce0-95dd-6b38-8b86-000000000c00}\r\nProcessId: 11116\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:53.2275356+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:53.213\r\nProcessGuid: {05ff7ce0-95dd-6b38-8b86-000000000c00}\r\nProcessId: 11116\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nFileVersion: 0.4.0-rc.2\r\nDescription: DeepSeek Harness\r\nProduct: DeepSeek Harness\r\nCompany: Hangzhou DeepSeek Artificial Intelligence Co., Ltd.\r\nOriginalFileName: -\r\nCommandLine: \"D:\\DeepSeek Harness\\DeepSeek Harness.exe\" \"D:\\DeepSeek Harness\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-subprocess-local\\lib\\runner.js\" -- C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false); $json=\u0027D:\\HK\\smart1.0\\docs\\refactor\\f1-elevated-2027-01-02.json\u0027; $dir=\u0027D:\\HK\\smart1.0\\docs\\refactor\\f1-artifacts-2027-01-02\u0027; \u0027now=\u0027 + (Get-Date).ToString(\u0027o\u0027); \u0027json_time=\u0027 + (Get-Item $json).LastWriteTime.ToString(\u0027o\u0027) + \u0027 size=\u0027 + (Get-Item $json).Length; \u0027--- transcript tail ---\u0027; Get-Content (Join-Path $dir \u0027f1-elevated-transcript.txt\u0027) -Encoding UTF8 -Tail 18; \u0027--- json first 240 lines ---\u0027; Get-Content $json -Encoding UTF8 | Select-Object -First 240; \u0027--- sysmon service ---\u0027; Get-Service Sysmon64 -ErrorAction SilentlyContinue | Select-Object Name,Status; Get-Process powershell -ErrorAction SilentlyContinue | Select-Object Id,StartTime,CPU,@{n=\u0027WS_GB\u0027;e={[math]::Round($_.WorkingSet64/1GB,2)}} | Format-Table -AutoSize\"\r\nCurrentDirectory: C:\\Users\\yaya2\\.dsh\\profiles\\desktop\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=FB6A8253A1C83107CB7EDCDF51922E9B3B31BA9205848D7FD3BE448979F10B0C\r\nParentProcessGuid: {05ff7ce0-4ed0-6b38-2b76-000000000c00}\r\nParentProcessId: 15880\r\nParentImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nParentCommandLine: \"D:\\DeepSeek Harness\\DeepSeek Harness.exe\" --expose-internals \"D:\\DeepSeek Harness\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\index.js\" \"D:\\DeepSeek Harness\\resources\\app.asar\\dsh\" C:\\Users\\yaya2\\.dsh\\profiles\\desktop \"D:\\DeepSeek Harness\\resources\\runtime\\primary-runtime\" \"D:\\DeepSeek Harness\\resources\\runtime\\primary-runtime\\dependencies\\pnpm\\bin\\pnpm.mjs\" \"D:\\DeepSeek Harness\\resources\\runtime\\bin\" --frame-receiver-path \"D:\\DeepSeek Harness\\resources\\app.asar.unpacked\\lib\\native\\win32-x64\\frame-forwarding.node\"\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:53.2262171+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:53.220\r\nProcessGuid: {05ff7ce0-4ed0-6b38-2b76-000000000c00}\r\nProcessId: 15880\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:49.7273550+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:49.718\r\nProcessGuid: {05ff7ce0-955f-6b38-6b86-000000000c00}\r\nProcessId: 14684\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:14:41.8229617+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:41.816\r\nProcessGuid: {05ff7ce0-9553-6b38-5f86-000000000c00}\r\nProcessId: 13256\r\nImage: C:\\Windows\\System32\\SearchProtocolHost.exe\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:14:41.1205816+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:41.117\r\nProcessGuid: {05ff7ce0-9553-6b38-6086-000000000c00}\r\nProcessId: 12764\r\nImage: C:\\Windows\\System32\\SearchFilterHost.exe\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:14:40.6791246+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:38.099\r\nProcessGuid: {05ff7ce0-4ed0-6b38-2b76-000000000c00}\r\nProcessId: 15880\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51642\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 47.109.103.59\r\nDestinationHostname: -\r\nDestinationPort: 8788\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:14:39.6758321+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:37.974\r\nProcessGuid: {05ff7ce0-4ed0-6b38-2b76-000000000c00}\r\nProcessId: 15880\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: false\r\nSourceIsIpv6: false\r\nSourceIp: 127.0.0.1\r\nSourceHostname: kubernetes.docker.internal\r\nSourcePort: 51641\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 127.0.0.1\r\nDestinationHostname: kubernetes.docker.internal\r\nDestinationPort: 57214\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:14:39.6758073+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:37.974\r\nProcessGuid: {05ff7ce0-4ecc-6b38-2176-000000000c00}\r\nProcessId: 3796\r\nImage: D:\\DeepSeek Harness\\DeepSeek Harness.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 127.0.0.1\r\nSourceHostname: kubernetes.docker.internal\r\nSourcePort: 51641\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 127.0.0.1\r\nDestinationHostname: kubernetes.docker.internal\r\nDestinationPort: 57214\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:14:36.7111467+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:36.706\r\nProcessGuid: {05ff7ce0-95cc-6b38-8a86-000000000c00}\r\nProcessId: 17356\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nFileVersion: 159.0.4402.78\r\nDescription: Microsoft Edge\r\nProduct: Microsoft Edge\r\nCompany: Microsoft Corporation\r\nOriginalFileName: msedge.exe\r\nCommandLine: \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --type=renderer --extension-process --renderer-sub-type=extension --pdf-upsell-enabled --video-capture-use-gpu-memory-buffer --lang=zh-CN --device-scale-factor=1.75 --num-raster-threads=4 --enable-main-frame-before-activation --renderer-client-id=1088 --ssd-skip-read-main-dll --launch-time-ticks=582221814670 --metrics-shmem-handle=8108,i,10730570919449865397,671526554279359680,1048576 --field-trial-handle=2148,i,792215429175562924,5740449862673097003,262144 --variations-seed-version --pseudonymization-salt-handle=2152,i,13111060059418527152,14002177991205137926,4 --trace-process-track-uuid=3190710005813403206 --mojo-platform-channel-handle=7028 /prefetch:9\r\nCurrentDirectory: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\159.0.4402.78\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: AppContainer\r\nHashes: SHA256=1A7FA2BBAD9290770F9DD025122066455EBB41BC960AE8951168D0DB9082DE33\r\nParentProcessGuid: {05ff7ce0-55eb-6b38-1d7a-000000000c00}\r\nParentProcessId: 12028\r\nParentImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nParentCommandLine: \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --no-startup-window /prefetch:5\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:35.5733211+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:35.566\r\nProcessGuid: {05ff7ce0-95ac-6b38-8286-000000000c00}\r\nProcessId: 8628\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:31.9817987+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:31.981\r\nProcessGuid: {05ff7ce0-9552-6b38-5c86-000000000c00}\r\nProcessId: 13992\r\nImage: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:30.7035941+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:30.698\r\nProcessGuid: {05ff7ce0-9554-6b38-6286-000000000c00}\r\nProcessId: 15660\r\nImage: C:\\Users\\yaya2\\.cargo\\bin\\cargo.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:30.6955688+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:30.694\r\nProcessGuid: {05ff7ce0-9554-6b38-6386-000000000c00}\r\nProcessId: 17728\r\nImage: C:\\Users\\yaya2\\.rustup\\toolchains\\stable-x86_64-pc-windows-gnu\\bin\\cargo.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:30.6833181+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:30.680\r\nProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nProcessId: 10168\r\nImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:28.8910565+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:28.890\r\nProcessGuid: {05ff7ce0-95c4-6b38-8886-000000000c00}\r\nProcessId: 9412\r\nImage: C:\\Windows\\System32\\conhost.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:28.8889059+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:28.877\r\nProcessGuid: {05ff7ce0-95c4-6b38-8786-000000000c00}\r\nProcessId: 17900\r\nImage: C:\\Windows\\System32\\wsl.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:28.8853222+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:28.877\r\nProcessGuid: {05ff7ce0-95c4-6b38-8986-000000000c00}\r\nProcessId: 18420\r\nImage: C:\\Program Files\\WSL\\wsl.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:28.8567838+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:28.852\r\nProcessGuid: {05ff7ce0-95c4-6b38-8986-000000000c00}\r\nProcessId: 18420\r\nImage: C:\\Program Files\\WSL\\wsl.exe\r\nFileVersion: 3.0.5.0\r\nDescription: Windows Subsystem for Linux\r\nProduct: Windows Subsystem for Linux\r\nCompany: Microsoft Corporation\r\nOriginalFileName: wsl.exe\r\nCommandLine: wsl.exe -l --running -q\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=02F01E4F4AD7BD7EF69DCC7B096C5D0DE149919BE98DF66ECA330A1B56700D95\r\nParentProcessGuid: {05ff7ce0-95c4-6b38-8786-000000000c00}\r\nParentProcessId: 17900\r\nParentImage: C:\\Windows\\System32\\wsl.exe\r\nParentCommandLine: wsl.exe -l --running -q\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:28.8244188+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:28.819\r\nProcessGuid: {05ff7ce0-95c4-6b38-8886-000000000c00}\r\nProcessId: 9412\r\nImage: C:\\Windows\\System32\\conhost.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Console Window Host\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: CONHOST.EXE\r\nCommandLine: \\??\\C:\\WINDOWS\\system32\\conhost.exe 0xffffffff -ForceV1\r\nCurrentDirectory: C:\\WINDOWS\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=64A39BE6E0C45DB821A6670A2F842B26FFB07F95134E97E61E88DC0C988F03B3\r\nParentProcessGuid: {05ff7ce0-95c4-6b38-8786-000000000c00}\r\nParentProcessId: 17900\r\nParentImage: C:\\Windows\\System32\\wsl.exe\r\nParentCommandLine: wsl.exe -l --running -q\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:28.8123573+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:28.810\r\nProcessGuid: {05ff7ce0-95c4-6b38-8786-000000000c00}\r\nProcessId: 17900\r\nImage: C:\\Windows\\System32\\wsl.exe\r\nFileVersion: 10.0.26100.9818 (WinBuild.160101.0800)\r\nDescription: Windows Subsystem for Linux\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: wsl.exe\r\nCommandLine: wsl.exe -l --running -q\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=51D92E6E565162F4A84F2C9B34CC320AE24F3D5A2C6141FAC4B8D122B05146FC\r\nParentProcessGuid: {05ff7ce0-4efb-6b38-7976-000000000c00}\r\nParentProcessId: 1436\r\nParentImage: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\magpie.exe\r\nParentCommandLine: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\magpie.exe gui providers\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:28.3586815+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:28.355\r\nProcessGuid: {05ff7ce0-95c4-6b38-8686-000000000c00}\r\nProcessId: 9180\r\nImage: C:\\Windows\\System32\\conhost.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:28.3560775+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:28.355\r\nProcessGuid: {05ff7ce0-95c4-6b38-8586-000000000c00}\r\nProcessId: 17444\r\nImage: C:\\Windows\\System32\\cmd.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:28.3330537+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:28.328\r\nProcessGuid: {05ff7ce0-95c4-6b38-8686-000000000c00}\r\nProcessId: 9180\r\nImage: C:\\Windows\\System32\\conhost.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Console Window Host\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: CONHOST.EXE\r\nCommandLine: \\??\\C:\\WINDOWS\\system32\\conhost.exe 0xffffffff -ForceV1\r\nCurrentDirectory: C:\\WINDOWS\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=64A39BE6E0C45DB821A6670A2F842B26FFB07F95134E97E61E88DC0C988F03B3\r\nParentProcessGuid: {05ff7ce0-95c4-6b38-8586-000000000c00}\r\nParentProcessId: 17444\r\nParentImage: C:\\Windows\\System32\\cmd.exe\r\nParentCommandLine: cmd.exe /c exit 0\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:28.3258059+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:28.314\r\nProcessGuid: {05ff7ce0-95c4-6b38-8586-000000000c00}\r\nProcessId: 17444\r\nImage: C:\\Windows\\System32\\cmd.exe\r\nFileVersion: 10.0.26100.9818 (WinBuild.160101.0800)\r\nDescription: Windows Command Processor\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: Cmd.Exe\r\nCommandLine: cmd.exe /c exit 0\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Temp\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=CCD79A7568EA9240CCD6FE124807B9D3E4DBC3A4CF92954299AC3029F4A91D02\r\nParentProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nParentProcessId: 10168\r\nParentImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nParentCommandLine: \"D:\\HK\\smart1.0\\target\\debug\\build\\specter/9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\" --test-threads=1\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:28.0430652+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:28.042\r\nProcessGuid: {05ff7ce0-9322-6b2e-0e00-000000000c00}\r\nProcessId: 1208\r\nImage: C:\\Windows\\System32\\lsass.exe\r\nDevice: \\Device\\HarddiskVolume1\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:14:28.0429920+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:28.042\r\nProcessGuid: {05ff7ce0-9322-6b2e-0e00-000000000c00}\r\nProcessId: 1208\r\nImage: C:\\Windows\\System32\\lsass.exe\r\nDevice: \\Device\\HarddiskVolume1\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:14:18.3880789+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:16.866\r\nProcessGuid: {05ff7ce0-4edc-6b38-3d76-000000000c00}\r\nProcessId: 9032\r\nImage: C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\159.0.4402.78\\msedgewebview2.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51640\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 123.182.50.209\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:14:17.9285192+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:17.923\r\nProcessGuid: {05ff7ce0-95b9-6b38-8486-000000000c00}\r\nProcessId: 17584\r\nImage: C:\\Windows\\System32\\cmd.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:17.9148744+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:17.905\r\nProcessGuid: {05ff7ce0-95b9-6b38-8486-000000000c00}\r\nProcessId: 17584\r\nImage: C:\\Windows\\System32\\cmd.exe\r\nFileVersion: 10.0.26100.9818 (WinBuild.160101.0800)\r\nDescription: Windows Command Processor\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: Cmd.Exe\r\nCommandLine: \"cmd.exe\" /c exit 42\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Temp\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=CCD79A7568EA9240CCD6FE124807B9D3E4DBC3A4CF92954299AC3029F4A91D02\r\nParentProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nParentProcessId: 10168\r\nParentImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nParentCommandLine: \"D:\\HK\\smart1.0\\target\\debug\\build\\specter/9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\" --test-threads=1\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:17.9031655+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:17.898\r\nProcessGuid: {05ff7ce0-95b9-6b38-8386-000000000c00}\r\nProcessId: 10640\r\nImage: C:\\Windows\\System32\\cmd.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:17.8891902+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:17.879\r\nProcessGuid: {05ff7ce0-95b9-6b38-8386-000000000c00}\r\nProcessId: 10640\r\nImage: C:\\Windows\\System32\\cmd.exe\r\nFileVersion: 10.0.26100.9818 (WinBuild.160101.0800)\r\nDescription: Windows Command Processor\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: Cmd.Exe\r\nCommandLine: \"cmd.exe\" /c echo stderr_test \u003e\u00262\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Temp\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=CCD79A7568EA9240CCD6FE124807B9D3E4DBC3A4CF92954299AC3029F4A91D02\r\nParentProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nParentProcessId: 10168\r\nParentImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nParentCommandLine: \"D:\\HK\\smart1.0\\target\\debug\\build\\specter/9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\" --test-threads=1\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:17.3859853+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:15.518\r\nProcessGuid: {05ff7ce0-4edb-6b38-3976-000000000c00}\r\nProcessId: 13016\r\nImage: C:\\Program Files\\QuarkCloudDrive\\components\\clouddrive_desktop_widget_independent\\clouddrive_desktop_widget_independent.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 54226\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 203.119.174.67\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:14:17.3859575+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:15.515\r\nProcessGuid: {05ff7ce0-4edb-6b38-3976-000000000c00}\r\nProcessId: 13016\r\nImage: C:\\Program Files\\QuarkCloudDrive\\components\\clouddrive_desktop_widget_independent\\clouddrive_desktop_widget_independent.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 54227\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 203.119.174.67\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:14:06.7824278+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:06.777\r\nProcessGuid: {05ff7ce0-9590-6b38-8186-000000000c00}\r\nProcessId: 7416\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:14:04.5570627+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:14:04.552\r\nProcessGuid: {05ff7ce0-95ac-6b38-8286-000000000c00}\r\nProcessId: 8628\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nFileVersion: 159.0.4402.78\r\nDescription: Microsoft Edge\r\nProduct: Microsoft Edge\r\nCompany: Microsoft Corporation\r\nOriginalFileName: msedge.exe\r\nCommandLine: \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --type=renderer --extension-process --renderer-sub-type=extension --pdf-upsell-enabled --video-capture-use-gpu-memory-buffer --lang=zh-CN --device-scale-factor=1.75 --num-raster-threads=4 --enable-main-frame-before-activation --renderer-client-id=1087 --ssd-skip-read-main-dll --launch-time-ticks=582189663416 --metrics-shmem-handle=7124,i,843780999946370166,16093754229845137906,1048576 --field-trial-handle=2148,i,792215429175562924,5740449862673097003,262144 --variations-seed-version --pseudonymization-salt-handle=2152,i,13111060059418527152,14002177991205137926,4 --trace-process-track-uuid=3190710004876361357 --mojo-platform-channel-handle=7384 /prefetch:9\r\nCurrentDirectory: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\159.0.4402.78\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: AppContainer\r\nHashes: SHA256=1A7FA2BBAD9290770F9DD025122066455EBB41BC960AE8951168D0DB9082DE33\r\nParentProcessGuid: {05ff7ce0-55eb-6b38-1d7a-000000000c00}\r\nParentProcessId: 12028\r\nParentImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nParentCommandLine: \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --no-startup-window /prefetch:5\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:13:40.0518363+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:38.315\r\nProcessGuid: {05ff7ce0-4edc-6b38-3d76-000000000c00}\r\nProcessId: 9032\r\nImage: C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\159.0.4402.78\\msedgewebview2.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 54225\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 123.182.50.209\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:13:36.7056528+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:36.700\r\nProcessGuid: {05ff7ce0-9590-6b38-8186-000000000c00}\r\nProcessId: 7416\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nFileVersion: 159.0.4402.78\r\nDescription: Microsoft Edge\r\nProduct: Microsoft Edge\r\nCompany: Microsoft Corporation\r\nOriginalFileName: msedge.exe\r\nCommandLine: \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --type=renderer --extension-process --renderer-sub-type=extension --pdf-upsell-enabled --video-capture-use-gpu-memory-buffer --lang=zh-CN --device-scale-factor=1.75 --num-raster-threads=4 --enable-main-frame-before-activation --renderer-client-id=1086 --ssd-skip-read-main-dll --launch-time-ticks=582161814694 --metrics-shmem-handle=4648,i,7823708751797845695,3511799166291604850,1048576 --field-trial-handle=2148,i,792215429175562924,5740449862673097003,262144 --variations-seed-version --pseudonymization-salt-handle=2152,i,13111060059418527152,14002177991205137926,4 --trace-process-track-uuid=3190710003939319508 --mojo-platform-channel-handle=3560 /prefetch:9\r\nCurrentDirectory: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\159.0.4402.78\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: AppContainer\r\nHashes: SHA256=1A7FA2BBAD9290770F9DD025122066455EBB41BC960AE8951168D0DB9082DE33\r\nParentProcessGuid: {05ff7ce0-55eb-6b38-1d7a-000000000c00}\r\nParentProcessId: 12028\r\nParentImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nParentCommandLine: \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --no-startup-window /prefetch:5\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:13:36.2523183+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:36.250\r\nProcessGuid: {05ff7ce0-9553-6b38-6186-000000000c00}\r\nProcessId: 1980\r\nImage: C:\\Windows\\System32\\wbem\\WmiPrvSE.exe\r\nUser: NT AUTHORITY\\LOCAL SERVICE"
+    },
+    {
+        "time":  "2027-01-02T14:13:35.5588014+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:35.557\r\nProcessGuid: {05ff7ce0-9570-6b38-7d86-000000000c00}\r\nProcessId: 8688\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:13:33.0351047+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:31.509\r\nProcessGuid: {05ff7ce0-8754-6b38-1e84-000000000c00}\r\nProcessId: 19316\r\nImage: C:\\Users\\yaya2\\.cache\\magpie\\bun\\1.5.0\\magpie-bun.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58564\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 103.220.64.191\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:13:33.0350945+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:31.506\r\nProcessGuid: {05ff7ce0-8754-6b38-1e84-000000000c00}\r\nProcessId: 19316\r\nImage: C:\\Users\\yaya2\\.cache\\magpie\\bun\\1.5.0\\magpie-bun.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58563\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 103.220.64.191\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:13:33.0350789+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:31.462\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 54760\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 223.5.5.5\r\nDestinationHostname: public1.alidns.com\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:13:33.0350637+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:31.462\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58402\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 223.5.5.5\r\nDestinationHostname: public1.alidns.com\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:13:29.3015688+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:29.301\r\nProcessGuid: {05ff7ce0-9589-6b38-7f86-000000000c00}\r\nProcessId: 2912\r\nImage: C:\\Windows\\System32\\conhost.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:13:29.2991207+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:29.295\r\nProcessGuid: {05ff7ce0-9589-6b38-7e86-000000000c00}\r\nProcessId: 10892\r\nImage: C:\\Windows\\System32\\wsl.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:13:29.2960331+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:29.295\r\nProcessGuid: {05ff7ce0-9589-6b38-8086-000000000c00}\r\nProcessId: 19100\r\nImage: C:\\Program Files\\WSL\\wsl.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:13:29.2685231+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:29.263\r\nProcessGuid: {05ff7ce0-9589-6b38-8086-000000000c00}\r\nProcessId: 19100\r\nImage: C:\\Program Files\\WSL\\wsl.exe\r\nFileVersion: 3.0.5.0\r\nDescription: Windows Subsystem for Linux\r\nProduct: Windows Subsystem for Linux\r\nCompany: Microsoft Corporation\r\nOriginalFileName: wsl.exe\r\nCommandLine: wsl.exe -l -q\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=02F01E4F4AD7BD7EF69DCC7B096C5D0DE149919BE98DF66ECA330A1B56700D95\r\nParentProcessGuid: {05ff7ce0-9589-6b38-7e86-000000000c00}\r\nParentProcessId: 10892\r\nParentImage: C:\\Windows\\System32\\wsl.exe\r\nParentCommandLine: wsl.exe -l -q\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:13:29.2356783+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:29.231\r\nProcessGuid: {05ff7ce0-9589-6b38-7f86-000000000c00}\r\nProcessId: 2912\r\nImage: C:\\Windows\\System32\\conhost.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Console Window Host\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: CONHOST.EXE\r\nCommandLine: \\??\\C:\\WINDOWS\\system32\\conhost.exe 0xffffffff -ForceV1\r\nCurrentDirectory: C:\\WINDOWS\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=64A39BE6E0C45DB821A6670A2F842B26FFB07F95134E97E61E88DC0C988F03B3\r\nParentProcessGuid: {05ff7ce0-9589-6b38-7e86-000000000c00}\r\nParentProcessId: 10892\r\nParentImage: C:\\Windows\\System32\\wsl.exe\r\nParentCommandLine: wsl.exe -l -q\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:13:29.2238334+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:29.221\r\nProcessGuid: {05ff7ce0-9589-6b38-7e86-000000000c00}\r\nProcessId: 10892\r\nImage: C:\\Windows\\System32\\wsl.exe\r\nFileVersion: 10.0.26100.9818 (WinBuild.160101.0800)\r\nDescription: Windows Subsystem for Linux\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: wsl.exe\r\nCommandLine: wsl.exe -l -q\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=51D92E6E565162F4A84F2C9B34CC320AE24F3D5A2C6141FAC4B8D122B05146FC\r\nParentProcessGuid: {05ff7ce0-4efb-6b38-7976-000000000c00}\r\nParentProcessId: 1436\r\nParentImage: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\magpie.exe\r\nParentCommandLine: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\magpie.exe gui providers\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:13:16.9949921+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:14.955\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nUser: NT AUTHORITY\\SYSTEM\r\nProtocol: udp\r\nInitiated: false\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.255\r\nSourceHostname: -\r\nSourcePort: 138\r\nSourcePortName: netbios-dgm\r\nDestinationIsIpv6: false\r\nDestinationIp: 10.10.10.10\r\nDestinationHostname: U-NAS\r\nDestinationPort: 138\r\nDestinationPortName: netbios-dgm"
+    },
+    {
+        "time":  "2027-01-02T14:13:13.7367473+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:11.881\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nUser: NT AUTHORITY\\SYSTEM\r\nProtocol: udp\r\nInitiated: false\r\nSourceIsIpv6: false\r\nSourceIp: 172.19.191.255\r\nSourceHostname: -\r\nSourcePort: 137\r\nSourcePortName: netbios-ns\r\nDestinationIsIpv6: false\r\nDestinationIp: 172.19.176.1\r\nDestinationHostname: MiniPC.mshome.net\r\nDestinationPort: 137\r\nDestinationPortName: netbios-ns"
+    },
+    {
+        "time":  "2027-01-02T14:13:13.7367268+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:11.881\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nUser: NT AUTHORITY\\SYSTEM\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 172.19.176.1\r\nSourceHostname: MiniPC.mshome.net\r\nSourcePort: 137\r\nSourcePortName: netbios-ns\r\nDestinationIsIpv6: false\r\nDestinationIp: 172.19.191.255\r\nDestinationHostname: -\r\nDestinationPort: 137\r\nDestinationPortName: netbios-ns"
+    },
+    {
+        "time":  "2027-01-02T14:13:13.7365951+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:11.880\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nUser: NT AUTHORITY\\SYSTEM\r\nProtocol: udp\r\nInitiated: false\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 137\r\nSourcePortName: netbios-ns\r\nDestinationIsIpv6: false\r\nDestinationIp: 10.10.10.10\r\nDestinationHostname: U-NAS\r\nDestinationPort: 137\r\nDestinationPortName: netbios-ns"
+    },
+    {
+        "time":  "2027-01-02T14:13:06.7774672+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:06.773\r\nProcessGuid: {05ff7ce0-9554-6b38-6486-000000000c00}\r\nProcessId: 17016\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:13:04.5327977+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:04.526\r\nProcessGuid: {05ff7ce0-9570-6b38-7d86-000000000c00}\r\nProcessId: 8688\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nFileVersion: 159.0.4402.78\r\nDescription: Microsoft Edge\r\nProduct: Microsoft Edge\r\nCompany: Microsoft Corporation\r\nOriginalFileName: msedge.exe\r\nCommandLine: \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --type=renderer --extension-process --renderer-sub-type=extension --pdf-upsell-enabled --video-capture-use-gpu-memory-buffer --lang=zh-CN --device-scale-factor=1.75 --num-raster-threads=4 --enable-main-frame-before-activation --renderer-client-id=1085 --ssd-skip-read-main-dll --launch-time-ticks=582129643179 --metrics-shmem-handle=3560,i,10519283349878476901,6109410303464336394,1048576 --field-trial-handle=2148,i,792215429175562924,5740449862673097003,262144 --variations-seed-version --pseudonymization-salt-handle=2152,i,13111060059418527152,14002177991205137926,4 --trace-process-track-uuid=3190710003002277659 --mojo-platform-channel-handle=8552 /prefetch:9\r\nCurrentDirectory: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\159.0.4402.78\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: AppContainer\r\nHashes: SHA256=1A7FA2BBAD9290770F9DD025122066455EBB41BC960AE8951168D0DB9082DE33\r\nParentProcessGuid: {05ff7ce0-55eb-6b38-1d7a-000000000c00}\r\nParentProcessId: 12028\r\nParentImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nParentCommandLine: \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --no-startup-window /prefetch:5\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:13:04.4666944+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:13:02.030\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nUser: NT AUTHORITY\\SYSTEM\r\nProtocol: udp\r\nInitiated: false\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 138\r\nSourcePortName: netbios-dgm\r\nDestinationIsIpv6: false\r\nDestinationIp: 10.10.10.10\r\nDestinationHostname: U-NAS\r\nDestinationPort: 138\r\nDestinationPortName: netbios-dgm"
+    },
+    {
+        "time":  "2027-01-02T14:12:58.7253201+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:58.724\r\nProcessGuid: {05ff7ce0-956a-6b38-7b86-000000000c00}\r\nProcessId: 2200\r\nImage: C:\\Windows\\System32\\conhost.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:58.7233740+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:58.720\r\nProcessGuid: {05ff7ce0-956a-6b38-7a86-000000000c00}\r\nProcessId: 12724\r\nImage: C:\\Windows\\System32\\wsl.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:58.7204776+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:58.720\r\nProcessGuid: {05ff7ce0-956a-6b38-7c86-000000000c00}\r\nProcessId: 13676\r\nImage: C:\\Program Files\\WSL\\wsl.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:58.6926634+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:58.688\r\nProcessGuid: {05ff7ce0-956a-6b38-7c86-000000000c00}\r\nProcessId: 13676\r\nImage: C:\\Program Files\\WSL\\wsl.exe\r\nFileVersion: 3.0.5.0\r\nDescription: Windows Subsystem for Linux\r\nProduct: Windows Subsystem for Linux\r\nCompany: Microsoft Corporation\r\nOriginalFileName: wsl.exe\r\nCommandLine: wsl.exe -l --running -q\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=02F01E4F4AD7BD7EF69DCC7B096C5D0DE149919BE98DF66ECA330A1B56700D95\r\nParentProcessGuid: {05ff7ce0-956a-6b38-7a86-000000000c00}\r\nParentProcessId: 12724\r\nParentImage: C:\\Windows\\System32\\wsl.exe\r\nParentCommandLine: wsl.exe -l --running -q\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:58.6603943+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:58.655\r\nProcessGuid: {05ff7ce0-956a-6b38-7b86-000000000c00}\r\nProcessId: 2200\r\nImage: C:\\Windows\\System32\\conhost.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Console Window Host\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: CONHOST.EXE\r\nCommandLine: \\??\\C:\\WINDOWS\\system32\\conhost.exe 0xffffffff -ForceV1\r\nCurrentDirectory: C:\\WINDOWS\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=64A39BE6E0C45DB821A6670A2F842B26FFB07F95134E97E61E88DC0C988F03B3\r\nParentProcessGuid: {05ff7ce0-956a-6b38-7a86-000000000c00}\r\nParentProcessId: 12724\r\nParentImage: C:\\Windows\\System32\\wsl.exe\r\nParentCommandLine: wsl.exe -l --running -q\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:58.6488505+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:58.646\r\nProcessGuid: {05ff7ce0-956a-6b38-7a86-000000000c00}\r\nProcessId: 12724\r\nImage: C:\\Windows\\System32\\wsl.exe\r\nFileVersion: 10.0.26100.9818 (WinBuild.160101.0800)\r\nDescription: Windows Subsystem for Linux\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: wsl.exe\r\nCommandLine: wsl.exe -l --running -q\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: Medium\r\nHashes: SHA256=51D92E6E565162F4A84F2C9B34CC320AE24F3D5A2C6141FAC4B8D122B05146FC\r\nParentProcessGuid: {05ff7ce0-4efb-6b38-7976-000000000c00}\r\nParentProcessId: 1436\r\nParentImage: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\magpie.exe\r\nParentCommandLine: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\magpie.exe gui providers\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:57.4130790+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:57.407\r\nProcessGuid: {05ff7ce0-9569-6b38-7986-000000000c00}\r\nProcessId: 16088\r\nImage: C:\\Windows\\System32\\wermgr.exe\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:57.3404926+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:57.337\r\nProcessGuid: {05ff7ce0-9569-6b38-7986-000000000c00}\r\nProcessId: 16088\r\nImage: C:\\Windows\\System32\\wermgr.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Windows Problem Reporting\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: WerMgr\r\nCommandLine: \"C:\\WINDOWS\\system32\\wermgr.exe\" -upload\r\nCurrentDirectory: C:\\WINDOWS\\system32\\\r\nUser: NT AUTHORITY\\SYSTEM\r\nLogonGuid: {05ff7ce0-9323-6b2e-e703-000000000000}\r\nLogonId: 0x3E7\r\nTerminalSessionId: 0\r\nIntegrityLevel: System\r\nHashes: SHA256=BC13BF1A094CE57D4AE121B3040154C4216107424027A6E3047D43384D094C02\r\nParentProcessGuid: {05ff7ce0-9323-6b2e-1f00-000000000c00}\r\nParentProcessId: 1280\r\nParentImage: C:\\Windows\\System32\\svchost.exe\r\nParentCommandLine: C:\\WINDOWS\\system32\\svchost.exe -k netsvcs -p -s Schedule\r\nParentUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:57.3316264+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:57.327\r\nProcessGuid: {05ff7ce0-9563-6b38-7886-000000000c00}\r\nProcessId: 5296\r\nImage: C:\\Windows\\System32\\wermgr.exe\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:56.4477878+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:54.922\r\nProcessGuid: {05ff7ce0-9563-6b38-7886-000000000c00}\r\nProcessId: 5296\r\nImage: C:\\Windows\\System32\\wermgr.exe\r\nUser: NT AUTHORITY\\SYSTEM\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58562\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 198.19.0.91\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:12:56.4477609+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:54.914\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 51852\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 223.5.5.5\r\nDestinationHostname: public1.alidns.com\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:12:55.4448631+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:53.874\r\nProcessGuid: {05ff7ce0-55eb-6b38-1d7a-000000000c00}\r\nProcessId: 12028\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: udp\r\nInitiated: false\r\nSourceIsIpv6: true\r\nSourceIp: ff02:0:0:0:0:0:0:fb\r\nSourceHostname: -\r\nSourcePort: 5353\r\nSourcePortName: -\r\nDestinationIsIpv6: true\r\nDestinationIp: fe80:0:0:0:e46c:2794:baef:1e2e\r\nDestinationHostname: -\r\nDestinationPort: 5353\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:12:55.4448455+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:53.874\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: false\r\nSourceIsIpv6: true\r\nSourceIp: ff02:0:0:0:0:0:0:fb\r\nSourceHostname: -\r\nSourcePort: 5353\r\nSourcePortName: -\r\nDestinationIsIpv6: true\r\nDestinationIp: fe80:0:0:0:e46c:2794:baef:1e2e\r\nDestinationHostname: -\r\nDestinationPort: 5353\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:12:55.4448266+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:53.873\r\nProcessGuid: {05ff7ce0-55eb-6b38-1d7a-000000000c00}\r\nProcessId: 12028\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: udp\r\nInitiated: false\r\nSourceIsIpv6: false\r\nSourceIp: 224.0.0.251\r\nSourceHostname: mdns.mcast.net\r\nSourcePort: 5353\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 10.10.10.55\r\nDestinationHostname: -\r\nDestinationPort: 5353\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:12:55.4448111+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:53.873\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: false\r\nSourceIsIpv6: false\r\nSourceIp: 224.0.0.251\r\nSourceHostname: mdns.mcast.net\r\nSourcePort: 5353\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 10.10.10.55\r\nDestinationHostname: -\r\nDestinationPort: 5353\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:12:55.4447949+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:53.438\r\nProcessGuid: {05ff7ce0-4efb-6b38-7976-000000000c00}\r\nProcessId: 1436\r\nImage: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\magpie.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58561\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 198.19.5.121\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:12:55.4447802+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:53.438\r\nProcessGuid: {05ff7ce0-4efb-6b38-7976-000000000c00}\r\nProcessId: 1436\r\nImage: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\magpie.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58560\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 198.19.5.121\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:12:55.4447637+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:53.437\r\nProcessGuid: {05ff7ce0-4efb-6b38-7976-000000000c00}\r\nProcessId: 1436\r\nImage: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\magpie.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58559\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 198.19.0.71\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:12:55.4447417+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:53.429\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 65488\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 223.5.5.5\r\nDestinationHostname: public1.alidns.com\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:12:54.1931810+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:52.591\r\nProcessGuid: {05ff7ce0-4efb-6b38-7976-000000000c00}\r\nProcessId: 1436\r\nImage: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\magpie.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58558\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 198.19.1.108\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:12:53.1917786+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:52.040\r\nProcessGuid: {05ff7ce0-9563-6b38-7886-000000000c00}\r\nProcessId: 5296\r\nImage: C:\\Windows\\System32\\wermgr.exe\r\nUser: NT AUTHORITY\\SYSTEM\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58557\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 198.19.0.91\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:12:52.1896493+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:49.901\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nUser: NT AUTHORITY\\SYSTEM\r\nProtocol: udp\r\nInitiated: false\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.255\r\nSourceHostname: -\r\nSourcePort: 137\r\nSourcePortName: netbios-ns\r\nDestinationIsIpv6: false\r\nDestinationIp: 10.10.10.8\r\nDestinationHostname: host.docker.internal\r\nDestinationPort: 137\r\nDestinationPortName: netbios-ns"
+    },
+    {
+        "time":  "2027-01-02T14:12:52.1896229+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:49.900\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nUser: NT AUTHORITY\\SYSTEM\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 137\r\nSourcePortName: netbios-ns\r\nDestinationIsIpv6: false\r\nDestinationIp: 10.10.10.255\r\nDestinationHostname: -\r\nDestinationPort: 137\r\nDestinationPortName: netbios-ns"
+    },
+    {
+        "time":  "2027-01-02T14:12:51.9377384+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:51.934\r\nProcessGuid: {05ff7ce0-9563-6b38-7886-000000000c00}\r\nProcessId: 5296\r\nImage: C:\\Windows\\System32\\wermgr.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Windows Problem Reporting\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: WerMgr\r\nCommandLine: \"C:\\WINDOWS\\system32\\wermgr.exe\" -upload\r\nCurrentDirectory: C:\\WINDOWS\\system32\\\r\nUser: NT AUTHORITY\\SYSTEM\r\nLogonGuid: {05ff7ce0-9323-6b2e-e703-000000000000}\r\nLogonId: 0x3E7\r\nTerminalSessionId: 0\r\nIntegrityLevel: System\r\nHashes: SHA256=BC13BF1A094CE57D4AE121B3040154C4216107424027A6E3047D43384D094C02\r\nParentProcessGuid: {05ff7ce0-9323-6b2e-1f00-000000000c00}\r\nParentProcessId: 1280\r\nParentImage: C:\\Windows\\System32\\svchost.exe\r\nParentCommandLine: C:\\WINDOWS\\system32\\svchost.exe -k netsvcs -p -s Schedule\r\nParentUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:51.9268506+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:51.925\r\nProcessGuid: {05ff7ce0-9561-6b38-7786-000000000c00}\r\nProcessId: 14492\r\nImage: C:\\Windows\\System32\\wermgr.exe\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:51.1881657+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:49.430\r\nProcessGuid: {05ff7ce0-9561-6b38-7786-000000000c00}\r\nProcessId: 14492\r\nImage: C:\\Windows\\System32\\wermgr.exe\r\nUser: NT AUTHORITY\\SYSTEM\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58556\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 198.19.0.91\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:12:51.1881472+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:49.418\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 53723\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 223.5.5.5\r\nDestinationHostname: public1.alidns.com\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:12:51.1881256+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:49.418\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 62529\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 223.5.5.5\r\nDestinationHostname: public1.alidns.com\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:12:50.1929685+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:50.188\r\nProcessGuid: {05ff7ce0-9561-6b38-7686-000000000c00}\r\nProcessId: 14416\r\nImage: C:\\Windows\\System32\\WerFault.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:49.9665483+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:49.962\r\nProcessGuid: {05ff7ce0-9560-6b38-7386-000000000c00}\r\nProcessId: 15160\r\nImage: C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:49.8844706+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:49.883\r\nProcessGuid: {05ff7ce0-9560-6b38-7286-000000000c00}\r\nProcessId: 13812\r\nImage: C:\\Windows\\System32\\WerFault.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:49.5966011+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:49.581\r\nProcessGuid: {05ff7ce0-9560-6b38-6f86-000000000c00}\r\nProcessId: 12844\r\nImage: C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:49.2370716+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:49.232\r\nProcessGuid: {05ff7ce0-9561-6b38-7786-000000000c00}\r\nProcessId: 14492\r\nImage: C:\\Windows\\System32\\wermgr.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Windows Problem Reporting\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: WerMgr\r\nCommandLine: \"C:\\WINDOWS\\system32\\wermgr.exe\" -upload\r\nCurrentDirectory: C:\\WINDOWS\\system32\\\r\nUser: NT AUTHORITY\\SYSTEM\r\nLogonGuid: {05ff7ce0-9323-6b2e-e703-000000000000}\r\nLogonId: 0x3E7\r\nTerminalSessionId: 0\r\nIntegrityLevel: System\r\nHashes: SHA256=BC13BF1A094CE57D4AE121B3040154C4216107424027A6E3047D43384D094C02\r\nParentProcessGuid: {05ff7ce0-9323-6b2e-1f00-000000000c00}\r\nParentProcessId: 1280\r\nParentImage: C:\\Windows\\System32\\svchost.exe\r\nParentCommandLine: C:\\WINDOWS\\system32\\svchost.exe -k netsvcs -p -s Schedule\r\nParentUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:49.2226688+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:49.220\r\nProcessGuid: {05ff7ce0-955f-6b38-6e86-000000000c00}\r\nProcessId: 9092\r\nImage: C:\\Windows\\System32\\WerFault.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:49.0483877+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:49.042\r\nProcessGuid: {05ff7ce0-9561-6b38-7686-000000000c00}\r\nProcessId: 14416\r\nImage: C:\\Windows\\System32\\WerFault.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Windows Problem Reporting\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: WerFault.exe\r\nCommandLine: C:\\WINDOWS\\system32\\WerFault.exe -u -p 15160 -s 728\r\nCurrentDirectory: C:\\WINDOWS\\system32\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=6C4FE663173BE76E54D10C85CDBBBAC87C5478E734C4264E38058C323D787A25\r\nParentProcessGuid: {05ff7ce0-9560-6b38-7386-000000000c00}\r\nParentProcessId: 15160\r\nParentImage: C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe\r\nParentCommandLine: \"C:\\Windows\\System32\\notepad.exe\"\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:49.0201967+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:49.018\r\nProcessGuid: {05ff7ce0-9560-6b38-7486-000000000c00}\r\nProcessId: 16760\r\nImage: C:\\Windows\\System32\\WerFault.exe\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:48.9680814+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:48.963\r\nProcessGuid: {05ff7ce0-9560-6b38-7486-000000000c00}\r\nProcessId: 16760\r\nImage: C:\\Windows\\System32\\WerFault.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Windows Problem Reporting\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: WerFault.exe\r\nCommandLine: C:\\WINDOWS\\system32\\WerFault.exe -pss -s 740 -p 15160 -ip 15160\r\nCurrentDirectory: C:\\WINDOWS\\system32\\\r\nUser: NT AUTHORITY\\SYSTEM\r\nLogonGuid: {05ff7ce0-9323-6b2e-e703-000000000000}\r\nLogonId: 0x3E7\r\nTerminalSessionId: 0\r\nIntegrityLevel: System\r\nHashes: SHA256=6C4FE663173BE76E54D10C85CDBBBAC87C5478E734C4264E38058C323D787A25\r\nParentProcessGuid: {05ff7ce0-955f-6b38-6b86-000000000c00}\r\nParentProcessId: 14684\r\nParentImage: C:\\Windows\\System32\\svchost.exe\r\nParentCommandLine: C:\\WINDOWS\\System32\\svchost.exe -k WerSvcGroup\r\nParentUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:48.9281812+08:00",
+        "id":  8,
+        "message":  "CreateRemoteThread detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:48.928\r\nSourceProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nSourceProcessId: 10168\r\nSourceImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nTargetProcessGuid: {05ff7ce0-9560-6b38-7386-000000000c00}\r\nTargetProcessId: 15160\r\nTargetImage: C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe\r\nNewThreadId: 2436\r\nStartAddress: 0x000001E7C42D0000\r\nStartModule: -\r\nStartFunction: -\r\nSourceUser: MiniPC\\yaya2\r\nTargetUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:48.9215313+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:48.919\r\nProcessGuid: {05ff7ce0-9560-6b38-7386-000000000c00}\r\nProcessId: 15160\r\nImage: C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe\r\nFileVersion: -\r\nDescription: -\r\nProduct: -\r\nCompany: -\r\nOriginalFileName: -\r\nCommandLine: \"C:\\Windows\\System32\\notepad.exe\"\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Temp\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=9E72114B5CC0A587CEA8A8336F15B17FE321BD026FB96A12AA6AC4AB6F52065C\r\nParentProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nParentProcessId: 10168\r\nParentImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nParentCommandLine: \"D:\\HK\\smart1.0\\target\\debug\\build\\specter/9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\" --test-threads=1\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:48.8310535+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:48.829\r\nProcessGuid: {05ff7ce0-955f-6b38-6a86-000000000c00}\r\nProcessId: 10324\r\nImage: C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:48.6847612+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:48.679\r\nProcessGuid: {05ff7ce0-9560-6b38-7286-000000000c00}\r\nProcessId: 13812\r\nImage: C:\\Windows\\System32\\WerFault.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Windows Problem Reporting\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: WerFault.exe\r\nCommandLine: C:\\WINDOWS\\system32\\WerFault.exe -u -p 12844 -s 724\r\nCurrentDirectory: C:\\WINDOWS\\system32\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=6C4FE663173BE76E54D10C85CDBBBAC87C5478E734C4264E38058C323D787A25\r\nParentProcessGuid: {05ff7ce0-9560-6b38-6f86-000000000c00}\r\nParentProcessId: 12844\r\nParentImage: C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe\r\nParentCommandLine: \"C:\\Windows\\System32\\notepad.exe\"\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:48.6580879+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:48.653\r\nProcessGuid: {05ff7ce0-9560-6b38-7086-000000000c00}\r\nProcessId: 8556\r\nImage: C:\\Windows\\System32\\WerFault.exe\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:48.6145596+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:48.609\r\nProcessGuid: {05ff7ce0-9560-6b38-7086-000000000c00}\r\nProcessId: 8556\r\nImage: C:\\Windows\\System32\\WerFault.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Windows Problem Reporting\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: WerFault.exe\r\nCommandLine: C:\\WINDOWS\\system32\\WerFault.exe -pss -s 708 -p 12844 -ip 12844\r\nCurrentDirectory: C:\\WINDOWS\\system32\\\r\nUser: NT AUTHORITY\\SYSTEM\r\nLogonGuid: {05ff7ce0-9323-6b2e-e703-000000000000}\r\nLogonId: 0x3E7\r\nTerminalSessionId: 0\r\nIntegrityLevel: System\r\nHashes: SHA256=6C4FE663173BE76E54D10C85CDBBBAC87C5478E734C4264E38058C323D787A25\r\nParentProcessGuid: {05ff7ce0-955f-6b38-6b86-000000000c00}\r\nParentProcessId: 14684\r\nParentImage: C:\\Windows\\System32\\svchost.exe\r\nParentCommandLine: C:\\WINDOWS\\System32\\svchost.exe -k WerSvcGroup\r\nParentUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:48.5777160+08:00",
+        "id":  8,
+        "message":  "CreateRemoteThread detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:48.577\r\nSourceProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nSourceProcessId: 10168\r\nSourceImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nTargetProcessGuid: {05ff7ce0-9560-6b38-6f86-000000000c00}\r\nTargetProcessId: 12844\r\nTargetImage: C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe\r\nNewThreadId: 2480\r\nStartAddress: 0x00000145A9CD0000\r\nStartModule: -\r\nStartFunction: -\r\nSourceUser: MiniPC\\yaya2\r\nTargetUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:48.5726757+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:48.569\r\nProcessGuid: {05ff7ce0-9560-6b38-6f86-000000000c00}\r\nProcessId: 12844\r\nImage: C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe\r\nFileVersion: -\r\nDescription: -\r\nProduct: -\r\nCompany: -\r\nOriginalFileName: -\r\nCommandLine: \"C:\\Windows\\System32\\notepad.exe\"\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Temp\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=9E72114B5CC0A587CEA8A8336F15B17FE321BD026FB96A12AA6AC4AB6F52065C\r\nParentProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nParentProcessId: 10168\r\nParentImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nParentCommandLine: \"D:\\HK\\smart1.0\\target\\debug\\build\\specter/9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\" --test-threads=1\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.9067406+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.901\r\nProcessGuid: {05ff7ce0-955f-6b38-6e86-000000000c00}\r\nProcessId: 9092\r\nImage: C:\\Windows\\System32\\WerFault.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Windows Problem Reporting\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: WerFault.exe\r\nCommandLine: C:\\WINDOWS\\system32\\WerFault.exe -u -p 10324 -s 724\r\nCurrentDirectory: C:\\WINDOWS\\system32\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=6C4FE663173BE76E54D10C85CDBBBAC87C5478E734C4264E38058C323D787A25\r\nParentProcessGuid: {05ff7ce0-955f-6b38-6a86-000000000c00}\r\nParentProcessId: 10324\r\nParentImage: C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe\r\nParentCommandLine: \"C:\\Windows\\System32\\notepad.exe\"\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.8679363+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.865\r\nProcessGuid: {05ff7ce0-955f-6b38-6c86-000000000c00}\r\nProcessId: 12908\r\nImage: C:\\Windows\\System32\\WerFault.exe\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.8086108+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.805\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.8085932+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.805\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume1\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.8085749+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.805\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume3\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.8085249+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.805\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume4\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.8067166+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.745\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.8066511+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.801\r\nProcessGuid: {05ff7ce0-955f-6b38-6c86-000000000c00}\r\nProcessId: 12908\r\nImage: C:\\Windows\\System32\\WerFault.exe\r\nFileVersion: 10.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Windows Problem Reporting\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: WerFault.exe\r\nCommandLine: C:\\WINDOWS\\system32\\WerFault.exe -pss -s 520 -p 10324 -ip 10324\r\nCurrentDirectory: C:\\WINDOWS\\system32\\\r\nUser: NT AUTHORITY\\SYSTEM\r\nLogonGuid: {05ff7ce0-9323-6b2e-e703-000000000000}\r\nLogonId: 0x3E7\r\nTerminalSessionId: 0\r\nIntegrityLevel: System\r\nHashes: SHA256=6C4FE663173BE76E54D10C85CDBBBAC87C5478E734C4264E38058C323D787A25\r\nParentProcessGuid: {05ff7ce0-955f-6b38-6b86-000000000c00}\r\nParentProcessId: 14684\r\nParentImage: C:\\Windows\\System32\\svchost.exe\r\nParentCommandLine: C:\\WINDOWS\\System32\\svchost.exe -k WerSvcGroup\r\nParentUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.7599781+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.745\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume1\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.7599590+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.745\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume3\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.7599052+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.745\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume4\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.7577002+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.755\r\nProcessGuid: {05ff7ce0-955f-6b38-6b86-000000000c00}\r\nProcessId: 14684\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nFileVersion: 10.0.26100.8737 (WinBuild.160101.0800)\r\nDescription: Host Process for Windows Services\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: svchost.exe\r\nCommandLine: C:\\WINDOWS\\System32\\svchost.exe -k WerSvcGroup\r\nCurrentDirectory: C:\\WINDOWS\\system32\\\r\nUser: NT AUTHORITY\\SYSTEM\r\nLogonGuid: {05ff7ce0-9323-6b2e-e703-000000000000}\r\nLogonId: 0x3E7\r\nTerminalSessionId: 0\r\nIntegrityLevel: System\r\nHashes: SHA256=1222A44A5FDB4EFDE4DFCB41093648627950E7EC02D8667F1C26CCAE31D922E2\r\nParentProcessGuid: {05ff7ce0-9322-6b2e-0c00-000000000c00}\r\nParentProcessId: 1156\r\nParentImage: C:\\Windows\\System32\\services.exe\r\nParentCommandLine: C:\\WINDOWS\\system32\\services.exe\r\nParentUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.7238835+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.723\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.7238475+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.723\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume1\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.7238093+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.723\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume3\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.7237255+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.723\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume4\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.7209910+08:00",
+        "id":  8,
+        "message":  "CreateRemoteThread detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.720\r\nSourceProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nSourceProcessId: 10168\r\nSourceImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nTargetProcessGuid: {05ff7ce0-955f-6b38-6a86-000000000c00}\r\nTargetProcessId: 10324\r\nTargetImage: C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe\r\nNewThreadId: 4600\r\nStartAddress: 0x00000106F4570000\r\nStartModule: -\r\nStartFunction: -\r\nSourceUser: MiniPC\\yaya2\r\nTargetUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.7161732+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.711\r\nProcessGuid: {05ff7ce0-955f-6b38-6a86-000000000c00}\r\nProcessId: 10324\r\nImage: C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe\r\nFileVersion: -\r\nDescription: -\r\nProduct: -\r\nCompany: -\r\nOriginalFileName: -\r\nCommandLine: \"C:\\Windows\\System32\\notepad.exe\"\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Temp\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=9E72114B5CC0A587CEA8A8336F15B17FE321BD026FB96A12AA6AC4AB6F52065C\r\nParentProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nParentProcessId: 10168\r\nParentImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nParentCommandLine: \"D:\\HK\\smart1.0\\target\\debug\\build\\specter/9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\" --test-threads=1\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:47.5121193+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:47.506\r\nProcessGuid: {05ff7ce0-93b6-6b38-e785-000000000c00}\r\nProcessId: 17076\r\nImage: C:\\Windows\\System32\\SearchProtocolHost.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:46.8041802+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:46.789\r\nProcessGuid: {05ff7ce0-955e-6b38-6986-000000000c00}\r\nProcessId: 15784\r\nImage: C:\\Windows\\System32\\cmd.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:46.7899393+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:46.779\r\nProcessGuid: {05ff7ce0-955e-6b38-6986-000000000c00}\r\nProcessId: 15784\r\nImage: C:\\Windows\\System32\\cmd.exe\r\nFileVersion: 10.0.26100.9818 (WinBuild.160101.0800)\r\nDescription: Windows Command Processor\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: Cmd.Exe\r\nCommandLine: \"cmd.exe\" /c echo hello\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Temp\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=CCD79A7568EA9240CCD6FE124807B9D3E4DBC3A4CF92954299AC3029F4A91D02\r\nParentProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nParentProcessId: 10168\r\nParentImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nParentCommandLine: \"D:\\HK\\smart1.0\\target\\debug\\build\\specter/9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\" --test-threads=1\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:46.7763445+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:46.775\r\nProcessGuid: {05ff7ce0-955e-6b38-6886-000000000c00}\r\nProcessId: 11080\r\nImage: C:\\Windows\\System32\\cmd.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:46.7630660+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:46.753\r\nProcessGuid: {05ff7ce0-955e-6b38-6886-000000000c00}\r\nProcessId: 11080\r\nImage: C:\\Windows\\System32\\cmd.exe\r\nFileVersion: 10.0.26100.9818 (WinBuild.160101.0800)\r\nDescription: Windows Command Processor\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: Cmd.Exe\r\nCommandLine: \"cmd.exe\" /c echo pid_test\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Temp\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=CCD79A7568EA9240CCD6FE124807B9D3E4DBC3A4CF92954299AC3029F4A91D02\r\nParentProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nParentProcessId: 10168\r\nParentImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nParentCommandLine: \"D:\\HK\\smart1.0\\target\\debug\\build\\specter/9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\" --test-threads=1\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:46.7503110+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:46.741\r\nProcessGuid: {05ff7ce0-955e-6b38-6686-000000000c00}\r\nProcessId: 8072\r\nImage: C:\\Windows\\System32\\cmd.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:46.7468446+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:46.741\r\nProcessGuid: {05ff7ce0-955e-6b38-6786-000000000c00}\r\nProcessId: 12520\r\nImage: C:\\Windows\\System32\\reg.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:46.7388615+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:46.736\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:46.7388168+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:46.736\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume1\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:46.7387705+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:46.736\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume3\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:46.7387147+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:46.736\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume4\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:46.7352761+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:46.728\r\nProcessGuid: {05ff7ce0-955e-6b38-6786-000000000c00}\r\nProcessId: 12520\r\nImage: C:\\Windows\\System32\\reg.exe\r\nFileVersion: 10.0.26100.5074 (WinBuild.160101.0800)\r\nDescription: Registry Console Tool\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: reg.exe\r\nCommandLine: reg  query \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\" /v ProgramFilesDir\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Temp\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=EF37663B44AC66920C6F33694DEEA01ACB78AE3F3012884819373FA04C3EB5F0\r\nParentProcessGuid: {05ff7ce0-955e-6b38-6686-000000000c00}\r\nParentProcessId: 8072\r\nParentImage: C:\\Windows\\System32\\cmd.exe\r\nParentCommandLine: \"cmd.exe\" /c reg query \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\" /v ProgramFilesDir\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:46.7115632+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:46.709\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:46.7115290+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:46.709\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume1\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:46.7115122+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:46.709\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume3\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:46.7114682+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:46.709\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume4\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:46.7037955+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:46.693\r\nProcessGuid: {05ff7ce0-955e-6b38-6686-000000000c00}\r\nProcessId: 8072\r\nImage: C:\\Windows\\System32\\cmd.exe\r\nFileVersion: 10.0.26100.9818 (WinBuild.160101.0800)\r\nDescription: Windows Command Processor\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: Cmd.Exe\r\nCommandLine: \"cmd.exe\" /c reg query \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\" /v ProgramFilesDir\r\nCurrentDirectory: C:\\Users\\yaya2\\AppData\\Local\\Temp\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=CCD79A7568EA9240CCD6FE124807B9D3E4DBC3A4CF92954299AC3029F4A91D02\r\nParentProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nParentProcessId: 10168\r\nParentImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nParentCommandLine: \"D:\\HK\\smart1.0\\target\\debug\\build\\specter/9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\" --test-threads=1\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:43.4246953+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:41.924\r\nProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nProcessId: 10168\r\nImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: false\r\nSourceIsIpv6: false\r\nSourceIp: 127.0.0.1\r\nSourceHostname: kubernetes.docker.internal\r\nSourcePort: 58555\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 127.0.0.1\r\nDestinationHostname: kubernetes.docker.internal\r\nDestinationPort: 58554\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:12:43.4246797+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:41.924\r\nProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nProcessId: 10168\r\nImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 127.0.0.1\r\nSourceHostname: kubernetes.docker.internal\r\nSourcePort: 58555\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 127.0.0.1\r\nDestinationHostname: kubernetes.docker.internal\r\nDestinationPort: 58554\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:12:43.4246639+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:41.621\r\nProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nProcessId: 10168\r\nImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: false\r\nSourceIsIpv6: false\r\nSourceIp: 127.0.0.1\r\nSourceHostname: kubernetes.docker.internal\r\nSourcePort: 58553\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 127.0.0.1\r\nDestinationHostname: kubernetes.docker.internal\r\nDestinationPort: 58552\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:12:43.4246482+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:41.621\r\nProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nProcessId: 10168\r\nImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 127.0.0.1\r\nSourceHostname: kubernetes.docker.internal\r\nSourcePort: 58553\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 127.0.0.1\r\nDestinationHostname: kubernetes.docker.internal\r\nDestinationPort: 58552\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:12:43.4246318+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:41.609\r\nProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nProcessId: 10168\r\nImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: false\r\nSourceIsIpv6: false\r\nSourceIp: 127.0.0.1\r\nSourceHostname: kubernetes.docker.internal\r\nSourcePort: 58551\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 127.0.0.1\r\nDestinationHostname: kubernetes.docker.internal\r\nDestinationPort: 58550\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:12:43.4246157+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:41.609\r\nProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nProcessId: 10168\r\nImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 127.0.0.1\r\nSourceHostname: kubernetes.docker.internal\r\nSourcePort: 58551\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 127.0.0.1\r\nDestinationHostname: kubernetes.docker.internal\r\nDestinationPort: 58550\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:12:43.4245992+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:41.597\r\nProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nProcessId: 10168\r\nImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: false\r\nSourceIsIpv6: false\r\nSourceIp: 127.0.0.1\r\nSourceHostname: kubernetes.docker.internal\r\nSourcePort: 58549\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 127.0.0.1\r\nDestinationHostname: kubernetes.docker.internal\r\nDestinationPort: 58548\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:12:43.4245828+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:41.597\r\nProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nProcessId: 10168\r\nImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 127.0.0.1\r\nSourceHostname: kubernetes.docker.internal\r\nSourcePort: 58549\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 127.0.0.1\r\nDestinationHostname: kubernetes.docker.internal\r\nDestinationPort: 58548\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:12:43.4245641+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:41.115\r\nProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nProcessId: 10168\r\nImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: udp\r\nInitiated: false\r\nSourceIsIpv6: true\r\nSourceIp: 0:0:0:0:0:0:0:1\r\nSourceHostname: MiniPC\r\nSourcePort: 50669\r\nSourcePortName: -\r\nDestinationIsIpv6: true\r\nDestinationIp: 0:0:0:0:0:0:0:1\r\nDestinationHostname: MiniPC\r\nDestinationPort: 50670\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:12:43.4245407+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:41.115\r\nProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nProcessId: 10168\r\nImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: true\r\nSourceIp: 0:0:0:0:0:0:0:1\r\nSourceHostname: MiniPC\r\nSourcePort: 50670\r\nSourcePortName: -\r\nDestinationIsIpv6: true\r\nDestinationIp: 0:0:0:0:0:0:0:1\r\nDestinationHostname: MiniPC\r\nDestinationPort: 50669\r\nDestinationPortName: -"
+    },
+    {
+        "time":  "2027-01-02T14:12:41.4204087+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:38.345\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nUser: NT AUTHORITY\\SYSTEM\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 137\r\nSourcePortName: netbios-ns\r\nDestinationIsIpv6: false\r\nDestinationIp: 198.19.0.190\r\nDestinationHostname: -\r\nDestinationPort: 137\r\nDestinationPortName: netbios-ns"
+    },
+    {
+        "time":  "2027-01-02T14:12:41.4203829+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:38.128\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 50668\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 119.29.29.29\r\nDestinationHostname: pdns.dnspod.cn\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:12:41.1110472+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:41.110\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:41.1110120+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:41.110\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume1\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:41.1109741+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:41.110\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume3\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:41.1108796+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:41.110\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume4\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:41.1076222+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:41.103\r\nProcessGuid: {05ff7ce0-9559-6b38-6586-000000000c00}\r\nProcessId: 10168\r\nImage: D:\\HK\\smart1.0\\target\\debug\\build\\specter\\9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\r\nFileVersion: -\r\nDescription: -\r\nProduct: -\r\nCompany: -\r\nOriginalFileName: -\r\nCommandLine: \"D:\\HK\\smart1.0\\target\\debug\\build\\specter/9e9f3d565fffa648\\out\\specter-9e9f3d565fffa648.exe\" --test-threads=1\r\nCurrentDirectory: D:\\HK\\smart1.0\\agent\\specter\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=10C43638394477D424F93F525FF8FE335788A04FF6E3E9590265B1898927061A\r\nParentProcessGuid: {05ff7ce0-9554-6b38-6386-000000000c00}\r\nParentProcessId: 17728\r\nParentImage: C:\\Users\\yaya2\\.rustup\\toolchains\\stable-x86_64-pc-windows-gnu\\bin\\cargo.exe\r\nParentCommandLine: \"C:\\Users\\yaya2\\.rustup\\toolchains\\stable-x86_64-pc-windows-gnu\\bin\\cargo.exe\" test -p specter --lib -- --test-threads=1\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:41.1065106+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:41.094\r\nProcessGuid: {05ff7ce0-9554-6b38-6386-000000000c00}\r\nProcessId: 17728\r\nImage: C:\\Users\\yaya2\\.rustup\\toolchains\\stable-x86_64-pc-windows-gnu\\bin\\cargo.exe\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:38.4143177+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.273\r\nProcessGuid: {05ff7ce0-4efc-6b38-7f76-000000000c00}\r\nProcessId: 344\r\nImage: C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\159.0.4402.78\\msedgewebview2.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58547\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 198.19.0.190\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:12:38.4143059+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.273\r\nProcessGuid: {05ff7ce0-4efc-6b38-7f76-000000000c00}\r\nProcessId: 344\r\nImage: C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\159.0.4402.78\\msedgewebview2.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58546\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 198.19.0.190\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:12:36.7087394+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:36.703\r\nProcessGuid: {05ff7ce0-9554-6b38-6486-000000000c00}\r\nProcessId: 17016\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nFileVersion: 159.0.4402.78\r\nDescription: Microsoft Edge\r\nProduct: Microsoft Edge\r\nCompany: Microsoft Corporation\r\nOriginalFileName: msedge.exe\r\nCommandLine: \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --type=renderer --extension-process --renderer-sub-type=extension --pdf-upsell-enabled --video-capture-use-gpu-memory-buffer --lang=zh-CN --device-scale-factor=1.75 --num-raster-threads=4 --enable-main-frame-before-activation --renderer-client-id=1084 --ssd-skip-read-main-dll --launch-time-ticks=582101822741 --metrics-shmem-handle=8108,i,1904505958591128254,10538125732302301981,1048576 --field-trial-handle=2148,i,792215429175562924,5740449862673097003,262144 --variations-seed-version --pseudonymization-salt-handle=2152,i,13111060059418527152,14002177991205137926,4 --trace-process-track-uuid=3190710002065235810 --mojo-platform-channel-handle=7700 /prefetch:9\r\nCurrentDirectory: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\159.0.4402.78\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-f824-6f0900000000}\r\nLogonId: 0x96F24F8\r\nTerminalSessionId: 3\r\nIntegrityLevel: AppContainer\r\nHashes: SHA256=1A7FA2BBAD9290770F9DD025122066455EBB41BC960AE8951168D0DB9082DE33\r\nParentProcessGuid: {05ff7ce0-55eb-6b38-1d7a-000000000c00}\r\nParentProcessId: 12028\r\nParentImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nParentCommandLine: \"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --no-startup-window /prefetch:5\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:36.6782012+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:36.666\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:36.6781835+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:36.666\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume1\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:36.6781656+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:36.666\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume3\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:36.6781153+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:36.666\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume4\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:36.6740212+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:36.669\r\nProcessGuid: {05ff7ce0-9554-6b38-6386-000000000c00}\r\nProcessId: 17728\r\nImage: C:\\Users\\yaya2\\.rustup\\toolchains\\stable-x86_64-pc-windows-gnu\\bin\\cargo.exe\r\nFileVersion: -\r\nDescription: -\r\nProduct: -\r\nCompany: -\r\nOriginalFileName: -\r\nCommandLine: \"C:\\Users\\yaya2\\.rustup\\toolchains\\stable-x86_64-pc-windows-gnu\\bin\\cargo.exe\" test -p specter --lib -- --test-threads=1\r\nCurrentDirectory: D:\\HK\\smart1.0\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=32864325C470D231D7E7D4D4E9CCCEAB7446C1B84148C8D332A837AAC4E55192\r\nParentProcessGuid: {05ff7ce0-9554-6b38-6286-000000000c00}\r\nParentProcessId: 15660\r\nParentImage: C:\\Users\\yaya2\\.cargo\\bin\\cargo.exe\r\nParentCommandLine: \"C:\\Users\\yaya2\\.cargo\\bin\\cargo.exe\" +stable-x86_64-pc-windows-gnu test -p specter --lib -- --test-threads=1\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:36.6434035+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:36.640\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:36.6433869+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:36.640\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume1\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:36.6433698+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:36.640\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume3\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:36.6433237+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:36.640\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume4\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:36.6380613+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:36.631\r\nProcessGuid: {05ff7ce0-9554-6b38-6286-000000000c00}\r\nProcessId: 15660\r\nImage: C:\\Users\\yaya2\\.cargo\\bin\\cargo.exe\r\nFileVersion: -\r\nDescription: -\r\nProduct: -\r\nCompany: -\r\nOriginalFileName: -\r\nCommandLine: \"C:\\Users\\yaya2\\.cargo\\bin\\cargo.exe\" +stable-x86_64-pc-windows-gnu test -p specter --lib -- --test-threads=1\r\nCurrentDirectory: D:\\HK\\smart1.0\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=0DC87B5146CAE6CC2F7DD73BA0C44D5937CDBB50B3937D6A5BB3B9A8F303876B\r\nParentProcessGuid: {05ff7ce0-9552-6b38-5c86-000000000c00}\r\nParentProcessId: 13992\r\nParentImage: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\r\nParentCommandLine: \"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File D:\\HK\\smart1.0\\scripts\\f1-elevated-collect.ps1\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:36.1610731+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:34.099\r\nProcessGuid: {05ff7ce0-4efb-6b38-7976-000000000c00}\r\nProcessId: 1436\r\nImage: C:\\Users\\yaya2\\AppData\\Local\\Programs\\magpie\\magpie.exe\r\nUser: MiniPC\\yaya2\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58544\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 104.21.91.163\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:12:36.1610406+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:34.060\r\nProcessGuid: {05ff7ce0-9551-6b38-5b86-000000000c00}\r\nProcessId: 2888\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\SYSTEM\r\nProtocol: tcp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 58545\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 198.19.0.85\r\nDestinationHostname: -\r\nDestinationPort: 443\r\nDestinationPortName: https"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.9697445+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.968\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.9697082+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.968\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume1\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.9696716+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.968\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume3\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.9696025+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.968\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume4\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.9660859+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.963\r\nProcessGuid: {05ff7ce0-9553-6b38-6186-000000000c00}\r\nProcessId: 1980\r\nImage: C:\\Windows\\System32\\wbem\\WmiPrvSE.exe\r\nFileVersion: 10.0.26100.10068 (WinBuild.160101.0800)\r\nDescription: WMI Provider Host\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: Wmiprvse.exe\r\nCommandLine: C:\\WINDOWS\\system32\\wbem\\wmiprvse.exe -secured -Embedding\r\nCurrentDirectory: C:\\WINDOWS\\system32\\\r\nUser: NT AUTHORITY\\LOCAL SERVICE\r\nLogonGuid: {05ff7ce0-9323-6b2e-e503-000000000000}\r\nLogonId: 0x3E5\r\nTerminalSessionId: 0\r\nIntegrityLevel: System\r\nHashes: SHA256=767C004529D0F3CFAF369A90101D7BE36E9D8B7DA7A41087217CC23A80428C20\r\nParentProcessGuid: {05ff7ce0-9323-6b2e-0f00-000000000c00}\r\nParentProcessId: 1360\r\nParentImage: C:\\Windows\\System32\\svchost.exe\r\nParentCommandLine: C:\\WINDOWS\\system32\\svchost.exe -k DcomLaunch -p\r\nParentUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.7730720+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.762\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.7730553+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.762\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume1\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.7730365+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.762\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume3\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.7729849+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.762\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume4\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.7710094+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.768\r\nProcessGuid: {05ff7ce0-9553-6b38-6086-000000000c00}\r\nProcessId: 12764\r\nImage: C:\\Windows\\System32\\SearchFilterHost.exe\r\nFileVersion: 7.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Microsoft Windows Search Filter Host\r\nProduct: Windows® Search\r\nCompany: Microsoft Corporation\r\nOriginalFileName: SearchFilterHost.exe\r\nCommandLine: \"C:\\WINDOWS\\System32\\SearchFilterHost.exe\" 964 2088 3764 760 {7E9D8D44-6926-426F-AA2B-217A819A5CCE}\r\nCurrentDirectory: C:\\WINDOWS\\system32\\\r\nUser: NT AUTHORITY\\SYSTEM\r\nLogonGuid: {05ff7ce0-9323-6b2e-e703-000000000000}\r\nLogonId: 0x3E7\r\nTerminalSessionId: 0\r\nIntegrityLevel: Medium\r\nHashes: SHA256=4E3041A4D78A029A6F8A2B7252319BA401C128F9C1A78ED305221FD8250C2EF6\r\nParentProcessGuid: {05ff7ce0-93a0-6b2e-ae00-000000000c00}\r\nParentProcessId: 1144\r\nParentImage: C:\\Windows\\System32\\SearchIndexer.exe\r\nParentCommandLine: C:\\WINDOWS\\system32\\SearchIndexer.exe /Embedding\r\nParentUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.7386102+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.733\r\nProcessGuid: {05ff7ce0-9553-6b38-5f86-000000000c00}\r\nProcessId: 13256\r\nImage: C:\\Windows\\System32\\SearchProtocolHost.exe\r\nFileVersion: 7.0.26100.10248 (WinBuild.160101.0800)\r\nDescription: Microsoft Windows Search Protocol Host\r\nProduct: Windows® Search\r\nCompany: Microsoft Corporation\r\nOriginalFileName: SearchProtocolHost.exe\r\nCommandLine: \"C:\\WINDOWS\\System32\\SearchProtocolHost.exe\" Global\\UsGthrFltPipeMssGthrPipe157_ Global\\UsGthrCtrlFltPipeMssGthrPipe157 1 -2147483646 \"Software\\Microsoft\\Windows Search\" \"Mozilla/4.0 (compatible; MSIE 6.0; Windows NT; MS Search 4.0 Robot)\" \"C:\\ProgramData\\Microsoft\\Search\\Data\\Temp\\usgthrsvc\" \"DownLevelDaemon\" \r\nCurrentDirectory: C:\\WINDOWS\\system32\\\r\nUser: NT AUTHORITY\\SYSTEM\r\nLogonGuid: {05ff7ce0-9323-6b2e-e703-000000000000}\r\nLogonId: 0x3E7\r\nTerminalSessionId: 0\r\nIntegrityLevel: System\r\nHashes: SHA256=2BD0E1C559BD685D5CF6E140D7BFDDE7E0339474A4B01A99F8623C51E75C0DAC\r\nParentProcessGuid: {05ff7ce0-93a0-6b2e-ae00-000000000c00}\r\nParentProcessId: 1144\r\nParentImage: C:\\Windows\\System32\\SearchIndexer.exe\r\nParentCommandLine: C:\\WINDOWS\\system32\\SearchIndexer.exe /Embedding\r\nParentUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.5608706+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.556\r\nProcessGuid: {05ff7ce0-9534-6b38-4c86-000000000c00}\r\nProcessId: 4928\r\nImage: C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.1591096+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:33.848\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 50668\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 223.5.5.5\r\nDestinationHostname: public1.alidns.com\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.1590959+08:00",
+        "id":  3,
+        "message":  "Network connection detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:33.848\r\nProcessGuid: {05ff7ce0-9324-6b2e-2f00-000000000c00}\r\nProcessId: 2748\r\nImage: C:\\Windows\\System32\\svchost.exe\r\nUser: NT AUTHORITY\\NETWORK SERVICE\r\nProtocol: udp\r\nInitiated: true\r\nSourceIsIpv6: false\r\nSourceIp: 10.10.10.8\r\nSourceHostname: host.docker.internal\r\nSourcePort: 49316\r\nSourcePortName: -\r\nDestinationIsIpv6: false\r\nDestinationIp: 223.5.5.5\r\nDestinationHostname: public1.alidns.com\r\nDestinationPort: 53\r\nDestinationPortName: domain"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.0619115+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.053\r\nProcessGuid: {05ff7ce0-9553-6b38-5e86-000000000c00}\r\nProcessId: 10520\r\nImage: C:\\Windows\\System32\\wevtutil.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.0276504+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.015\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.0276310+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.015\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume1\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.0276099+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.015\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume3\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.0275372+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.015\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume4\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.0246067+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.014\r\nProcessGuid: {05ff7ce0-9553-6b38-5e86-000000000c00}\r\nProcessId: 10520\r\nImage: C:\\Windows\\System32\\wevtutil.exe\r\nFileVersion: 10.0.26100.9818 (WinBuild.160101.0800)\r\nDescription: Windows Event Log Utility\r\nProduct: Microsoft® Windows® Operating System\r\nCompany: Microsoft Corporation\r\nOriginalFileName: wevtutil.exe\r\nCommandLine: \"C:\\WINDOWS\\system32\\wevtutil.exe\" cl Microsoft-Windows-Sysmon/Operational\r\nCurrentDirectory: C:\\Users\\yaya2\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=ECA88A1B3C034553DA5CCC25AE81FBE3FFBF5A9CB8DD0390BECE47326F132164\r\nParentProcessGuid: {05ff7ce0-9552-6b38-5c86-000000000c00}\r\nParentProcessId: 13992\r\nParentImage: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\r\nParentCommandLine: \"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File D:\\HK\\smart1.0\\scripts\\f1-elevated-collect.ps1\r\nParentUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:35.0194360+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:35.015\r\nProcessGuid: {05ff7ce0-9514-6b38-4586-000000000c00}\r\nProcessId: 13308\r\nImage: C:\\Windows\\System32\\backgroundTaskHost.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:34.9830210+08:00",
+        "id":  5,
+        "message":  "Process terminated:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:34.968\r\nProcessGuid: {05ff7ce0-9552-6b38-5d86-000000000c00}\r\nProcessId: 15312\r\nImage: C:\\Users\\yaya2\\tools\\sysmon\\sysmon64.exe\r\nUser: MiniPC\\yaya2"
+    },
+    {
+        "time":  "2027-01-02T14:12:34.9805607+08:00",
+        "id":  16,
+        "message":  "Sysmon config state changed:\r\nUtcTime: 2027-01-02 06:12:34.968\r\nConfiguration: C:\\Users\\yaya2\\tools\\sysmon\\f1-sysmon-config.xml\r\nConfigurationFileHash: SHA256=D857C4E3C11E7C8B21A61CFD97F5BB9EA4BD7C17DEA844FA05B04355706053E1"
+    },
+    {
+        "time":  "2027-01-02T14:12:34.9609571+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:34.956\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume5\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:34.9609317+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:34.956\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume1\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:34.9609055+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:34.956\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume3\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:34.9608428+08:00",
+        "id":  9,
+        "message":  "RawAccessRead detected:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:34.956\r\nProcessGuid: {05ff7ce0-931d-6b2e-eb03-000000000000}\r\nProcessId: 4\r\nImage: System\r\nDevice: \\Device\\HarddiskVolume4\r\nUser: NT AUTHORITY\\SYSTEM"
+    },
+    {
+        "time":  "2027-01-02T14:12:34.9575744+08:00",
+        "id":  1,
+        "message":  "Process Create:\r\nRuleName: -\r\nUtcTime: 2027-01-02 06:12:34.950\r\nProcessGuid: {05ff7ce0-9552-6b38-5d86-000000000c00}\r\nProcessId: 15312\r\nImage: C:\\Users\\yaya2\\tools\\sysmon\\sysmon64.exe\r\nFileVersion: 15.31.0.0\r\nDescription: System activity monitor\r\nProduct: Sysinternals Sysmon\r\nCompany: Sysinternals - www.sysinternals.com\r\nOriginalFileName: sysmon64.exe\r\nCommandLine: \"C:\\Users\\yaya2\\tools\\sysmon\\Sysmon64.exe\" -accepteula -c C:\\Users\\yaya2\\tools\\sysmon\\f1-sysmon-config.xml\r\nCurrentDirectory: C:\\Users\\yaya2\\\r\nUser: MiniPC\\yaya2\r\nLogonGuid: {05ff7ce0-4e85-6b38-9b23-6f0900000000}\r\nLogonId: 0x96F239B\r\nTerminalSessionId: 3\r\nIntegrityLevel: High\r\nHashes: SHA256=B77C0B98FC1BADCC362D2A11DF45F55361D54DC1B73B38E77D29A9BF1DEA9B5A\r\nParentProcessGuid: {05ff7ce0-9552-6b38-5c86-000000000c00}\r\nParentProcessId: 13992\r\nParentImage: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\r\nParentCommandLine: \"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -ExecutionPolicy Bypass -File D:\\HK\\smart1.0\\scripts\\f1-elevated-collect.ps1\r\nParentUser: MiniPC\\yaya2"
+    }
+]

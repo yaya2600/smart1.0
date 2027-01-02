@@ -833,7 +833,22 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   只新增 1 条 2010 信息事件，1116/1117 告警 0 条。Sysmon 未安装；Security 日志、
   auditpol、ETW `-ets` 会话均因无管理员被拒。两次自动 `RunAs` 均被 UAC 取消，未做任何
   系统改动。已准备 `scripts/f1-elevated-collect.ps1`（非管理员失败路径已验证，提权路径
-  未执行）。**U5 仍需管理员/隔离测试机才能完成 Sysmon/ETW/EDR 矩阵。**
+  未执行）。
+- **2027-01-02 管理员跟进（Sysmon + Defender 已完成首次实测）**：管理员会话安装
+  Sysmon 15.31.0.0（服务运行中），应用 6 类事件配置（ProcessCreate/NetworkConnect/
+  ProcessTerminate/DriverLoad/CreateRemoteThread/RawAccessRead）并在测试前清空日志；
+  跑完整 specter 测试（648 passed/1 既有 WTS/4 ignored）。Sysmon 记录 155 条
+  （NetworkConnect 46、ProcessCreate 37、RawAccessRead 35、ProcessTerminate 34、
+  CreateRemoteThread 3、DriverLoad 0）。归因：测试进程树 15 个进程（含 3 个
+  Notepad 子进程、6 个 cmd 测试子进程、3 个 Notepad 派生的 WerFault）；3 条
+  CreateRemoteThread 全为测试进程→3 个 Notepad；10 条本地回环网络；RawAccessRead
+  35 条均为 System/lsass/cargo 背景（测试树 0）。Defender 前后均 1083 条、新增 0、
+  1116/1117 告警 0。证据：`docs/refactor/f1-elevated-2027-01-02.json`、
+  `f1-elevated-events-detail.json`、`f1-artifacts-2027-01-02/`；采集脚本
+  `scripts/f1-elevated-collect.ps1`、导出脚本 `scripts/f1-export-sysmon-details.ps1`。
+- **U5 仍未完成**：Sysmon 已证明当前测试的 CreateRemoteThread/子进程/回环网络可见；
+  商业 EDR 告警、ETW-TI、内存/调用栈/ImageLoad/持久化/真实回连仍未测。下一步是隔离
+  VM + 目标 EDR 试用版；在补齐前 F3 完整版、F6 后端切换仍不默认为“已证明有效”。
 
 #### U6 已做行为层的收尾验证
 

@@ -19,6 +19,18 @@ function Step([string]$message) {
     Write-Host ("[{0}] {1}" -f (Get-Date -Format o), $message)
 }
 
+function Invoke-NativeCapture([string]$file, [string[]]$arguments) {
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $lines = @(& $file @arguments 2>&1 | ForEach-Object { "$_" })
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $old
+    }
+    [pscustomobject]@{ ExitCode = $code; Output = @($lines) }
+}
+
 function Get-DefenderSummary {
     $log = 'Microsoft-Windows-Windows Defender/Operational'
     try {
@@ -59,13 +71,14 @@ function Get-DefenderNewEvents([datetime]$start) {
 
 function Get-SysmonSummary([datetime]$start) {
     try {
+        # 上限保护：即使 Sysmon 配置意外变宽，也不把整个日志读进内存。
         $events = @(Get-WinEvent -FilterHashtable @{
             LogName = 'Microsoft-Windows-Sysmon/Operational'; StartTime = $start
-        } -ErrorAction Stop)
+        } -MaxEvents 5000 -ErrorAction Stop)
         $byId = @($events | Group-Object Id | Sort-Object Count -Descending | ForEach-Object {
             [ordered]@{ id = [int]$_.Name; count = $_.Count }
         })
-        $relevant = @(1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 22, 25, 26)
+        $relevant = @(1, 3, 5, 6, 8)
         $samples = @($events | Where-Object { $_.Id -in $relevant } |
             Group-Object Id | ForEach-Object {
                 $group = $_.Group | Select-Object -First 2
@@ -74,7 +87,9 @@ function Get-SysmonSummary([datetime]$start) {
                     [ordered]@{
                         time = $event.TimeCreated.ToString('o')
                         id = [int]$event.Id
-                        sample = (($lines -join ' | ').Trim())
+                        sample = $(if (($lines -join ' | ').Length -gt 1000) {
+                            (($lines -join ' | ').Substring(0, 1000) + '...')
+                        } else { (($lines -join ' | ').Trim()) })
                     }
                 }
             })
@@ -114,8 +129,11 @@ try {
     $sysmonFreshInstall = $false
     if (-not $service) {
         Step '安装 Sysmon 服务（默认事件）'
-        & $sysmonExe -accepteula -i 2>&1 | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "Sysmon 安装失败，退出码 $LASTEXITCODE" }
+        $install = Invoke-NativeCapture $sysmonExe @('-accepteula', '-i')
+        $install.Output | ForEach-Object { Write-Host $_ }
+        if ($install.ExitCode -ne 0) {
+            throw "Sysmon 安装失败，退出码 $($install.ExitCode)：$($install.Output -join ' | ')"
+        }
         $sysmonFreshInstall = $true
         $service = Get-Service -Name 'Sysmon64' -ErrorAction Stop
     } else {
@@ -123,37 +141,40 @@ try {
         if ($service.Status -ne 'Running') { Start-Service -Name 'Sysmon64' }
     }
 
-    # 新装时尝试启用我们自己的全量采集配置；失败则保留默认配置并如实记录。
+    # 应用 F1 采集配置（已装也应用，防止上次遗留的宽配置把日志撑爆）。
     $configPath = Join-Path $sysmonDir 'f1-sysmon-config.xml'
     $configApplied = $false
-    if ($sysmonFreshInstall) {
-        $configXml = @'
+    $configXml = @'
 <Sysmon schemaversion="4.50">
   <EventFiltering>
     <RuleGroup name="f1-all" groupRelation="or">
       <ProcessCreate onmatch="exclude" />
-      <FileCreateTime onmatch="exclude" />
       <NetworkConnect onmatch="exclude" />
       <ProcessTerminate onmatch="exclude" />
       <DriverLoad onmatch="exclude" />
-      <ImageLoad onmatch="exclude" />
       <CreateRemoteThread onmatch="exclude" />
       <RawAccessRead onmatch="exclude" />
-      <ProcessAccess onmatch="exclude" />
-      <FileCreate onmatch="exclude" />
-      <RegistryEvent onmatch="exclude" />
-      <DnsQuery onmatch="exclude" />
     </RuleGroup>
   </EventFiltering>
 </Sysmon>
 '@
-        [IO.File]::WriteAllText($configPath, $configXml, (New-Object Text.UTF8Encoding($false)))
-        Step '尝试应用 F1 Sysmon 全量采集配置'
-        & $sysmonExe -accepteula -c $configPath 2>&1 | Out-Host
-        if ($LASTEXITCODE -eq 0) {
-            $configApplied = $true
+    [IO.File]::WriteAllText($configPath, $configXml, (New-Object Text.UTF8Encoding($false)))
+    Step '应用 F1 Sysmon 采集配置（排除 ImageLoad/FileCreate/Registry 等海量事件）'
+    $apply = Invoke-NativeCapture $sysmonExe @('-accepteula', '-c', $configPath)
+    $apply.Output | ForEach-Object { Write-Host $_ }
+    if ($apply.ExitCode -eq 0) {
+        $configApplied = $true
+    } else {
+        Step '自定义 Sysmon 配置未被接受，保留当前配置'
+    }
+    if ($configApplied) {
+        # 旧日志可能含之前宽配置攒下的大量事件，先清空腾出空间；只保留本次测试窗口。
+        $clear = Invoke-NativeCapture 'wevtutil.exe' @('cl', 'Microsoft-Windows-Sysmon/Operational')
+        $clear.Output | ForEach-Object { Write-Host $_ }
+        if ($clear.ExitCode -eq 0) {
+            Step '已清空 Sysmon 操作日志'
         } else {
-            Step '自定义 Sysmon 配置未被接受，保留默认配置'
+            Step "清空 Sysmon 日志失败（退出码 $($clear.ExitCode)），继续"
         }
     }
 
@@ -189,8 +210,14 @@ try {
     $testStart = Get-Date
     Push-Location -LiteralPath $Repo
     try {
-        & cargo +stable-x86_64-pc-windows-gnu test -p specter --lib -- --test-threads=1 *> $testLog
-        $testExit = $LASTEXITCODE
+        $oldEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            & cargo +stable-x86_64-pc-windows-gnu test -p specter --lib -- --test-threads=1 *> $testLog
+            $testExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $oldEap
+        }
     } finally {
         Pop-Location
     }
@@ -198,8 +225,33 @@ try {
     Step "测试完成，退出码 $testExit"
 
     $sysmonAfter = Get-SysmonSummary $testStart
+    Step ("Sysmon summary: total={0} groups={1} samples={2}" -f $sysmonAfter.total, @($sysmonAfter.by_id).Count, @($sysmonAfter.samples).Count)
     $defenderAfter = Get-DefenderSummary
     $defenderNew = Get-DefenderNewEvents $testStart
+    Step ("Defender new: total={0} alerts={1}" -f $defenderNew.total, @($defenderNew.alerts).Count)
+
+    # 只从标量字段重建输出，避免把 EventLogRecord 等意外对象带进 ConvertTo-Json。
+    $cleanProducts = @($products | ForEach-Object {
+        [ordered]@{ display_name = [string]$_.display_name; product_state = [int]$_.product_state }
+    })
+    $sysmonById = @($sysmonAfter.by_id | ForEach-Object {
+        [ordered]@{ id = [int]$_.id; count = [int]$_.count }
+    })
+    $sysmonSamples = @($sysmonAfter.samples | ForEach-Object {
+        [ordered]@{ time = [string]$_.time; id = [int]$_.id; sample = [string]$_.sample }
+    })
+    $defNewById = @($defenderNew.by_id | ForEach-Object {
+        [ordered]@{ id = [int]$_.id; count = [int]$_.count; level = [string]$_.level }
+    })
+    $defNewAlerts = @($defenderNew.alerts | ForEach-Object {
+        [ordered]@{
+            time = [string]$_.time
+            id = [int]$_.id
+            level = [string]$_.level
+            first_line = [string]$_.first_line
+        }
+    })
+    $testTail = @(Get-Content -LiteralPath $testLog -Tail 12 -Encoding UTF8 | ForEach-Object { [string]$_ })
 
     $script:Result = [ordered]@{
         schema = 'specter-f1-elevated-observation/1'
@@ -219,17 +271,26 @@ try {
             service_status = (Get-Service -Name 'Sysmon64').Status.ToString()
         }
         defender_status = $defenderStatus
-        security_products = $products
+        security_products = $cleanProducts
         test = [ordered]@{
             command = 'cargo +stable-x86_64-pc-windows-gnu test -p specter --lib -- --test-threads=1'
             exit_code = $testExit
             log_file = $testLog
-            tail = @(Get-Content -LiteralPath $testLog -Tail 12 -Encoding UTF8)
+            tail = $testTail
         }
         defender_before = $defenderBefore
         defender_after = $defenderAfter
-        defender_new_events = $defenderNew
-        sysmon_events_since_test_start = $sysmonAfter
+        defender_new_events = [ordered]@{
+            total = [int]$defenderNew.total
+            by_id = $defNewById
+            alerts = $defNewAlerts
+        }
+        sysmon_events_since_test_start = [ordered]@{
+            available = [bool]$sysmonAfter.available
+            total = [int]$sysmonAfter.total
+            by_id = $sysmonById
+            samples = $sysmonSamples
+        }
         notes = @(
             '这是 Windows Defender + Sysmon 的本机基线，不等于商业 EDR 告警矩阵。',
             'ETW-TI / 商业 EDR 仍需在隔离测试机上用目标产品采集。',
@@ -251,6 +312,7 @@ try {
             }
         }
         $json = $payload | ConvertTo-Json -Depth 10
+        Write-Host ("JSON output chars: {0}" -f $json.Length)
         [IO.File]::WriteAllText($OutFile, $json + "`n", (New-Object Text.UTF8Encoding($false)))
     } catch {
         Write-Warning "写结果 JSON 失败: $($_.Exception.Message)"
