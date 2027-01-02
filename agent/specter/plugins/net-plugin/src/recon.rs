@@ -20,7 +20,7 @@ pub struct Finding {
 }
 
 impl Finding {
-    fn confirmed(
+    pub(crate) fn confirmed(
         category: &'static str,
         name: impl Into<String>,
         source: &'static str,
@@ -29,7 +29,7 @@ impl Finding {
         Self { category, name: name.into(), confidence: "confirmed", source, detail: detail.into() }
     }
 
-    fn suspected(
+    pub(crate) fn suspected(
         category: &'static str,
         name: impl Into<String>,
         source: &'static str,
@@ -38,7 +38,11 @@ impl Finding {
         Self { category, name: name.into(), confidence: "suspected", source, detail: detail.into() }
     }
 
-    fn not_detected(category: &'static str, name: impl Into<String>, source: &'static str) -> Self {
+    pub(crate) fn not_detected(
+        category: &'static str,
+        name: impl Into<String>,
+        source: &'static str,
+    ) -> Self {
         Self {
             category,
             name: name.into(),
@@ -49,10 +53,10 @@ impl Finding {
     }
 }
 
-const MAX_SOFTWARE: usize = 200;
-const MAX_DETAIL_LEN: usize = 256;
+pub(crate) const MAX_SOFTWARE: usize = 200;
+pub(crate) const MAX_DETAIL_LEN: usize = 256;
 
-fn truncate(text: &str) -> String {
+pub(crate) fn truncate(text: &str) -> String {
     let mut out = String::new();
     for ch in text.chars().take(MAX_DETAIL_LEN) {
         out.push(ch);
@@ -76,6 +80,52 @@ pub fn format_findings(findings: &[Finding]) -> Vec<u8> {
         text.push('\n');
     }
     text.into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_findings_uses_classified_columns_and_truncates_detail() {
+        let long = "x".repeat(MAX_DETAIL_LEN * 2);
+        let findings = vec![
+            Finding::confirmed("antivirus", "Defender", "SecurityCenter2", long),
+            Finding::suspected("edr", "Example", "service", "service=example"),
+            Finding::not_detected("proxy", "WinINET ProxyServer", "registry"),
+        ];
+        let text = String::from_utf8(format_findings(&findings)).expect("utf-8 report");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("antivirus\tconfirmed\tSecurityCenter2\tDefender\t"));
+        assert_eq!(
+            lines[0].chars().count(),
+            "antivirus\tconfirmed\tSecurityCenter2\tDefender\t".chars().count() + MAX_DETAIL_LEN
+        );
+        assert_eq!(lines[1], "edr\tsuspected\tservice\tExample\tservice=example");
+        assert_eq!(lines[2], "proxy\tnot_detected\tregistry\tWinINET ProxyServer\t");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn live_recon_probes_do_not_panic_and_are_read_only() {
+        let security = collect_security_products();
+        let proxy = collect_proxy_and_filters();
+        let system = collect_system_info();
+        let software = collect_installed_software();
+        assert!(!security.is_empty(), "security probe must always return findings");
+        assert!(!proxy.is_empty(), "proxy probe must always return findings");
+        assert!(!system.is_empty(), "system probe must always return findings");
+        assert!(!software.is_empty(), "software probe must always return findings");
+        assert!(software.len() <= MAX_SOFTWARE, "installed software must be capped");
+        for finding in security.iter().chain(&proxy).chain(&system).chain(&software) {
+            assert!(matches!(
+                finding.confidence,
+                "confirmed" | "suspected" | "not_detected" | "unsupported"
+            ));
+            assert!(!finding.source.is_empty(), "finding must carry a source");
+        }
+    }
 }
 
 /// Non-Windows platforms return an explicit unsupported finding.
@@ -219,7 +269,9 @@ fn reg_string(
     }
     let units = (size as usize / 2).min(buffer.len() / 2);
     let words: Vec<u16> = buffer
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .take(units)
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
         .collect();

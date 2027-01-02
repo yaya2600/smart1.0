@@ -832,6 +832,17 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - 仍待：core 回调解析对 10–13 的独立展示与 UI“信息收集”命名；无产品环境路径复现；
   真实 EDR 产品清单交叉核对。
 
+**U2 只读探针验证（2027-01-02）**
+
+- `specter-net-plugin` 新增 2 个单测：
+  - `format_findings_uses_classified_columns_and_truncates_detail` 锁定分类列、
+    来源列与 256 字符截断；
+  - `live_recon_probes_do_not_panic_and_are_read_only` 在本机真实执行 10–13
+    四类只读探针，确认均有输出、软件清单 ≤200、每条含合法置信度与来源。
+- 验证：`specter-net-plugin` **21 passed / 1 ignored**；clippy 0；
+  specter 全量 **660 passed / 1 既有 WTS / 6 ignored**；core 1007 passed；
+  release 2,188,288 字节；静态门与 7 插件资产门禁 PASS。
+
 **U2 core 回调进度（2027-01-02）**
 
 - `core/src/dispatch/network/recon.rs` 已接管 `CommandNet` 子命令 10–13，按
