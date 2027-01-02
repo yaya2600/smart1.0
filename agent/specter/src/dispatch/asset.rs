@@ -109,7 +109,7 @@ fn builtin_test_asset(name: &str) -> Option<Arc<[u8]>> {
         "screenshot" => include_bytes!("../../bofs/screenshot/screenshot.o"),
         "kerberos" => include_bytes!("../../../../app/assets/plugins/kerberos.dll"),
         "token" => include_bytes!("../../../../app/assets/plugins/token.dll"),
-        "net" => include_bytes!("../../../../app/assets/plugins/net.dll"),
+        "recon" => include_bytes!("../../../../app/assets/plugins/net.dll"),
         "clip-rt" => include_bytes!("../../../../app/assets/plugins/clip-rt.dll"),
         "input-rt" => include_bytes!("../../../../app/assets/plugins/input-rt.dll"),
         "persist" => include_bytes!("../../../../app/assets/plugins/persist.dll"),

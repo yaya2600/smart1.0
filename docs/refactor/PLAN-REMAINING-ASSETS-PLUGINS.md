@@ -813,6 +813,24 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   - 输出必须区分“已确认/疑似/未检测到”，写清来源；非 Windows 返回平台不支持；
     所有检测只读、低噪声、不得调用会触发拦截/弹窗的主动探测。
   - 测试：现有 9 子命令不回归 + 新子命令在测试机/无产品环境两条路径可复现。
+
+**U2 进度（2027-01-02，第一版）**
+
+- 插件 manifest 内部名已改为 `recon`，宿主/资产库槽位同步为 `recon`；文件名仍沿用
+  `app/assets/plugins/net.dll` 与 `specter-net-plugin`，避免一次性改动文件与构建脚本。
+- `CommandNet`（2100）1–9 子命令保持兼容；新增只读子命令：
+  - `10`：安全产品（SecurityCenter2 + Defender 状态 + 已知服务/注册表交叉）
+  - `11`：代理/过滤（WinINET/WinHTTP + 已知抓包/过滤服务）
+  - `12`：系统信息（OS、架构、主机名、域/工作组、当前用户、启动时长）
+  - `13`：已安装软件（Uninstall 注册表，最多 200 项，单字段截断 256 字符）
+- 输出为制表符分隔文本 `[subcmd u32][len-prefixed UTF-8 report]`，每条含
+  `category / confidence / source / name / detail`，`confidence` 区分 `confirmed`、
+  `suspected`、`not_detected`、`unsupported`；全部只读、无主动探测、无配置修改。
+- 重建静态 CRT DLL 后已更新 `app/assets/plugins/net.dll`；
+  `plugin::tests::` 9 passed，`specter-net-plugin` 19 passed / 1 ignored，
+  `smartlink-app` 165 passed，插件资产门禁 6/6 PASS，静态门 PASS。
+- 仍待：core 回调解析对 10–13 的独立展示与 UI“信息收集”命名；无产品环境路径复现；
+  真实 EDR 产品清单交叉核对。
 - 实时剪贴板/实时键鼠/持久化+卸载/屏幕流按已确认方向维持插件；token/Kerberos 维持插件。
   以上都要求 U1 的加载确认机制。
 

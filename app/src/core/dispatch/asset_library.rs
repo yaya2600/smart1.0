@@ -35,8 +35,8 @@ const CLIPBOARD_BYTES: &[u8] =
 const KERBEROS_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/kerberos.dll");
 /// `token` 槽位：token 管理插件 DLL（由 `specter-token-plugin` 构建）。
 const TOKEN_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/token.dll");
-/// `net` 槽位：网络枚举插件 DLL（由 `specter-net-plugin` 构建）。
-const NET_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/net.dll");
+/// `recon` 槽位：信息收集插件 DLL（由 `specter-net-plugin` 构建，兼容原网络枚举子命令）。
+const RECON_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/net.dll");
 /// `clip-rt` 槽位：KCP 实时剪贴板插件（由 `specter-clipboard-plugin` 构建）。
 ///
 /// 屏幕流（2590）启动前预下发：实时 2610 通道不再等 HTTP 轮询，插件需要先到 agent。
@@ -69,7 +69,7 @@ pub(super) fn for_command(command_id: u32) -> Option<AssetBlob> {
             AssetBlob { name: "kerberos", bytes: KERBEROS_PLUGIN_BYTES }
         }
         DemonCommand::CommandToken => AssetBlob { name: "token", bytes: TOKEN_PLUGIN_BYTES },
-        DemonCommand::CommandNet => AssetBlob { name: "net", bytes: NET_PLUGIN_BYTES },
+        DemonCommand::CommandNet => AssetBlob { name: "recon", bytes: RECON_PLUGIN_BYTES },
         DemonCommand::CommandScreenStream => {
             AssetBlob { name: "clip-rt", bytes: CLIP_RT_PLUGIN_BYTES }
         }
@@ -184,7 +184,7 @@ mod tests {
     #[test]
     fn net_command_maps_to_plugin_dll() {
         let asset = for_command(u32::from(DemonCommand::CommandNet)).expect("net plugin asset");
-        assert_eq!(asset.name, "net");
+        assert_eq!(asset.name, "recon");
         assert_eq!(&asset.bytes[..2], b"MZ");
         assert!(asset.bytes.windows(21).any(|window| window == b"specter_plugin_handle"));
         assert!(asset.bytes.len() <= MAX_ASSET_BYTES);

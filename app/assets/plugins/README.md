@@ -53,8 +53,10 @@ agent 中只保留 `TokenVault`/类型给单测与非 Windows 构建的旧路径
 
 ## net.dll
 
-- 源码：`agent/specter/plugins/net-plugin/`（network 枚举的 Windows 实现与命令分发）
-- 生产 Windows 的 `CommandNet` 由 master 预下发 `net` 资产并路由到插件
+- 源码：`agent/specter/plugins/net-plugin/`（信息收集插件，内部资产名 `recon`）
+- 生产 Windows 的 `CommandNet` 由 master 预下发 `recon` 资产并路由到插件
+- 线协议：保留 1–9 网络枚举子命令；10=安全产品、11=代理/过滤、12=系统信息、13=已安装软件，
+  均为只读收集，输出 `confirmed` / `suspected` / `not_detected` 与来源
 - 重建：
 
 ```powershell

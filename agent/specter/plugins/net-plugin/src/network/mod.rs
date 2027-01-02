@@ -12,7 +12,13 @@ mod types;
 use red_cell_common::demon::DemonNetCommand;
 use tracing::{info, warn};
 
-use crate::wire::parse_u32_le;
+use crate::wire::{parse_u32_le, write_bytes_le, write_u32_le};
+
+/// Recon subcommands extend the existing `CommandNet` 1–9 wire format.
+const RECON_SECURITY_PRODUCTS: u32 = 10;
+const RECON_PROXY_FILTERS: u32 = 11;
+const RECON_SYSTEM_INFO: u32 = 12;
+const RECON_INSTALLED_SOFTWARE: u32 = 13;
 
 /// Handle a `CommandNet` task: dispatch to the appropriate network-discovery
 /// subcommand handler.
@@ -28,6 +34,22 @@ pub(super) fn handle_net(payload: &[u8]) -> Result<Vec<u8>, String> {
         }
     };
 
+    let rest = &payload[offset..];
+    if (RECON_SECURITY_PRODUCTS..=RECON_INSTALLED_SOFTWARE).contains(&subcmd_raw) {
+        info!(subcommand = subcmd_raw, "CommandNet recon dispatch");
+        let findings = match subcmd_raw {
+            RECON_SECURITY_PRODUCTS => crate::recon::collect_security_products(),
+            RECON_PROXY_FILTERS => crate::recon::collect_proxy_and_filters(),
+            RECON_SYSTEM_INFO => crate::recon::collect_system_info(),
+            RECON_INSTALLED_SOFTWARE => crate::recon::collect_installed_software(),
+            _ => unreachable!("range checked above"),
+        };
+        let mut response = Vec::new();
+        write_u32_le(&mut response, subcmd_raw);
+        write_bytes_le(&mut response, &crate::recon::format_findings(&findings));
+        return Ok(response);
+    }
+
     let subcmd = match DemonNetCommand::try_from(subcmd_raw) {
         Ok(c) => c,
         Err(_) => {
@@ -37,8 +59,6 @@ pub(super) fn handle_net(payload: &[u8]) -> Result<Vec<u8>, String> {
     };
 
     info!(subcommand = ?subcmd, "CommandNet dispatch");
-
-    let rest = &payload[offset..];
     match subcmd {
         DemonNetCommand::Domain => handlers::handle_net_domain(),
         DemonNetCommand::Logons => handlers::handle_net_logons(rest),

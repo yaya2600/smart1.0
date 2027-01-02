@@ -3,6 +3,7 @@
 #![allow(unsafe_code)]
 
 mod network;
+mod recon;
 mod wire;
 
 use std::ptr;
@@ -18,7 +19,7 @@ use specter_plugin_api::{
 /// The only outer command this pilot plugin implements.
 const NET_COMMAND: u32 = DemonCommand::CommandNet as u32;
 /// Plugin name; must match the master asset slot.
-const PLUGIN_NAME: &[u8] = b"net";
+const PLUGIN_NAME: &[u8] = b"recon";
 /// Plugin implementation version.
 const PLUGIN_VERSION: u32 = 1;
 /// Commands advertised in the manifest.

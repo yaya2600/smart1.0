@@ -36,7 +36,7 @@ const KERBEROS_PLUGIN: &str = "kerberos";
 /// Plugin name for the token-management pilot.
 const TOKEN_PLUGIN: &str = "token";
 /// Plugin name for the network-enumeration pilot.
-const NET_PLUGIN: &str = "net";
+const NET_PLUGIN: &str = "recon";
 /// Plugin name for the realtime clipboard (KCP channel 2610) plugin.
 pub(crate) const CLIPBOARD_RT_PLUGIN: &str = "clip-rt";
 /// Plugin name for the realtime keyboard/mouse input (KCP channel 2600) plugin.
