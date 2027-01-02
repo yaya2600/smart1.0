@@ -38,7 +38,9 @@ pub struct SpecterConfig {
     pub coffee_veh: bool,
     /// Default memory allocation technique identifier.
     pub memory_alloc: u32,
-    /// Default memory execution technique identifier.
+    /// U4 screen-capture pilot switch: `0` = native pipeline (default),
+    /// `1` = prefer `screen-capture` plugin for inline capture/encode.
+    /// Backed by DemonConfigKey::MemoryExecute for wire compatibility.
     pub memory_execute: u32,
     /// Default process injection backend identifier.
     /// `0` = classic BOF chain (default); `1` = experimental upstream

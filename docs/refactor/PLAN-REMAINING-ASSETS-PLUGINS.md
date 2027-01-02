@@ -898,6 +898,15 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   `plugin::tests::` 11 passed，全量 specter **658 passed / 1 既有 WTS / 6 ignored**，
   release 2,182,656 字节，静态门与 7 插件资产门禁 PASS。
 - 仍待：在 2590 可选路径调用上述 API 并接入真实推流/回环 E2E；默认路径未切换。
+
+**U4 可选 2590 接线进度（2027-01-02，默认关闭）**
+
+- `screen_bridge.rs` 已接入 `memory_execute == 1` 开关（复用 `MemoryExecute` 配置键）：
+  无 UDP 加速通道时 `start_screen_stream` 先加载并初始化 `screen-capture`，失败直接报错；
+  `pump_and_send_screen` 在插件模式逐个 `ScreenFrame::decode()` 后按现有 TCP 2590
+  回调发送；`stop_screen_stream` 调 `screen_capture_stop()`。
+- 默认 `memory_execute = 0`，原生采集/UDP/KCP 路径保持原样；UDP 加速通道存在时也不走插件分支。
+- 仍待：真实回环推流、键鼠/剪贴板联动、断流/重连、多轮 soak 后决定是否把开关设为默认。
    不通过立即回退。
 
 #### U5 WS-F1 真实遥测基线（所有行为层改动的前置）

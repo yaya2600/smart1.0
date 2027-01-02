@@ -32,6 +32,9 @@
 ## 后续阶段
 
 1. 本阶段：插件 DLL、core 解析、host 加载门禁与单测（不切换默认屏幕流）。
-2. 试点接线：在 2590 启动前可选预加载并在独立路径用插件采集，验证本机回环推流、
+2. 试点接线（已落地，默认关闭）：`SpecterConfig.memory_execute = 1` 复用 `MemoryExecute`
+   配置键启用 `screen-capture` 内联采集；仅当没有 UDP 加速通道时进入插件分支，
+   插件加载或初始化失败即返回错误而不静默回退。`pump_and_send_screen` 对插件返回的
+   字节逐个 `ScreenFrame::decode()` 后按现有 TCP 2590 回调发送。仍需验证本机回环推流、
    键鼠/剪贴板联动、断流/重连与失败回退。
 3. 稳定后再迁调度/UDP/KCP，并通过真实推流 soak、静态门、release 与 Agent/插件/总字节报告。
