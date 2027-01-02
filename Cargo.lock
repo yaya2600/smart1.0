@@ -6605,6 +6605,16 @@ name = "specter-plugin-api"
 version = "0.1.0"
 
 [[package]]
+name = "specter-screen-capture-plugin"
+version = "0.1.0"
+dependencies = [
+ "red-cell-common",
+ "specter",
+ "specter-plugin-api",
+ "tracing",
+]
+
+[[package]]
 name = "specter-token-plugin"
 version = "0.1.0"
 dependencies = [

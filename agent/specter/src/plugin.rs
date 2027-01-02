@@ -43,6 +43,8 @@ pub(crate) const CLIPBOARD_RT_PLUGIN: &str = "clip-rt";
 pub(crate) const INPUT_RT_PLUGIN: &str = "input-rt";
 /// Plugin name for the persistence subsystem (CommandPersist + CommandUninstall).
 const PERSIST_PLUGIN: &str = "persist";
+/// Plugin name for the U4 screen capture/encode pilot.
+pub(crate) const SCREEN_CAPTURE_PLUGIN: &str = "screen-capture";
 /// Upper bound on manifest command ids, to reject corrupt metadata.
 const MAX_MANIFEST_COMMANDS: usize = 256;
 /// Upper bound on manifest name length.
@@ -331,6 +333,14 @@ pub(crate) fn ensure_realtime_plugins() -> Result<(), String> {
             return Err(format!("plugin `{name}` does not export specter_plugin_realtime"));
         }
     }
+    Ok(())
+}
+
+/// Confirm the screen-capture pilot plugin can load before entering the
+/// plugin-backed capture path. Missing assets return a readable error.
+pub(crate) fn ensure_screen_capture_plugin() -> Result<(), String> {
+    ensure_plugin_loaded(SCREEN_CAPTURE_PLUGIN)
+        .map_err(|message| format!("plugin `{SCREEN_CAPTURE_PLUGIN}` load failed: {message}"))?;
     Ok(())
 }
 
@@ -745,5 +755,13 @@ mod tests {
             error.contains("not available") || error.contains("load failed"),
             "unexpected plugin load error: {error}"
         );
+    }
+
+    #[test]
+    fn screen_capture_plugin_missing_asset_returns_readable_error() {
+        // No CommandAsset Put for screen-capture is sent by builtin_test_asset.
+        let error =
+            ensure_screen_capture_plugin().expect_err("screen-capture asset must be absent");
+        assert!(error.contains("not available") || error.contains("load failed"), "{error}");
     }
 }

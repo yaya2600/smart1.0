@@ -23,6 +23,7 @@ members = [
     "agent/specter/plugins/clipboard-plugin",
     "agent/specter/plugins/input-plugin",
     "agent/specter/plugins/persist-plugin",
+    "agent/specter/plugins/screen-capture-plugin",
 ]
 resolver = "3"
 

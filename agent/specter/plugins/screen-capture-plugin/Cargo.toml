@@ -1,0 +1,23 @@
+[package]
+name = "specter-screen-capture-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "U4 pilot screen capture/encode plugin DLL for Specter"
+
+[lib]
+name = "specter_screen_capture_plugin"
+crate-type = ["cdylib"]
+
+[lints.rust]
+unsafe_code = "deny"
+
+[dependencies]
+red-cell-common = { path = "../../../../common", default-features = false }
+specter-plugin-api = { path = "../../plugin-api" }
+tracing = { version = "0.1", features = ["release_max_level_off"] }
+
+[target.'cfg(windows)'.dependencies]
+specter = { path = "../.." }

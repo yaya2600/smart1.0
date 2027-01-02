@@ -868,6 +868,23 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
    实现。验收：本机回环真实推流、键鼠/剪贴板联动、断流/重连、插件缺失时明确失败。
 3. **稳定后再迁生命周期/调度**：只有试点通过多轮全量测试与真实推流 soak 后才切换。
 4. **验收门**：真实推流 E2E、多轮 soak、静态门、release、Agent/插件/总字节报告；
+
+**U4 阶段 1 进度（2027-01-02，接口与骨架，未切换默认路径）**
+
+- 设计文档：[PLAN-U4-STREAM-PLUGIN.md](PLAN-U4-STREAM-PLUGIN.md)。
+- 新增 workspace crate `specter-screen-capture-plugin`（资产名 `screen-capture`）：
+  仅做采集+编码试点，通过 `CommandNet` 子命令 20/21/22 返回
+  `[subcmd u32][width u32][height u32]` / `[subcmd u32][frame_count u32][ScreenFrame::encode()...]`
+  / 空停止响应；参数有上界与 Windows-only 保护。
+- 宿主 `plugin::ensure_screen_capture_plugin()` 提供缺资产的可读错误；
+  `core::dispatch::network::recon` 已能解析 20/21/22 并生成
+  `ScreenCaptureInit` / `ScreenCapturePump` / `ScreenCaptureStop` 事件。
+- 验证：`specter-screen-capture-plugin` 2 passed（debug/release），
+  `core::dispatch::network::tests::recon` 5 passed，`plugin::tests::` 10 passed，
+  `smartlink-core` 全量 **1007 passed**，specter 全量 **657 passed / 1 既有 WTS / 6 ignored**；
+  `fmt`、`clippy -- -D warnings`、`check --all-targets` 通过；release 2,182,656 字节；静态门 PASS。
+- 仍待：构建并嵌入 `screen-capture.dll` 资产；将 2590 采集循环可选切换到该插件；
+  真实推流、断流/重连、键鼠/剪贴板联动与 soak；默认路径未切换。
    不通过立即回退。
 
 #### U5 WS-F1 真实遥测基线（所有行为层改动的前置）
