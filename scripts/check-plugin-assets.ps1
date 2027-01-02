@@ -6,7 +6,7 @@ param(
 
 # Gate: app/assets/plugins/*.dll are the exact files embedded by master's
 # `include_bytes!`. They must match the current release build outputs of the
-# six plugin crates; otherwise a stale DLL could be shipped with fresh code.
+# seven plugin crates; otherwise a stale DLL could be shipped with fresh code.
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $route = Join-Path $repo 'target\x86_64-pc-windows-gnu\release'
@@ -18,6 +18,7 @@ $plugins = @(
     @{ Slot = 'clip-rt'; Package = 'specter-clipboard-plugin'; Dll = 'specter_clipboard_plugin.dll' },
     @{ Slot = 'input-rt'; Package = 'specter-input-plugin'; Dll = 'specter_input_plugin.dll' },
     @{ Slot = 'persist'; Package = 'specter-persist-plugin'; Dll = 'specter_persist_plugin.dll' }
+    @{ Slot = 'screen-capture'; Package = 'specter-screen-capture-plugin'; Dll = 'specter_screen_capture_plugin.dll' }
 )
 
 if ($Build) {

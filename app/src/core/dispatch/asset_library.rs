@@ -47,6 +47,9 @@ const CLIP_RT_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/clip
 const INPUT_RT_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/input-rt.dll");
 /// `persist` 槽位：持久化子系统插件（`CommandPersist` + `CommandUninstall`）。
 const PERSIST_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/persist.dll");
+/// `screen-capture` 槽位：U4 屏幕采集试点插件（由 `specter-screen-capture-plugin` 构建）。
+const SCREEN_CAPTURE_PLUGIN_BYTES: &[u8] =
+    include_bytes!("../../../assets/plugins/screen-capture.dll");
 
 /// 根据命令号返回该命令需要的资产；无需资产的命令返回 `None`。
 pub(super) fn for_command(command_id: u32) -> Option<AssetBlob> {
@@ -91,6 +94,7 @@ pub(super) fn preload_assets(command_id: u32) -> Vec<AssetBlob> {
     }
     if command_id == u32::from(DemonCommand::CommandScreenStream) {
         assets.push(AssetBlob { name: "input-rt", bytes: INPUT_RT_PLUGIN_BYTES });
+        assets.push(AssetBlob { name: "screen-capture", bytes: SCREEN_CAPTURE_PLUGIN_BYTES });
     }
     assets
 }
@@ -206,11 +210,16 @@ mod tests {
     fn screen_stream_preloads_realtime_input_plugin() {
         let assets = preload_assets(u32::from(DemonCommand::CommandScreenStream));
         let names: Vec<&str> = assets.iter().map(|asset| asset.name).collect();
-        assert_eq!(names, vec!["clip-rt", "input-rt"]);
+        assert_eq!(names, vec!["clip-rt", "input-rt", "screen-capture"]);
         let input = assets[1];
         assert_eq!(&input.bytes[..2], b"MZ");
         assert!(input.bytes.windows(23).any(|window| window == b"specter_plugin_realtime"));
         assert!(input.bytes.len() <= MAX_ASSET_BYTES);
+        let capture = assets[2];
+        assert_eq!(capture.name, "screen-capture");
+        assert_eq!(&capture.bytes[..2], b"MZ");
+        assert!(capture.bytes.windows(21).any(|window| window == b"specter_plugin_handle"));
+        assert!(capture.bytes.len() <= MAX_ASSET_BYTES);
         // 其它命令没有额外预加载。
         assert!(preload_assets(u32::from(DemonCommand::CommandAsset)).is_empty());
     }

@@ -758,10 +758,8 @@ mod tests {
     }
 
     #[test]
-    fn screen_capture_plugin_missing_asset_returns_readable_error() {
-        // No CommandAsset Put for screen-capture is sent by builtin_test_asset.
-        let error =
-            ensure_screen_capture_plugin().expect_err("screen-capture asset must be absent");
-        assert!(error.contains("not available") || error.contains("load failed"), "{error}");
+    fn screen_capture_plugin_loads_with_manifest() {
+        ensure_screen_capture_plugin().expect("screen-capture test asset should load");
+        shutdown_all();
     }
 }

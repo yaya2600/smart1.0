@@ -113,6 +113,7 @@ fn builtin_test_asset(name: &str) -> Option<Arc<[u8]>> {
         "clip-rt" => include_bytes!("../../../../app/assets/plugins/clip-rt.dll"),
         "input-rt" => include_bytes!("../../../../app/assets/plugins/input-rt.dll"),
         "persist" => include_bytes!("../../../../app/assets/plugins/persist.dll"),
+        "screen-capture" => include_bytes!("../../../../app/assets/plugins/screen-capture.dll"),
         _ => return None,
     };
     Some(Arc::from(bytes))

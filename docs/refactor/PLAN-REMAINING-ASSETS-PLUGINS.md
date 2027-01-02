@@ -883,8 +883,11 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   `core::dispatch::network::tests::recon` 5 passed，`plugin::tests::` 10 passed，
   `smartlink-core` 全量 **1007 passed**，specter 全量 **657 passed / 1 既有 WTS / 6 ignored**；
   `fmt`、`clippy -- -D warnings`、`check --all-targets` 通过；release 2,182,656 字节；静态门 PASS。
-- 仍待：构建并嵌入 `screen-capture.dll` 资产；将 2590 采集循环可选切换到该插件；
-  真实推流、断流/重连、键鼠/剪贴板联动与 soak；默认路径未切换。
+- 已嵌入静态 CRT 产物 `app/assets/plugins/screen-capture.dll`（350,208 字节，
+  SHA256 前缀 290E8061B6F9）；master `preload_assets(CommandScreenStream)` 在原有
+  `clip-rt`、`input-rt` 之后追加 `screen-capture`；资产门禁已升级为 7/7 PASS。
+- 仍待：将 2590 采集循环可选切换到该插件；真实推流、断流/重连、键鼠/剪贴板联动与 soak；
+  默认路径未切换。
    不通过立即回退。
 
 #### U5 WS-F1 真实遥测基线（所有行为层改动的前置）
