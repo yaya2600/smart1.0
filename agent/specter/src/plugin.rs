@@ -344,6 +344,100 @@ pub(crate) fn ensure_screen_capture_plugin() -> Result<(), String> {
     Ok(())
 }
 
+/// U4 screen-capture pilot subcommands on `CommandNet`.
+const STREAM_INIT: u32 = 20;
+const STREAM_PUMP: u32 = 21;
+const STREAM_STOP: u32 = 22;
+
+/// Screen-capture plugin init result (width/height reported by the encoder).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScreenCaptureInitResult {
+    /// Output width in pixels.
+    pub width: u32,
+    /// Output height in pixels.
+    pub height: u32,
+}
+
+fn read_u32_le(buf: &[u8], offset: &mut usize) -> Option<u32> {
+    let end = (*offset).checked_add(4)?;
+    let bytes = buf.get(*offset..end)?;
+    *offset = end;
+    Some(u32::from_le_bytes(bytes.try_into().ok()?))
+}
+
+fn net_stream_payload(subcommand: u32, rest: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(4 + rest.len());
+    payload.extend_from_slice(&subcommand.to_le_bytes());
+    payload.extend_from_slice(rest);
+    payload
+}
+
+fn screen_capture_call(subcommand: u32, rest: &[u8], expect_echo: bool) -> Result<Vec<u8>, String> {
+    let result = call_plugin_raw(
+        SCREEN_CAPTURE_PLUGIN,
+        DemonCommand::CommandNet as u32,
+        &net_stream_payload(subcommand, rest),
+    )?;
+    if result.status != PLUGIN_STATUS_OK {
+        let message = String::from_utf8_lossy(&result.output).into_owned();
+        return Err(if message.is_empty() {
+            format!("screen-capture plugin returned status {}", result.status)
+        } else {
+            message
+        });
+    }
+    if expect_echo {
+        let mut offset = 0;
+        let echoed = read_u32_le(&result.output, &mut offset)
+            .ok_or("screen-capture plugin returned no subcommand header")?;
+        if echoed != subcommand {
+            return Err(format!("screen-capture plugin echoed wrong subcommand {echoed}"));
+        }
+        Ok(result.output[offset..].to_vec())
+    } else {
+        Ok(result.output)
+    }
+}
+
+/// Initialize the screen-capture plugin with bounded capture parameters.
+pub(crate) fn screen_capture_init(
+    width_hint: u32,
+    max_height: u32,
+    monitor: u32,
+    fps: u32,
+) -> Result<ScreenCaptureInitResult, String> {
+    let mut args = Vec::with_capacity(16);
+    for value in [width_hint, max_height, monitor, fps] {
+        args.extend_from_slice(&value.to_le_bytes());
+    }
+    let body = screen_capture_call(STREAM_INIT, &args, true)?;
+    let mut offset = 0;
+    let width = read_u32_le(&body, &mut offset).ok_or("screen-capture init missing width")?;
+    let height = read_u32_le(&body, &mut offset).ok_or("screen-capture init missing height")?;
+    if !body[offset..].is_empty() {
+        return Err("screen-capture init returned trailing bytes".into());
+    }
+    Ok(ScreenCaptureInitResult { width, height })
+}
+
+/// Pump one batch of encoded `ScreenFrame` bytes from the capture plugin.
+///
+/// Returns `(frame_count, concatenated encoded frames)`. The caller validates
+/// each frame with `ScreenFrame::decode`.
+pub(crate) fn screen_capture_pump() -> Result<(u32, Vec<u8>), String> {
+    let body = screen_capture_call(STREAM_PUMP, &[], true)?;
+    let mut offset = 0;
+    let count = read_u32_le(&body, &mut offset).ok_or("screen-capture pump missing frame count")?;
+    let frames = body.get(offset..).unwrap_or(&[]).to_vec();
+    Ok((count, frames))
+}
+
+/// Stop and release the plugin's capture pipeline.
+pub(crate) fn screen_capture_stop() -> Result<(), String> {
+    let _ = screen_capture_call(STREAM_STOP, &[], false)?;
+    Ok(())
+}
+
 /// Dispatch one command to a named plugin, loading it on first use.
 fn dispatch_named(name: &str, command_id: u32, payload: &[u8]) -> DispatchResult {
     let mut plugins = PLUGINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -760,6 +854,18 @@ mod tests {
     #[test]
     fn screen_capture_plugin_loads_with_manifest() {
         ensure_screen_capture_plugin().expect("screen-capture test asset should load");
+        shutdown_all();
+    }
+
+    /// 采集插件 20/21/22 控制链路：拒绝越界参数，停止路径不要求先初始化。
+    #[cfg(windows)]
+    #[test]
+    fn screen_capture_pilot_control_paths() {
+        ensure_screen_capture_plugin().expect("screen-capture plugin load");
+        let invalid =
+            screen_capture_init(0, 9999, 0, 60).expect_err("oversized max_height must be rejected");
+        assert!(invalid.contains("out of range"), "{invalid}");
+        screen_capture_stop().expect("stop before init must succeed");
         shutdown_all();
     }
 }

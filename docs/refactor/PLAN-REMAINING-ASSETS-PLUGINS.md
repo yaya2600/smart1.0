@@ -888,6 +888,16 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   `clip-rt`、`input-rt` 之后追加 `screen-capture`；资产门禁已升级为 7/7 PASS。
 - 仍待：将 2590 采集循环可选切换到该插件；真实推流、断流/重连、键鼠/剪贴板联动与 soak；
   默认路径未切换。
+
+**U4 宿主控制 API 进度（2027-01-02）**
+
+- `agent/specter/src/plugin.rs` 新增 `screen_capture_init` / `screen_capture_pump` /
+  `screen_capture_stop`，统一封装 `CommandNet` 20/21/22 控制帧与子命令回显校验；
+  `pump` 返回 `(frame_count, concatenated encoded ScreenFrame bytes)`，由调用方逐帧解码。
+- 测试 `screen_capture_pilot_control_paths` 验证越界参数被拒绝、stop 在 init 前调用安全；
+  `plugin::tests::` 11 passed，全量 specter **658 passed / 1 既有 WTS / 6 ignored**，
+  release 2,182,656 字节，静态门与 7 插件资产门禁 PASS。
+- 仍待：在 2590 可选路径调用上述 API 并接入真实推流/回环 E2E；默认路径未切换。
    不通过立即回退。
 
 #### U5 WS-F1 真实遥测基线（所有行为层改动的前置）
