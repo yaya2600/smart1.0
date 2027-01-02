@@ -841,6 +841,14 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - 测试：`core::dispatch::network::tests::recon::` 4 passed；`smartlink-core` 全量
   **1006 passed**；`smartlink-app` 全量 **165 passed**。
 - 仍待：前端 UI 中文显示名与专门展示视图；无产品环境路径与真实 EDR 清单交叉核对。
+
+**U2 前端任务入口进度（2027-01-02）**
+
+- `master/src/lib/agentApi.ts` 新增 `RECON_SUBCOMMANDS`、`RECON_SUBCOMMAND_LABELS` 与
+  `taskReconWith()`：以 `CommandID=2100`、`PayloadBase64=[subcommand u32 LE]` 下发
+  10–13 只读收集；base64 用纯 TypeScript 实现，不依赖 `btoa`/`Buffer`。
+- `agentApi.test.ts` 增加子命令任务体与越界拒绝测试；本机当前未安装 `node.exe`，
+  **前端单测与 tsc 未执行**，需在具备 Node 的构建机上验证后纳入默认 UI。
 - 实时剪贴板/实时键鼠/持久化+卸载/屏幕流按已确认方向维持插件；token/Kerberos 维持插件。
   以上都要求 U1 的加载确认机制。
 

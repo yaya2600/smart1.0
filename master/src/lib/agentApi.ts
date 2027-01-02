@@ -86,6 +86,67 @@ const COMMAND_PROC_CREATE_ID = "4112";
 const COMMAND_SCREENSHOT_ID = "2510";
 
 /**
+ * 信息收集命令号：`DemonCommand::CommandNet` = 2100。
+ * 子命令 10–13 为只读收集：安全产品、代理/过滤、系统信息、已安装软件。
+ */
+const COMMAND_NET_ID = "2100";
+
+/** 信息收集子命令编号（`CommandNet` payload 的第一个 LE u32）。 */
+export const RECON_SUBCOMMANDS = {
+  securityProducts: 10,
+  proxyFilters: 11,
+  systemInfo: 12,
+  installedSoftware: 13,
+} as const;
+
+/** 信息收集子命令的中文显示名。 */
+export const RECON_SUBCOMMAND_LABELS: Record<number, string> = {
+  [RECON_SUBCOMMANDS.securityProducts]: "安全产品检测",
+  [RECON_SUBCOMMANDS.proxyFilters]: "代理与过滤检测",
+  [RECON_SUBCOMMANDS.systemInfo]: "系统信息",
+  [RECON_SUBCOMMANDS.installedSoftware]: "已安装软件",
+};
+
+/**
+ * 下发一条只读信息收集子命令。
+ *
+ * 任务体用 `PayloadBase64` 传 `[subcommand u32 LE]`，经 core 的
+ * `raw_task_payload` 旁路原样送到 agent；子命令 1–9 仍兼容旧网络枚举。
+ */
+export async function taskReconWith(
+  gateway: AgentGateway,
+  agentId: string,
+  subcommand: number,
+): Promise<AgentTaskQueued> {
+  if (!Number.isInteger(subcommand) || subcommand < 0 || subcommand > MAX_U32) {
+    throw new Error(`无效信息收集子命令：${subcommand}`);
+  }
+  const payload = new Uint8Array(4);
+  new DataView(payload.buffer).setUint32(0, subcommand, true);
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let base64 = "";
+  for (let i = 0; i < payload.length; i += 3) {
+    const b0 = payload[i];
+    const b1 = i + 1 < payload.length ? payload[i + 1] : 0;
+    const b2 = i + 2 < payload.length ? payload[i + 2] : 0;
+    base64 += alphabet[b0 >> 2];
+    base64 += alphabet[((b0 & 3) << 4) | (b1 >> 4)];
+    base64 += i + 1 < payload.length ? alphabet[((b1 & 15) << 2) | (b2 >> 6)] : "=";
+    base64 += i + 2 < payload.length ? alphabet[b2 & 63] : "=";
+  }
+  const body: AgentTaskRequest = {
+    TaskID: "",
+    CommandID: COMMAND_NET_ID,
+    CommandLine: RECON_SUBCOMMAND_LABELS[subcommand] ?? `信息收集子命令 ${subcommand}`,
+    DemonID: agentId.toUpperCase(),
+    PayloadBase64: base64,
+  };
+  return sendAgentTaskWith(gateway, agentId, body);
+}
+
+const MAX_U32 = 0xffffffff;
+
+/**
  * 向指定 agent 下发一条任务（可注入 gateway，便于测试；明文 UTF-8 直传，零 Base64）。
  *
  * @param gateway 通道实现

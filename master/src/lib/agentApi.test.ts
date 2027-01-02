@@ -15,7 +15,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { fetchAgentOutputWith, taskAgentWith, type AgentGateway } from "./agentApi.ts";
+import {
+  fetchAgentOutputWith,
+  taskAgentWith,
+  taskReconWith,
+  RECON_SUBCOMMANDS,
+  RECON_SUBCOMMAND_LABELS,
+  type AgentGateway,
+} from "./agentApi.ts";
 import type { AgentTaskRequest } from "./agentTypes.ts";
 
 /** 假 gateway 的一次调用记录。 */
@@ -137,6 +144,28 @@ test("taskAgentWith 透传后端错误（不吞异常）", async () => {
     },
   };
   await assert.rejects(() => taskAgentWith(gateway, "deadbeef", "whoami"), /NOT_FOUND/);
+});
+
+test("taskReconWith 用 CommandNet 与 PayloadBase64 下发只读子命令", async () => {
+  const { gateway, calls } = fakeGateway([{ agent_id: "DEADBEEF", task_id: "t-recon", queued_jobs: 1 }]);
+  const result = await taskReconWith(gateway, "deadbeef", RECON_SUBCOMMANDS.securityProducts);
+  assert.equal(result.task_id, "t-recon");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].body, {
+    TaskID: "",
+    CommandID: "2100",
+    CommandLine: "安全产品检测",
+    DemonID: "DEADBEEF",
+    PayloadBase64: "CgAAAA==",
+  });
+  assert.equal(RECON_SUBCOMMAND_LABELS[RECON_SUBCOMMANDS.installedSoftware], "已安装软件");
+});
+
+test("taskReconWith 拒绝越界子命令", async () => {
+  const { gateway, calls } = fakeGateway([]);
+  await assert.rejects(() => taskReconWith(gateway, "deadbeef", -1), /无效信息收集子命令/);
+  await assert.rejects(() => taskReconWith(gateway, "deadbeef", 0x1_0000_0000), /无效信息收集子命令/);
+  assert.equal(calls.length, 0);
 });
 
 test("fetchAgentOutputWith 不带 since 时游标为 undefined", async () => {
