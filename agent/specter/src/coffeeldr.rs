@@ -70,6 +70,8 @@ thread_local! {
     /// 测试专用：让下一次 BOF 装载直接使用一个已有的 image-backed 基址。
     static MODULE_BACKED_BOF_IMAGE: std::cell::Cell<*mut u8> =
         const { std::cell::Cell::new(std::ptr::null_mut()) };
+    /// 测试专用：强制跳过 image-backed 分配，验证段映射回退。
+    static FORCE_SECTION_VIEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(all(test, windows))]
@@ -83,6 +85,21 @@ fn with_module_backed_bof_image<R>(base: *mut u8, run: impl FnOnce() -> R) -> R 
     }
 
     MODULE_BACKED_BOF_IMAGE.with(|cell| cell.set(base));
+    let _reset = Reset;
+    run()
+}
+
+#[cfg(all(test, windows))]
+fn with_forced_section_view<R>(run: impl FnOnce() -> R) -> R {
+    struct Reset;
+
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FORCE_SECTION_VIEW.with(|cell| cell.set(false));
+        }
+    }
+
+    FORCE_SECTION_VIEW.with(|cell| cell.set(true));
     let _reset = Reset;
     run()
 }
@@ -155,7 +172,11 @@ impl BofImageMemory {
                 }
             };
         }
-        if let Some(view) = crate::nativecall::ImageSectionView::alloc(len) {
+        #[cfg(test)]
+        let force_section = FORCE_SECTION_VIEW.with(|cell| cell.get());
+        #[cfg(not(test))]
+        let force_section = false;
+        if !force_section && let Some(view) = crate::nativecall::ImageSectionView::alloc(len) {
             let base = view.base() as usize;
             let mut writable = true;
             let mut offset = 0usize;

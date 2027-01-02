@@ -320,3 +320,31 @@ EDR 告警至少不增加。
 - 仍未做：`.pdata`/CET/CFG 兼容、产能/分配频率测量（每次 BOF 都映射一张 DLL 映像可能偏慢）、
   目标 EDR 对照。任何异常可回退到 `SectionView`；生产默认已切到 image-backed，如 EDR 无收益或
   稳定性不达标应回退此优先级。
+
+### 6.8 F6 Agent 生产函数端到端验证（手动，2027-01-02）
+
+- `dispatch::tests::inject::poolparty_agent_end_to_end_injects_temp_notepad`（`#[ignore]`）：
+  直接调用 Agent 生产使用的 `poolparty_inject_shellcode`，不是另一个独立 spike 包装。
+- 测试步骤：启动临时 Notepad（本次 PID 14344）→ 用上游示例 shellcode 构造 Shellcode Inject
+  载荷 → 调用生产函数 → 轮询新出现的 `calc.exe` → 清理本次 Notepad 与 calc PID。
+- 结果：上游调试输出显示句柄复制、远程内存 107 字节 shellcode + 72 字节 `TP_DIRECT` 写入、
+  `NtSetIoCompletion` 入队；上游函数返回成功，出现新 `calc.exe`，测试通过（2.62s）。
+- 运行命令：`cargo +stable-x86_64-pc-windows-gnu test -p specter --lib poolparty_agent_end_to_end_injects_temp_notepad -- --ignored --nocapture --test-threads=1`
+- 仍缺：通过完整 master → Agent 命令链路设置 `inject_technique=1` 并注入真实目标；目标 EDR 对照。
+
+### 6.9 F5 回退与分配开销验证（2027-01-02）
+
+- 回退：`coffeeldr::tests::bof_image_memory_falls_back_to_mapped_section` 用测试专用
+  `FORCE_SECTION_VIEW` 跳过 image-backed 路径，确认得到 `SectionView`（`MEM_MAPPED`），
+  Drop 后回到 `MEM_FREE`。测试通过。
+- 性能：`bof_image_backed_allocation_benchmark`（`#[ignore]`）在 release 测试产物中
+  各执行 20 次 8KB BOF 视图的 alloc/drop：
+  - image-backed：**8,931 µs/op**
+  - 段映射：**9,365 µs/op**
+  - 两者同一数量级，image-backed 没有明显更慢；但单次约 9 ms 的视图分配开销说明
+    “每次 BOF 都重新映射”可能有性能成本，仍需用实际命令频率和 EDR 开销后决定是否缓存。
+- 运行命令：`cargo +stable-x86_64-pc-windows-gnu test --release -p specter --lib bof_image_backed_allocation_benchmark -- --ignored --nocapture --test-threads=1`
+- 数字只代表这台机器上的分配/映射与保护操作，不含后续 BOF 执行和加载器复制时间，也不代表
+  目标 EDR 下的相对开销。
+- 本轮总验证：全量 specter **655 passed / 1 既有 WTS 环境失败 / 6 ignored**；
+  release `specter.exe` **2,182,656 字节**；静态门 PASS；插件资产门禁 6/6 PASS。

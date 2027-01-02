@@ -960,6 +960,67 @@ fn bof_image_memory_prefers_image_backed_section() {
     assert_eq!(after.State, MEM_FREE, "BOF image memory must be unmapped on Drop");
 }
 
+/// image-backed 不可用时，必须回退到原来的 MEM_MAPPED 段映射，而不是私有页。
+#[cfg(windows)]
+#[test]
+#[allow(unsafe_code)]
+fn bof_image_memory_falls_back_to_mapped_section() {
+    use windows_sys::Win32::System::Memory::{
+        MEM_FREE, MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery,
+    };
+
+    let memory = super::with_forced_section_view(|| super::BofImageMemory::alloc(8192))
+        .expect("section fallback allocation");
+    assert!(
+        matches!(memory, super::BofImageMemory::Mapped(_)),
+        "forced fallback must use MEM_MAPPED section view"
+    );
+    let base = memory.base() as *const core::ffi::c_void;
+    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    assert_ne!(
+        unsafe { VirtualQuery(base, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) },
+        0
+    );
+    assert_eq!(info.Type, MEM_MAPPED, "fallback view must be MEM_MAPPED");
+    drop(memory);
+    let mut after: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let _ =
+        unsafe { VirtualQuery(base, &mut after, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
+    assert_eq!(after.State, MEM_FREE, "fallback view must be unmapped on Drop");
+}
+
+/// 手动微基准：比较 image-backed 与 MEM_MAPPED 分配/释放的每轮开销。
+#[cfg(windows)]
+#[test]
+#[ignore = "manual allocation benchmark"]
+fn bof_image_backed_allocation_benchmark() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    const ITERATIONS: usize = 20;
+    let image_start = Instant::now();
+    for _ in 0..ITERATIONS {
+        let memory = super::BofImageMemory::alloc(8192).expect("image-backed allocation");
+        black_box(&memory);
+        drop(memory);
+    }
+    let image_elapsed = image_start.elapsed();
+    let section_start = Instant::now();
+    for _ in 0..ITERATIONS {
+        let memory = super::with_forced_section_view(|| super::BofImageMemory::alloc(8192))
+            .expect("section allocation");
+        black_box(&memory);
+        drop(memory);
+    }
+    let section_elapsed = section_start.elapsed();
+    println!(
+        "alloc benchmark: image {} us/op, section {} us/op ({} iterations each)",
+        image_elapsed.as_micros() / ITERATIONS as u128,
+        section_elapsed.as_micros() / ITERATIONS as u128,
+        ITERATIONS
+    );
+}
+
 /// F5 测试 spike：借用未使用的系统 DLL 映像区域，让真实 BOF 在 `MEM_IMAGE` 内
 /// 完成装载和执行（其余路径仍保持默认的段映射）。
 #[cfg(windows)]

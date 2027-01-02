@@ -73,7 +73,7 @@ fn run_inject_bof(
 }
 
 #[cfg(windows)]
-fn poolparty_inject_shellcode(payload: &[u8]) -> Result<DemonInjectError, String> {
+pub(super) fn poolparty_inject_shellcode(payload: &[u8]) -> Result<DemonInjectError, String> {
     let mut offset = 0;
     let way_raw = parse_u32_le(payload, &mut offset).map_err(|e| format!("parse way: {e}"))?;
     let _method = parse_u32_le(payload, &mut offset).map_err(|e| format!("parse method: {e}"))?;
