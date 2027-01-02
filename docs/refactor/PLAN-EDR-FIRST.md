@@ -48,7 +48,7 @@
 | F3 睡眠 | hardened Cronos 默认；Event 睡眠可选；60 秒窗口上限；上游 `hypnus 0.2.0` 的 timer/wait/foliage 已接为非默认 `5/6/7`（仅 PE 头页） | 不是 Shelter 级：无整 PE 加密/睡眠期去执行权限/ROP 解密；真实 EDR 对多种模式的差异未知 |
 | F4 Hook | KnownDlls 只读映射用于干净 SSN 和 hook 对照 | 未做 fresh ntdll 全量替换/unhook；不要为了“新鲜”破坏当前稳定路径 |
 | F5 Loader | BOF 节映像已用分页文件段映射（`MEM_MAPPED`），`.pdata` 已注册 | `dispatch/inject.rs` 与 `BeaconInjectProcess` 仍是私有 RWX/RX 页 + 经典注入链；没有 module-backed 执行 |
-| F6 注入 | 当前仍是 `inject.o` 的 `CreateRemoteThread` 链 | 没有后端抽象、没有 APC/线程池/线程无创建方案；也没有按 EDR 数据选型 |
+| F6 注入 | `config.inject_technique=1` 对 Shellcode `Inject` 走上游 `poolparty-oxide`；默认 0 仍是 `inject.o` classic 链；其它 way/失败回退 classic | 还没有目标 EDR 对照；Spawn/Execute 与 DLL 注入仍只有 classic；未在 Agent 内做端到端成功注入测试 |
 | F7 OPSEC profile | 静态基线与若干加固已做 | 没有 ETW-TI 感知的能力开关/降噪 profile；仍有默认 UA、参数名、错误文本等残留 |
 | 稳定性 | 本机 GNU：648 passed / 1 个既有 WTS 环境失败 / 4 ignored；静态门 PASS | U1 的剪贴板/键鼠/持久化加载确认未完成；MSVC 静态构建未验证；真实持久化/真实屏幕流链路未演过 |
 
@@ -109,6 +109,9 @@ EDR 告警至少不增加。
 ### E3（P1）：F6 注入后端，保留经典基线
 
 - 先把当前 `inject.o` 的经典链冻结为 `classic` 基线；新增后端选择只在实验配置/测试路径启用。
+- **已接入默认关闭的 `inject_technique=1`**：仅 Shellcode `Inject` way 尝试
+  `poolparty-oxide`；解析失败、不支持 way 或上游返回错误时记录警告并回退 classic BOF。
+  默认值 `0` 仍是 classic。
 - 候选顺序：
   1. APC / 线程池（PoolParty 变体）；
   2. threadless 注入（EarlyExceptionHandling 思路）；
@@ -269,5 +272,25 @@ EDR 告警至少不增加。
 - `specter.exe` release：**2,139,648 字节**，`verify-bof-hardening.ps1` **PASS (0 findings)**；
 - `tests/poolparty-spike` release 构建通过，产物 **1,802,725 字节**；F6 的 debug 注入验证见 §6.3；
 - 默认路径未切换：睡眠默认仍是 `SLEEP_TECHNIQUE_HARDENED`，BOF 仍是段映射优先，注入仍是 classic。
-- 仍缺：商业 EDR/ETW-TI 对照；F5 生产化与 F6 后端接入；因此本目标中的“生产默认替换”不做，
-  仅完成上游候选 spike/选型证据。
+- 该轮验收时仍缺：商业 EDR/ETW-TI 对照、F5 生产化与 F6 后端接入；F6 的默认关闭接入随后见 §6.6，
+  F5 生产化仍未做。
+
+### 6.6 F6 `poolparty-oxide` 接入 Agent（2027-01-02，默认关闭）
+
+- `SpecterConfig.inject_technique`：`0`（默认）= classic BOF；`1` = 实验性 poolparty。
+- 路由只在 `CommandInjectShellcode` 的 **Inject way（已有目标 PID）** 上尝试
+  `poolparty_oxide::execute_poolparty_shellcode`；`Spawn`/`Execute`、DLL 注入、
+  参数错误或上游失败都会回退 classic BOF。
+- 依赖固定：
+  - `poolparty-oxide` git rev `1f6f6d44e040b7fb9d1a3766c8c08ae70e943bc0`（Cargo.toml 固定）；
+  - 传递依赖 `zada-xor 1.2.2` 的 git commit 由 Cargo.lock 固定为 `df0a58ab...`。
+- 本轮验证：
+  - 注入相关单测 **17 passed**，含 `inject_technique=1` 无效目标回退 classic 的测试；
+  - 全量 specter **652 passed / 1 既有 WTS 环境失败 / 4 ignored**；
+  - `fmt --check`、`clippy -p specter --lib -- -D warnings`、`check -p specter --all-targets` 通过；
+  - release `specter.exe` **2,180,096 字节**（比接入前 2,139,648 增加 +40,448），
+    `verify-bof-hardening.ps1` **PASS (0 findings)**。
+- 上游真实注入成功路径已在 `tests/poolparty-spike` 的独立 Notepad/calc 验证见 §6.3；
+  本轮 Agent 内只验证了默认关闭路由与回退，尚未从 Agent 命令端到端注入真实目标，
+  也没有目标 EDR 告警数据。下一步须在隔离 VM 上用 `inject_technique=1` 实际跑目标 PID，
+  再做 EDR A/B；无收益或异常即保持默认 0。

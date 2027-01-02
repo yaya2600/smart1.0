@@ -300,7 +300,7 @@ pub fn dispatch_with_transport(
             filesystem::handle_memfile(&package.payload, package.request_id, mem_files)
         }
         DemonCommand::CommandInjectShellcode => {
-            inject::handle_inject_shellcode(&package.payload, package.request_id)
+            inject::handle_inject_shellcode(&package.payload, package.request_id, config)
         }
         DemonCommand::CommandInjectDll => {
             inject::handle_inject_dll(&package.payload, package.request_id)

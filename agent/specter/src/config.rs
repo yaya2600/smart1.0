@@ -40,7 +40,10 @@ pub struct SpecterConfig {
     pub memory_alloc: u32,
     /// Default memory execution technique identifier.
     pub memory_execute: u32,
-    /// Default process injection technique identifier.
+    /// Default process injection backend identifier.
+    /// `0` = classic BOF chain (default); `1` = experimental upstream
+    /// `poolparty-oxide` for the Shellcode `Inject` way only (other ways and
+    /// failures fall back to classic BOF).
     pub inject_technique: u32,
     /// Sleep-obfuscation spoof thread start address: `(library, function, offset)`.
     pub spf_thread_addr: Option<(String, String, u32)>,

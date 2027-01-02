@@ -147,7 +147,7 @@ fn handle_inject_shellcode_inject_returns_response() {
     let shellcode = &[0x90, 0x90, 0xCC];
     let args = &[0x41, 0x42];
     let payload = inject_shellcode_inject_payload(0, 1, shellcode, args, 4444);
-    let result = handle_inject_shellcode(&payload, 1);
+    let result = handle_inject_shellcode(&payload, 1, &SpecterConfig::default());
 
     let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandInjectShellcode));
@@ -164,16 +164,32 @@ fn handle_inject_shellcode_inject_returns_response() {
 fn handle_inject_shellcode_spawn_returns_response() {
     let shellcode = &[0xCC];
     let payload = inject_shellcode_spawn_payload(0, 1, shellcode, &[]);
-    let result = handle_inject_shellcode(&payload, 1);
+    let result = handle_inject_shellcode(&payload, 1, &SpecterConfig::default());
 
     let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandInjectShellcode));
     assert_eq!(resp.payload.len(), 4);
 }
 
+/// `inject_technique=1` 只在 Inject 路径尝试 poolparty；无效目标必须回退 classic
+/// BOF，并返回 classic 的 InvalidParam 状态，而不是把 poolparty 错误当最终结果。
+#[cfg(windows)]
+#[test]
+fn poolparty_backend_invalid_target_falls_back_to_classic_bof() {
+    let mut config = SpecterConfig::default();
+    config.inject_technique = 1;
+    let payload = inject_shellcode_inject_payload(0, 1, &[0x90], &[], 0);
+    let result = handle_inject_shellcode(&payload, 1, &config);
+    let resp = flatten_chunks(result);
+    assert_eq!(resp.command_id, u32::from(DemonCommand::CommandInjectShellcode));
+    assert_eq!(resp.payload.len(), 4);
+    let status = u32::from_le_bytes(resp.payload[..4].try_into().unwrap());
+    assert_eq!(status, u32::from(DemonInjectError::InvalidParam));
+}
+
 #[test]
 fn handle_inject_shellcode_empty_payload_returns_error() {
-    let result = handle_inject_shellcode(&[], 1);
+    let result = handle_inject_shellcode(&[], 1, &SpecterConfig::default());
     // Windows 只走内联执行：空入参由 BOF 判失败，响应是可读错误文本。
     assert_error_response(result, "内联执行失败");
 }

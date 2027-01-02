@@ -54,6 +54,9 @@ uwd = "=0.3.5"
 # WS-F3: 上游 hypnus 0.2.0 作为非默认睡眠技术（仅 Windows；当前只加密 PE 头页）。
 # 版本精确锁定，升级前必须重跑 sleep_obf 与 hypnus-spike 测试。
 hypnus = "=0.2.0"
+# WS-F6: 上游 poolparty-oxide 作为默认关闭的线程池注入后端（仅 Inject 方式）。
+# 通过 Cargo.lock 固定 poolparty-oxide 与 zada-xor 的 git commit；默认 classic 不变。
+poolparty-oxide = { git = "https://github.com/lcalzada-xor/poolparty-oxide", rev = "1f6f6d44e040b7fb9d1a3766c8c08ae70e943bc0" }
 # Win32 API bindings for Windows-native metadata collection, token ops, etc.
 # 屏幕采集（S4 起）改用 `windows` crate：DXGI / D3D11 / Media Foundation 是
 # COM 接口，`windows-sys` 只有裸函数指针，手写 vtable 易错且难维护。
