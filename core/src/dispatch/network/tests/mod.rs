@@ -8,4 +8,5 @@ mod common;
 mod domain;
 mod errors;
 mod groups;
+mod recon;
 mod sessions;

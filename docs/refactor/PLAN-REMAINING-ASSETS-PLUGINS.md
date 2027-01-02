@@ -831,6 +831,16 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
   `smartlink-app` 165 passed，插件资产门禁 6/6 PASS，静态门 PASS。
 - 仍待：core 回调解析对 10–13 的独立展示与 UI“信息收集”命名；无产品环境路径复现；
   真实 EDR 产品清单交叉核对。
+
+**U2 core 回调进度（2027-01-02）**
+
+- `core/src/dispatch/network/recon.rs` 已接管 `CommandNet` 子命令 10–13，按
+  `ReconSecurityProducts`、`ReconProxyFilters`、`ReconSystemInfo`、
+  `ReconInstalledSoftware` 生成 `AgentResponse` 事件，`output` 为插件原始只读报告，
+  `Message` 标注类别与字节数；缺报告字节按无效回调载荷拒绝。
+- 测试：`core::dispatch::network::tests::recon::` 4 passed；`smartlink-core` 全量
+  **1006 passed**；`smartlink-app` 全量 **165 passed**。
+- 仍待：前端 UI 中文显示名与专门展示视图；无产品环境路径与真实 EDR 清单交叉核对。
 - 实时剪贴板/实时键鼠/持久化+卸载/屏幕流按已确认方向维持插件；token/Kerberos 维持插件。
   以上都要求 U1 的加载确认机制。
 

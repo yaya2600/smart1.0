@@ -12,6 +12,7 @@ use super::{CallbackParser, CommandDispatchError, agent_response_event};
 
 mod domain;
 mod groups;
+mod recon;
 mod sessions;
 
 #[cfg(test)]
@@ -25,6 +26,9 @@ pub(super) async fn handle_net_callback(
 ) -> Result<Option<Vec<u8>>, CommandDispatchError> {
     let mut parser = CallbackParser::new(payload, u32::from(DemonCommand::CommandNet));
     let subcommand = parser.read_u32("net subcommand")?;
+    if (recon::RECON_SECURITY_PRODUCTS..=recon::RECON_INSTALLED_SOFTWARE).contains(&subcommand) {
+        return recon::handle_recon_callback(events, agent_id, request_id, subcommand, &mut parser);
+    }
     let subcommand = DemonNetCommand::try_from(subcommand).map_err(|error| {
         CommandDispatchError::InvalidCallbackPayload {
             command_id: u32::from(DemonCommand::CommandNet),
