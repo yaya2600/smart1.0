@@ -167,6 +167,7 @@ pub(super) fn handle_inline_execute(
             bof_ctx.clone(),
             stop_flag.clone(),
             transport.clone(),
+            config.memory_alloc,
         ) {
             Some(handle) => {
                 let job_id = job_store.add(JOB_TYPE_THREAD, handle, request_id);
@@ -188,7 +189,13 @@ pub(super) fn handle_inline_execute(
     // Execute the BOF synchronously (non-Windows, or when threaded spawn failed).
     // 同步分支同样要装 KCP 会话：BOF 里可能直接调 SlTransportSend/Recv。
     crate::bof_transport::install(transport);
-    let result = coffeeldr::coffee_execute(&function_name, &bof_data, &arg_data, threaded);
+    let result = coffeeldr::coffee_execute_with_profile(
+        &function_name,
+        &bof_data,
+        &arg_data,
+        threaded,
+        config.memory_alloc,
+    );
     crate::bof_transport::clear();
     coffeeldr::clear_bof_context();
 

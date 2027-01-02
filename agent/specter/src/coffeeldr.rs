@@ -146,8 +146,15 @@ enum BofImageMemory {
 
 #[cfg(windows)]
 impl BofImageMemory {
-    /// 分配 `len` 字节 RW 内存；优先 image-backed，再段映射，再私有内存。
-    fn alloc(len: usize) -> Option<Self> {
+    /// 分配 `len` 字节 RW 内存。
+    ///
+    /// `profile` 来自 `SpecterConfig.memory_alloc`：
+    /// `0` = 默认 image-backed → 段映射 → 私有；`1` = 强制段映射 → 私有；
+    /// `2` = 强制私有内存；其它值按默认处理。
+    fn alloc(len: usize, profile: u32) -> Option<Self> {
+        const ALLOC_DEFAULT: u32 = 0;
+        const ALLOC_PRIVATE: u32 = 2;
+
         #[cfg(test)]
         if let Some(base) = MODULE_BACKED_BOF_IMAGE.with(|cell| {
             let base = cell.get();
@@ -176,7 +183,10 @@ impl BofImageMemory {
         let force_section = FORCE_SECTION_VIEW.with(|cell| cell.get());
         #[cfg(not(test))]
         let force_section = false;
-        if !force_section && let Some(view) = crate::nativecall::ImageSectionView::alloc(len) {
+        if profile == ALLOC_DEFAULT
+            && !force_section
+            && let Some(view) = crate::nativecall::ImageSectionView::alloc(len)
+        {
             let base = view.base() as usize;
             let mut writable = true;
             let mut offset = 0usize;
@@ -201,7 +211,9 @@ impl BofImageMemory {
             drop(view);
             warn!(len, "BOF: image-backed section not writable; falling back to section view");
         }
-        if let Some(view) = crate::nativecall::SectionView::alloc(len, std::ptr::null()) {
+        if profile != ALLOC_PRIVATE
+            && let Some(view) = crate::nativecall::SectionView::alloc(len, std::ptr::null())
+        {
             return Some(Self::Mapped(view));
         }
         warn!(len, "BOF: section mapping failed; falling back to private RW allocation");
@@ -424,6 +436,25 @@ pub fn coffee_execute(
     arg_data: &[u8],
     _threaded: bool,
 ) -> BofResult {
+    coffee_execute_with_profile(
+        function_name,
+        object_data,
+        arg_data,
+        _threaded,
+        crate::config::SpecterConfig::default().memory_alloc,
+    )
+}
+
+/// 带 OPSEC profile 执行 BOF；`memory_alloc` 对应 `SpecterConfig.memory_alloc`。
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn coffee_execute_with_profile(
+    function_name: &str,
+    object_data: &[u8],
+    arg_data: &[u8],
+    _threaded: bool,
+    memory_alloc: u32,
+) -> BofResult {
     use std::collections::HashMap;
 
     // ── COFF 常量 ───────────────────────────────────────────────────────
@@ -510,7 +541,7 @@ pub fn coffee_execute(
     let bof_memory: Option<BofImageMemory> = if total_section_bytes == 0 {
         None
     } else {
-        match BofImageMemory::alloc(view_len) {
+        match BofImageMemory::alloc(view_len, memory_alloc) {
             Some(memory) => Some(memory),
             None => {
                 return BofResult {
@@ -1178,6 +1209,18 @@ pub fn coffee_execute(
     _arg_data: &[u8],
     _threaded: bool,
 ) -> BofResult {
+    coffee_execute_with_profile("", &[], &[], false, 0)
+}
+
+/// 非 Windows 分支：保留相同签名供 profile 调用点编译。
+#[cfg(not(windows))]
+pub fn coffee_execute_with_profile(
+    _function_name: &str,
+    _object_data: &[u8],
+    _arg_data: &[u8],
+    _threaded: bool,
+    _memory_alloc: u32,
+) -> BofResult {
     warn!("BOF execution is only supported on Windows");
     BofResult {
         callbacks: vec![BofCallback {
@@ -1196,6 +1239,7 @@ struct BofThreadArgs {
     function_name: String,
     object_data: Vec<u8>,
     arg_data: Vec<u8>,
+    memory_alloc: u32,
     output_queue: BofOutputQueue,
     request_id: u32,
     /// Spawn/token context to install on the new thread before BOF execution.
@@ -1229,7 +1273,13 @@ unsafe extern "system" fn bof_thread_entry(param: *mut std::ffi::c_void) -> u32 
     set_bof_chunk_sink(&chunk_sink);
     // BOF 线程私有地持有 KCP 会话，供 SlTransportSend/Recv 使用。
     crate::bof_transport::install(args.transport.clone());
-    let result = coffee_execute(&args.function_name, &args.object_data, &args.arg_data, false);
+    let result = coffee_execute_with_profile(
+        &args.function_name,
+        &args.object_data,
+        &args.arg_data,
+        false,
+        args.memory_alloc,
+    );
     crate::bof_transport::clear();
     clear_bof_chunk_sink();
     clear_bof_stop_flag();
@@ -1269,6 +1319,7 @@ unsafe extern "system" fn bof_thread_entry(param: *mut std::ffi::c_void) -> u32 
 /// reclaimed and no thread is started.
 #[cfg(windows)]
 #[allow(unsafe_code)]
+#[allow(clippy::too_many_arguments)]
 pub fn coffee_execute_threaded(
     function_name: String,
     object_data: Vec<u8>,
@@ -1278,11 +1329,13 @@ pub fn coffee_execute_threaded(
     spawn_ctx: BofContext,
     stop_flag: Arc<AtomicBool>,
     transport: Option<Arc<Mutex<KcpSession>>>,
+    memory_alloc: u32,
 ) -> Option<*mut core::ffi::c_void> {
     let args = Box::new(BofThreadArgs {
         function_name,
         object_data,
         arg_data,
+        memory_alloc,
         output_queue,
         request_id,
         spawn_ctx,

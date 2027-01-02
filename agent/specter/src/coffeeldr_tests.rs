@@ -942,7 +942,7 @@ fn bof_image_memory_prefers_image_backed_section() {
         MEM_FREE, MEM_IMAGE, MEMORY_BASIC_INFORMATION, VirtualQuery,
     };
 
-    let memory = super::BofImageMemory::alloc(8192).expect("BOF image memory");
+    let memory = super::BofImageMemory::alloc(8192, 0).expect("BOF image memory");
     assert!(
         matches!(memory, super::BofImageMemory::ImageBacked(_)),
         "BOF loader must prefer image-backed memory when available"
@@ -969,7 +969,7 @@ fn bof_image_memory_falls_back_to_mapped_section() {
         MEM_FREE, MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery,
     };
 
-    let memory = super::with_forced_section_view(|| super::BofImageMemory::alloc(8192))
+    let memory = super::with_forced_section_view(|| super::BofImageMemory::alloc(8192, 0))
         .expect("section fallback allocation");
     assert!(
         matches!(memory, super::BofImageMemory::Mapped(_)),
@@ -989,6 +989,54 @@ fn bof_image_memory_falls_back_to_mapped_section() {
     assert_eq!(after.State, MEM_FREE, "fallback view must be unmapped on Drop");
 }
 
+/// F7 profile=2 强制私有内存；profile=1 强制段映射；其它值按默认处理。
+#[cfg(windows)]
+#[test]
+#[allow(unsafe_code)]
+fn bof_image_memory_respects_memory_alloc_profile() {
+    use windows_sys::Win32::System::Memory::{
+        MEM_MAPPED, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, VirtualQuery,
+    };
+
+    let private = super::BofImageMemory::alloc(8192, 2).expect("private profile allocation");
+    assert!(matches!(private, super::BofImageMemory::Private(_)));
+    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    assert_ne!(
+        unsafe {
+            VirtualQuery(
+                private.base().cast(),
+                &mut info,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        },
+        0
+    );
+    assert_eq!(info.Type, MEM_PRIVATE, "profile 2 must force private memory");
+    drop(private);
+
+    let section = super::BofImageMemory::alloc(8192, 1).expect("section profile allocation");
+    assert!(matches!(section, super::BofImageMemory::Mapped(_)));
+    assert_ne!(
+        unsafe {
+            VirtualQuery(
+                section.base().cast(),
+                &mut info,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        },
+        0
+    );
+    assert_eq!(info.Type, MEM_MAPPED, "profile 1 must force section view");
+    drop(section);
+
+    let default =
+        super::BofImageMemory::alloc(8192, 99).expect("unknown profile falls back to default");
+    assert!(
+        matches!(default, super::BofImageMemory::ImageBacked(_) | super::BofImageMemory::Mapped(_)),
+        "unknown profile must not force private allocation"
+    );
+}
+
 /// 手动微基准：比较 image-backed 与 MEM_MAPPED 分配/释放的每轮开销。
 #[cfg(windows)]
 #[test]
@@ -1000,14 +1048,14 @@ fn bof_image_backed_allocation_benchmark() {
     const ITERATIONS: usize = 20;
     let image_start = Instant::now();
     for _ in 0..ITERATIONS {
-        let memory = super::BofImageMemory::alloc(8192).expect("image-backed allocation");
+        let memory = super::BofImageMemory::alloc(8192, 0).expect("image-backed allocation");
         black_box(&memory);
         drop(memory);
     }
     let image_elapsed = image_start.elapsed();
     let section_start = Instant::now();
     for _ in 0..ITERATIONS {
-        let memory = super::with_forced_section_view(|| super::BofImageMemory::alloc(8192))
+        let memory = super::with_forced_section_view(|| super::BofImageMemory::alloc(8192, 0))
             .expect("section allocation");
         black_box(&memory);
         drop(memory);

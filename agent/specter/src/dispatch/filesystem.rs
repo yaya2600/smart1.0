@@ -25,7 +25,7 @@ static FS_BOF_OBJECT: std::sync::LazyLock<Vec<u8>> =
 /// 入参与原生 `handle_fs` 完全一致（首个 u32 就是子命令号），不需要额外
 /// 前置选择字段。Download / Upload 依赖 Rust 侧的内存状态，调用方已排除。
 #[cfg(windows)]
-fn run_fs_bof(payload: &[u8], request_id: u32) -> DispatchResult {
+fn run_fs_bof(payload: &[u8], request_id: u32, memory_alloc: u32) -> DispatchResult {
     use super::chunk_bof::run_once;
 
     let object = match super::asset::object("fs") {
@@ -35,7 +35,7 @@ fn run_fs_bof(payload: &[u8], request_id: u32) -> DispatchResult {
             return error_output_response(&format!("CommandFs: BOF asset unavailable: {message}"));
         }
     };
-    match run_once(&object, payload, request_id) {
+    match run_once(&object, payload, request_id, memory_alloc) {
         Ok(chunks) => DispatchResult::MultiRespond(
             chunks.into_iter().map(|chunk| Response::new(DemonCommand::CommandFs, chunk)).collect(),
         ),
@@ -70,6 +70,7 @@ pub(super) fn handle_fs(
     request_id: u32,
     downloads: &mut DownloadTracker,
     mem_files: &mut MemFileStore,
+    memory_alloc: u32,
 ) -> DispatchResult {
     let mut offset = 0;
     let subcmd_raw = match parse_u32_le(payload, &mut offset) {
@@ -102,12 +103,13 @@ pub(super) fn handle_fs(
             DemonFilesystemCommand::Upload => {
                 handle_fs_upload(subcmd_raw, &payload[offset..], mem_files)
             }
-            _ => run_fs_bof(payload, request_id),
+            _ => run_fs_bof(payload, request_id, memory_alloc),
         }
     }
 
     #[cfg(not(windows))]
     {
+        let _ = memory_alloc;
         match subcmd {
             DemonFilesystemCommand::GetPwd => handle_fs_pwd(subcmd_raw),
             DemonFilesystemCommand::Cd => handle_fs_cd(subcmd_raw, &payload[offset..]),

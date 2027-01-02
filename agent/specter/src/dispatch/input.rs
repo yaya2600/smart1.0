@@ -44,7 +44,7 @@ static INPUT_BOF_OBJECT: std::sync::LazyLock<Vec<u8>> =
     std::sync::LazyLock::new(|| include_bytes!("../../bofs/input/input.o").to_vec());
 
 /// 处理一条 `CommandInput` 任务：Windows 上走 BOF `input.o`，非 Windows 回报不支持。
-pub(super) fn handle_input(payload: &[u8]) -> DispatchResult {
+pub(super) fn handle_input(payload: &[u8], memory_alloc: u32) -> DispatchResult {
     let batch = match red_cell_common::input::decode(payload) {
         Ok(batch) => batch,
         Err(error) => {
@@ -57,7 +57,7 @@ pub(super) fn handle_input(payload: &[u8]) -> DispatchResult {
 
     #[cfg(windows)]
     {
-        match run_input_bof(payload) {
+        match run_input_bof(payload, memory_alloc) {
             Ok(()) => DispatchResult::Ignore,
             Err(message) => {
                 warn!(seq = batch.seq, %message, "CommandInput: 内联注入失败");
@@ -104,14 +104,14 @@ pub(crate) fn realtime_envelope(payload: &[u8]) -> Vec<u8> {
 /// `Ok(())` 是成功且静默；`Err` 是加载器/符号/异常失败或 BOF 自己报出的
 /// 参数错误、SendInput 注入条数不符。失败不再回落原生实现。
 #[cfg(windows)]
-fn run_input_bof(payload: &[u8]) -> Result<(), String> {
+fn run_input_bof(payload: &[u8], memory_alloc: u32) -> Result<(), String> {
     use crate::coffeeldr::{
         BOF_CALLBACK_OUTPUT, BOF_COULD_NOT_RUN, BOF_EXCEPTION, BOF_RAN_OK, BOF_SYMBOL_NOT_FOUND,
-        coffee_execute,
     };
 
     let object = super::asset::object("input")?;
-    let result = coffee_execute("go", &object, payload, false);
+    let result =
+        crate::coffeeldr::coffee_execute_with_profile("go", &object, payload, false, memory_alloc);
     let mut ran_ok = false;
     let mut message: Option<String> = None;
 
@@ -199,7 +199,7 @@ mod bof_tests {
         let payload = [0u8, 0, 0, 0, 0];
         let start = Instant::now();
         for _ in 0..500 {
-            let _ = run_input_bof(&payload);
+            let _ = run_input_bof(&payload, 0);
         }
         let per_call = start.elapsed() / 500;
         println!("input BOF 单次装载约 {per_call:?}");

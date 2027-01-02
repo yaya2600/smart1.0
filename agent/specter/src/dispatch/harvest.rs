@@ -47,12 +47,12 @@ static HARVEST_BOF_OBJECT: std::sync::LazyLock<Vec<u8>> =
 /// 优先走 BOF（`bofs/harvest/harvest.c`）：枚举与读文件搬进可替换的 `.o`，
 /// 结果经 `SlEmitChunk` 以 2580 为分片种类回传，core 侧重组后直接进原生
 /// 2580 解码器。加载器不可用、BOF 异常或零分片时回落原生实现，行为不变。
-pub(super) fn handle_harvest(payload: &[u8], request_id: u32) -> DispatchResult {
+pub(super) fn handle_harvest(payload: &[u8], request_id: u32, memory_alloc: u32) -> DispatchResult {
     debug!(payload_bytes = payload.len(), "CommandHarvest: 收到凭据采集请求");
 
     #[cfg(windows)]
     {
-        run_harvest_bof(request_id)
+        run_harvest_bof(request_id, memory_alloc)
     }
 
     #[cfg(not(windows))]
@@ -67,7 +67,7 @@ pub(super) fn handle_harvest(payload: &[u8], request_id: u32) -> DispatchResult 
 ///
 /// 失败（加载器缺失、符号没解析、异常、零分片）直接返回错误，不再回落原生实现。
 #[cfg(windows)]
-fn run_harvest_bof(request_id: u32) -> DispatchResult {
+fn run_harvest_bof(request_id: u32, memory_alloc: u32) -> DispatchResult {
     // Harvest 无入参，给空 slice；BOF 侧 `go(args, len)` 明确忽略两者。
     let object = match super::asset::object("harvest") {
         Ok(object) => object,
@@ -76,7 +76,7 @@ fn run_harvest_bof(request_id: u32) -> DispatchResult {
             return error_output_response(&format!("Harvest: BOF asset unavailable: {message}"));
         }
     };
-    match run_once(&object, &[], request_id) {
+    match run_once(&object, &[], request_id, memory_alloc) {
         Ok(chunks) => DispatchResult::MultiRespond(
             chunks
                 .into_iter()

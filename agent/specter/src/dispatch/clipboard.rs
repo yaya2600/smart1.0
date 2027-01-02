@@ -42,7 +42,11 @@ static CLIPBOARD_BOF_OBJECT: std::sync::LazyLock<Vec<u8>> =
 /// 可替换的 `.o`，结果经 `SlEmitChunk` 以 2610 为分片种类回传，core 侧重组后
 /// 直接进 2610 的解码器。请求解码失败仍在 BOF 之前拦截；加载器不可用、BOF
 /// 异常或零分片时回落下面的原生实现，行为不变。
-pub(super) fn handle_clipboard(payload: &[u8], request_id: u32) -> DispatchResult {
+pub(super) fn handle_clipboard(
+    payload: &[u8],
+    request_id: u32,
+    memory_alloc: u32,
+) -> DispatchResult {
     let request = match clipboard::decode_request(payload) {
         Ok(request) => request,
         Err(error) => {
@@ -61,7 +65,7 @@ pub(super) fn handle_clipboard(payload: &[u8], request_id: u32) -> DispatchResul
     // 2610 请求本身。失败直接报错，不再回落原生实现。
     #[cfg(windows)]
     {
-        run_clipboard_bof(payload, request_id)
+        run_clipboard_bof(payload, request_id, memory_alloc)
     }
 
     #[cfg(not(windows))]
@@ -95,7 +99,7 @@ pub(super) fn handle_clipboard(payload: &[u8], request_id: u32) -> DispatchResul
 ///
 /// 失败（加载器缺失、符号没解析、异常、零分片）直接返回错误，不再回落原生实现。
 #[cfg(windows)]
-fn run_clipboard_bof(payload: &[u8], request_id: u32) -> DispatchResult {
+fn run_clipboard_bof(payload: &[u8], request_id: u32, memory_alloc: u32) -> DispatchResult {
     let object = match super::asset::object("clipboard") {
         Ok(object) => object,
         Err(message) => {
@@ -103,7 +107,7 @@ fn run_clipboard_bof(payload: &[u8], request_id: u32) -> DispatchResult {
             return error_output_response(&format!("Clipboard: BOF asset unavailable: {message}"));
         }
     };
-    match run_once(&object, payload, request_id) {
+    match run_once(&object, payload, request_id, memory_alloc) {
         Ok(chunks) => DispatchResult::MultiRespond(
             chunks
                 .into_iter()
@@ -138,7 +142,7 @@ mod tests {
     /// 坏请求必须走 `BeaconOutput` 错误包，而不是 2610 回包。
     #[test]
     fn malformed_request_returns_beacon_error() {
-        match handle_clipboard(&[0x00, 0x00], 1) {
+        match handle_clipboard(&[0x00, 0x00], 1, 0) {
             DispatchResult::Respond(response) => {
                 assert_eq!(response.command_id, u32::from(DemonCommand::BeaconOutput));
             }

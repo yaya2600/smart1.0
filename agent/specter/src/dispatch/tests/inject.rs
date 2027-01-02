@@ -325,7 +325,7 @@ fn handle_inject_dll_returns_response() {
     let dll = &[0x4D, 0x5A, 0x90, 0x00];
     let params = b"test-param";
     let payload = inject_dll_payload(0, 1234, loader, dll, params);
-    let result = handle_inject_dll(&payload, 1);
+    let result = handle_inject_dll(&payload, 1, 0);
 
     let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandInjectDll));
@@ -339,7 +339,7 @@ fn handle_inject_dll_returns_response() {
 
 #[test]
 fn handle_inject_dll_empty_payload_returns_invalid_param() {
-    let result = handle_inject_dll(&[], 1);
+    let result = handle_inject_dll(&[], 1, 0);
     let resp = flatten_chunks(result);
     let status = u32::from_le_bytes(resp.payload[..4].try_into().unwrap());
     assert_eq!(status, u32::from(DemonInjectError::InvalidParam));
@@ -373,7 +373,7 @@ fn handle_spawn_dll_returns_response() {
     let dll = &[0x4D, 0x5A];
     let args = b"spawn-args";
     let payload = spawn_dll_payload(loader, dll, args);
-    let result = handle_spawn_dll(&payload, 1);
+    let result = handle_spawn_dll(&payload, 1, 0);
 
     let resp = flatten_chunks(result);
     assert_eq!(resp.command_id, u32::from(DemonCommand::CommandSpawnDll));
@@ -387,7 +387,7 @@ fn handle_spawn_dll_returns_response() {
 
 #[test]
 fn handle_spawn_dll_empty_payload_returns_invalid_param() {
-    let result = handle_spawn_dll(&[], 1);
+    let result = handle_spawn_dll(&[], 1, 0);
     let resp = flatten_chunks(result);
     let status = u32::from_le_bytes(resp.payload[..4].try_into().unwrap());
     assert_eq!(status, u32::from(DemonInjectError::InvalidParam));

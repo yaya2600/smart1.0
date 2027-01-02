@@ -348,3 +348,20 @@ EDR 告警至少不增加。
   目标 EDR 下的相对开销。
 - 本轮总验证：全量 specter **655 passed / 1 既有 WTS 环境失败 / 6 ignored**；
   release `specter.exe` **2,182,656 字节**；静态门 PASS；插件资产门禁 6/6 PASS。
+
+### 6.10 F7 OPSEC profile：内存后端配置贯通（2027-01-02）
+
+- `SpecterConfig.memory_alloc` 不再是死配置，已贯通到全部 BOF 执行路径：
+  - `0`（默认）：`ImageSectionView` → `SectionView` → 私有内存；
+  - `1`：强制 `SectionView`（`MEM_MAPPED`）→ 私有内存；
+  - `2`：强制私有内存（`MEM_PRIVATE`）；
+  - 其它值按默认处理。
+- `coffeeldr::coffee_execute_with_profile` 与 `coffee_execute_threaded` 传递该值；
+  `dispatch::chunk_bof::run_once`、`dispatch::assembly`、`input`、`process`、`filesystem`、
+  `clipboard`、`harvest`、`screenshot`、`inject` 均按 `config.memory_alloc` 执行。
+- 验证：`coffeeldr::tests::` **55 passed / 1 ignored**（新增 profile=1/2/未知值测试）；
+  全量 specter **656 passed / 1 既有 WTS 环境失败 / 6 ignored**；
+  `fmt --check`、`clippy -- -D warnings`、`check --all-targets` 通过；
+  release **2,182,656 字节**；静态门 PASS。
+- 注意：这仍是 F7 的第一小块（`MemoryAlloc` profile），睡眠、注入、栈伪造的组合 profile
+  与 ETW-TI 对照仍缺目标 EDR 数据，不能声称“默认告警最少”。

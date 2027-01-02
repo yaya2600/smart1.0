@@ -30,15 +30,15 @@ static SCREENSHOT_BOF_OBJECT: std::sync::LazyLock<Vec<u8>> =
 ///
 /// On success, `success = 1` and `image_bytes` contains a 24-bit BMP file.
 /// On failure (unsupported platform or GDI error), `success = 0`.
-pub(super) fn handle_screenshot(request_id: u32) -> DispatchResult {
+pub(super) fn handle_screenshot(request_id: u32, memory_alloc: u32) -> DispatchResult {
     #[cfg(windows)]
     {
-        run_screenshot_bof(request_id)
+        run_screenshot_bof(request_id, memory_alloc)
     }
 
     #[cfg(not(windows))]
     {
-        let _ = request_id;
+        let _ = (request_id, memory_alloc);
         native_screenshot_result()
     }
 }
@@ -67,7 +67,7 @@ pub(super) fn native_screenshot_result() -> DispatchResult {
 ///
 /// 失败（加载器缺失、符号没解析、异常、零分片）直接返回错误，不再回落原生抓屏。
 #[cfg(windows)]
-fn run_screenshot_bof(request_id: u32) -> DispatchResult {
+fn run_screenshot_bof(request_id: u32, memory_alloc: u32) -> DispatchResult {
     let object = match super::asset::object("screenshot") {
         Ok(object) => object,
         Err(message) => {
@@ -75,7 +75,7 @@ fn run_screenshot_bof(request_id: u32) -> DispatchResult {
             return error_output_response(&format!("Screenshot: BOF asset unavailable: {message}"));
         }
     };
-    match run_once(&object, &[], request_id) {
+    match run_once(&object, &[], request_id, memory_alloc) {
         Ok(chunks) => DispatchResult::MultiRespond(
             chunks
                 .into_iter()

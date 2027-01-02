@@ -54,7 +54,12 @@ fn proc_bof_command(selector: u32) -> DemonCommand {
 /// `selector` 追加在原 payload 前面：BOF 的 `go` 约定第一个 u32 区分
 /// ProcList（12）与 CommandProc（4112），其后原样是命令正文。
 #[cfg(windows)]
-fn run_proc_bof(selector: u32, payload: &[u8], request_id: u32) -> DispatchResult {
+fn run_proc_bof(
+    selector: u32,
+    payload: &[u8],
+    request_id: u32,
+    memory_alloc: u32,
+) -> DispatchResult {
     let mut args = Vec::with_capacity(4 + payload.len());
     args.extend_from_slice(&selector.to_le_bytes());
     args.extend_from_slice(payload);
@@ -72,7 +77,7 @@ fn run_proc_bof(selector: u32, payload: &[u8], request_id: u32) -> DispatchResul
             ));
         }
     };
-    match run_once(&object, &args, request_id) {
+    match run_once(&object, &args, request_id, memory_alloc) {
         Ok(chunks) => DispatchResult::MultiRespond(
             chunks.into_iter().map(|chunk| Response::new(command, chunk)).collect(),
         ),
@@ -88,7 +93,7 @@ fn run_proc_bof(selector: u32, payload: &[u8], request_id: u32) -> DispatchResul
 /// Dispatch a `CommandProc` task to the appropriate process sub-handler.
 ///
 /// Incoming payload (LE): `[subcommand: u32][subcommand-specific args…]`
-pub(super) fn handle_proc(payload: &[u8], request_id: u32) -> DispatchResult {
+pub(super) fn handle_proc(payload: &[u8], request_id: u32, memory_alloc: u32) -> DispatchResult {
     let mut offset = 0;
     let subcmd_raw = match parse_u32_le(payload, &mut offset) {
         Ok(v) => v,
@@ -117,7 +122,7 @@ pub(super) fn handle_proc(payload: &[u8], request_id: u32) -> DispatchResult {
     {
         match subcmd {
             DemonProcessCommand::Create => handle_proc_create(subcmd_raw, &payload[offset..]),
-            _ => run_proc_bof(PROC_SELECTOR_COMMAND, payload, request_id),
+            _ => run_proc_bof(PROC_SELECTOR_COMMAND, payload, request_id, memory_alloc),
         }
     }
 
@@ -830,15 +835,19 @@ fn kill_process(pid: u32) -> bool {
 /// Outgoing payload (LE):
 /// `[process_ui: u32]` then per process:
 /// `[name: utf16le][pid: u32][is_wow64: u32][ppid: u32][session: u32][threads: u32][user: utf16le]`
-pub(super) fn handle_proc_list(payload: &[u8], request_id: u32) -> DispatchResult {
+pub(super) fn handle_proc_list(
+    payload: &[u8],
+    request_id: u32,
+    memory_alloc: u32,
+) -> DispatchResult {
     #[cfg(windows)]
     {
-        run_proc_bof(PROC_SELECTOR_LIST, payload, request_id)
+        run_proc_bof(PROC_SELECTOR_LIST, payload, request_id, memory_alloc)
     }
 
     #[cfg(not(windows))]
     {
-        let _ = request_id;
+        let _ = (request_id, memory_alloc);
         let mut offset = 0;
         let process_ui = parse_u32_le(payload, &mut offset).unwrap_or(0);
         let processes = enum_processes();

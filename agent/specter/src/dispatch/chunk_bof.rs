@@ -27,17 +27,23 @@ pub(super) fn run_once(
     object: &[u8],
     args: &[u8],
     request_id: u32,
+    memory_alloc: u32,
 ) -> Result<Vec<Vec<u8>>, String> {
     use crate::bof_context::{BofChunkSink, clear_bof_chunk_sink, set_bof_chunk_sink};
     use crate::coffeeldr::{
-        BOF_COULD_NOT_RUN, BOF_EXCEPTION, BOF_RAN_OK, BOF_SYMBOL_NOT_FOUND, coffee_execute,
-        new_bof_output_queue,
+        BOF_COULD_NOT_RUN, BOF_EXCEPTION, BOF_RAN_OK, BOF_SYMBOL_NOT_FOUND, new_bof_output_queue,
     };
 
     let queue = new_bof_output_queue();
     let sink = BofChunkSink { queue: &queue, request_id };
     set_bof_chunk_sink(&sink);
-    let result = coffee_execute(BOF_ENTRY_FUNCTION, object, args, false);
+    let result = crate::coffeeldr::coffee_execute_with_profile(
+        BOF_ENTRY_FUNCTION,
+        object,
+        args,
+        false,
+        memory_alloc,
+    );
     clear_bof_chunk_sink();
 
     for callback in &result.callbacks {
@@ -72,6 +78,7 @@ pub(super) fn run_once(
     _object: &[u8],
     _args: &[u8],
     _request_id: u32,
+    _memory_alloc: u32,
 ) -> Result<Vec<Vec<u8>>, String> {
     Err("当前平台不支持内联执行".to_owned())
 }
