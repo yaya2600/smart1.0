@@ -134,7 +134,7 @@ SHA-256/体积，以及运行时设计预期。每次 release 构建后重跑即
 | KnownDlls 只读映射 | 镜像加载/区段回调 | 只读映射，仅用于 SSN/诊断 | UNVERIFIED |
 | 插件加载（kerberos/token/net/clip-rt/input-rt/persist） | 镜像加载、临时文件写入 | master 资产 SHA-256 校验；临时文件加载后删除；LoadLibraryW 走 uwd 合成栈 | UNVERIFIED |
 | 持久化安装 | 注册表/任务/服务/文件回调 | master PSP1 名称随机化 | UNVERIFIED |
-| 跨进程注入（BOF `inject.o`） | 进程/线程/句柄/写入回调 | BOF 独占，当前仍经典 API 链 | UNVERIFIED |
+| 跨进程注入（BOF `inject.o`） | 进程/线程/句柄/写入回调 | BOF 独占，当前仍经典 API 链；上游 `poolparty-oxide` 隔离 spike 已跑通，但未接入默认路径 | UNVERIFIED |
 
 ## 待办
 

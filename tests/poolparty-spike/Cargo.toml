@@ -1,0 +1,12 @@
+[package]
+name = "poolparty-spike"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+# F6 上游候选：PoolParty IOCP/thread-pool 注入（MIT/Apache-2.0）。
+# 该仓库通过 zada-xor 提供 NtSetIoCompletion / TP_DIRECT 实现。
+poolparty-oxide = { git = "https://github.com/lcalzada-xor/poolparty-oxide", branch = "main" }

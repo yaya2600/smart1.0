@@ -225,3 +225,20 @@ EDR 告警至少不增加。
   - `fmt --check`、`clippy -p specter --lib -- -D warnings`、`check -p specter --all-targets` 通过；
   - release `specter.exe` **2,139,648 字节**，`verify-bof-hardening.ps1` **PASS (0 findings)**。
 - 仍未做：真实 EDR/ETW-TI 对照；把 `.rdata`/payload 区域纳入 hypnus；Shelter 级整镜像睡眠。
+
+### 6.3 F6 上游 `poolparty-oxide` 隔离 spike（2027-01-02）
+
+- 位置：`tests/poolparty-spike`（独立 crate，不进入 Agent 默认路径）。
+- 上游依赖固定到 git commit：
+  `poolparty-oxide 1.0.0` `1f6f6d44e040b7fb9d1a3766c8c08ae70e943bc0`；
+  `zada-xor 1.2.2` `df0a58ab6a3770b2ed11eb8d9e7d03cb7bdca460`。
+- 本机 GNU stable 构建通过。在线验证（debug build）：
+  - 启动临时 Notepad（PID 19048），以它为目标调用 `execute_poolparty_shellcode`；
+  - 上游执行了 IoCompletion 对象识别、句柄复制、远程 RW→RX 写入、`TP_DIRECT` 写入和
+    `NtSetIoCompletion` 入队，返回 `ok`；
+  - 3 秒内出现新的 `calc.exe`（PID 12636），Notepad 进程仍存活，说明目标线程池 worker
+    执行了注入载荷；
+  - 测试结束后只清理本次启动的 `calc.exe` 和 Notepad；环境中已有的 Notepad 未动。
+- 结论：`poolparty-oxide` 可作为 F6 上游候选，在本机 Windows 11 26H2 可运行；它是线程池
+  IOCP 变体，不调用 `CreateRemoteThread`。**尚未接入 Agent、尚未做目标 EDR 对照**；
+  下一步应把它作为 F6 参考实现接入注入后端抽象，仅在 EDR A/B 与稳定性门通过后才替换 classic。
