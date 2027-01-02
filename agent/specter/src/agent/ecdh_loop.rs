@@ -150,12 +150,19 @@ impl SpecterAgent {
 
             for package in &message.packages {
                 // 2590 必须先于 dispatch 拦截：dispatch 不认识它，会回错误响应。
-                if self.handle_screen_command(
+                match self.handle_screen_command(
                     package.command_id,
                     package.request_id,
                     &package.payload,
                 ) {
-                    continue;
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(result) => {
+                        if self.handle_ecdh_dispatch_result(package.request_id, result).await {
+                            return Ok(());
+                        }
+                        continue;
+                    }
                 }
 
                 // 只有 BOF 内联执行需要把 KCP 句柄交给工作线程；仅在此时按需建链，

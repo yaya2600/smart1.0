@@ -777,6 +777,25 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - **U1.4 伴生测试**：缺资产、加载失败、错误入口三种场景都要有可观察结果（明确报错/
   不启动），不再只测成功路径。
 
+**U1 进度（2027-01-02）**
+
+- U1.1 已实现：`plugin::ensure_realtime_plugins()` 在 2590 启动前强制加载并确认
+  `clip-rt`、`input-rt` 都导出 `specter_plugin_realtime`；`start_screen_stream` 改为
+  `Result`，失败时由 `ecdh_loop` 通过 `handle_ecdh_dispatch_result` 发送错误回包，
+  不再静默启动或等首条 2600/2610 消息才发现。
+- U1.2 已实现加载确认：`handle_persist`/`handle_uninstall` 在调用插件前先执行
+  `ensure_plugin_loaded(PERSIST_PLUGIN)`；失败直接返回错误，不进入任何安装/清理。
+  真实 `kind=2`/RespondThenExit 场景的隔离环境 E2E 仍待补。
+- U1.3 已加门禁：[check-plugin-assets.ps1](</D:/HK/smart1.0/scripts/check-plugin-assets.ps1>)
+  对比 `app/assets/plugins/*.dll` 与 `target/x86_64-pc-windows-gnu/release` 构建产物
+  SHA-256；本轮 6/6 PASS，`-Build` 可按静态 CRT 重建后复验。
+- U1.4 已有：`plugin::tests::` 9 passed（真实插件加载/实时入口/错误输入），新增
+  `realtime_plugins_are_confirmed_with_realtime_export` 与
+  `missing_plugin_returns_asset_error_without_partial_load`。缺资产/加载失败的屏幕流
+  回包 UI 显示和真实 `kind=2` 隔离 E2E 仍待验证。
+- 本轮总验证：全量 specter **654 passed / 1 既有 WTS 环境失败 / 4 ignored**；
+  release 2,182,656 字节；静态门 PASS；插件资产一致性 PASS (6/6)。
+
 #### U2 插件边界（已确认）
 
 - **网络枚举保留插件（不再回主程序）**。按用户要求把它改造并改名为**“信息收集”**：
@@ -865,6 +884,9 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 #### U7 工程交付收尾
 
 - 用装有 VS Build Tools/MASM 的机器验证 `build-msvc-static.ps1`（本机只验证了 GNU）。
+- 本机 2027-01-02 检查：`cargo +stable-x86_64-pc-windows-msvc --version` 可运行，但
+  `cl.exe`、`link.exe`、`ml64.exe` 均不在 PATH，常见 VS Build Tools 目录不存在；
+  因此 MSVC 静态构建验证仍被工具链安装阻塞。
 - 每次迁移后重新跑 `fmt`/`clippy`/`check`/全量测试/release/静态门，并记录 **Agent
   exe、插件资产、总字节** 三个数字。
 - 任何回退或改动同步更新 §7 记录；删除不再使用的插件资产和 workspace 成员。

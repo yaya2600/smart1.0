@@ -1033,19 +1033,30 @@ impl SpecterAgent {
         command_id: u32,
         request_id: u32,
         payload: &[u8],
-    ) -> bool {
+    ) -> Result<bool, crate::dispatch::DispatchResult> {
         if command_id != u32::from(DemonCommand::CommandScreenStream) {
-            return false;
+            return Ok(false);
         }
         match parse_screen_action(payload) {
-            ScreenAction::Start => self.start_screen_stream(request_id, payload),
-            ScreenAction::Stop => self.stop_screen_stream(),
-            ScreenAction::Ignore => warn!(
-                payload_len = payload.len(),
-                "屏幕流命令缺少有效动作字节（1=启动，0=停止），已忽略"
-            ),
+            ScreenAction::Start => match self.start_screen_stream(request_id, payload) {
+                Ok(()) => Ok(true),
+                Err(error) => {
+                    warn!(request_id, %error, "屏幕流启动失败");
+                    Err(crate::dispatch::error_output_response(&format!("屏幕流启动失败：{error}")))
+                }
+            },
+            ScreenAction::Stop => {
+                self.stop_screen_stream();
+                Ok(true)
+            }
+            ScreenAction::Ignore => {
+                warn!(
+                    payload_len = payload.len(),
+                    "屏幕流命令缺少有效动作字节（1=启动，0=停止），已忽略"
+                );
+                Ok(true)
+            }
         }
-        true
     }
 
     /// 解析本次推流实际生效的目标帧率：2590 显式指定优先，其次环境变量，最后默认 60 fps。
@@ -1058,7 +1069,11 @@ impl SpecterAgent {
     /// 优先打开 UDP 并交给独立 OS 线程运行（彻底隔绝 HTTP 心跳与命令执行抖动）；
     /// 若 UDP 不可用（例如 Legacy 会话或端口不可达），自动退回主循环内联 TCP 2590 回调。
     /// 已在推流时收到新的帧率或分辨率档位，直接热切换而不中断 UDP 会话。
-    fn start_screen_stream(&mut self, request_id: u32, payload: &[u8]) {
+    fn start_screen_stream(&mut self, request_id: u32, payload: &[u8]) -> Result<(), String> {
+        if let Err(error) = crate::plugin::ensure_realtime_plugins() {
+            warn!(request_id, %error, "屏幕流启动前实时插件加载失败");
+            return Err(error);
+        }
         self.reap_dead_screen_worker();
 
         let requested_fps = parse_screen_target_fps(payload);
@@ -1101,7 +1116,7 @@ impl SpecterAgent {
             } else if !updated {
                 info!(request_id, "屏幕流独立线程已在运行，忽略重复启动");
             }
-            return;
+            return Ok(());
         }
 
         if let Some(streamer) = self.screen_stream.as_mut() {
@@ -1157,7 +1172,7 @@ impl SpecterAgent {
             if !updated {
                 info!(request_id, "屏幕流已在运行，忽略重复启动");
             }
-            return;
+            return Ok(());
         }
 
         let fps = self.effective_screen_target_fps();
@@ -1185,7 +1200,7 @@ impl SpecterAgent {
                     self.screen_worker = Some(worker);
                     self.screen_request_id = request_id;
                     self.screen_error_streak = 0;
-                    return;
+                    return Ok(());
                 }
                 Err(error) => {
                     warn!(
@@ -1217,9 +1232,11 @@ impl SpecterAgent {
                 enable_high_resolution_timer();
                 // 再次尝试打开内联 UDP（若上面只是 spawn 失败仍可走 UDP）。
                 self.screen_udp = self.try_open_screen_udp(payload, None);
+                Ok(())
             }
             Err(error) => {
                 warn!(request_id, %error, "屏幕流启动失败（采集器/编码器不可用）");
+                Err(format!("采集器/编码器不可用：{error}"))
             }
         }
     }
@@ -1556,8 +1573,8 @@ impl SpecterAgent {
         _command_id: u32,
         _request_id: u32,
         _payload: &[u8],
-    ) -> bool {
-        false
+    ) -> Result<bool, crate::dispatch::DispatchResult> {
+        Ok(false)
     }
 
     /// 非 Windows 构建没有独立实时通道，按需建链恒失败。

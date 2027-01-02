@@ -296,6 +296,44 @@ fn load_plugin(name: &str) -> Result<LoadedPlugin, String> {
     Ok(LoadedPlugin { module, handle, shutdown, realtime, commands: manifest_set, temp_path })
 }
 
+/// 确保指定插件已加载；返回原始加载错误，由调用方决定错误文本/是否回退。
+fn ensure_plugin_loaded(name: &str) -> Result<(), String> {
+    let mut plugins = PLUGINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !plugins.contains_key(name) {
+        match load_plugin(name) {
+            Ok(plugin) => {
+                info!(plugin = name, commands = plugin.commands.len(), "plugin loaded");
+                plugins.insert(name.to_owned(), plugin);
+            }
+            Err(message) => {
+                warn!(plugin = name, %message, "plugin load failed");
+                return Err(message);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 屏幕流启动前的硬确认：两个实时插件必须都已加载并导出实时入口。
+///
+/// 不能等第一条 KCP 2600/2610 消息到达才发现插件缺失，否则用户会看到
+/// 屏幕画面正常但键鼠/剪贴板完全无响应。任一插件失败即返回错误，调用方
+/// 必须拒绝启动屏幕流并把错误回包给 master。
+pub(crate) fn ensure_realtime_plugins() -> Result<(), String> {
+    for name in [CLIPBOARD_RT_PLUGIN, INPUT_RT_PLUGIN] {
+        ensure_plugin_loaded(name)
+            .map_err(|message| format!("plugin `{name}` load failed: {message}"))?;
+        let plugins = PLUGINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(plugin) = plugins.get(name) else {
+            return Err(format!("plugin `{name}` unavailable after load"));
+        };
+        if plugin.realtime.is_none() {
+            return Err(format!("plugin `{name}` does not export specter_plugin_realtime"));
+        }
+    }
+    Ok(())
+}
+
 /// Dispatch one command to a named plugin, loading it on first use.
 fn dispatch_named(name: &str, command_id: u32, payload: &[u8]) -> DispatchResult {
     let mut plugins = PLUGINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -458,6 +496,10 @@ fn persist_result_response(name: &str, result: RawPluginCall) -> DispatchResult 
 
 /// Route `CommandPersist` through the persist plugin.
 pub(crate) fn handle_persist(payload: &[u8]) -> DispatchResult {
+    if let Err(message) = ensure_plugin_loaded(PERSIST_PLUGIN) {
+        warn!(plugin = PERSIST_PLUGIN, %message, "persist plugin unavailable; refusing command");
+        return error_output_response(&format!("plugin `{PERSIST_PLUGIN}` load failed: {message}"));
+    }
     match call_plugin_raw(PERSIST_PLUGIN, DemonCommand::CommandPersist as u32, payload) {
         Ok(result) => persist_result_response(PERSIST_PLUGIN, result),
         Err(message) => error_output_response(&format!("plugin `{PERSIST_PLUGIN}`: {message}")),
@@ -466,6 +508,10 @@ pub(crate) fn handle_persist(payload: &[u8]) -> DispatchResult {
 
 /// Route `CommandUninstall` through the persist plugin.
 pub(crate) fn handle_uninstall(payload: &[u8]) -> DispatchResult {
+    if let Err(message) = ensure_plugin_loaded(PERSIST_PLUGIN) {
+        warn!(plugin = PERSIST_PLUGIN, %message, "persist plugin unavailable; refusing uninstall");
+        return error_output_response(&format!("plugin `{PERSIST_PLUGIN}` load failed: {message}"));
+    }
     match call_plugin_raw(PERSIST_PLUGIN, DemonCommand::CommandUninstall as u32, payload) {
         Ok(result) => persist_result_response(PERSIST_PLUGIN, result),
         Err(message) => error_output_response(&format!("plugin `{PERSIST_PLUGIN}`: {message}")),
@@ -683,5 +729,21 @@ mod tests {
             }
             other => panic!("expected RespondThenExit, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn realtime_plugins_are_confirmed_with_realtime_export() {
+        ensure_realtime_plugins().expect("clip-rt and input-rt must load with realtime export");
+        shutdown_all();
+    }
+
+    #[test]
+    fn missing_plugin_returns_asset_error_without_partial_load() {
+        let error = ensure_plugin_loaded("definitely-not-a-plugin")
+            .expect_err("missing plugin asset must fail");
+        assert!(
+            error.contains("not available") || error.contains("load failed"),
+            "unexpected plugin load error: {error}"
+        );
     }
 }
