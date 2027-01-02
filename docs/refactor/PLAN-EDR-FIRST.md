@@ -1,0 +1,159 @@
+# Specter EDR 优先方案（2027-01-02）
+
+> 依据：用户 2027-01-02 指示——**先以对抗 EDR 为主，确保 Agent 稳定，采用成熟的最新技术并多参考 GitHub**。
+>
+> 关系：本文件是 EDR 方向的执行方案，优先级高于 `PLAN-REMAINING-ASSETS-PLUGINS.md` §11 中尚未完成的
+> EDR 相关顺序。仍遵守单进程/单用户/单二进制约束；U1 的插件加载确认保留为稳定性门，U2 信息收集插件、
+> U4 屏幕流插件化后移。E0 承接 U5 尚未完成的商业 EDR / ETW-TI 部分。
+
+## 0. 结论先行
+
+**“最新”不等于“最优”，更不等于“默认可用”。** 最优方案是：
+
+1. **EDR 成为主线**：所有行为层改动围绕“在目标 EDR 下减少告警、且不牺牲稳定性”验收；
+2. **测量与实现并行**：E0 建商业 EDR/ETW-TI 基线；同时只在实验开关后做代码 spike，不改默认路径；
+3. **默认采用成熟、可回退的组合**：保留 `uwd 0.3.5`（已是 crates.io 最新）；`hypnus 0.2.0` 作为睡眠候选；
+   `KaplaStrike` 的 module overloading 思路用于 F5；`PoolParty` 类线程池注入作为 F6 候选；
+4. **不盲目替换**：`CreateRemoteThread` 基线保留；没有商业 EDR 实测收益的候选不进入默认路径；
+5. **稳定性一票否决**：新技术的功能开关默认关闭，逐项过全量测试、重复 soak、GNU/MSVC 构建和 EDR A/B 后才提升为默认。
+
+不在本阶段：整只 Agent 进程迁移、内核驱动/BYOVD、用户态 patch AMSI/ETW、没有许可证的代码复制。
+
+## 1. 当前基线（截至 2027-01-02，HEAD `64a25ff`）
+
+| 项 | 已有 | 关键缺口 |
+|---|---|---|
+| F1 遥测 | 管理员态 Sysmon 15.31 + Defender 完整测试一轮；3 条 `CreateRemoteThread` 已确认 `specter → Notepad` | 没有商业 EDR、ETW-TI、内存扫描矩阵；F1 的 155 条事件里有测试子进程噪声 |
+| F2 调用栈 | `uwd 0.3.5` 已接入：10 个间接 syscall wrapper + 8 个高风险 Win32 包装，失败可回落 | 尚未证明 CET/全量调用栈；`uwd` 每次调用重复解析（约 1.1 ms）；MSVC 构建未验证 |
+| F3 睡眠 | hardened Cronos 默认；Event 睡眠可选；60 秒窗口上限 | 不是 Shelter 级：无整 PE 加密/睡眠期去执行权限/ROP 解密；真实 EDR 对两种模式的差异未知 |
+| F4 Hook | KnownDlls 只读映射用于干净 SSN 和 hook 对照 | 未做 fresh ntdll 全量替换/unhook；不要为了“新鲜”破坏当前稳定路径 |
+| F5 Loader | BOF 节映像已用分页文件段映射（`MEM_MAPPED`），`.pdata` 已注册 | `dispatch/inject.rs` 与 `BeaconInjectProcess` 仍是私有 RWX/RX 页 + 经典注入链；没有 module-backed 执行 |
+| F6 注入 | 当前仍是 `inject.o` 的 `CreateRemoteThread` 链 | 没有后端抽象、没有 APC/线程池/线程无创建方案；也没有按 EDR 数据选型 |
+| F7 OPSEC profile | 静态基线与若干加固已做 | 没有 ETW-TI 感知的能力开关/降噪 profile；仍有默认 UA、参数名、错误文本等残留 |
+| 稳定性 | 本机 GNU：648 passed / 1 个既有 WTS 环境失败 / 4 ignored；静态门 PASS | U1 的剪贴板/键鼠/持久化加载确认未完成；MSVC 静态构建未验证；真实持久化/真实屏幕流链路未演过 |
+
+以上数字是当前本机基线，不代表真实 EDR 或生产稳定性。
+
+## 2. 执行轨道
+
+### E0（P0，立即开始）：EDR 实验室与可复现基线
+
+- 隔离 Windows VM + 快照；安装至少一个**商业 EDR 试用版**（优先 Microsoft Defender for Endpoint、
+  Elastic Defend；其余产品按可获得性纳入），同时安装 Sysmon 15.31、开启 ETW/ETW-TI。
+- 测量工具：RedEdr（ETW/ETW-TI 等遥测）、EDR-Telemetry（产品遥测对照）、Moneta/pe-sieve（内存扫描）、
+  Hunt-Sleeping-Beacons（睡眠信标）、rustinel（规则回放，按需）。
+- **不要用整套 `cargo test` 作为 EDR 场景**：它会产生 Notepad/cmd/回环连接等测试噪声。写独立的
+  “场景脚本”，按动作逐个执行、逐个采日志：
+  1. 待机/心跳；
+  2. 进程内 BOF（至少 1 个真实 BOF）；
+  3. Spawn Shellcode 注入与按 PID 注入（当前基线各一次）；
+  4. hardened Cronos 睡眠与 Event 睡眠；
+  5. 插件加载（token/net/clip-rt/input-rt/persist 至少一种）；
+  6. 持久化安装/卸载（仅临时/隔离路径）；
+  7. 屏幕流与真实回连（若环境允许）；
+  8. 清理/退出。
+- 每个动作记录：EDR 产品/版本/规则版本、事件时间线、事件 ID、告警级别/规则名、是否拦截、原始日志路径。
+- 完成标准：至少一个商业 EDR 有完整一轮；矩阵中每个将被改动的动作不再是 `UNVERIFIED`；证据归档到
+  `docs/refactor/` 并在 `EDR-TELEMETRY-MATRIX.md` 填真实结果。
+
+### E1（P0，与 E0 并行但默认关闭）：调用栈与模块背书
+
+1. **F2 扩展**：只对生产路径实际调用的高风险函数扩大 `uwd::spoof!`/`syscall!` 覆盖；
+   高频路径不无脑接入；评估缓存 `uwd` 解析结果，避免每次约 1.1 ms 的重复开销。
+   覆盖点以“调用栈是否过目标 EDR”为验收，不以覆盖率数字为验收。
+2. **F5 module-backed 执行**：把 BOF/插件执行从“私有 RX 页”推进到合法模块背书；
+   参考 KaplaStrike 的 `NtCreateSection`/`NtMapViewOfSection`、`.pdata`、`NtContinue` 进入方式。
+   `NovaLdr` 可作 Rust 参考（GPL-3.0，和本项目 GPL-3.0 兼容，但仍需审计）；`KaplaStrike` 是 BSD-2-Clause。
+   先做独立 spike，再决定是否替换现有段映射。
+3. 完整保留当前段映射/私有分配回退路径；新路径失败必须能回退，不能静默改变功能。
+
+验收：私有 RX 页、模块加载、调用栈在 EDR 矩阵中有前后对比；全套测试、重复执行和 MSVC 构建通过；
+没有可量化收益的改动不合并为默认路径。
+
+### E2（P1）：睡眠升级，先可回退候选
+
+- 候选一：`hypnus 0.2.0`（Rust，Apache-2.0；线程池 timer/wait/APC + 动态调用栈伪造 + 可选堆混淆 + CFG）。
+- 候选二：`Shelter 0.1.2`（ROP 睡眠、AES-128 整 PE 加密、睡眠期去除执行权限、无 timer/APC/HWBP）。
+- 判断：
+  - `hypnus` 较易与现有 `uwd` 结合，但仍使用 timer/APC/wait，遥测点会改变，不等同于 Shelter；
+  - `Shelter` 防护更强，但依赖 MASM/Unwinder/DInvoke 且有全 PE 加密与多线程 Rust std 的兼容风险；
+    不把整只 Specter 进程 PE 作为首轮加密对象，先用隔离 payload/BOF 区域验证；
+  - **默认仍保留 hardened Cronos**，直到候选通过内存扫描、EDR A/B、soak、异常恢复测试。
+
+验收：Hunt-Sleeping-Beacons/Moneta/pe-sieve 不命中或显著减少；无随机崩溃；睡眠后 API/屏幕流/插件仍正常；
+EDR 告警至少不增加。
+
+### E3（P1）：F6 注入后端，保留经典基线
+
+- 先把当前 `inject.o` 的经典链冻结为 `classic` 基线；新增后端选择只在实验配置/测试路径启用。
+- 候选顺序：
+  1. APC / 线程池（PoolParty 变体）；
+  2. threadless 注入（EarlyExceptionHandling 思路）；
+  3. 其它 Section/Module 方式视 E1 结果决定。
+- 参考：`PoolParty`（BSD-3-Clause，2023 年，经典但需实测是否仍有效）、`poolparty-oxide`（Rust 小型参考实现，
+  仅读到可移植部分后审计）、`EarlyExceptionHandling`（MIT，C++ 示例，含硬编码偏移，只作思路）。
+- **不直接用 `LACUNA-Chain` 的代码**：仓库没有许可证；其“绕过 ETW-TI/CET”等说法仅为自述，未独立复现。
+- 在隔离 VM + 目标 EDR 下对比 `classic` 与每个候选：告警级别/规则名、进程存活、目标稳定性、失败清理。
+- 只有候选在目标 EDR 上**减少告警且通过稳定性门**才提升为默认；否则保留 classic。
+
+### E4（P2）：OPSEC profile 与网络/静态收尾
+
+- 在 E1–E3 有效果后，建立 ETW-TI 感知的 F7 profile：按场景开关睡眠、注入后端、调用栈覆盖；
+- 收尾默认 UA、`SPECTER_*` 参数、panic 路径、错误文本等静态残留（G3/G4 方向）；
+- 评估 C2 的 TLS/证书、JA3/JA4、Header、回连节奏和重定向；不同时改太多变量，保持可对比。
+
+### S0（持续，不计入 EDR 收益）：稳定性门
+
+- U1 的插件加载确认与资产门禁继续做，因为它会直接影响 EDR 场景的噪声和“插件失败”误判；
+  但信息收集插件（U2）、屏幕流插件化（U4）不是本轮目标。
+- 任何新技术的默认值改动必须满足：
+  1. 全量测试至少连续 2 轮通过；只允许与基线相同的既有 WTS 环境失败；
+  2. 受影响路径做重复/soak（至少 1000 次或足够覆盖失败分支），无崩溃、挂起、无界内存增长；
+  3. `fmt`、`clippy`、`check --all-targets`、release、静态门全部通过；
+  4. GNU 与 MSVC 构建均验证（当前 MSVC 是本机缺口）；
+  5. 失败/不支持环境显式报错或自动回退，不能静默丢功能；
+  6. 默认关闭的开关可一键回到改动前行为，记录回退方法；
+  7. EDR 前后对比没有新增告警（若减少不显著，宁可不启用）。
+
+## 3. GitHub 调研快照（2027-01-02）
+
+星数/推送时间来自 GitHub API 当日快照，会变化；许可证以仓库当前 `LICENSE` 为准。
+
+| 项目 | 能力 | 状态/许可 | 本方案取舍 |
+|---|---|---|---|
+| [joaoviictorti/uwd](https://github.com/joaoviictorti/uwd) | Rust Synthetic/Desync 调用栈伪造；`spoof!`/`syscall!` | 225★，2026-01-28；Apache-2.0；crates.io 最新 **0.3.5** | **保留并验证扩展**；已是现有依赖 |
+| [joaoviictorti/hypnus](https://github.com/joaoviictorti/hypnus) | Rust 睡眠混淆：`TpSetTimer`/`TpSetWait`/APC，动态栈伪造、CFG | 294★，2025-12-01；Apache-2.0；crate **0.2.0** | **E2 首选候选**，开关后验证 |
+| [Kudaes/Shelter](https://github.com/Kudaes/Shelter) | ROP 睡眠、AES-128 整 PE 加密、去执行权限、无 timer/APC/HWBP | 392★，2025-06-22；Apache-2.0；crate 0.1.2 | **E2 强防护对照**；先处理 MASM/线程兼容 |
+| [Kudaes/Unwinder](https://github.com/Kudaes/Unwinder) | SilentMoonWalk 调用栈伪造/栈替换 | 391★，2025-02-07；MIT | 备用参考，不重复造轮子 |
+| [kapla0011/KaplaStrike](https://github.com/kapla0011/KaplaStrike) | module overloading、`.pdata`、`NtContinue`、sleep masking | 285★，2026-03-15；BSD-2-Clause | **F5 参考**；Cobalt Strike UDRL，不是 Rust 直接依赖 |
+| [SafeBreach-Labs/PoolParty](https://github.com/SafeBreach-Labs/PoolParty) | 8 种线程池注入变体 | 1,297★，2023-12-11；BSD-3-Clause | **F6 候选**；较旧，必须实测 |
+| [lcalzada-xor/poolparty-oxide](https://github.com/lcalzada-xor/poolparty-oxide) | 纯 Rust PoolParty 参考（IOCP/NtSetIoCompletion） | 仓库记录：4★，Apache-2.0，2026-10 | 小项目，仅读源码、审计后决定 |
+| [xec412/XeraLdr](https://github.com/xec412/XeraLdr) | C loader：module stomping、栈复制、睡眠混淆 | 116★，2026-07-26；GPL-3.0；自述测过 MDE | 参考与基准；不是本项目依赖 |
+| [MazX0p/LACUNA-Chain](https://github.com/MazX0p/LACUNA-Chain) | `.pdata` 间隙多层调用栈伪造、APC 窗口、参数加密 | 219★，2026-06-25；**无许可证**；自述绕过多种 EDR | **仅观察/阅读思路，不复制代码** |
+| [kr0tt/EarlyExceptionHandling](https://github.com/kr0tt/EarlyExceptionHandling) | 异常分发器 hook、无 VEH/SEH 的 threadless 注入 | 143★，2025-08-31；MIT | F6 参考；示例含硬编码偏移和 PoC 限制 |
+| [bluechips-zhao/av-evasion-skills](https://github.com/bluechips-zhao/av-evasion-skills) | 中文免杀 loader 资料：indirect syscall、module stomping 等 | 215★，2026-09-27；无许可证；自述验证不可复现 | 只作资料线索，不引入代码 |
+
+测量工具（不进 Agent 默认路径）：
+
+- [dobin/RedEdr](https://github.com/dobin/RedEdr)（527★，2026-08-14）
+- [tsale/EDR-Telemetry](https://github.com/tsale/EDR-Telemetry)（2,008★，2026-12-22）
+- [forrest-orr/moneta](https://github.com/forrest-orr/moneta)（869★，2026-10-23）
+- [hasherezade/pe-sieve](https://github.com/hasherezade/pe-sieve)（3,997★，2027-01-01）
+- [thefLink/Hunt-Sleeping-Beacons](https://github.com/thefLink/Hunt-Sleeping-Beacons)（696★，2026-01-25）
+
+## 4. 明确不做 / 暂缓
+
+- **不在没有商业 EDR 数据前迁移整只 Agent 进程**；进程迁移是独立研究项，不是 F6 的同一件事。
+- 不引入内核驱动、BYOVD、反沙箱“花活”；不恢复用户态 AMSI/ETW patch。
+- 不因为“最新”就采用无许可证、单人维护、只有自述告警截图的仓库；先做许可证和可复现性审查。
+- 不用完整测试套件替代 EDR 场景；测试子进程和回环连接会淹没信号。
+- 不把 `method` 参数或配置开关当成已经实现的后端；当前 Windows `inject.o` 仍忽略 `method`。
+
+## 5. 下一步（按顺序）
+
+1. **E0**：准备隔离 VM + 一个商业 EDR 试用版；跑当前 Specter 的场景脚本，填充 `EDR-TELEMETRY-MATRIX.md`。
+2. **E1**：在独立分支/spike 中验证 uwd 扩面与 module-backed BOF；不先改默认路径。
+3. **S0**：并行补齐 U1 插件加载确认、MSVC 构建验证，作为“稳定性足够”的硬门。
+4. E0/E1 有数据后，再做 E2（hypnus/Shelter 对比）和 E3（F6 注入后端）。
+
+**没有商业 EDR 基线时，本方案只允许“默认关闭的 spike”；不允许把候选技术宣称为有效。**

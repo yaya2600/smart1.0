@@ -4,6 +4,10 @@
 > 资产与插件由 master 决定并下发；同时收尾行为层强化与静态特征。
 > 约束：单进程/单用户/单二进制；BOF 优先、失败不回退；不使用托管 CI；
 > 每个逻辑模块独立提交，并过 `fmt → clippy → check --all-targets → test`（Windows 单线程）。
+>
+> **2027-01-02 EDR-first 决策**：用户要求先以对抗 EDR 为主、同时以稳定性为硬门。
+> EDR 相关执行顺序以 [PLAN-EDR-FIRST.md](PLAN-EDR-FIRST.md) 为准；§11 中 U2 信息收集插件、
+> U4 屏幕流插件化后移，U1 保留为稳定性门，U5 的商业 EDR/ETW-TI 部分由 E0 承接。
 
 ## 0. 非目标
 
