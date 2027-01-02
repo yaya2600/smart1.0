@@ -45,7 +45,7 @@
 |---|---|---|
 | F1 遥测 | 管理员态 Sysmon 15.31 + Defender 完整测试一轮；3 条 `CreateRemoteThread` 已确认 `specter → Notepad` | 没有商业 EDR、ETW-TI、内存扫描矩阵；F1 的 155 条事件里有测试子进程噪声 |
 | F2 调用栈 | `uwd 0.3.5` 已接入：10 个间接 syscall wrapper + 8 个高风险 Win32 包装，失败可回落 | 尚未证明 CET/全量调用栈；`uwd` 每次调用重复解析（约 1.1 ms）；MSVC 构建未验证 |
-| F3 睡眠 | hardened Cronos 默认；Event 睡眠可选；60 秒窗口上限；上游 `hypnus 0.2.0` 已接为非默认 `SLEEP_TECHNIQUE_HYPNUS=5`（仅 PE 头页） | 不是 Shelter 级：无整 PE 加密/睡眠期去执行权限/ROP 解密；真实 EDR 对三种模式的差异未知 |
+| F3 睡眠 | hardened Cronos 默认；Event 睡眠可选；60 秒窗口上限；上游 `hypnus 0.2.0` 的 timer/wait/foliage 已接为非默认 `5/6/7`（仅 PE 头页） | 不是 Shelter 级：无整 PE 加密/睡眠期去执行权限/ROP 解密；真实 EDR 对多种模式的差异未知 |
 | F4 Hook | KnownDlls 只读映射用于干净 SSN 和 hook 对照 | 未做 fresh ntdll 全量替换/unhook；不要为了“新鲜”破坏当前稳定路径 |
 | F5 Loader | BOF 节映像已用分页文件段映射（`MEM_MAPPED`），`.pdata` 已注册 | `dispatch/inject.rs` 与 `BeaconInjectProcess` 仍是私有 RWX/RX 页 + 经典注入链；没有 module-backed 执行 |
 | F6 注入 | 当前仍是 `inject.o` 的 `CreateRemoteThread` 链 | 没有后端抽象、没有 APC/线程池/线程无创建方案；也没有按 EDR 数据选型 |
@@ -208,8 +208,9 @@ EDR 告警至少不增加。
 
 ### 6.2 `hypnus` 接入 Specter（2027-01-02，非默认）
 
-- `SLEEP_TECHNIQUE_HYPNUS = 5`，在 `hypnus_sleep::hypnus_sleep` 中调用上游
-  `hypnus::timer!`；**只加密当前模块的 PE 头页（4KB）**，不碰 `.rdata`、`.text`、堆或其他线程数据；
+- `SLEEP_TECHNIQUE_HYPNUS = 5`、`SLEEP_TECHNIQUE_HYPNUS_WAIT = 6`、
+  `SLEEP_TECHNIQUE_HYPNUS_FOLIAGE = 7`，分别调用上游 `hypnus::timer!`、`hypnus::wait!`、
+  `hypnus::foliage!`；**只加密当前模块的 PE 头页（4KB）**，不碰 `.rdata`、`.text`、堆或其他线程数据；
   默认 `SLEEP_TECHNIQUE_HARDENED` 未改。
 - 封装层做了上游没有做的稳定性保护：
   - 调用前备份头页字节和 `VirtualQuery` 原始保护位；页对齐分配；
@@ -219,7 +220,7 @@ EDR 告警至少不增加。
   - 由于上游时间单位是秒，毫秒请求向上取整到整秒；检测到提前返回时退回普通睡眠；
   - 用原子标志阻止两个睡眠窗口并发修改同一头页。
 - 验证（Windows 11 26H2，GNU stable，NASM 2.16.03）：
-  - `sleep_obf::` 测试 **15 passed**（含上游 direct roundtrip、4 worker Tokio runtime 路径）；
+  - `sleep_obf::` 测试 **15 passed**（含三种上游策略的 direct roundtrip、4 worker Tokio runtime 路径）；
   - 全量 specter 单测 **650 passed / 1 既有 WTS 环境失败 / 4 ignored**（失败与本次无关）；
   - `fmt --check`、`clippy -p specter --lib -- -D warnings`、`check -p specter --all-targets` 通过；
   - release `specter.exe` **2,139,648 字节**，`verify-bof-hardening.ps1` **PASS (0 findings)**。

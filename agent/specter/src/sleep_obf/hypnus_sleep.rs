@@ -20,6 +20,17 @@ use windows_sys::Win32::System::Memory::{
     MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualProtect, VirtualQuery,
 };
 
+/// Upstream hypnus sleep strategies.
+#[derive(Clone, Copy, Debug)]
+pub enum HypnusStrategy {
+    /// Thread-pool timer (`TpSetTimer`) chain.
+    Timer,
+    /// Thread-pool wait (`TpSetWait`) chain.
+    Wait,
+    /// APC (`NtQueueApcThread`) chain, based on Foliage.
+    Foliage,
+}
+
 /// Size of the PE header page protected by this experimental technique.
 const HEADER_PAGE_SIZE: usize = 0x1000;
 
@@ -82,13 +93,13 @@ fn restore_header(base: *mut u8, backup: &[u8; HEADER_PAGE_SIZE], old_protect: u
     let _ = unsafe { VirtualProtect(base.cast(), HEADER_PAGE_SIZE, old_protect, &mut ignored) };
 }
 
-/// Perform one `hypnus` timer sleep while protecting the PE header page.
+/// Perform one upstream `hypnus` sleep while protecting the PE header page.
 ///
 /// `duration_ms` is rounded up to whole seconds because upstream `hypnus`
 /// takes seconds. Returns an error if upstream appears to have failed early,
 /// or if the header bytes/protection were not restored; the caller then falls
 /// back to plain sleep.
-pub fn hypnus_sleep(duration_ms: u64) -> Result<(), HypnusSleepError> {
+pub fn hypnus_sleep(duration_ms: u64, strategy: HypnusStrategy) -> Result<(), HypnusSleepError> {
     if duration_ms == 0 {
         return Ok(());
     }
@@ -98,10 +109,10 @@ pub fn hypnus_sleep(duration_ms: u64) -> Result<(), HypnusSleepError> {
         return Ok(());
     }
     let _guard = ActiveGuard;
-    hypnus_sleep_inner(duration_ms)
+    hypnus_sleep_inner(duration_ms, strategy)
 }
 
-fn hypnus_sleep_inner(duration_ms: u64) -> Result<(), HypnusSleepError> {
+fn hypnus_sleep_inner(duration_ms: u64, strategy: HypnusStrategy) -> Result<(), HypnusSleepError> {
     let hmodule = crate::dynapi::get_module_handle_w(ptr::null());
     if hmodule.is_null() {
         return Err(HypnusSleepError::ModuleBase);
@@ -120,7 +131,17 @@ fn hypnus_sleep_inner(duration_ms: u64) -> Result<(), HypnusSleepError> {
     let seconds = duration_ms.div_ceil(1000).max(1);
     let expected = Duration::from_secs(seconds);
     let started = Instant::now();
-    hypnus::timer!(base.cast::<c_void>(), HEADER_PAGE_SIZE as u64, seconds);
+    match strategy {
+        HypnusStrategy::Timer => {
+            hypnus::timer!(base.cast::<c_void>(), HEADER_PAGE_SIZE as u64, seconds);
+        }
+        HypnusStrategy::Wait => {
+            hypnus::wait!(base.cast::<c_void>(), HEADER_PAGE_SIZE as u64, seconds);
+        }
+        HypnusStrategy::Foliage => {
+            hypnus::foliage!(base.cast::<c_void>(), HEADER_PAGE_SIZE as u64, seconds);
+        }
+    }
     let elapsed = started.elapsed();
 
     let Some(after) = query_header(base) else {

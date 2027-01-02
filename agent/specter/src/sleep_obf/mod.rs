@@ -16,6 +16,8 @@
 //! | 3     | [`SLEEP_TECHNIQUE_HARDENED`]  | Cronos + header NOACCESS (default)               |
 //! | 4     | [`SLEEP_TECHNIQUE_EVENT`]     | Event-based PE-header obfuscation                |
 //! | 5     | [`SLEEP_TECHNIQUE_HYPNUS`]    | Upstream hypnus timer sleep, header page only    |
+//! | 6     | [`SLEEP_TECHNIQUE_HYPNUS_WAIT`] | Upstream hypnus wait sleep, header page only   |
+//! | 7     | [`SLEEP_TECHNIQUE_HYPNUS_FOLIAGE`] | Upstream hypnus APC sleep, header page only |
 //!
 //! # Windows implementation notes
 //!
@@ -121,6 +123,14 @@ pub const SLEEP_TECHNIQUE_EVENT: u32 = 4;
 /// or restore failure falls back to a plain sleep.
 pub const SLEEP_TECHNIQUE_HYPNUS: u32 = 5;
 
+/// Technique identifier: upstream `hypnus` wait (`TpSetWait`) sleep over the
+/// PE header page. Experimental, non-default, Windows only.
+pub const SLEEP_TECHNIQUE_HYPNUS_WAIT: u32 = 6;
+
+/// Technique identifier: upstream `hypnus` APC (`NtQueueApcThread`) sleep over
+/// the PE header page. Experimental, non-default, Windows only.
+pub const SLEEP_TECHNIQUE_HYPNUS_FOLIAGE: u32 = 7;
+
 /// Maximum single obfuscated sleep window in milliseconds (WS-F7 OPSEC).
 ///
 /// Long sleeps (e.g. working-hours waits) are split into bounded windows so
@@ -156,9 +166,19 @@ pub async fn obfuscated_sleep(duration_ms: u64, technique: u32) {
 
 async fn sleep_window(duration_ms: u64, technique: u32) {
     #[cfg(windows)]
-    if technique == SLEEP_TECHNIQUE_HYPNUS {
+    if technique == SLEEP_TECHNIQUE_HYPNUS
+        || technique == SLEEP_TECHNIQUE_HYPNUS_WAIT
+        || technique == SLEEP_TECHNIQUE_HYPNUS_FOLIAGE
+    {
         use tracing::warn;
-        match tokio::task::spawn_blocking(move || hypnus_sleep::hypnus_sleep(duration_ms)).await {
+        let strategy = match technique {
+            SLEEP_TECHNIQUE_HYPNUS => hypnus_sleep::HypnusStrategy::Timer,
+            SLEEP_TECHNIQUE_HYPNUS_WAIT => hypnus_sleep::HypnusStrategy::Wait,
+            _ => hypnus_sleep::HypnusStrategy::Foliage,
+        };
+        match tokio::task::spawn_blocking(move || hypnus_sleep::hypnus_sleep(duration_ms, strategy))
+            .await
+        {
             Ok(Ok(())) => return,
             Ok(Err(e)) => {
                 warn!("hypnus sleep obfuscation failed ({e}); falling back to plain sleep")
@@ -286,6 +306,9 @@ mod tests {
         assert_ne!(SLEEP_TECHNIQUE_HYPNUS, SLEEP_TECHNIQUE_HARDENED);
         assert_ne!(SLEEP_TECHNIQUE_HYPNUS, SLEEP_TECHNIQUE_EVENT);
         assert_ne!(SLEEP_TECHNIQUE_HYPNUS, SLEEP_TECHNIQUE_NONE);
+        assert_ne!(SLEEP_TECHNIQUE_HYPNUS_WAIT, SLEEP_TECHNIQUE_HYPNUS);
+        assert_ne!(SLEEP_TECHNIQUE_HYPNUS_FOLIAGE, SLEEP_TECHNIQUE_HYPNUS);
+        assert_ne!(SLEEP_TECHNIQUE_HYPNUS_FOLIAGE, SLEEP_TECHNIQUE_HYPNUS_WAIT);
     }
 
     /// On non-Windows, [`SLEEP_TECHNIQUE_HEAP_ENC`] must fall back to plain
@@ -380,40 +403,56 @@ mod tests {
             "before VirtualQuery must succeed"
         );
         let before_bytes = unsafe { std::slice::from_raw_parts(base, 0x1000) }.to_vec();
-        let started = std::time::Instant::now();
-        hypnus_sleep::hypnus_sleep(1000).expect("upstream hypnus sleep should succeed");
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed >= std::time::Duration::from_millis(900),
-            "hypnus returned too early: {elapsed:?}"
-        );
-        let after_bytes = unsafe { std::slice::from_raw_parts(base, 0x1000) };
-        assert_eq!(before_bytes.as_slice(), after_bytes, "PE header page bytes changed");
+        let strategies = [
+            hypnus_sleep::HypnusStrategy::Timer,
+            hypnus_sleep::HypnusStrategy::Wait,
+            hypnus_sleep::HypnusStrategy::Foliage,
+        ];
         let mut after: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-        assert_ne!(
-            unsafe {
-                VirtualQuery(
-                    base.cast(),
-                    &mut after,
-                    std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
-                )
-            },
-            0,
-            "after VirtualQuery must succeed"
-        );
-        assert_eq!(before.Protect, after.Protect, "PE header protection changed");
+        for strategy in strategies {
+            let started = std::time::Instant::now();
+            hypnus_sleep::hypnus_sleep(1000, strategy)
+                .expect("upstream hypnus sleep should succeed");
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed >= std::time::Duration::from_millis(900),
+                "{strategy:?} returned too early: {elapsed:?}"
+            );
+            let after_bytes = unsafe { std::slice::from_raw_parts(base, 0x1000) };
+            assert_eq!(
+                before_bytes.as_slice(),
+                after_bytes,
+                "{strategy:?}: PE header page bytes changed"
+            );
+            assert_ne!(
+                unsafe {
+                    VirtualQuery(
+                        base.cast(),
+                        &mut after,
+                        std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+                    )
+                },
+                0,
+                "{strategy:?}: after VirtualQuery must succeed"
+            );
+            assert_eq!(before.Protect, after.Protect, "{strategy:?}: PE header protection changed");
+        }
     }
 
     /// 新睡眠模式在真实 Tokio 多线程 runtime + spawn_blocking 路径上必须正常返回。
     #[cfg(windows)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn hypnus_sleep_is_safe_in_multi_thread_runtime() {
-        let start = std::time::Instant::now();
-        obfuscated_sleep(1000, SLEEP_TECHNIQUE_HYPNUS).await;
-        assert!(
-            start.elapsed() >= std::time::Duration::from_millis(900),
-            "hypnus sleep in multi-thread runtime completed too early"
-        );
+        for technique in
+            [SLEEP_TECHNIQUE_HYPNUS, SLEEP_TECHNIQUE_HYPNUS_WAIT, SLEEP_TECHNIQUE_HYPNUS_FOLIAGE]
+        {
+            let start = std::time::Instant::now();
+            obfuscated_sleep(1000, technique).await;
+            assert!(
+                start.elapsed() >= std::time::Duration::from_millis(900),
+                "hypnus technique {technique} in multi-thread runtime completed too early"
+            );
+        }
     }
 
     /// On non-Windows, [`SLEEP_TECHNIQUE_CRONOS`] must fall back to plain
@@ -482,9 +521,16 @@ mod tests {
     #[cfg(not(windows))]
     #[tokio::test]
     async fn hypnus_falls_back_on_non_windows() {
-        let start = std::time::Instant::now();
-        obfuscated_sleep(50, SLEEP_TECHNIQUE_HYPNUS).await;
-        assert!(start.elapsed().as_millis() >= 50, "hypnus fallback sleep completed too early");
+        for technique in
+            [SLEEP_TECHNIQUE_HYPNUS, SLEEP_TECHNIQUE_HYPNUS_WAIT, SLEEP_TECHNIQUE_HYPNUS_FOLIAGE]
+        {
+            let start = std::time::Instant::now();
+            obfuscated_sleep(50, technique).await;
+            assert!(
+                start.elapsed().as_millis() >= 50,
+                "hypnus technique {technique} fallback sleep completed too early"
+            );
+        }
     }
 
     /// When the Tokio runtime has more than one worker, the number of workers
