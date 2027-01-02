@@ -242,3 +242,32 @@ EDR 告警至少不增加。
 - 结论：`poolparty-oxide` 可作为 F6 上游候选，在本机 Windows 11 26H2 可运行；它是线程池
   IOCP 变体，不调用 `CreateRemoteThread`。**尚未接入 Agent、尚未做目标 EDR 对照**；
   下一步应把它作为 F6 参考实现接入注入后端抽象，仅在 EDR A/B 与稳定性门通过后才替换 classic。
+
+### 6.4 F5 module-backed BOF spike（2027-01-02）
+
+- 位置：`agent/specter/src/coffeeldr_tests.rs` 的 Windows 测试
+  `bof_runs_from_module_backed_image`；只在 `#[cfg(test)]` 下存在，生产默认路径不变。
+- 做法：加载一个当前进程未使用的系统 DLL 映像（`LoadLibraryExW` +
+  `DONT_RESOLVE_DLL_REFERENCES`），把即将被 BOF 覆写的区域先改为可写，然后把该映像基址作为
+  `BofImageMemory` 的临时 `Module` 变体，运行真实的 `rportfwd.o`（空参数，走参数不足的快速返回路径）。
+- 验证结果：
+  - `rportfwd.o` 没有 `BOF_SYMBOL_NOT_FOUND` / `BOF_COULD_NOT_RUN`；
+  - `VirtualQuery` 显示承载 BOF 的基址仍是 `MEM_IMAGE`；
+  - 测试通过，说明现有 BOF 装载器可以在 image-backed 区域完成装载和执行；
+  - 被覆写的映像不能安全 `FreeLibrary`，因此测试进程内不卸载；这符合 module stomping 的边界，
+    生产实现必须使用自己创建/管理的 image section 生命周期，不能直接借一个已加载 DLL 长期使用。
+- 调试结论：最初直接调用时出现 `STATUS_ACCESS_VIOLATION`，根因是 BOF 装载器会先在映像内写节数据和
+  near arena，而加载的映像初始为只读；先对 BOF 使用的区域调用 `VirtualProtect(...PAGE_READWRITE)`
+  后通过。这是 F5 生产化必须保留的步骤。
+- 尚未做：生产代码的 image-backed allocator、`.pdata`/CET/CFG 兼容、跨 Windows 版本回归和目标 EDR
+  对照。F5 结论为“机制可行，尚未替换默认段映射”。
+
+### 6.5 本轮统一验证（2027-01-02）
+
+- `specter` 全量单测：**651 passed / 1 个既有 WTS 环境失败 / 4 ignored**；
+- `fmt --check`、`clippy -p specter --lib -- -D warnings`、`check -p specter --all-targets` 通过；
+- `specter.exe` release：**2,139,648 字节**，`verify-bof-hardening.ps1` **PASS (0 findings)**；
+- `tests/poolparty-spike` release 构建通过，产物 **1,802,725 字节**；F6 的 debug 注入验证见 §6.3；
+- 默认路径未切换：睡眠默认仍是 `SLEEP_TECHNIQUE_HARDENED`，BOF 仍是段映射优先，注入仍是 classic。
+- 仍缺：商业 EDR/ETW-TI 对照；F5 生产化与 F6 后端接入；因此本目标中的“生产默认替换”不做，
+  仅完成上游候选 spike/选型证据。

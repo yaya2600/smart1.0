@@ -65,6 +65,51 @@ where
     Some(addr)
 }
 
+#[cfg(all(test, windows))]
+thread_local! {
+    /// 测试专用：让下一次 BOF 装载直接使用一个已有的 image-backed 基址。
+    static MODULE_BACKED_BOF_IMAGE: std::cell::Cell<*mut u8> =
+        const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+#[cfg(all(test, windows))]
+fn with_module_backed_bof_image<R>(base: *mut u8, run: impl FnOnce() -> R) -> R {
+    struct Reset;
+
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            MODULE_BACKED_BOF_IMAGE.with(|cell| cell.set(std::ptr::null_mut()));
+        }
+    }
+
+    MODULE_BACKED_BOF_IMAGE.with(|cell| cell.set(base));
+    let _reset = Reset;
+    run()
+}
+
+#[cfg(all(test, windows))]
+#[allow(unsafe_code)]
+fn module_image_size(base: *mut u8) -> Option<usize> {
+    use windows_sys::Win32::System::Diagnostics::Debug::IMAGE_NT_HEADERS64;
+    use windows_sys::Win32::System::SystemServices::IMAGE_DOS_HEADER;
+
+    const IMAGE_DOS_SIGNATURE: u16 = 0x5A4D;
+    const IMAGE_NT_SIGNATURE: u32 = 0x0000_4550;
+
+    // SAFETY: base 来自成功加载的模块；仅在测试 spike 中读取 PE 头。
+    unsafe {
+        let dos = base.cast::<IMAGE_DOS_HEADER>();
+        if (*dos).e_magic != IMAGE_DOS_SIGNATURE {
+            return None;
+        }
+        let nt = base.add((*dos).e_lfanew as usize).cast::<IMAGE_NT_HEADERS64>();
+        if (*nt).Signature != IMAGE_NT_SIGNATURE {
+            return None;
+        }
+        Some((*nt).OptionalHeader.SizeOfImage as usize)
+    }
+}
+
 /// BOF 装载器使用的映像内存。
 ///
 /// 优先用分页文件后备的段映射（`MEM_MAPPED`）：`VirtualQuery` 不再把它呈现为
@@ -76,12 +121,39 @@ enum BofImageMemory {
     Mapped(crate::nativecall::SectionView),
     /// `NtAllocateVirtualMemory` 回退的私有内存（`MEM_PRIVATE`），Drop 时释放。
     Private(*mut u8),
+    /// 测试 spike：借用已加载的 `MEM_IMAGE` 模块区域，不负责释放。
+    #[cfg(test)]
+    Module(*mut u8),
 }
 
 #[cfg(windows)]
 impl BofImageMemory {
     /// 分配 `len` 字节 RW 内存；优先段映射。
     fn alloc(len: usize) -> Option<Self> {
+        #[cfg(test)]
+        if let Some(base) = MODULE_BACKED_BOF_IMAGE.with(|cell| {
+            let base = cell.get();
+            (!base.is_null()).then_some(base)
+        }) {
+            return match module_image_size(base) {
+                Some(size) if len <= size => {
+                    let maybe_old = crate::nativecall::virtual_protect(
+                        base.cast(),
+                        len,
+                        windows_sys::Win32::System::Memory::PAGE_READWRITE,
+                    );
+                    if maybe_old.is_none() {
+                        warn!(len, "BOF: failed to make module-backed test image writable");
+                        return None;
+                    }
+                    Some(Self::Module(base))
+                }
+                _ => {
+                    warn!(len, "BOF: module-backed test image is too small");
+                    None
+                }
+            };
+        }
         if let Some(view) = crate::nativecall::SectionView::alloc(len, std::ptr::null()) {
             return Some(Self::Mapped(view));
         }
@@ -99,6 +171,8 @@ impl BofImageMemory {
         match self {
             Self::Mapped(view) => view.base() as *mut u8,
             Self::Private(pointer) => *pointer,
+            #[cfg(test)]
+            Self::Module(pointer) => *pointer,
         }
     }
 }
