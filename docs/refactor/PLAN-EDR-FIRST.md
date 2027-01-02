@@ -6,13 +6,33 @@
 > EDR 相关顺序。仍遵守单进程/单用户/单二进制约束；U1 的插件加载确认保留为稳定性门，U2 信息收集插件、
 > U4 屏幕流插件化后移。E0 承接 U5 尚未完成的商业 EDR / ETW-TI 部分。
 
+## 0.1 2027-01-02 修订：上游优先
+
+用户明确指出：GitHub 上经过更多使用和实战检验的实现，一般比本地自写代码更稳定。
+因此本方案改为 **GitHub-first / upstream-first**：
+
+- 有成熟实现就直接采用、固定版本并做集成测试；不因“想自己掌控”重写底层原语。
+- 自研只保留“胶水、接口适配、失败回退、安全审计、针对 Specter 的集成验证”；
+  发现上游缺陷时优先提交修复或保留最小 patch，而不是另起一套。
+- 现有自研原语按“能替换就替换”的顺序列在 §2 E1/E2/E3；替换前保留当前实现作为回退基线。
+- “最新技术”以 GitHub 上有可审计代码、许可证清楚、工具链可编译为准；不再把“自研可控”当作优点。
+
+优先替换清单（先上游，后必要集成）：
+
+| 当前自研/旧实现 | GitHub 上游候选 | 当前决定 |
+|---|---|---|
+| 自研 `spoof.rs`/trampoline（已删） | `joaoviictorti/uwd 0.3.5` | 已替换并保留 |
+| `sleep_obf` 的 Cronos/Event 睡眠 | `joaoviictorti/hypnus 0.2.0`、`Kudaes/Shelter 0.1.2` | hypnus 隔离 spike 已通过；接入前做 EDR/稳定性对照，Shelter 作强防护对照 |
+| `inject.o` 的经典 `CreateRemoteThread` 链 | `lcalzada-xor/poolparty-oxide`、`SafeBreach-Labs/PoolParty`、`kr0tt/EarlyExceptionHandling` | 保留 classic 作基线；F6 先上游/参考实现，实测后才替换 |
+| Loader / BOF `.pdata` / 调用栈 | `KaplaStrike`、`NovaLdr`、`uwd` | 上游有可借鉴实现就直接采用/移植最小差异，不再重写底层原语 |
+
 ## 0. 结论先行
 
-**“最新”不等于“最优”，更不等于“默认可用”。** 最优方案是：
+**“最新”不等于“自动可用”；但成熟上游的正确使用优先于自研重写。** 最优方案是：
 
 1. **EDR 成为主线**：所有行为层改动围绕“在目标 EDR 下减少告警、且不牺牲稳定性”验收；
 2. **测量与实现并行**：E0 建商业 EDR/ETW-TI 基线；同时只在实验开关后做代码 spike，不改默认路径；
-3. **默认采用成熟、可回退的组合**：保留 `uwd 0.3.5`（已是 crates.io 最新）；`hypnus 0.2.0` 作为睡眠候选；
+3. **默认采用成熟、可回退的上游**：保留 `uwd 0.3.5`（已是 crates.io 最新）；优先实测并接入 `hypnus 0.2.0`；
    `KaplaStrike` 的 module overloading 思路用于 F5；`PoolParty` 类线程池注入作为 F6 候选；
 4. **不盲目替换**：`CreateRemoteThread` 基线保留；没有商业 EDR 实测收益的候选不进入默认路径；
 5. **稳定性一票否决**：新技术的功能开关默认关闭，逐项过全量测试、重复 soak、GNU/MSVC 构建和 EDR A/B 后才提升为默认。
@@ -72,10 +92,13 @@
 
 ### E2（P1）：睡眠升级，先可回退候选
 
-- 候选一：`hypnus 0.2.0`（Rust，Apache-2.0；线程池 timer/wait/APC + 动态调用栈伪造 + 可选堆混淆 + CFG）。
+- 第一优先：**直接采用上游 `hypnus 0.2.0`**（Rust；Cargo.toml 标注 MIT；线程池 timer/wait/APC +
+  动态调用栈伪造 + 可选堆混淆 + CFG）。已新增隔离 spike `tests/hypnus-spike`，先验证本机 GNU 构建与
+  三种睡眠方式的数据恢复；结果见 §6。
 - 候选二：`Shelter 0.1.2`（ROP 睡眠、AES-128 整 PE 加密、睡眠期去除执行权限、无 timer/APC/HWBP）。
 - 判断：
-  - `hypnus` 较易与现有 `uwd` 结合，但仍使用 timer/APC/wait，遥测点会改变，不等同于 Shelter；
+  - `hypnus` 是 Rust 原生、与现有 `uwd` 同作者生态，较易集成；但仍使用 timer/APC/wait，
+    遥测点会改变，不等同于 Shelter；
   - `Shelter` 防护更强，但依赖 MASM/Unwinder/DInvoke 且有全 PE 加密与多线程 Rust std 的兼容风险；
     不把整只 Specter 进程 PE 作为首轮加密对象，先用隔离 payload/BOF 区域验证；
   - **默认仍保留 hardened Cronos**，直到候选通过内存扫描、EDR A/B、soak、异常恢复测试。
@@ -90,6 +113,8 @@ EDR 告警至少不增加。
   1. APC / 线程池（PoolParty 变体）；
   2. threadless 注入（EarlyExceptionHandling 思路）；
   3. 其它 Section/Module 方式视 E1 结果决定。
+- **上游优先**：先使用 `poolparty-oxide`（Rust）作为 F6 参考实现，能直接依赖就固定版本；
+  不能直接依赖时只移植必要部分并记录差异，不重写一套“自研 PoolParty”。
 - 参考：`PoolParty`（BSD-3-Clause，2023 年，经典但需实测是否仍有效）、`poolparty-oxide`（Rust 小型参考实现，
   仅读到可移植部分后审计）、`EarlyExceptionHandling`（MIT，C++ 示例，含硬编码偏移，只作思路）。
 - **不直接用 `LACUNA-Chain` 的代码**：仓库没有许可证；其“绕过 ETW-TI/CET”等说法仅为自述，未独立复现。
@@ -148,6 +173,7 @@ EDR 告警至少不增加。
 - 不因为“最新”就采用无许可证、单人维护、只有自述告警截图的仓库；先做许可证和可复现性审查。
 - 不用完整测试套件替代 EDR 场景；测试子进程和回环连接会淹没信号。
 - 不把 `method` 参数或配置开关当成已经实现的后端；当前 Windows `inject.o` 仍忽略 `method`。
+- 不再用“自研可控”作为保留手写原语的理由；没有不可替代的兼容性原因就采用上游。
 
 ## 5. 下一步（按顺序）
 
@@ -157,3 +183,25 @@ EDR 告警至少不增加。
 4. E0/E1 有数据后，再做 E2（hypnus/Shelter 对比）和 E3（F6 注入后端）。
 
 **没有商业 EDR 基线时，本方案只允许“默认关闭的 spike”；不允许把候选技术宣称为有效。**
+
+## 6. 上游验证记录
+
+### 6.1 `hypnus 0.2.0` 隔离 spike（2027-01-02）
+
+- 位置：`tests/hypnus-spike`（独立 workspace，不进入 Agent 默认路径）。
+- 环境：Windows 11 26H2 Build 26300.10251，`stable-x86_64-pc-windows-gnu`，NASM 2.16.03，
+  `hypnus = "=0.2.0"`（传递依赖 `uwd 0.3.5`）。
+- 结果：
+  - 4KB 页对齐缓冲：`timer`、`wait`、`foliage` 在**主线程**和**新建 std 线程**中
+    均退出码 0，`restored=true`；
+  - 同样大小的普通 `Vec<u8>` 堆缓冲：`timer` 在主线程和新线程均出现
+    `STATUS_ACCESS_VIOLATION`（0xC0000005）；因此当前使用约束是**必须页对齐**，
+    不能把普通堆缓冲直接交给它；
+  - 第一次误用 Rust 测试线程 + 普通 `Vec` 缓冲时三种模式均崩溃；改用独立进程和页对齐缓冲后
+    全部通过。这是测试脚手架/使用方式的失败，不是上游“不可用”的证据。
+- 自动化验证：`cd tests/hypnus-spike && cargo test -- --test-threads=1` 为 **3 passed**
+  （每个测试分别启动主线程和新建线程两个子进程，共 6 次）；`cargo fmt --check` 通过。
+- 结论：`hypnus 0.2.0` 值得进入 E2 集成候选，但必须：
+  1. 使用页对齐、按页管理的区域，并确认保护位恢复；
+  2. 先作为默认关闭的睡眠模式，覆盖主线程/Tokio 工作线程/异常恢复；
+  3. 做真实 EDR（ETW-TI/内存扫描）前后对比后再考虑替换 hardened Cronos。
