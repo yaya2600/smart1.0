@@ -51,6 +51,9 @@ zeroize = { version = "1", features = ["derive"] }
 uwd = "=0.3.5"
 
 [target.'cfg(windows)'.dependencies]
+# WS-F3: 上游 hypnus 0.2.0 作为非默认睡眠技术（仅 Windows；当前只加密 PE 头页）。
+# 版本精确锁定，升级前必须重跑 sleep_obf 与 hypnus-spike 测试。
+hypnus = "=0.2.0"
 # Win32 API bindings for Windows-native metadata collection, token ops, etc.
 # 屏幕采集（S4 起）改用 `windows` crate：DXGI / D3D11 / Media Foundation 是
 # COM 接口，`windows-sys` 只有裸函数指针，手写 vtable 易错且难维护。
