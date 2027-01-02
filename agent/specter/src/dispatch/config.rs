@@ -30,6 +30,19 @@ pub(super) fn handle_config(payload: &[u8], config: &mut SpecterConfig) -> Dispa
         }
     };
 
+    // F4 只读诊断：key=9999（保留给 Specter 本地诊断，不入 DemonConfigKey 枚举），
+    // 返回 live ntdll 与 KnownDlls 干净副本的 16 个关键 NT 导出对照结果。
+    const F4_HOOK_DIAGNOSTIC_KEY: u32 = 9998;
+    if cfg!(windows) && key_raw == F4_HOOK_DIAGNOSTIC_KEY {
+        let (clean, hooked, missing) = crate::fresh_ntdll::monitored_hook_summary();
+        let mut out = Vec::new();
+        write_u32_le(&mut out, key_raw);
+        write_u32_le(&mut out, clean as u32);
+        write_u32_le(&mut out, hooked as u32);
+        write_u32_le(&mut out, missing as u32);
+        return DispatchResult::Respond(Response::new(DemonCommand::CommandConfig, out));
+    }
+
     let key = match DemonConfigKey::try_from(key_raw) {
         Ok(k) => k,
         Err(_) => {

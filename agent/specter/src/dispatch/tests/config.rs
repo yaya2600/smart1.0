@@ -133,6 +133,21 @@ fn config_inject_technique_updates() {
     assert_eq!(config.inject_technique, 5);
 }
 
+/// F4 只读诊断键返回 clean/hooked/missing 三项计数，不修改配置。
+#[cfg(windows)]
+#[test]
+fn config_f4_hook_diagnostic_reports_three_counts() {
+    let mut config = SpecterConfig::default();
+    let payload = config_payload(9998, &[]);
+    let result = handle_config(&payload, &mut config);
+    let DispatchResult::Respond(resp) = result else { panic!("expected Respond") };
+    assert_eq!(resp_u32(&resp.payload, 0), 9998);
+    let clean = resp_u32(&resp.payload, 4) as usize;
+    let hooked = resp_u32(&resp.payload, 8) as usize;
+    let missing = resp_u32(&resp.payload, 12) as usize;
+    assert_eq!(clean + hooked + missing, 16, "must summarize 16 monitored exports");
+}
+
 #[test]
 fn config_killdate_sets_timestamp() {
     let mut config = SpecterConfig::default();

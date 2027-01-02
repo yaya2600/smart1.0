@@ -231,6 +231,43 @@ pub fn hook_summary(function_hashes: &[u64]) -> (usize, usize, usize) {
     (clean, hooked, missing)
 }
 
+/// FNV-1a hashes of the 16 NT exports Specter relies on for direct syscalls.
+///
+/// Named literals are compile-time folded so they do not appear as plain strings
+/// in the release image.
+#[cfg(windows)]
+#[must_use]
+pub fn monitored_export_hashes() -> [u64; 16] {
+    use crate::strhash::fnv1a64 as hash_name;
+
+    [
+        hash_name(b"NtAllocateVirtualMemory"),
+        hash_name(b"NtWriteVirtualMemory"),
+        hash_name(b"NtReadVirtualMemory"),
+        hash_name(b"NtFreeVirtualMemory"),
+        hash_name(b"NtProtectVirtualMemory"),
+        hash_name(b"NtCreateThreadEx"),
+        hash_name(b"NtOpenProcess"),
+        hash_name(b"NtOpenThread"),
+        hash_name(b"NtTerminateProcess"),
+        hash_name(b"NtTerminateThread"),
+        hash_name(b"NtQueueApcThread"),
+        hash_name(b"NtSuspendThread"),
+        hash_name(b"NtResumeThread"),
+        hash_name(b"NtWaitForSingleObject"),
+        hash_name(b"NtQueryInformationProcess"),
+        hash_name(b"NtClose"),
+    ]
+}
+
+/// Read-only diagnostic report: `(clean, hooked, missing)` for the monitored
+/// NT exports compared against `\KnownDlls\ntdll.dll`.
+#[cfg(windows)]
+#[must_use]
+pub fn monitored_hook_summary() -> (usize, usize, usize) {
+    hook_summary(&monitored_export_hashes())
+}
+
 /// Resolve the SSN from the byte 4..6 of the NT stub if its prologue matches.
 fn stub_ssn(pointer: *const u8) -> Option<u16> {
     // SAFETY: pointer is a mapped NT export in ntdll within the scanned range.

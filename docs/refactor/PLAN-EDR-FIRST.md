@@ -365,3 +365,17 @@ EDR 告警至少不增加。
   release **2,182,656 字节**；静态门 PASS。
 - 注意：这仍是 F7 的第一小块（`MemoryAlloc` profile），睡眠、注入、栈伪造的组合 profile
   与 ETW-TI 对照仍缺目标 EDR 数据，不能声称“默认告警最少”。
+
+### 6.11 F4 KnownDlls hook 诊断入口（2027-01-02）
+
+- `fresh_ntdll::monitored_export_hashes()` 与 `monitored_hook_summary()` 复用现有
+  `\KnownDlls\ntdll.dll` 只读映射，对照 Specter 依赖的 16 个 NT 导出，返回
+  `(clean, hooked, missing)`；导出名以编译期 FNV-1a 哈希保存，不增加明文字符串。
+- `CommandConfig` 保留诊断键 `9998`（只读，不改配置）：响应
+  `[9998 u32][clean u32][hooked u32][missing u32]`，用于现场判断 user-mode hook
+  漂移；不修改现有 `DemonConfigKey` 枚举，也不改变间接 syscall 执行路径。
+- 验证：`dispatch::tests::config::` **24 passed**（新增
+  `config_f4_hook_diagnostic_reports_three_counts`）；全量 specter
+  **659 passed / 1 既有 WTS 环境失败 / 6 ignored**；release **2,188,288 字节**；
+  静态门 PASS。
+- 仍非“fresh ntdll 全量替换/unhook”；只是只读诊断，默认行为不变。
