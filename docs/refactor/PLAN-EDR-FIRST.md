@@ -379,3 +379,14 @@ EDR 告警至少不增加。
   **659 passed / 1 既有 WTS 环境失败 / 6 ignored**；release **2,188,288 字节**；
   静态门 PASS。
 - 仍非“fresh ntdll 全量替换/unhook”；只是只读诊断，默认行为不变。
+
+### 6.12 F3 hypnus 页对齐区域保护 spike（2027-01-02，仅测试）
+
+- `hypnus_sleep::hypnus_sleep_region()` 与 `hypnus_sleep_region_inner()` 仅在
+  `#[cfg(test)]` 下编译：验证把上游 `hypnus 0.2.0` 从“仅 PE 头页”扩展到任意页对齐
+  2 页缓冲的可行性；生产默认路径不变，避免把未验证的 payload/堆区域纳入默认睡眠。
+- `sleep_obf::tests::hypnus_sleep_region_validates_and_restores_buffer`：
+  - 拒绝空指针、非页对齐基址、非页对齐长度；
+  - 保护 2 页页对齐缓冲（Timer 策略）后逐字节恢复，保护位恢复为 `PAGE_READWRITE`。
+- 验证：`sleep_obf::` **16 passed**，clippy `-D warnings` 与 `check --all-targets` 通过；
+  这为后续把 BOF/packet 区域纳入 `hypnus` 提供了可复用实现，但完整 Shelter 级睡眠仍未做。

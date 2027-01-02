@@ -455,6 +455,62 @@ mod tests {
         }
     }
 
+    /// 页对齐区域保护：拒绝非法区域，成功保护并恢复 2 页自定义缓冲。
+    #[cfg(windows)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn hypnus_sleep_region_validates_and_restores_buffer() {
+        use std::alloc::{Layout, alloc_zeroed, dealloc};
+        use windows_sys::Win32::System::Memory::VirtualQuery;
+
+        const PAGE: usize = 0x1000;
+        let layout = Layout::from_size_align(PAGE * 2, PAGE).expect("aligned layout");
+        let ptr = unsafe { alloc_zeroed(layout) };
+        assert!(!ptr.is_null(), "aligned allocation failed");
+        let data = unsafe { std::slice::from_raw_parts_mut(ptr, PAGE * 2) };
+        for (index, byte) in data.iter_mut().enumerate() {
+            *byte = (index as u8).wrapping_mul(13).wrapping_add(7);
+        }
+        let before = data.to_vec();
+
+        assert!(matches!(
+            hypnus_sleep::hypnus_sleep_region(
+                std::ptr::null_mut(),
+                PAGE,
+                1000,
+                hypnus_sleep::HypnusStrategy::Timer
+            ),
+            Err(hypnus_sleep::HypnusSleepError::InvalidRegion)
+        ));
+        assert!(matches!(
+            hypnus_sleep::hypnus_sleep_region(
+                unsafe { ptr.add(1) },
+                PAGE,
+                1000,
+                hypnus_sleep::HypnusStrategy::Timer
+            ),
+            Err(hypnus_sleep::HypnusSleepError::InvalidRegion)
+        ));
+        assert!(matches!(
+            hypnus_sleep::hypnus_sleep_region(
+                ptr,
+                PAGE + 1,
+                1000,
+                hypnus_sleep::HypnusStrategy::Timer
+            ),
+            Err(hypnus_sleep::HypnusSleepError::InvalidRegion)
+        ));
+
+        hypnus_sleep::hypnus_sleep_region(ptr, PAGE * 2, 1000, hypnus_sleep::HypnusStrategy::Timer)
+            .expect("aligned 2-page region should be protected and restored");
+        assert_eq!(data, before.as_slice(), "protected buffer bytes changed");
+        let mut info: windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION =
+            unsafe { std::mem::zeroed() };
+        assert_ne!(unsafe { VirtualQuery(ptr.cast(), &mut info, std::mem::size_of_val(&info)) }, 0);
+        assert_eq!(info.Protect, windows_sys::Win32::System::Memory::PAGE_READWRITE);
+        unsafe { dealloc(ptr, layout) };
+    }
+
     /// On non-Windows, [`SLEEP_TECHNIQUE_CRONOS`] must fall back to plain
     /// sleep and still respect the requested duration.
     #[cfg(not(windows))]

@@ -34,6 +34,10 @@ pub enum HypnusStrategy {
 /// Size of the PE header page protected by this experimental technique.
 const HEADER_PAGE_SIZE: usize = 0x1000;
 
+/// Upper bound for a page-aligned caller-supplied region protected by hypnus.
+#[cfg(test)]
+const MAX_PROTECTED_REGION: usize = 64 * 0x1000;
+
 /// Tolerance for the upstream library returning just before the nominal wall
 /// clock deadline. An early return beyond this is treated as a setup failure.
 const EARLY_RETURN_TOLERANCE: Duration = Duration::from_millis(100);
@@ -65,6 +69,10 @@ pub enum HypnusSleepError {
     /// Header page protection could not be queried after sleep.
     #[error("failed to query PE header page after sleep")]
     QueryAfterSleep,
+    /// Caller supplied a misaligned, empty, or oversized region.
+    #[cfg(test)]
+    #[error("invalid page-aligned protected region")]
+    InvalidRegion,
 }
 
 struct ActiveGuard;
@@ -84,13 +92,14 @@ fn query_header(base: *mut u8) -> Option<MEMORY_BASIC_INFORMATION> {
 
 /// Restore the header page from the pre-sleep backup and reinstates its
 /// original protection. Best-effort: called only after upstream returned.
-fn restore_header(base: *mut u8, backup: &[u8; HEADER_PAGE_SIZE], old_protect: u32) {
+fn restore_region(base: *mut u8, backup: &[u8], old_protect: u32) {
     let mut ignored = 0u32;
-    let _ = unsafe { VirtualProtect(base.cast(), HEADER_PAGE_SIZE, PAGE_READWRITE, &mut ignored) };
+    let _ = unsafe { VirtualProtect(base.cast(), backup.len(), PAGE_READWRITE, &mut ignored) };
+    // SAFETY: backup is a snapshot of length bytes previously read from base.
     unsafe {
-        ptr::copy_nonoverlapping(backup.as_ptr(), base, HEADER_PAGE_SIZE);
+        ptr::copy_nonoverlapping(backup.as_ptr(), base, backup.len());
     }
-    let _ = unsafe { VirtualProtect(base.cast(), HEADER_PAGE_SIZE, old_protect, &mut ignored) };
+    let _ = unsafe { VirtualProtect(base.cast(), backup.len(), old_protect, &mut ignored) };
 }
 
 /// Perform one upstream `hypnus` sleep while protecting the PE header page.
@@ -110,6 +119,100 @@ pub fn hypnus_sleep(duration_ms: u64, strategy: HypnusStrategy) -> Result<(), Hy
     }
     let _guard = ActiveGuard;
     hypnus_sleep_inner(duration_ms, strategy)
+}
+
+/// Protect a caller-owned page-aligned region with upstream `hypnus`.
+///
+/// This enables protecting BOF/packet buffers without encrypting live `.text`
+/// or the Rust runtime's heap. The region must be page-aligned and its length
+/// must be a non-zero multiple of the page size; otherwise the call fails
+/// before invoking upstream.
+#[cfg(test)]
+pub fn hypnus_sleep_region(
+    base: *mut u8,
+    length: usize,
+    duration_ms: u64,
+    strategy: HypnusStrategy,
+) -> Result<(), HypnusSleepError> {
+    if duration_ms == 0 {
+        return Ok(());
+    }
+    #[cfg(test)]
+    if base.is_null()
+        || !(base as usize).is_multiple_of(HEADER_PAGE_SIZE)
+        || length == 0
+        || length > MAX_PROTECTED_REGION
+        || !length.is_multiple_of(HEADER_PAGE_SIZE)
+    {
+        return Err(HypnusSleepError::InvalidRegion);
+    }
+    #[cfg(not(test))]
+    {
+        let _ = base;
+        let _ = length;
+        let _ = duration_ms;
+        let _ = strategy;
+        return Err(HypnusSleepError::ModuleBase);
+    }
+    #[cfg(test)]
+    {
+        hypnus_sleep_region_inner(base, length, duration_ms, strategy)
+    }
+    #[cfg(not(test))]
+    {
+        Err(HypnusSleepError::ModuleBase)
+    }
+}
+
+#[cfg(test)]
+fn hypnus_sleep_region_inner(
+    base: *mut u8,
+    length: usize,
+    duration_ms: u64,
+    strategy: HypnusStrategy,
+) -> Result<(), HypnusSleepError> {
+    let mut info: MEMORY_BASIC_INFORMATION = unsafe { mem::zeroed() };
+    let queried =
+        unsafe { VirtualQuery(base.cast(), &mut info, mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
+    if queried == 0 {
+        return Err(HypnusSleepError::QueryHeader);
+    }
+    let old_protect = info.Protect;
+    let backup = unsafe { std::slice::from_raw_parts(base, length).to_vec() };
+
+    let seconds = duration_ms.div_ceil(1000).max(1);
+    let expected = Duration::from_secs(seconds);
+    let started = Instant::now();
+    match strategy {
+        HypnusStrategy::Timer => hypnus::timer!(base.cast::<c_void>(), length as u64, seconds),
+        HypnusStrategy::Wait => hypnus::wait!(base.cast::<c_void>(), length as u64, seconds),
+        HypnusStrategy::Foliage => hypnus::foliage!(base.cast::<c_void>(), length as u64, seconds),
+    }
+    let elapsed = started.elapsed();
+
+    let mut after: MEMORY_BASIC_INFORMATION = unsafe { mem::zeroed() };
+    if unsafe { VirtualQuery(base.cast(), &mut after, mem::size_of::<MEMORY_BASIC_INFORMATION>()) }
+        == 0
+    {
+        restore_region(base, &backup, old_protect);
+        return Err(HypnusSleepError::QueryAfterSleep);
+    }
+    if unsafe { std::slice::from_raw_parts(base, length) } != backup.as_slice() {
+        restore_region(base, &backup, old_protect);
+        return Err(HypnusSleepError::HeaderNotRestored);
+    }
+    if after.Protect != old_protect {
+        let mut ignored = 0u32;
+        let restored = unsafe { VirtualProtect(base.cast(), length, old_protect, &mut ignored) };
+        if restored == 0 {
+            restore_region(base, &backup, old_protect);
+            return Err(HypnusSleepError::ProtectionNotRestored);
+        }
+    }
+    if elapsed.saturating_add(EARLY_RETURN_TOLERANCE) < expected {
+        return Err(HypnusSleepError::EarlyReturn { elapsed, expected });
+    }
+    Ok(())
 }
 
 fn hypnus_sleep_inner(duration_ms: u64, strategy: HypnusStrategy) -> Result<(), HypnusSleepError> {
@@ -145,12 +248,12 @@ fn hypnus_sleep_inner(duration_ms: u64, strategy: HypnusStrategy) -> Result<(), 
     let elapsed = started.elapsed();
 
     let Some(after) = query_header(base) else {
-        restore_header(base, &backup, old_protect);
+        restore_region(base, &backup, old_protect);
         return Err(HypnusSleepError::QueryAfterSleep);
     };
     let current = unsafe { std::slice::from_raw_parts(base, HEADER_PAGE_SIZE) };
     if current != backup {
-        restore_header(base, &backup, old_protect);
+        restore_region(base, &backup, old_protect);
         return Err(HypnusSleepError::HeaderNotRestored);
     }
     if after.Protect != old_protect {
@@ -161,7 +264,7 @@ fn hypnus_sleep_inner(duration_ms: u64, strategy: HypnusStrategy) -> Result<(), 
         let restored =
             unsafe { VirtualProtect(base.cast(), HEADER_PAGE_SIZE, old_protect, &mut ignored) };
         if restored == 0 {
-            restore_header(base, &backup, old_protect);
+            restore_region(base, &backup, old_protect);
             return Err(HypnusSleepError::ProtectionNotRestored);
         }
     }
