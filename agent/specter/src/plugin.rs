@@ -41,6 +41,8 @@ const NET_PLUGIN: &str = "net";
 pub(crate) const CLIPBOARD_RT_PLUGIN: &str = "clip-rt";
 /// Plugin name for the realtime keyboard/mouse input (KCP channel 2600) plugin.
 pub(crate) const INPUT_RT_PLUGIN: &str = "input-rt";
+/// Plugin name for the persistence subsystem (CommandPersist + CommandUninstall).
+const PERSIST_PLUGIN: &str = "persist";
 /// Upper bound on manifest command ids, to reject corrupt metadata.
 const MAX_MANIFEST_COMMANDS: usize = 256;
 /// Upper bound on manifest name length.
@@ -380,6 +382,96 @@ pub(crate) fn handle_net(payload: &[u8]) -> DispatchResult {
     dispatch_named(NET_PLUGIN, DemonCommand::CommandNet as u32, payload)
 }
 
+/// Raw plugin command output (ABI status + host-copied bytes).
+struct RawPluginCall {
+    /// Status returned by `specter_plugin_handle`.
+    status: u32,
+    /// Output bytes copied from the plugin allocation.
+    output: Vec<u8>,
+}
+
+/// Call a named plugin command without interpreting the output as a Demon response.
+fn call_plugin_raw(name: &str, command_id: u32, payload: &[u8]) -> Result<RawPluginCall, String> {
+    let mut plugins = PLUGINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !plugins.contains_key(name) {
+        match load_plugin(name) {
+            Ok(plugin) => {
+                info!(plugin = name, commands = plugin.commands.len(), "plugin loaded");
+                plugins.insert(name.to_owned(), plugin);
+            }
+            Err(message) => {
+                warn!(plugin = name, %message, "plugin load failed");
+                return Err(format!("plugin `{name}` load failed: {message}"));
+            }
+        }
+    }
+    let Some(plugin) = plugins.get(name) else {
+        return Err(format!("plugin `{name}` unavailable"));
+    };
+    if !plugin.commands.contains(&command_id) {
+        return Err(format!("plugin `{name}` does not support command {command_id}"));
+    }
+    let mut out_data: *mut u8 = ptr::null_mut();
+    let mut out_len: usize = 0;
+    // SAFETY: handle uses the validated ABI signature and payload is readable.
+    let status = unsafe {
+        (plugin.handle)(command_id, payload.as_ptr(), payload.len(), &mut out_data, &mut out_len)
+    };
+    let output = if out_data.is_null() || out_len == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: plugin allocated out_len bytes through host_alloc.
+        let bytes = unsafe { std::slice::from_raw_parts(out_data, out_len) }.to_vec();
+        // SAFETY: free with the same length the plugin allocated.
+        unsafe { host_free(out_data, out_len) };
+        bytes
+    };
+    Ok(RawPluginCall { status, output })
+}
+
+/// 把 persist 插件的 `[kind u8][text]` 结果映射回原有外层响应语义。
+fn persist_result_response(name: &str, result: RawPluginCall) -> DispatchResult {
+    if result.status != PLUGIN_STATUS_OK {
+        let message = if result.output.is_empty() {
+            format!("plugin returned status {}", result.status)
+        } else {
+            String::from_utf8_lossy(&result.output).into_owned()
+        };
+        return error_output_response(&format!("plugin `{name}`: {message}"));
+    }
+    let Some((&kind, text)) = result.output.split_first() else {
+        return error_output_response(&format!("plugin `{name}` returned no response data"));
+    };
+    let text = String::from_utf8_lossy(text).into_owned();
+    match kind {
+        0 => crate::dispatch::text_output_response(&text),
+        1 => error_output_response(&text),
+        2 => match crate::dispatch::text_output_response(&text) {
+            DispatchResult::Respond(response) => DispatchResult::RespondThenExit(response),
+            other => other,
+        },
+        other => {
+            error_output_response(&format!("plugin `{name}` returned unknown result kind {other}"))
+        }
+    }
+}
+
+/// Route `CommandPersist` through the persist plugin.
+pub(crate) fn handle_persist(payload: &[u8]) -> DispatchResult {
+    match call_plugin_raw(PERSIST_PLUGIN, DemonCommand::CommandPersist as u32, payload) {
+        Ok(result) => persist_result_response(PERSIST_PLUGIN, result),
+        Err(message) => error_output_response(&format!("plugin `{PERSIST_PLUGIN}`: {message}")),
+    }
+}
+
+/// Route `CommandUninstall` through the persist plugin.
+pub(crate) fn handle_uninstall(payload: &[u8]) -> DispatchResult {
+    match call_plugin_raw(PERSIST_PLUGIN, DemonCommand::CommandUninstall as u32, payload) {
+        Ok(result) => persist_result_response(PERSIST_PLUGIN, result),
+        Err(message) => error_output_response(&format!("plugin `{PERSIST_PLUGIN}`: {message}")),
+    }
+}
+
 /// 实时通道消息的处理结果。
 pub(crate) enum RealtimeOutcome {
     /// 插件未加载、未导出实时入口或不支持该通道；调用方应回落原生实现。
@@ -549,5 +641,47 @@ mod tests {
             RealtimeOutcome::Unavailable
         ));
         shutdown_all();
+    }
+
+    /// 持久化插件：真实 DLL 的解析错误经适配器包装成 BeaconOutput（与原协议一致）。
+    #[test]
+    fn persist_plugin_errors_are_wrapped_as_beacon_output() {
+        // 只有 method=1、缺 op：插件返回结构化错误，宿主必须译成 BeaconOutput。
+        let payload = 1u32.to_le_bytes();
+        match handle_persist(&payload) {
+            DispatchResult::Respond(response) => {
+                assert_eq!(response.command_id, u32::from(DemonCommand::BeaconOutput));
+                assert!(response.payload.len() > 8, "error payload should carry text");
+            }
+            other => panic!("expected BeaconOutput response, got {other:?}"),
+        }
+        // 卸载命令缺 spec 也必须走 BeaconOutput，且不触发退出。
+        match handle_uninstall(&[0u8; 8]) {
+            DispatchResult::Respond(response) => {
+                assert_eq!(response.command_id, u32::from(DemonCommand::BeaconOutput));
+            }
+            other => panic!("expected BeaconOutput response, got {other:?}"),
+        }
+        shutdown_all();
+    }
+
+    /// 持久化插件的 kind=0/2 结果分别映射成 CommandOutput 与 RespondThenExit。
+    #[test]
+    fn persist_output_kinds_map_to_command_output_and_exit() {
+        let ok = RawPluginCall { status: PLUGIN_STATUS_OK, output: [0u8, b'o', b'k'].to_vec() };
+        match persist_result_response(PERSIST_PLUGIN, ok) {
+            DispatchResult::Respond(response) => {
+                assert_eq!(response.command_id, u32::from(DemonCommand::CommandOutput));
+            }
+            other => panic!("expected CommandOutput response, got {other:?}"),
+        }
+        let exit =
+            RawPluginCall { status: PLUGIN_STATUS_OK, output: [2u8, b'b', b'y', b'e'].to_vec() };
+        match persist_result_response(PERSIST_PLUGIN, exit) {
+            DispatchResult::RespondThenExit(response) => {
+                assert_eq!(response.command_id, u32::from(DemonCommand::CommandOutput));
+            }
+            other => panic!("expected RespondThenExit, got {other:?}"),
+        }
     }
 }

@@ -105,3 +105,21 @@ cargo build -p specter-input-plugin --release --target x86_64-pc-windows-gnu
 Copy-Item target\x86_64-pc-windows-gnu\release\specter_input_plugin.dll `
   app\assets\plugins\input-rt.dll -Force
 ```
+
+## persist.dll
+
+- 源码：`agent/specter/plugins/persist-plugin/`（持久化安装/移除 + 卸载命令）
+- 命令：`CommandPersist`（3000）与 `CommandUninstall`（3010）
+- 结果协议（插件 → agent 宿主）：`[kind u8][UTF-8 text]`，`0`=成功文本（宿主包成
+  `CommandOutput`）、`1`=错误文本（`BeaconOutput`）、`2`=成功且回包后退出
+  （`RespondThenExit`）。这是插件内部约定，不改动 ABI 版本。
+- 触发：master 在发送 3000/3010 前经 `CommandAsset` 预下发 `persist`；agent 生产 Windows
+  构建不再编译原生 persist/uninstall 实现（单元测试与非 Windows 仍用树内实现）
+- 重建：
+
+```powershell
+$env:RUSTFLAGS='-C target-feature=+crt-static'
+cargo build -p specter-persist-plugin --release --target x86_64-pc-windows-gnu
+Copy-Item target\x86_64-pc-windows-gnu\release\specter_persist_plugin.dll `
+  app\assets\plugins\persist.dll -Force
+```

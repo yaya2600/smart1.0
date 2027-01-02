@@ -156,7 +156,7 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - [x] WS-B 资产通道 + 7 个 BOF 外置（B1–B4，2026-12-31 完成，见下方实现记录）
 - [x] WS-C 动态 API 解析 + 导入表最小化（C1–C3，2026-12-31 完成，见下方实现记录）
 - [x] WS-D 插件宿主 + 试点（D1–D4，2026-12-31 完成，见下方实现记录）
-- [ ] WS-E 迁移与瘦身（进行中：kerberos/token/net 已插件化；KCP 2610 剪贴板与 2600 键鼠输入分别迁入 clip-rt / input-rt 插件并删除 agent 原生实现；assembly/memfile 已收缩；持久化、屏幕流待后续）
+- [ ] WS-E 迁移与瘦身（进行中：kerberos/token/net 已插件化；KCP 2610 剪贴板与 2600 键鼠输入分别迁入 clip-rt / input-rt 插件并删除 agent 原生实现；持久化 + 卸载迁入 persist 插件（release 不再编译原生实现）；assembly/memfile 已收缩；屏幕流待后续）
 - [ ] WS-F1 基线测量；F2–F7 行为层升级（进行中：F1 静态基线+矩阵框架、F4 KnownDlls 干净 SSN、F5 .pdata + BOF 段映射视图、F3 Event 睡眠、F2 uwd 合成栈覆盖全部 syscall wrappers + OpenProcess + 高风险 Win32（注入/启动/加载/模块探测/Toolhelp 快照）且删除自研 spoof；真实 EDR/F3 完整版/F6/F7 待后续）
 - [x] WS-G 卫生（G1–G5，2027-01-01 完成）
 - [ ] 扩展静态门 + E2E；MSVC 机复验
@@ -552,6 +552,35 @@ TLV tag：1 run_value · 2 startup_file · 3 ps_marker · 4 task_user · 5 task_
 - 备注：`get_module_handle_w` 也被 `cronos_sleep` / `event_sleep` 每窗口调用一次，26.5 ms
   （debug，release 更低）相对 60 s 睡眠窗口可忽略；若后续 profiling 显示热点，可评估给
   uwd 的解析结果做缓存（uwd 0.3.5 本身不缓存）。
+
+### 7.21 WS-E 持久化子系统插件化（2027-01-02）
+
+- 新插件 `agent/specter/plugins/persist-plugin`（`specter-persist-plugin`，manifest 名
+  `persist`，commands = `CommandPersist` 3000 + `CommandUninstall` 3010）：把
+  `dispatch/persist.rs`（七种持久化安装/移除）与 `dispatch/uninstall.rs`（逐项清理、
+  自删除、退出）整体迁入 DLL。插件结果编码为 `[kind u8][UTF-8 text]`：
+  `0` = 成功文本、`1` = 错误文本、`2` = 成功文本且回包后退出；宿主适配器把它翻译回原有
+  `CommandOutput` / `BeaconOutput` / `RespondThenExit` 语义，因此无需改动插件 ABI。
+- Agent：`dispatch/mod.rs` 把 `mod persist` / `mod uninstall` 改为
+  `#[cfg(any(test, not(windows)))]`（release Windows 不再编译原生实现，测试与非 Windows
+  保留）；生产 Windows 经新增 `persist_entry.rs` / `uninstall_entry.rs` 路由到
+  `plugin::handle_persist` / `handle_uninstall`；`plugin.rs` 增加 `call_plugin_raw` 与
+  `persist_result_response` 适配器，`dispatch::text_output_response` 提为 `pub(crate)`。
+- Master：`asset_library` 把 `CommandPersist` / `CommandUninstall` 映射到 `persist` 插件
+  资产，沿用 `ensure_specter_asset` 在下发命令前先推送的机制；`persist.dll`（371,200 字节，
+  静态 CRT）已放入 `app/assets/plugins/`。
+- 验证：`specter-persist-plugin` 5 passed（manifest、结果编码、3 个 name-spec 解析测试）；
+  `plugin::tests` 7/7（新增真实 persist DLL 的解析错误 → `BeaconOutput` 包装；`kind=0` →
+  `CommandOutput`、`kind=2` → `RespondThenExit` 的适配器单测）；`smartlink-app --lib`
+  **165 passed**（新增 persist/uninstall 资产映射）；全量 specter **648 passed / 1 既有
+  WTS 环境失败 / 4 ignored**；`clippy --lib` 0（agent 与 persist 插件）；release
+  **2,096,128 字节**（比 §7.20 少 **38,912**，来自 release 移除原生 persist/uninstall）；
+  静态门 PASS。
+- 边界/风险：生产 Windows 的持久化与卸载现在依赖 `persist` 资产成功下发并加载；资产缺失
+  时命令返回 `BeaconOutput` 错误，不会执行任何持久化动作（失败即停）。本轮验证了错误包装
+  与 `kind=2` 的退出信号映射，但**没有**在真实机器上执行会改动注册表/计划任务/服务/文件的
+  成功路径安装或真实卸载（沿用原测试的路径重定向/stub 覆盖）。真实 F1 遥测需重新采集
+  persist.dll 加载与持久化动作的事件。
 
 ## 8. 附录 · 行为特征与 API 选择策略（2026-12-31）
 

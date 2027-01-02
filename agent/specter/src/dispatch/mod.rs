@@ -44,14 +44,20 @@ mod kerberos_entry;
 #[cfg(any(test, not(windows)))]
 mod network;
 mod network_entry;
+#[cfg(any(test, not(windows)))]
 mod persist;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod persist_entry;
 mod process;
 mod screenshot;
 #[cfg(any(test, not(windows)))]
 mod token;
 mod token_entry;
 mod transfer;
+#[cfg(any(test, not(windows)))]
 mod uninstall;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod uninstall_entry;
 
 use std::collections::HashMap;
 
@@ -203,7 +209,7 @@ fn unimplemented_command_response(cmd: DemonCommand) -> DispatchResult {
     DispatchResult::Respond(Response::new(DemonCommand::BeaconOutput, payload))
 }
 
-fn text_output_response(text: &str) -> DispatchResult {
+pub(crate) fn text_output_response(text: &str) -> DispatchResult {
     let mut payload = Vec::new();
     write_bytes_le(&mut payload, text.as_bytes());
     DispatchResult::Respond(Response::new(DemonCommand::CommandOutput, payload))
@@ -344,8 +350,8 @@ pub fn dispatch_with_transport(
             downloads,
             mem_files,
         ),
-        DemonCommand::CommandPersist => persist::handle_persist(&package.payload),
-        DemonCommand::CommandUninstall => uninstall::handle_uninstall(&package.payload),
+        DemonCommand::CommandPersist => persist_entry::handle_persist(&package.payload),
+        DemonCommand::CommandUninstall => uninstall_entry::handle_uninstall(&package.payload),
         DemonCommand::CommandAsset => asset::handle_asset(&package.payload),
         DemonCommand::CommandExit => DispatchResult::Exit,
         // These are agent-to-server callbacks; ignore if received from server.

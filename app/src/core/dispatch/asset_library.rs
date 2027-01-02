@@ -45,6 +45,8 @@ const CLIP_RT_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/clip
 ///
 /// 与 clip-rt 一样在屏幕流启动（2590）前预下发。
 const INPUT_RT_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/input-rt.dll");
+/// `persist` 槽位：持久化子系统插件（`CommandPersist` + `CommandUninstall`）。
+const PERSIST_PLUGIN_BYTES: &[u8] = include_bytes!("../../../assets/plugins/persist.dll");
 
 /// 根据命令号返回该命令需要的资产；无需资产的命令返回 `None`。
 pub(super) fn for_command(command_id: u32) -> Option<AssetBlob> {
@@ -70,6 +72,9 @@ pub(super) fn for_command(command_id: u32) -> Option<AssetBlob> {
         DemonCommand::CommandNet => AssetBlob { name: "net", bytes: NET_PLUGIN_BYTES },
         DemonCommand::CommandScreenStream => {
             AssetBlob { name: "clip-rt", bytes: CLIP_RT_PLUGIN_BYTES }
+        }
+        DemonCommand::CommandPersist | DemonCommand::CommandUninstall => {
+            AssetBlob { name: "persist", bytes: PERSIST_PLUGIN_BYTES }
         }
         _ => return None,
     };
@@ -146,7 +151,6 @@ mod tests {
 
     #[test]
     fn non_bof_commands_need_no_asset() {
-        assert!(for_command(u32::from(DemonCommand::CommandPersist)).is_none());
         assert!(for_command(u32::from(DemonCommand::CommandAsset)).is_none());
         assert!(for_command(u32::MAX).is_none());
     }
@@ -208,6 +212,18 @@ mod tests {
         assert!(input.bytes.windows(23).any(|window| window == b"specter_plugin_realtime"));
         assert!(input.bytes.len() <= MAX_ASSET_BYTES);
         // 其它命令没有额外预加载。
-        assert!(preload_assets(u32::from(DemonCommand::CommandPersist)).is_empty());
+        assert!(preload_assets(u32::from(DemonCommand::CommandAsset)).is_empty());
+    }
+
+    /// 持久化与卸载命令都映射到 persist 插件 DLL。
+    #[test]
+    fn persist_commands_map_to_plugin_dll() {
+        for command in [DemonCommand::CommandPersist, DemonCommand::CommandUninstall] {
+            let asset = for_command(u32::from(command)).expect("persist plugin asset");
+            assert_eq!(asset.name, "persist");
+            assert_eq!(&asset.bytes[..2], b"MZ");
+            assert!(asset.bytes.windows(21).any(|window| window == b"specter_plugin_handle"));
+            assert!(asset.bytes.len() <= MAX_ASSET_BYTES);
+        }
     }
 }
