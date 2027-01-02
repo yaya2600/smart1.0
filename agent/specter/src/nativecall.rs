@@ -33,9 +33,10 @@ pub fn init() -> bool {
 mod imp {
     use super::*;
 
-    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, OPEN_EXISTING};
     use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READONLY, PAGE_READWRITE,
     };
 
     /// 当前进程伪句柄。
@@ -47,6 +48,10 @@ mod imp {
     const SEC_COMMIT: usize = 0x0800_0000;
     /// `ViewUnmap`：视图在 `NtUnmapViewOfSection` 时解除。
     const VIEW_UNMAP: usize = 2;
+    /// `ViewShare`：映像段映射时共享节对象。
+    const VIEW_SHARE: usize = 1;
+    /// `SEC_IMAGE`：按 PE 映像语义映射文件。
+    const SEC_IMAGE: usize = 0x0100_0000;
 
     /// 分页文件后备的段映射视图（`MEM_MAPPED`）。
     ///
@@ -158,6 +163,126 @@ mod imp {
             // SAFETY: base/section 来自成功的 map/create，Drop 只会执行一次。
             let _ = uwd::syscall!("NtUnmapViewOfSection", CURRENT_PROCESS, self.base as usize);
             let _ = uwd::syscall!("NtClose", self.section as usize);
+        }
+    }
+
+    /// 从系统 DLL 文件映射的 image-backed 视图（`MEM_IMAGE`）。
+    ///
+    /// 仅用于 F5 实验路径；段句柄在映射后即可关闭，Drop 只解除视图。
+    pub struct ImageSectionView {
+        /// 映射视图基址。
+        base: *mut c_void,
+        /// 映像大小，单位字节。
+        len: usize,
+    }
+
+    impl ImageSectionView {
+        /// 尝试从系统 DLL 建立至少 `minimum_size` 字节的 image-backed 视图。
+        pub fn alloc(minimum_size: usize) -> Option<Self> {
+            if minimum_size == 0 {
+                return None;
+            }
+            const CANDIDATES: [&str; 4] = [
+                r"C:\Windows\System32\winhttp.dll",
+                r"C:\Windows\System32\winmm.dll",
+                r"C:\Windows\System32\wldap32.dll",
+                r"C:\Windows\System32\netapi32.dll",
+            ];
+            for path in CANDIDATES {
+                if let Some(view) = Self::map_path(path, minimum_size) {
+                    return Some(view);
+                }
+            }
+            None
+        }
+
+        fn map_path(path: &str, minimum_size: usize) -> Option<Self> {
+            use std::os::windows::ffi::OsStrExt;
+
+            let wide: Vec<u16> =
+                std::ffi::OsStr::new(path).encode_wide().chain(std::iter::once(0)).collect();
+            // SAFETY: wide 是以 NUL 结尾的只读路径；其余参数按 Win32 约定传空/0。
+            let file = unsafe {
+                CreateFileW(
+                    wide.as_ptr(),
+                    GENERIC_READ,
+                    FILE_SHARE_READ,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            if file == INVALID_HANDLE_VALUE {
+                return None;
+            }
+
+            let mut section: usize = 0;
+            // SAFETY: uwd 宏内部已封装 unsafe；section 是成功的句柄。
+            let created = uwd::syscall!(
+                "NtCreateSection",
+                uwd::AsPointer::as_ptr_mut(&mut section),
+                SECTION_ALL_ACCESS,
+                0usize,
+                0usize,
+                PAGE_READONLY as usize,
+                SEC_IMAGE,
+                file as usize
+            );
+            // SAFETY: file 来自成功的 CreateFileW，所有权只在这里关闭一次。
+            unsafe {
+                CloseHandle(file);
+            }
+            if created.map(|value| value as i32).unwrap_or(-1) < 0 || section == 0 {
+                return None;
+            }
+
+            let mut base: usize = 0;
+            let mut view_size: usize = 0;
+            // SAFETY: section 有效；ViewSize 由内核写回。
+            let mapped = uwd::syscall!(
+                "NtMapViewOfSection",
+                section,
+                CURRENT_PROCESS as usize,
+                uwd::AsPointer::as_ptr_mut(&mut base),
+                0usize,
+                0usize,
+                0usize,
+                uwd::AsPointer::as_ptr_mut(&mut view_size),
+                VIEW_SHARE,
+                0usize,
+                PAGE_READWRITE as usize
+            );
+            // 视图已建立后即可关闭段句柄，视图本身保持有效。
+            let _ = uwd::syscall!("NtClose", section);
+            if mapped.map(|value| value as i32).unwrap_or(-1) < 0
+                || base == 0
+                || view_size < minimum_size
+            {
+                if base != 0 {
+                    let _ = uwd::syscall!("NtUnmapViewOfSection", CURRENT_PROCESS as usize, base);
+                }
+                return None;
+            }
+            Some(Self { base: base as *mut c_void, len: view_size })
+        }
+
+        /// 映像视图基址。
+        pub fn base(&self) -> *mut c_void {
+            self.base
+        }
+
+        /// 映像大小，单位字节。
+        pub fn view_len(&self) -> usize {
+            self.len
+        }
+    }
+
+    impl Drop for ImageSectionView {
+        fn drop(&mut self) {
+            // SAFETY: base 来自成功的 NtMapViewOfSection，Drop 只执行一次。
+            let _ =
+                uwd::syscall!("NtUnmapViewOfSection", CURRENT_PROCESS as usize, self.base as usize);
         }
     }
 
@@ -355,8 +480,9 @@ mod imp {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use imp::{
-    PROTECT_READWRITE, SectionView, open_process, virtual_alloc, virtual_alloc_ex,
-    virtual_alloc_hint, virtual_free, virtual_protect, virtual_protect_ex, write_process_memory,
+    ImageSectionView, PROTECT_READWRITE, SectionView, open_process, virtual_alloc,
+    virtual_alloc_ex, virtual_alloc_hint, virtual_free, virtual_protect, virtual_protect_ex,
+    write_process_memory,
 };
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]

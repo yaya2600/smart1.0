@@ -112,11 +112,12 @@ fn module_image_size(base: *mut u8) -> Option<usize> {
 
 /// BOF 装载器使用的映像内存。
 ///
-/// 优先用分页文件后备的段映射（`MEM_MAPPED`）：`VirtualQuery` 不再把它呈现为
-/// 私有可执行页（private RX）。映射失败时回落私有 RW 内存，保证功能不因
-/// 环境限制而中断。
+/// 优先用系统 DLL 的 image-backed 视图（`MEM_IMAGE`），其次用分页文件后备的
+/// 段映射（`MEM_MAPPED`），再失败回落私有 RW 内存，保证功能不因环境限制而中断。
 #[cfg(windows)]
 enum BofImageMemory {
+    /// 来自系统 DLL 文件、由本进程自己创建/释放的 image-backed 视图。
+    ImageBacked(crate::nativecall::ImageSectionView),
     /// `NtCreateSection` + `NtMapViewOfSection` 的映射视图，Drop 时解除映射。
     Mapped(crate::nativecall::SectionView),
     /// `NtAllocateVirtualMemory` 回退的私有内存（`MEM_PRIVATE`），Drop 时释放。
@@ -128,7 +129,7 @@ enum BofImageMemory {
 
 #[cfg(windows)]
 impl BofImageMemory {
-    /// 分配 `len` 字节 RW 内存；优先段映射。
+    /// 分配 `len` 字节 RW 内存；优先 image-backed，再段映射，再私有内存。
     fn alloc(len: usize) -> Option<Self> {
         #[cfg(test)]
         if let Some(base) = MODULE_BACKED_BOF_IMAGE.with(|cell| {
@@ -154,6 +155,31 @@ impl BofImageMemory {
                 }
             };
         }
+        if let Some(view) = crate::nativecall::ImageSectionView::alloc(len) {
+            let base = view.base() as usize;
+            let mut writable = true;
+            let mut offset = 0usize;
+            while offset < len {
+                // SEC_IMAGE 的节保护按页/节生效，逐页改成 RW 比一整段保护更可靠。
+                let page_ptr = (base + offset) as *mut core::ffi::c_void;
+                if crate::nativecall::virtual_protect(
+                    page_ptr,
+                    (len - offset).min(0x1000),
+                    windows_sys::Win32::System::Memory::PAGE_READWRITE,
+                )
+                .is_none()
+                {
+                    writable = false;
+                    break;
+                }
+                offset += 0x1000;
+            }
+            if writable {
+                return Some(Self::ImageBacked(view));
+            }
+            drop(view);
+            warn!(len, "BOF: image-backed section not writable; falling back to section view");
+        }
         if let Some(view) = crate::nativecall::SectionView::alloc(len, std::ptr::null()) {
             return Some(Self::Mapped(view));
         }
@@ -169,6 +195,7 @@ impl BofImageMemory {
     /// 区域基址。
     fn base(&self) -> *mut u8 {
         match self {
+            Self::ImageBacked(view) => view.base() as *mut u8,
             Self::Mapped(view) => view.base() as *mut u8,
             Self::Private(pointer) => *pointer,
             #[cfg(test)]

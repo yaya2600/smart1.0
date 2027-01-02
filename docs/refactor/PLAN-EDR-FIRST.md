@@ -47,7 +47,7 @@
 | F2 调用栈 | `uwd 0.3.5` 已接入：10 个间接 syscall wrapper + 8 个高风险 Win32 包装，失败可回落 | 尚未证明 CET/全量调用栈；`uwd` 每次调用重复解析（约 1.1 ms）；MSVC 构建未验证 |
 | F3 睡眠 | hardened Cronos 默认；Event 睡眠可选；60 秒窗口上限；上游 `hypnus 0.2.0` 的 timer/wait/foliage 已接为非默认 `5/6/7`（仅 PE 头页） | 不是 Shelter 级：无整 PE 加密/睡眠期去执行权限/ROP 解密；真实 EDR 对多种模式的差异未知 |
 | F4 Hook | KnownDlls 只读映射用于干净 SSN 和 hook 对照 | 未做 fresh ntdll 全量替换/unhook；不要为了“新鲜”破坏当前稳定路径 |
-| F5 Loader | BOF 节映像已用分页文件段映射（`MEM_MAPPED`），`.pdata` 已注册 | `dispatch/inject.rs` 与 `BeaconInjectProcess` 仍是私有 RWX/RX 页 + 经典注入链；没有 module-backed 执行 |
+| F5 Loader | BOF 现在优先用系统 DLL 的 image-backed 视图（`MEM_IMAGE`），失败回落 `MEM_MAPPED` 段映射；`.pdata` 已注册 | `dispatch/inject.rs` 与 `BeaconInjectProcess` 仍是私有 RWX/RX 页 + 经典注入链；尚未做 CET/CFG 与目标 EDR 验证 |
 | F6 注入 | `config.inject_technique=1` 对 Shellcode `Inject` 走上游 `poolparty-oxide`；默认 0 仍是 `inject.o` classic 链；其它 way/失败回退 classic | 还没有目标 EDR 对照；Spawn/Execute 与 DLL 注入仍只有 classic；未在 Agent 内做端到端成功注入测试 |
 | F7 OPSEC profile | 静态基线与若干加固已做 | 没有 ETW-TI 感知的能力开关/降噪 profile；仍有默认 UA、参数名、错误文本等残留 |
 | 稳定性 | 本机 GNU：648 passed / 1 个既有 WTS 环境失败 / 4 ignored；静态门 PASS | U1 的剪贴板/键鼠/持久化加载确认未完成；MSVC 静态构建未验证；真实持久化/真实屏幕流链路未演过 |
@@ -249,7 +249,7 @@ EDR 告警至少不增加。
 ### 6.4 F5 module-backed BOF spike（2027-01-02）
 
 - 位置：`agent/specter/src/coffeeldr_tests.rs` 的 Windows 测试
-  `bof_runs_from_module_backed_image`；只在 `#[cfg(test)]` 下存在，生产默认路径不变。
+  `bof_runs_from_module_backed_image`；测试专用入口，后续生产化见 §6.7。
 - 做法：加载一个当前进程未使用的系统 DLL 映像（`LoadLibraryExW` +
   `DONT_RESOLVE_DLL_REFERENCES`），把即将被 BOF 覆写的区域先改为可写，然后把该映像基址作为
   `BofImageMemory` 的临时 `Module` 变体，运行真实的 `rportfwd.o`（空参数，走参数不足的快速返回路径）。
@@ -262,8 +262,8 @@ EDR 告警至少不增加。
 - 调试结论：最初直接调用时出现 `STATUS_ACCESS_VIOLATION`，根因是 BOF 装载器会先在映像内写节数据和
   near arena，而加载的映像初始为只读；先对 BOF 使用的区域调用 `VirtualProtect(...PAGE_READWRITE)`
   后通过。这是 F5 生产化必须保留的步骤。
-- 尚未做：生产代码的 image-backed allocator、`.pdata`/CET/CFG 兼容、跨 Windows 版本回归和目标 EDR
-  对照。F5 结论为“机制可行，尚未替换默认段映射”。
+- 尚待后文：生产代码的 image-backed allocator 已在 §6.7 落地；`.pdata`/CET/CFG 兼容、跨 Windows
+  版本回归和目标 EDR 对照仍未做。
 
 ### 6.5 本轮统一验证（2027-01-02）
 
@@ -271,9 +271,10 @@ EDR 告警至少不增加。
 - `fmt --check`、`clippy -p specter --lib -- -D warnings`、`check -p specter --all-targets` 通过；
 - `specter.exe` release：**2,139,648 字节**，`verify-bof-hardening.ps1` **PASS (0 findings)**；
 - `tests/poolparty-spike` release 构建通过，产物 **1,802,725 字节**；F6 的 debug 注入验证见 §6.3；
-- 默认路径未切换：睡眠默认仍是 `SLEEP_TECHNIQUE_HARDENED`，BOF 仍是段映射优先，注入仍是 classic。
-- 该轮验收时仍缺：商业 EDR/ETW-TI 对照、F5 生产化与 F6 后端接入；F6 的默认关闭接入随后见 §6.6，
-  F5 生产化仍未做。
+- 该轮验收时默认路径未切换：睡眠默认 `SLEEP_TECHNIQUE_HARDENED`，BOF 仍段映射优先，注入 classic；
+  F5/F6 的后续变化见 §6.6、§6.7。
+- 该轮验收时仍缺：商业 EDR/ETW-TI 对照、F5 生产化与 F6 后端接入；F6 的默认关闭接入见 §6.6，
+  F5 生产化见 §6.7。
 
 ### 6.6 F6 `poolparty-oxide` 接入 Agent（2027-01-02，默认关闭）
 
@@ -294,3 +295,28 @@ EDR 告警至少不增加。
   本轮 Agent 内只验证了默认关闭路由与回退，尚未从 Agent 命令端到端注入真实目标，
   也没有目标 EDR 告警数据。下一步须在隔离 VM 上用 `inject_technique=1` 实际跑目标 PID，
   再做 EDR A/B；无收益或异常即保持默认 0。
+
+### 6.7 F5 image-backed BOF 生产化（2027-01-02）
+
+- `nativecall::ImageSectionView`：`CreateFileW` → `NtCreateSection(SEC_IMAGE, PAGE_READONLY)` →
+  `NtMapViewOfSection(ViewShare, PAGE_READWRITE)`；映射后关闭文件句柄和段句柄，`Drop` 用
+  `NtUnmapViewOfSection` 解除视图。
+- `BofImageMemory::alloc` 的优先级变为：
+  1. 测试专用 `Module` 借用基址（仅 `#[cfg(test)]` 的 spike）；
+  2. 自有 `ImageSectionView`（`MEM_IMAGE`）；按页 `NtProtectVirtualMemory(PAGE_READWRITE)`，
+     全部成功才采用；
+  3. 原 `SectionView`（`MEM_MAPPED`，页文件后备）；
+  4. 最后私有 `VirtualAlloc`。
+- 候选 DLL 顺序：`winhttp.dll`、`winmm.dll`、`wldap32.dll`、`netapi32.dll`；任一映射成功且
+  `SizeOfImage` 足够即使用。所有映射都由本进程创建，不借用已加载模块。
+- 验证：
+  - `bof_image_memory_prefers_image_backed_section` 检查默认分配为 `ImageBacked`、`VirtualQuery`
+    的 `Type == MEM_IMAGE`、Drop 后回到 `MEM_FREE`；
+  - `coffeeldr::tests::` **53 passed**（含真实 `rportfwd.o` 导入解析/重复执行）；
+  - 全量 specter **652 passed / 1 既有 WTS 环境失败 / 4 ignored**；
+  - `fmt --check`、`clippy -- -D warnings`、`check --all-targets` 通过；
+  - release `specter.exe` **2,181,632 字节**（比 F6 接入后 2,180,096 增加 +1,536），
+    `verify-bof-hardening.ps1` **PASS (0 findings)**。
+- 仍未做：`.pdata`/CET/CFG 兼容、产能/分配频率测量（每次 BOF 都映射一张 DLL 映像可能偏慢）、
+  目标 EDR 对照。任何异常可回退到 `SectionView`；生产默认已切到 image-backed，如 EDR 无收益或
+  稳定性不达标应回退此优先级。

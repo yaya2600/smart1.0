@@ -128,7 +128,7 @@ SHA-256/体积，以及运行时设计预期。每次 release 构建后重跑即
 | 动作 | 主要遥测源 | 当前缓解 | EDR 告警 |
 |---|---|---|---|
 | 初始回连 / HTTP 心跳 | WFP / 代理日志 / TLS JA3 | ECDH + AEAD、master 烘焙 UA | UNVERIFIED |
-| 内存分配/保护切换（BOF 加载） | ETW-TI、内核内存回调 | 分页文件段映射视图（`MEM_MAPPED`）；节映像+近地址 arena 同视图；按节 RX/RO/RW，无 RWX 驻留；module-backed BOF 已在测试 spike 中验证（未接入默认） | UNVERIFIED |
+| 内存分配/保护切换（BOF 加载） | ETW-TI、内核内存回调 | 现在优先系统 DLL 的 `MEM_IMAGE` 视图（`ImageSectionView`），失败回落 `MEM_MAPPED` 段映射/私有内存；节映像+近地址 arena 同视图；按节 RX/RO/RW，无 RWX 驻留 | UNVERIFIED |
 | 间接 syscall 调用栈 | ETW-TI stack walk、CET | 全部 syscall wrapper 走 uwd 合成栈；LoadLibrary/OpenProcess/注入原语/CreateProcessW 亦走 uwd；高频解析/枚举调用未改 | UNVERIFIED |
 | 睡眠遮蔽 | 内存扫描 / timer queue 遥测 | Cronos 堆/rdata XOR + 头页 NOACCESS；Event 技术去 timer queue、头页清零+NOACCESS、60s 窗口；新增上游 hypnus 0.2.0 的 timer/wait/foliage 为默认关闭的 `SLEEP_TECHNIQUE_HYPNUS=5/6/7`（仅 PE 头页）；整镜像加密未做 | UNVERIFIED |
 | KnownDlls 只读映射 | 镜像加载/区段回调 | 只读映射，仅用于 SSN/诊断 | UNVERIFIED |
